@@ -13,7 +13,36 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     btn.textContent = '⏳ Submitting...';
 
     try {
-        // First sync the latest cart to Firestore so the backend reads fresh items
+        // DEV MODE: Mock success
+        if (window.AppState.params.token === 'dev-token') {
+            await new Promise(r => setTimeout(r, 800)); // simulate lag
+            
+            // Add a mock order to our liveOrders local cache
+            const mockId = 'order-' + Math.random().toString(36).substr(2, 5);
+            const mockOrder = {
+                id: mockId,
+                status: 'preparing',
+                paymentStatus: 'unpaid',
+                items: [...window.AppState.cart],
+                totalAmount: window.AppState.cart.reduce((sum, i) => sum + (i.price * i.quantity), 0),
+                createdAt: new Date()
+            };
+            
+            // In dev mode, we manually push to our local state since Firestore won't sync it
+            if (typeof liveOrders !== 'undefined') {
+                liveOrders[mockId] = mockOrder;
+                window.AppState.session.orderIds.push(mockId);
+            }
+
+            showToast('🎉 Mock Order placed! (Dev Mode)', 'success', 3000);
+            window.AppState.cart = [];
+            updateCartUI();
+            showScreen('tracker');
+            renderTrackerOrders();
+            return;
+        }
+
+        // Production Flow
         await syncCart();
 
         const orderNotes = document.getElementById('order-notes').value.trim();

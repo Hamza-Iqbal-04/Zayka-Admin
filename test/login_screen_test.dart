@@ -4,7 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:mdd/Screens/LoginScreen.dart';
+import 'package:mdd/Screens/core/LoginScreen.dart';
 import 'package:mdd/Widgets/Authorization.dart';
 
 // Mock AuthService for testing

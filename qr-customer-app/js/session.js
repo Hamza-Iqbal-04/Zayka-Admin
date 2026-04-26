@@ -246,6 +246,16 @@ function renderTrackerOrders() {
         </div>`;
     });
 
+    // DEV MODE: Add Simulate Payment Button
+    if (window.AppState.params.token === 'dev-token' && orderIds.length > 0) {
+        html += `<div style="margin-top:24px; padding:16px; background:var(--bg-main); border-radius:var(--radius-md); border:1px dashed var(--border); text-align:center;">
+            <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">🛠️ Dev Tool: Test your payment UI</p>
+            <button class="primary-btn" onclick="showPaymentAnimation(() => showScreen('closed'))">
+                ✨ Simulate Payment Received
+            </button>
+        </div>`;
+    }
+
     el.innerHTML = html;
     updateTrackerProgressBar(overallStatus);
 }

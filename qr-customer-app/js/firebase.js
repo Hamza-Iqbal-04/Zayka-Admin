@@ -34,14 +34,20 @@ async function initFirebase() {
     }
 
     // CRITICAL: wait for anonymous auth to complete before ANY Firestore/Functions calls
-    // This avoids the race condition where rules require auth but token hasn't propagated
-    await new Promise((resolve, reject) => {
-        const unsub = auth.onAuthStateChanged(user => {
-            unsub();
-            if (user) { resolve(user); return; }
-            auth.signInAnonymously()
-                .then(cred => resolve(cred.user))
-                .catch(reject);
-        });
+    // Added a 5s timeout to prevent infinite hang on local dev (M5)
+    await Promise.race([
+        new Promise((resolve, reject) => {
+            const unsub = auth.onAuthStateChanged(user => {
+                unsub();
+                if (user) { resolve(user); return; }
+                auth.signInAnonymously()
+                    .then(cred => resolve(cred.user))
+                    .catch(reject);
+            });
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Firebase Auth Timeout')), 5000))
+    ]).catch(err => {
+        console.warn('Firebase Auth notice:', err.message);
+        // Continue anyway — dev mode will use mock data
     });
 }

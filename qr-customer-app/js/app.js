@@ -70,8 +70,17 @@ async function _init() {
     await initFirebase();
 
     // 2. Validate URL params
-    const { token, tableId, branchId } = window.AppState.params;
-    if (!token || !tableId || !branchId) {
+    let { token, tableId, branchId } = window.AppState.params;
+    
+    // DEV MODE BYPASS: Allow loading without params if on localhost
+    const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (isLocal && (!token || !tableId || !branchId)) {
+        console.warn('🛠️ Dev Mode: No QR parameters found. Loading with mock data.');
+        token = 'dev-token';
+        tableId = 'Table 1';
+        branchId = 'dev-branch';
+        window.AppState.params = { token, tableId, branchId };
+    } else if (!token || !tableId || !branchId) {
         showError('Invalid QR Code. Please scan the code on your table again.');
         return;
     }
@@ -79,15 +88,20 @@ async function _init() {
     // 3. Validate QR + create/join session
     let data;
     try {
-        const validateFn = functions.httpsCallable('validateQrScan');
-        const result = await validateFn({
-            token,
-            tableId,
-            branchId,
-            rotationKey: window.AppState.params.rotationKey,
-            deviceId: getDeviceId(),
-        });
-        data = result.data;
+        if (isLocal && token === 'dev-token') {
+            // Use mock data for dev mode
+            data = getMockDevData(tableId, branchId);
+        } else {
+            const validateFn = functions.httpsCallable('validateQrScan');
+            const result = await validateFn({
+                token,
+                tableId,
+                branchId,
+                rotationKey: window.AppState.params.rotationKey,
+                deviceId: getDeviceId(),
+            });
+            data = result.data;
+        }
     } catch (err) {
         const code = err.code || '';
         if (code === 'functions/permission-denied') {
@@ -118,8 +132,10 @@ async function _init() {
     document.getElementById('menu-restaurant-name').textContent = name;
     document.getElementById('table-badge').textContent          = data.session.tableName || tableId;
 
-    // 6. Start real-time listeners
-    startSessionListener(data.sessionId);
+    // 6. Start real-time listeners (skip for dev mode as Firestore won't have the dev session)
+    if (token !== 'dev-token') {
+        startSessionListener(data.sessionId);
+    }
 
     // 7. Render menu
     renderCategories();
@@ -128,10 +144,8 @@ async function _init() {
 
     // 8. Decide initial screen
     if (data.session.status === 'closed') {
-        // Already closed — show closed screen directly without animation (H1 fix)
         showScreen('closed');
     } else if (data.session.orderIds && data.session.orderIds.length > 0) {
-        // Re-scan with existing orders — show tracker
         renderTrackerOrders();
         showScreen('tracker');
     } else if (data.session.status === 'open') {
@@ -139,6 +153,35 @@ async function _init() {
     } else {
         showScreen('menu');
     }
+}
+
+/**
+ * Provides sample data for local development/UI testing
+ */
+function getMockDevData(tableId, branchId) {
+    return {
+        sessionId: 'dev-session-123',
+        branchInfo: {
+            name: 'Qore Restaurant (Dev)',
+            currency: 'QAR',
+            tableName: tableId
+        },
+        session: {
+            status: 'open',
+            tableName: tableId,
+            orderIds: []
+        },
+        menu: {
+            categories: [
+                { id: 'cat1', name: 'Main Course', sortOrder: 1 },
+                { id: 'cat2', name: 'Beverages', sortOrder: 2 }
+            ],
+            items: [
+                { id: 'item1', name: 'Classic Burger', price: 45.00, categoryId: 'cat1', description: 'Juicy beef patty with cheese and lettuce' },
+                { id: 'item2', name: 'Fresh Lime Soda', price: 15.00, categoryId: 'cat2', description: 'Refreshing lime and soda water' }
+            ]
+        }
+    };
 }
 
 // ─── Landing ──────────────────────────────────────────────────────────────────
