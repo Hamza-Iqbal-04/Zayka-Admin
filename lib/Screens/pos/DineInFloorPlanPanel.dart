@@ -11,6 +11,8 @@ import '../../../../Widgets/PrintingService.dart';
 import '../management/TableManagement.dart';
 import '../management/TableDialogHelper.dart';
 import 'TableReservationPanel.dart';
+import 'GenerateQrDialog.dart';
+import '../../services/qr/qr_token_service.dart';
 
 class DineInFloorPlanPanel extends StatefulWidget {
   final VoidCallback onSwitchToPos;
@@ -107,6 +109,46 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                 ],
               ),
               const Spacer(),
+              // ── Service Requests Button ──
+              StreamBuilder<QuerySnapshot>(
+                stream: QrTokenService().pendingServiceRequestsStream(_currentBranchId),
+                builder: (context, snapshot) {
+                  final pendingCount = snapshot.data?.docs.length ?? 0;
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: () => _showServiceRequestsDialog(context),
+                        icon: const Icon(Icons.notifications_active_rounded, size: 18),
+                        label: const Text('Requests'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: pendingCount > 0 ? Colors.red.withOpacity(0.1) : Colors.blue.withOpacity(0.1),
+                          foregroundColor: pendingCount > 0 ? Colors.red : Colors.blue,
+                          elevation: 0,
+                          side: BorderSide(color: pendingCount > 0 ? Colors.red : Colors.blue, width: 1),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                      if (pendingCount > 0)
+                        Positioned(
+                          right: -5,
+                          top: -5,
+                          child: Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                            child: Text(
+                              '$pendingCount',
+                              style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(width: 12),
               // ── Reservations Button ──
               ElevatedButton.icon(
                 onPressed: () => Navigator.push(
@@ -176,6 +218,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
               _buildLegendDot(Colors.orange, 'Reserved'),
               const SizedBox(width: 16),
               _buildLegendDot(Colors.brown, 'Needs Bussing'),
+              const SizedBox(width: 16),
+              _buildLegendDot(Colors.cyan, 'QR Active'),
             ],
           ),
           const SizedBox(height: 24),
@@ -315,6 +359,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                 tableData: tableData,
                                 occupiedTableIds: occupiedTableIds,
                                 isEditMode: _isEditMode,
+                                branchId: currentBranchId,
                                 onSelect: (tableId, tableName) {
                                   if (_isEditMode) {
                                     _showEditTableDialog(
@@ -513,6 +558,146 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
       Map<String, dynamic> allTables) {
     TableDialogHelper.showTableDialog(context, branchId: branchId, existingTableId: tableId, existingTableData: tableData, isEdit: true);
   }
+
+  void _showServiceRequestsDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: Container(
+          width: 500,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.notifications_active, color: Colors.deepPurple),
+                  const SizedBox(width: 12),
+                  Text('Service Requests',
+                      style: GoogleFonts.outfit(
+                          fontSize: 20, fontWeight: FontWeight.bold)),
+                  const Spacer(),
+                  IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close)),
+                ],
+              ),
+              const Divider(height: 32),
+              Flexible(
+                child: StreamBuilder<QuerySnapshot>(
+                  stream: QrTokenService()
+                      .pendingServiceRequestsStream(_currentBranchId),
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    final docs = snapshot.data?.docs ?? [];
+                    if (docs.isEmpty) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 40),
+                        child: Center(child: Text('No pending requests')),
+                      );
+                    }
+                    return ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: docs.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (ctx, i) {
+                        final data = docs[i].data() as Map<String, dynamic>;
+                        final type = data['type'] ?? 'call_waiter';
+                        final tableName = data['tableName'] ?? 'Table';
+                        final createdAt =
+                            (data['createdAt'] as Timestamp?)?.toDate() ??
+                                DateTime.now();
+
+                        IconData icon;
+                        String label;
+                        Color color;
+
+                        if (type == 'call_waiter') {
+                          icon = Icons.person_search;
+                          label = 'Call Waiter';
+                          color = Colors.orange;
+                        } else if (type == 'request_bill') {
+                          icon = Icons.receipt_long;
+                          label = 'Request Bill';
+                          color = Colors.green;
+                        } else {
+                          icon = Icons.report_problem;
+                          label = 'Issue Reported';
+                          color = Colors.red;
+                        }
+
+                        return Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: color.withOpacity(0.05),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: color.withOpacity(0.2)),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                    color: color.withOpacity(0.1),
+                                    shape: BoxShape.circle),
+                                child: Icon(icon, color: color, size: 20),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('$tableName — $label',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 15)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                        'Requested ${DateTime.now().difference(createdAt).inMinutes}m ago',
+                                        style: TextStyle(
+                                            color: Colors.grey[600],
+                                            fontSize: 12)),
+                                  ],
+                                ),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: color,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 8),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8)),
+                                ),
+                                onPressed: () async {
+                                  final userScope =
+                                      context.read<UserScopeService>();
+                                  await QrTokenService()
+                                      .acknowledgeServiceRequest(
+                                    requestId: docs[i].id,
+                                    staffEmail: userScope.userEmail,
+                                  );
+                                },
+                                child: const Text('Resolve'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _FullScreenFloorPlanTable extends StatelessWidget {
@@ -520,6 +705,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final Map<String, dynamic> tableData;
   final Set<String> occupiedTableIds;
   final bool isEditMode;
+  final String branchId;
   final void Function(String tableId, String tableName) onSelect;
   final void Function(String tableId, String tableName) onOccupiedTap;
 
@@ -528,6 +714,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.tableData,
     required this.occupiedTableIds,
     required this.isEditMode,
+    required this.branchId,
     required this.onSelect,
     required this.onOccupiedTap,
   });
@@ -543,6 +730,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
     final bool isReserved = tableStatus == 'reserved';
     final bool isDirty   = tableStatus == 'dirty';
+    final bool isQrActive = tableData['qrSessionActive'] == true;
     final bool isOccupied = isOccupiedByOrder && !isReserved && !isDirty;
     final bool isAvailable = !isOccupiedByOrder && !isReserved && !isDirty
         && tableStatus != 'occupied';
@@ -565,6 +753,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       borderColor = Colors.brown;
       bgColor = Colors.brown.withValues(alpha: 0.08);
       textColor = Colors.brown[800]!;
+    } else if (isQrActive && isAvailable) {
+      borderColor = Colors.cyan;
+      bgColor = Colors.cyan.withValues(alpha: 0.08);
+      textColor = Colors.cyan[800]!;
     } else if (isAvailable) {
       borderColor = Colors.green;
       bgColor = Colors.green.withValues(alpha: 0.08);
@@ -839,7 +1031,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
                           color: borderColor.withValues(alpha: 0.1),
                           shape: isRound ? BoxShape.circle : BoxShape.rectangle,
@@ -848,15 +1040,15 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         child: Icon(
                           tableIcon,
                           color: borderColor,
-                          size: 36,
+                          size: 32,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 8),
                       Text(
                         tableName,
                         textAlign: TextAlign.center,
                         style: GoogleFonts.outfit(
-                          fontSize: 18,
+                          fontSize: 16,
                           fontWeight: FontWeight.bold,
                           color: textColor,
                         ),
@@ -881,7 +1073,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                           ],
                         ),
                       ],
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 6),
@@ -911,6 +1103,58 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     ],
                   ),
                 ),
+                // QR Active badge (bottom-left)
+                if (isQrActive && !isEditMode)
+                  Positioned(
+                    bottom: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.cyan,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.phone_android, size: 12, color: Colors.white),
+                          SizedBox(width: 3),
+                          Text('QR', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white)),
+                        ],
+                      ),
+                    ),
+                  ),
+                // QR Generate/View button (bottom-right)
+                if (!isEditMode)
+                  Positioned(
+                    bottom: 8,
+                    right: 8,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => GenerateQrDialog.show(
+                          context,
+                          branchId: branchId,
+                          tableId: tableId,
+                          tableName: tableName,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: (isQrActive ? Colors.cyan : Colors.grey).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: (isQrActive ? Colors.cyan : Colors.grey).withValues(alpha: 0.3)),
+                          ),
+                          child: Icon(
+                            Icons.qr_code_2,
+                            size: 16,
+                            color: isQrActive ? Colors.cyan : Colors.grey,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),

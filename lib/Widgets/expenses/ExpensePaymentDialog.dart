@@ -1,0 +1,317 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../Models/expense_model.dart';
+import '../../services/expenses/expense_service.dart';
+import '../../main.dart'; // UserScopeService
+import 'package:intl/intl.dart';
+import '../../services/document_upload_service.dart';
+import '../../services/DashboardThemeService.dart';
+
+class ExpensePaymentDialog extends StatefulWidget {
+  final ExpenseModel expense;
+  const ExpensePaymentDialog({super.key, required this.expense});
+
+  @override
+  State<ExpensePaymentDialog> createState() => _ExpensePaymentDialogState();
+}
+
+class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late TextEditingController _amountController;
+  late TextEditingController _notesController;
+  DateTime _paymentDate = DateTime.now();
+  bool _isLoading = false;
+  int _cycles = 1;
+  List<UploadedDocument> _attachments = [];
+
+  DateTime _simulateNextDate(DateTime baseDate, ExpenseFrequency frequency) {
+    switch (frequency) {
+      case ExpenseFrequency.daily: return baseDate.add(const Duration(days: 1));
+      case ExpenseFrequency.weekly: return baseDate.add(const Duration(days: 7));
+      case ExpenseFrequency.monthly: return DateTime(baseDate.year, baseDate.month + 1, baseDate.day);
+      case ExpenseFrequency.quarterly: return DateTime(baseDate.year, baseDate.month + 3, baseDate.day);
+      case ExpenseFrequency.yearly: return DateTime(baseDate.year + 1, baseDate.month, baseDate.day);
+      case ExpenseFrequency.oneTime: return baseDate;
+    }
+  }
+
+  String _generateCoverageNotes(int cycles) {
+    if (widget.expense.frequency == ExpenseFrequency.oneTime || cycles <= 0) return '';
+    
+    List<String> covered = [];
+    DateTime current = widget.expense.nextDueDate ?? widget.expense.startDate;
+    
+    for (int i=0; i<cycles; i++) {
+       covered.add(DateFormat('MMM yyyy').format(current));
+       current = _simulateNextDate(current, widget.expense.frequency);
+    }
+    
+    return 'Covers: ${covered.join(', ')}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _amountController =
+        TextEditingController(text: widget.expense.amount.toString());
+    _notesController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _paymentDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      builder: (context, child) => Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: Theme.of(context).brightness == Brightness.dark
+                ? const ColorScheme.dark(
+                    primary: Colors.deepPurple,
+                    onPrimary: Colors.white,
+                    surface: Color(0xFF1E1E1E),
+                    onSurface: Colors.white,
+                  )
+                : const ColorScheme.light(
+                    primary: Colors.deepPurple,
+                    onPrimary: Colors.white,
+                    onSurface: Colors.deepPurple,
+                  ),
+          ),
+          child: child!),
+    );
+    if (picked != null) {
+      setState(() => _paymentDate = picked);
+    }
+  }
+
+  void _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+    final amount = double.parse(_amountController.text.trim());
+
+    setState(() => _isLoading = true);
+    try {
+      final userScope = context.read<UserScopeService>();
+      final service = context.read<ExpenseService>();
+
+      final cyclesText = _generateCoverageNotes(_cycles);
+      final userNotes = _notesController.text.trim();
+      final finalNotes = cyclesText.isNotEmpty 
+              ? (userNotes.isNotEmpty ? '$cyclesText. $userNotes' : cyclesText)
+              : (userNotes.isEmpty ? null : userNotes);
+
+      final payment = ExpensePayment(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        amount: amount,
+        paidAt: _paymentDate,
+        paidBy: userScope.userIdentifier,
+        paidByName: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.userIdentifier,
+        notes: finalNotes,
+        attachments: _attachments.map((a) => a.toMap()).toList(),
+      );
+
+      await service.recordPayment(widget.expense.id, payment, cyclesPaid: _cycles);
+
+      if (mounted) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
+
+    return PopScope(
+      canPop: !_isLoading,
+      child: AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.payment, color: Colors.deepPurple),
+            const SizedBox(width: 8),
+            const Text('Record Payment'),
+          ],
+        ),
+        content: SizedBox(
+          width: 400,
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Paying: ${widget.expense.title}',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                const SizedBox(height: 16),
+                _buildAttachmentsSection(userScope),
+                const SizedBox(height: 16),
+                
+                if (widget.expense.frequency != ExpenseFrequency.oneTime) ...[
+                  Row(
+                    children: [
+                      const Text('Cycles Paid: '),
+                      const SizedBox(width: 8),
+                      DropdownButton<int>(
+                         value: _cycles,
+                         isDense: true,
+                         items: List.generate(12, (i) => DropdownMenuItem(value: i+1, child: Text('${i+1}'))),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() {
+                                _cycles = v;
+                                _amountController.text = (widget.expense.amount * _cycles).toStringAsFixed(2);
+                              });
+                            }
+                          },
+                          dropdownColor: Theme.of(context).cardColor,
+                       ),
+                    ]
+                  ),
+                  const SizedBox(height: 8),
+                  Text(_generateCoverageNotes(_cycles), style: const TextStyle(color: Colors.deepPurple, fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
+                ],
+
+                TextFormField(
+                  controller: _amountController,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Amount Paid (QAR)'),
+                  validator: (v) {
+                    if (v == null || v.trim().isEmpty) return 'Required';
+                    final val = double.tryParse(v.trim());
+                    if (val == null) return 'Invalid number';
+                    if (val <= 0) return 'Must be > 0';
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 16),
+                InkWell(
+              onTap: _pickDate,
+              child: InputDecorator(
+                decoration: const InputDecoration(labelText: 'Payment Date'),
+                child: Text(DateFormat('MMM dd, yyyy').format(_paymentDate), style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color)),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _notesController,
+              maxLines: 2,
+              decoration:
+                  const InputDecoration(labelText: 'Notes / Reference Number'),
+            ),
+          ],
+        ),
+      ),
+      ),
+        actions: [
+          TextButton(
+              onPressed: _isLoading ? null : () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: _isLoading ? null : _submit,
+            child: _isLoading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        color: Colors.white, strokeWidth: 2))
+                : const Text('Record'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAttachmentsSection(UserScopeService userScope) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('Receipts', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            TextButton.icon(
+              onPressed: _isLoading ? null : () async {
+                final doc = await DocumentUploadService().pickAndUploadDocument(
+                  context: context,
+                  storageFolder: 'expenses/${userScope.userIdentifier}/payments',
+                );
+                if (doc != null) {
+                  setState(() => _attachments.add(doc));
+                }
+              },
+              icon: const Icon(Icons.add_link, size: 18),
+              label: Text('Attach', style: TextStyle(fontSize: 12, color: Theme.of(context).primaryColor)),
+            ),
+          ],
+        ),
+        if (_attachments.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8.0),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _attachments.asMap().entries.map((entry) {
+                final index = entry.key;
+                final doc = entry.value;
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        ['jpg', 'jpeg', 'png'].contains(doc.extension.toLowerCase()) 
+                          ? Icons.image 
+                          : (doc.extension.toLowerCase() == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
+                        size: 14,
+                        color: Colors.deepPurple,
+                      ),
+                      const SizedBox(width: 4),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 80),
+                        child: Text(
+                          doc.fileName,
+                          style: TextStyle(fontSize: 10, color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple[200] : Colors.black87),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: () => setState(() => _attachments.removeAt(index)),
+                        child: const Icon(Icons.close, size: 14, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+      ],
+    );
+  }
+}

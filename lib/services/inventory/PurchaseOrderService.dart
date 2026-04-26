@@ -22,13 +22,7 @@ class PurchaseOrderService {
     List<String> branchIds, {
     bool? isActive,
   }) {
-    if (branchIds.isEmpty) return Stream.value([]);
     Query<Map<String, dynamic>> q = _suppliersCol;
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
     if (isActive != null) {
       q = q.where('isActive', isEqualTo: isActive);
     }
@@ -301,12 +295,28 @@ class PurchaseOrderService {
                 receivedDate.add(Duration(days: shelfLifeDays)))
             : ing['expiryDate'];
 
-        tx.update(ingRef, {
+        final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
           'costPerUnit': unitCost > 0 ? unitCost : (ing['costPerUnit'] ?? 0),
-          'expiryDate': expiry,
           'updatedAt': Timestamp.fromDate(DateTime.now()),
-        });
+        };
+
+        if (ing['isPerishable'] == true) {
+          final branchBatchesMap = ing['branchExpiryBatches'] as Map<String, dynamic>? ?? {};
+          List<dynamic> targetBatchesRaw = branchBatchesMap[targetBranch] as List<dynamic>? ?? [];
+          List<Map<String, dynamic>> targetBatches = targetBatchesRaw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+          targetBatches.add({
+            'quantity': receivedQty,
+            'expiryDate': expiry,
+            'poId': poId,
+          });
+          updates['branchExpiryBatches.$targetBranch'] = targetBatches;
+        } else {
+          updates['expiryDate'] = expiry;
+        }
+
+        tx.update(ingRef, updates);
 
         final movRef = _movementsCol.doc();
         tx.set(movRef, {
@@ -370,12 +380,28 @@ class PurchaseOrderService {
                 DateTime.now().add(Duration(days: shelfLifeDays)))
             : ing['expiryDate'];
 
-        tx.update(ingRef, {
+        final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
           'costPerUnit': unitCost > 0 ? unitCost : (ing['costPerUnit'] ?? 0),
-          'expiryDate': expiry,
           'updatedAt': Timestamp.fromDate(DateTime.now()),
-        });
+        };
+
+        if (ing['isPerishable'] == true) {
+          final branchBatchesMap = ing['branchExpiryBatches'] as Map<String, dynamic>? ?? {};
+          List<dynamic> targetBatchesRaw = branchBatchesMap[targetBranch] as List<dynamic>? ?? [];
+          List<Map<String, dynamic>> targetBatches = targetBatchesRaw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+          targetBatches.add({
+            'quantity': qty,
+            'expiryDate': expiry,
+            'poId': 'direct_receive',
+          });
+          updates['branchExpiryBatches.$targetBranch'] = targetBatches;
+        } else {
+          updates['expiryDate'] = expiry;
+        }
+
+        tx.update(ingRef, updates);
 
         final movRef = _movementsCol.doc();
         tx.set(movRef, {

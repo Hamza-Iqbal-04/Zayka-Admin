@@ -1261,17 +1261,15 @@ class _PosScreenState extends State<PosScreen> {
       _productStream = query.snapshots();
     }
 
-    // Initialize ingredient stock stream for real-time out-of-stock detection
-    if (_lastStockBranchId != activeBranchId || _ingredientStockStream == null) {
-      _lastStockBranchId = activeBranchId;
-      _ingredientStockStream = _stockAssessmentService
-          .streamMenuItemStockStatuses(branchId: activeBranchId);
-    }
+    // Stream detailed stock status (Map<MenuItemId, List<Issues>>)
+    final _ingredientDetailsStream = _stockAssessmentService
+        .streamMenuItemStockDetails(branchId: activeBranchId);
 
-    return StreamBuilder<Set<String>>(
-      stream: _ingredientStockStream,
+    return StreamBuilder<Map<String, List<MenuItemStockStatus>>>(
+      stream: _ingredientDetailsStream,
       builder: (context, stockSnapshot) {
-        final ingredientOutOfStockIds = stockSnapshot.data ?? <String>{};
+        final ingredientStockIssues = stockSnapshot.data ?? {};
+        final ingredientOutOfStockIds = ingredientStockIssues.keys.toSet();
 
         return StreamBuilder<QuerySnapshot>(
       stream: _productStream,
@@ -1395,6 +1393,9 @@ class _PosScreenState extends State<PosScreen> {
                 categoryMap[catId] ?? data['categoryName']?.toString();
             final chinColor = _getCategoryColor(catName);
 
+            final issues = ingredientStockIssues[doc.id] ?? [];
+            final reason = issues.map((e) => e.reason).whereType<String>().join('\n');
+
             return PosProductTile(
               name: name,
               price: price,
@@ -1403,6 +1404,7 @@ class _PosScreenState extends State<PosScreen> {
               disableTapWhenUnavailable: false,
               unavailableLabel:
                   (isMarkedOutOfStock || isIngredientOutOfStock) ? 'Out of Stock' : 'Unavailable',
+              unavailableReason: isMarkedOutOfStock ? 'Manually marked as Out of Stock for this branch' : reason,
               chinColor: chinColor,
               onLongPress: (isAvailable && !isMarkedOutOfStock && !isIngredientOutOfStock)
                   ? () async {

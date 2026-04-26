@@ -1,0 +1,253 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../main.dart';
+import '../../Models/IngredientModel.dart';
+import '../../services/ingredients/IngredientService.dart';
+import '../../Widgets/BarcodeScannerListener.dart';
+
+class WasteLoggingScannerScreen extends StatefulWidget {
+  const WasteLoggingScannerScreen({super.key});
+
+  @override
+  State<WasteLoggingScannerScreen> createState() => _WasteLoggingScannerScreenState();
+}
+
+class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
+  // Map of Ingredient ID -> { 'ingredient': IngredientModel, 'scannedQty': double }
+  final Map<String, Map<String, dynamic>> _sessionItems = {};
+  bool _isSaving = false;
+  String _selectedReason = 'spoilage';
+
+  static const List<String> _wasteReasons = [
+    'expired',
+    'spoilage',
+    'spilled',
+    'preparation error',
+    'customer return',
+    'other',
+  ];
+
+  void _handleBarcodeScanned(String barcode) async {
+    final ingService = Provider.of<IngredientService>(context, listen: false);
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    
+    final ingredient = await ingService.findByBarcode(barcode, userScope.branchIds);
+    if (!mounted) return;
+    
+    if (ingredient == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Scanned barcode not found in inventory'), backgroundColor: Colors.red));
+      return;
+    }
+    
+    setState(() {
+      if (_sessionItems.containsKey(ingredient.id)) {
+        _sessionItems[ingredient.id]!['scannedQty'] = (_sessionItems[ingredient.id]!['scannedQty'] as double) + 1.0;
+      } else {
+        _sessionItems[ingredient.id] = {
+          'ingredient': ingredient,
+          'scannedQty': 1.0,
+        };
+      }
+    });
+  }
+
+  void _adjustQty(String id, double delta) {
+    setState(() {
+      if (_sessionItems.containsKey(id)) {
+        final newQty = (_sessionItems[id]!['scannedQty'] as double) + delta;
+        if (newQty <= 0) {
+          _sessionItems.remove(id);
+        } else {
+          _sessionItems[id]!['scannedQty'] = newQty;
+        }
+      }
+    });
+  }
+
+  Future<void> _commitSession() async {
+    if (_sessionItems.isEmpty) return;
+    
+    setState(() => _isSaving = true);
+    
+    try {
+      final ingService = Provider.of<IngredientService>(context, listen: false);
+      final userScope = Provider.of<UserScopeService>(context, listen: false);
+      
+      final targetBranch = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'admin_branch';
+      final recordedBy = userScope.userIdentifier.isNotEmpty ? userScope.userIdentifier : 'Admin';
+      
+      for (final item in _sessionItems.values) {
+        final ingredient = item['ingredient'] as IngredientModel;
+        final qty = item['scannedQty'] as double;
+        
+        await ingService.adjustStock(
+          ingredientId: ingredient.id,
+          branchIds: [targetBranch],
+          delta: -qty, // Negative for waste
+          movementType: 'WASTE',
+          reason: _selectedReason,
+          recordedBy: recordedBy,
+        );
+      }
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Waste successfully logged!'), backgroundColor: Colors.green));
+        setState(() {
+           _sessionItems.clear();
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return BarcodeScannerListener(
+      onBarcodeScanned: _handleBarcodeScanned,
+      child: Scaffold(
+        backgroundColor: Colors.grey[100],
+        appBar: AppBar(
+          title: const Text('Scan Waste 🔫'),
+          backgroundColor: Colors.white,
+          elevation: 1,
+          centerTitle: true,
+        ),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 650),
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 24),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.05),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8),
+                  )
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              color: Colors.red.shade50,
+              width: double.infinity,
+              child: Column(
+                children: [
+                  const Text(
+                    'Scan barcodes to add items to the waste log. Items will be DEDUCTED from stock.',
+                    style: TextStyle(color: Colors.red, fontWeight: FontWeight.w500),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text('Reason: ', style: TextStyle(fontWeight: FontWeight.bold)),
+                      const SizedBox(width: 8),
+                      DropdownButton<String>(
+                        value: _selectedReason,
+                        items: _wasteReasons.map((String reason) {
+                          return DropdownMenuItem<String>(
+                            value: reason,
+                            child: Text(reason),
+                          );
+                        }).toList(),
+                        onChanged: (String? newValue) {
+                          setState(() {
+                            if (newValue != null) _selectedReason = newValue;
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: _sessionItems.isEmpty
+                  ? const Center(
+                      child: Text('Scan an item to begin', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: _sessionItems.values.length,
+                      itemBuilder: (context, index) {
+                        final item = _sessionItems.values.elementAt(index);
+                        final ingredient = item['ingredient'] as IngredientModel;
+                        final scannedQty = item['scannedQty'] as double;
+                        
+                        return Card(
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          elevation: 1,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            title: Text(ingredient.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                            subtitle: Text('SKU: ${ingredient.sku ?? 'N/A'}'),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.remove_circle_outline, color: Colors.orange),
+                                  onPressed: () => _adjustQty(ingredient.id, -1.0),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: Colors.grey.shade100,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    scannedQty.toStringAsFixed(0),
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.red),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.add_circle_outline, color: Colors.red),
+                                  onPressed: () => _adjustQty(ingredient.id, 1.0),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            if (_sessionItems.isNotEmpty)
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: _isSaving ? null : _commitSession,
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        backgroundColor: Colors.red,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: _isSaving
+                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                          : Text('Confirm Waste for ${_sessionItems.length} Items', style: const TextStyle(fontSize: 16, color: Colors.white)),
+                    ),
+                  ),
+                ),
+              ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+}

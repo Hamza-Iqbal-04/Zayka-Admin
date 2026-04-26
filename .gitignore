@@ -71,3 +71,7 @@ key.properties
 *.jks
 *.keystore
 upload-keystore.jks
+
+# Node modules
+node_modules/
+**/node_modules/

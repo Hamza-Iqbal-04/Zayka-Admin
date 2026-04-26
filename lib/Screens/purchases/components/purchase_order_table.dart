@@ -1,0 +1,222 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import '../../../Models/inventory/purchase_order.dart';
+import '../../../utils/currency_formatter.dart';
+
+class PurchaseOrderTable extends StatelessWidget {
+  final List<PurchaseOrder> orders;
+  final Function(PurchaseOrder) onEdit;
+  final Function(PurchaseOrder) onReceive;
+  final Function(PurchaseOrder) onDelete;
+  final Function(PurchaseOrder) onDownload;
+
+  const PurchaseOrderTable({
+    super.key,
+    required this.orders,
+    required this.onEdit,
+    required this.onReceive,
+    required this.onDelete,
+    required this.onDownload,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (orders.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(48),
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: theme.dividerColor),
+        ),
+        child: Column(
+          children: [
+            Icon(Icons.inventory_2_outlined, size: 64, color: theme.dividerColor),
+            const SizedBox(height: 16),
+            Text(
+              'No Purchase Orders Found',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Try adjusting your filters or create a new order.',
+              style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.dividerColor),
+        boxShadow: theme.brightness == Brightness.light ? [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ] : [],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: theme.copyWith(
+          dividerColor: theme.dividerColor,
+        ),
+        child: DataTable(
+          headingRowColor: WidgetStateProperty.all(theme.brightness == Brightness.dark ? const Color(0xFF4A148C).withOpacity(0.05) : Colors.grey.shade50),
+          dataRowHeight: 70,
+          horizontalMargin: 24,
+          columnSpacing: 24,
+          columns: [
+            DataColumn(label: Text('PO NUMBER', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+            DataColumn(label: Text('DATE', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+            DataColumn(label: Text('SUPPLIER', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+            DataColumn(label: Text('STATUS', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+            DataColumn(label: Text('AMOUNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+            DataColumn(label: Text('ACTIONS', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+          ],
+          rows: orders.map((order) => _buildDataRow(order, theme)).toList(),
+        ),
+      ),
+    );
+  }
+
+  DataRow _buildDataRow(PurchaseOrder order, ThemeData theme) {
+    return DataRow(
+      cells: [
+        DataCell(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                order.poNumber,
+                style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4A148C)),
+              ),
+              if (order.notes.isNotEmpty)
+                Text(
+                  order.notes,
+                  style: TextStyle(fontSize: 11, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
+        ),
+        DataCell(
+          Text(DateFormat('MMM dd, yyyy').format(order.orderDate),
+            style: TextStyle(color: theme.textTheme.bodyLarge?.color)),
+        ),
+        DataCell(
+          Text(order.supplierName, style: TextStyle(fontWeight: FontWeight.w500, color: theme.textTheme.bodyLarge?.color)),
+        ),
+        DataCell(
+          _StatusBadge(status: order.status, color: order.statusColor),
+        ),
+        DataCell(
+          Text(
+            CurrencyFormatter.format(order.totalAmount),
+            style: TextStyle(fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color),
+          ),
+        ),
+        DataCell(
+          Row(
+            spacing: 8,
+            children: [
+              if (order.isEditable)
+                _ActionButton(
+                  icon: Icons.edit_outlined,
+                  tooltip: 'Edit',
+                  onTap: () => onEdit(order),
+                  color: Colors.blue,
+                ),
+                _ActionButton(
+                  icon: Icons.call_received_outlined,
+                  tooltip: 'Receive',
+                  onTap: () => onReceive(order),
+                  color: theme.brightness == Brightness.dark ? Colors.greenAccent : Colors.green,
+                ),
+              _ActionButton(
+                icon: Icons.download_outlined,
+                tooltip: 'Download PDF',
+                onTap: () => onDownload(order),
+                color: Colors.orange,
+              ),
+              _ActionButton(
+                icon: Icons.delete_outline,
+                tooltip: 'Delete',
+                onTap: () => onDelete(order),
+                color: Colors.red,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  final String status;
+  final Color color;
+
+  const _StatusBadge({required this.status, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Text(
+        status.toUpperCase(),
+        style: TextStyle(
+          color: color,
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+          letterSpacing: 0.5,
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Color color;
+
+  const _ActionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      icon: Icon(icon, size: 20),
+      tooltip: tooltip,
+      onPressed: onTap,
+      color: color,
+      visualDensity: VisualDensity.compact,
+      style: IconButton.styleFrom(
+        backgroundColor: color.withOpacity(0.05),
+        padding: const EdgeInsets.all(8),
+      ),
+    );
+  }
+}

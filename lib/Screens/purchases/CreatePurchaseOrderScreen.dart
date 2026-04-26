@@ -11,6 +11,7 @@ import '../../services/inventory/InventoryService.dart';
 import '../../services/inventory/PurchaseOrderService.dart';
 import '../../services/SinglePurchaseOrderPdfService.dart';
 import '../../Models/inventory/supplier.dart';
+import '../../utils/currency_formatter.dart';
 
 class CreatePurchaseOrderScreen extends StatefulWidget {
   final bool isDrawer;
@@ -805,7 +806,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                   ),
                                   const Spacer(),
                                   Text(
-                                    'QAR ${grandTotal.toStringAsFixed(2)}',
+                                    CurrencyFormatter.format(grandTotal),
                                     style: const TextStyle(
                                         fontSize: 28,
                                         fontWeight: FontWeight.bold,
@@ -1393,18 +1394,21 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             '${item['ingredientName']}: ${item['orderedQty']} ${item['unit']} @ ${item['unitCost']} = ${item['lineTotal']}')
         .join('\n');
     final body = Uri.encodeComponent(
+      'Dear Supplier,\n\n'
+      'Please find attached our Purchase Order ($_poNumber).\n\n'
       'Purchase Order: $_poNumber\n'
       'Date: ${DateFormat('dd/MM/yyyy').format(DateTime.now())}\n'
       'Expected Delivery: ${_expectedDate != null ? DateFormat('dd/MM/yyyy').format(_expectedDate!) : "TBD"}\n\n'
-      'Items:\n$itemLines\n\n'
-      'Total: $totalAmount\n\n'
-      'Notes: ${_notesCtrl.text.trim().isEmpty ? "None" : _notesCtrl.text.trim()}\n',
+      'Items Summary:\n$itemLines\n\n'
+      'Total: $totalAmount QAR\n\n'
+      'Notes: ${_notesCtrl.text.trim().isEmpty ? "None" : _notesCtrl.text.trim()}\n\n'
+      'Thank you.'
     );
 
     final emailUri = Uri.parse(
         'mailto:${_supplierEmail.trim()}?subject=$subject&body=$body');
     if (await canLaunchUrl(emailUri)) {
-      await launchUrl(emailUri);
+      await launchUrl(emailUri, mode: LaunchMode.externalApplication);
     }
   }
 }

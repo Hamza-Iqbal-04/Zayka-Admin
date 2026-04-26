@@ -1,0 +1,143 @@
+// js/cart.js — Cart state, UI rendering, Firestore sync
+
+// Debounce helper (reused by menu search too)
+function debounce(fn, ms) {
+    let t;
+    return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+const debouncedSyncCart = debounce(_doSyncCart, 600);
+
+function updateCartUI() {
+    const cart     = window.AppState.cart;
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const countEl  = document.getElementById('cart-count');
+    const fcb      = document.getElementById('floating-cart');
+    const ordBtn   = document.getElementById('view-orders-btn');
+
+    let totalItems = 0;
+    let totalPrice = 0;
+
+    cart.forEach(item => {
+        totalItems += (item.quantity || 0);
+        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
+        totalPrice += ((item.price || 0) + modTotal) * (item.quantity || 0);
+    });
+
+    // Cart badge animation
+    if (totalItems > 0) {
+        countEl.textContent = totalItems > 99 ? '99+' : totalItems;
+        countEl.style.display = 'flex';
+        countEl.classList.remove('bump');
+        void countEl.offsetWidth;
+        countEl.classList.add('bump');
+        document.getElementById('fcb-count').textContent = `${totalItems} item${totalItems !== 1 ? 's' : ''}`;
+        document.getElementById('fcb-total').textContent = `${currency} ${totalPrice.toFixed(2)}`;
+        fcb.style.display = 'flex';
+    } else {
+        countEl.style.display = 'none';
+        fcb.style.display     = 'none';
+    }
+
+    // Show "View Orders" only when session has past orders
+    if (ordBtn) {
+        const session   = window.AppState.session;
+        const hasOrders = session && session.orderIds && session.orderIds.length > 0;
+        ordBtn.style.display = hasOrders ? 'flex' : 'none';
+    }
+
+    renderCartScreen(currency, totalPrice);
+}
+
+function renderCartScreen(currency, totalPrice) {
+    const container  = document.getElementById('cart-items');
+    const emptyState = document.getElementById('cart-empty');
+    const footer     = document.getElementById('cart-footer');
+    if (!container || !emptyState || !footer) return;
+
+    // C6/H8 fix: always reset display state cleanly
+    if (window.AppState.cart.length === 0) {
+        container.innerHTML  = '';
+        emptyState.style.display = 'flex';
+        footer.style.display     = 'none';
+        return;
+    }
+
+    emptyState.style.display = 'none';
+    footer.style.display     = 'flex';  // H8 fix: always flex, not block
+
+    let html = '';
+    window.AppState.cart.forEach((item, idx) => {
+        const modTotal  = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
+        const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
+
+        // P3: escape all user-controlled strings
+        const safeName  = escapeHtml(item.name || 'Item');
+        const safeNotes = escapeHtml(item.specialInstructions || '');
+        const safeMods  = (item.modifiers || []).map(m => `+ ${escapeHtml(m.name)}`).join(' · ');
+
+        const modsHtml  = safeMods ? `<div class="cart-item-mods">${safeMods}</div>` : '';
+        const notesHtml = safeNotes ? `<div class="cart-item-notes">📝 ${safeNotes}</div>` : '';
+
+        html += `
+            <div class="cart-item">
+                <div class="cart-item-details">
+                    <div class="cart-item-name">${safeName}</div>
+                    ${modsHtml}
+                    ${notesHtml}
+                    <div class="cart-item-price">${currency} ${itemTotal.toFixed(2)}</div>
+                </div>
+                <div class="cart-item-actions">
+                    <div class="qty-control" style="padding:2px;">
+                        <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
+                            onclick="updateCartItemQty(${idx}, -1)" aria-label="Decrease">−</button>
+                        <span class="qty-value" style="width:28px;font-size:14px;">${item.quantity}</span>
+                        <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
+                            onclick="updateCartItemQty(${idx}, 1)" aria-label="Increase">+</button>
+                    </div>
+                    <button class="remove-btn" onclick="removeCartItem(${idx})">Remove</button>
+                </div>
+            </div>`;
+    });
+
+    container.innerHTML = html;
+    document.getElementById('cart-subtotal').textContent = `${currency} ${totalPrice.toFixed(2)}`;
+}
+
+function updateCartItemQty(index, change) {
+    const item = window.AppState.cart[index];
+    if (!item) return;
+    const newQty = (item.quantity || 1) + change;
+    if (newQty <= 0) {
+        removeCartItem(index);
+    } else if (newQty <= 20) {
+        item.quantity = newQty;
+        syncCart();
+    }
+}
+
+function removeCartItem(index) {
+    window.AppState.cart.splice(index, 1);
+    syncCart();
+}
+
+// Public — called immediately (e.g. after adding item)
+function syncCart() {
+    updateCartUI();
+    debouncedSyncCart();
+}
+
+// Internal — debounced Firestore write
+async function _doSyncCart() {
+    if (!window.AppState.session?.id) return;
+    try {
+        await db.collection('qr_sessions').doc(window.AppState.session.id).update({
+            'cart.items':     window.AppState.cart,
+            'cart.updatedAt': firebase.firestore.FieldValue.serverTimestamp(),
+            lastActivityAt:   firebase.firestore.FieldValue.serverTimestamp(),
+        });
+    } catch (err) {
+        console.error('Failed to sync cart to Firestore:', err);
+        // Non-fatal — cart is still in memory
+    }
+}

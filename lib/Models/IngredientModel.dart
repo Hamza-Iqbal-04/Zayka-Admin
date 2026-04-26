@@ -13,6 +13,7 @@ class IngredientModel {
   final Map<String, double> branchReservedStocks;
   final Map<String, double> branchInTransitStocks;
   final Map<String, double> branchParLevels;
+  final Map<String, List<Map<String, dynamic>>> branchExpiryBatches;
   final List<String> supplierIds;
   final List<String> allergenTags;
   final bool isPerishable;
@@ -37,6 +38,7 @@ class IngredientModel {
     this.branchReservedStocks = const {},
     this.branchInTransitStocks = const {},
     this.branchParLevels = const {},
+    this.branchExpiryBatches = const {},
     required this.supplierIds,
     required this.allergenTags,
     required this.isPerishable,
@@ -57,6 +59,72 @@ class IngredientModel {
   double getReserved(String branchId) => branchReservedStocks[branchId] ?? 0.0;
   double getInTransit(String branchId) => branchInTransitStocks[branchId] ?? 0.0;
   double getParLevel(String branchId) => branchParLevels[branchId] ?? 0.0;
+
+  double getStockForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getStock(id));
+  }
+
+  double getMinThresholdForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getMinThreshold(id));
+  }
+
+  double getReservedForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getReserved(id));
+  }
+
+  double getAvailableForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getAvailable(id));
+  }
+
+  bool isOutOfStockForBranches(List<String> bIds) {
+    return getStockForBranches(bIds) <= 0;
+  }
+
+  bool isLowStockForBranches(List<String> bIds) {
+    final stock = getStockForBranches(bIds);
+    final threshold = getMinThresholdForBranches(bIds);
+    return stock > 0 && stock <= threshold;
+  }
+
+  DateTime? getEarliestExpiryDate(String branchId) {
+    if (!isPerishable) return null;
+    
+    if (branchExpiryBatches.isNotEmpty) {
+      DateTime? earliest;
+      final batches = branchExpiryBatches[branchId] ?? [];
+      for (final b in batches) {
+        final d = b['expiryDate'] as DateTime?;
+        final q = (b['quantity'] as num?)?.toDouble() ?? 0.0;
+        if (d != null && q > 0) {
+          if (earliest == null || d.isBefore(earliest!)) {
+            earliest = d;
+          }
+        }
+      }
+      return earliest;
+    }
+
+    return expiryDate;
+  }
+
+  DateTime? getEarliestExpiryDateForBranches(List<String> bIds) {
+    if (!isPerishable) return null;
+    DateTime? earliest;
+    for (final branchId in bIds) {
+      final date = getEarliestExpiryDate(branchId);
+      if (date != null) {
+        if (earliest == null || date.isBefore(earliest!)) {
+          earliest = date;
+        }
+      }
+    }
+    // If no batches found across branches, fallback to global expiryDate ONLY if we have no batches at all
+    return earliest ?? (branchExpiryBatches.isEmpty ? expiryDate : null);
+  }
 
   /// Available = On-hand − Reserved. This is what can actually be used/sold.
   double getAvailable(String branchId) {
@@ -109,38 +177,9 @@ class IngredientModel {
     return getAvailable(branchId) <= par;
   }
 
-  double getStockForBranches(List<String> branchIds) {
-    final effectiveBranchIds = _effectiveBranchIds(branchIds);
-    if (effectiveBranchIds.isEmpty) {
-      return 0.0;
-    }
-    return effectiveBranchIds.fold<double>(
-      0.0,
-      (total, branchId) => total + getStock(branchId),
-    );
-  }
-
-  double getMinThresholdForBranches(List<String> branchIds) {
-    final effectiveBranchIds = _effectiveBranchIds(branchIds);
-    if (effectiveBranchIds.isEmpty) {
-      return 0.0;
-    }
-    return effectiveBranchIds.fold<double>(
-      0.0,
-      (total, branchId) => total + getMinThreshold(branchId),
-    );
-  }
-
   bool isOutOfStock(String branchId) => getStock(branchId) <= 0;
   bool isLowStock(String branchId) =>
       getStock(branchId) > 0 && getStock(branchId) <= getMinThreshold(branchId);
-  bool isOutOfStockForBranches(List<String> branchIds) =>
-      getStockForBranches(branchIds) <= 0;
-  bool isLowStockForBranches(List<String> branchIds) {
-    final stock = getStockForBranches(branchIds);
-    final minThreshold = getMinThresholdForBranches(branchIds);
-    return stock > 0 && stock <= minThreshold;
-  }
 
   /// Returns true if ANY of the given branches has this ingredient out of stock.
   /// Used for alert counts so that a per-branch stockout isn't hidden by
@@ -202,6 +241,19 @@ class IngredientModel {
     return expiryDate!.isBefore(DateTime.now());
   }
 
+  bool isExpiringSoonForBranches(List<String> bIds) {
+    final d = getEarliestExpiryDateForBranches(bIds);
+    if (d == null) return false;
+    final diff = d.difference(DateTime.now()).inDays;
+    return diff >= 0 && diff <= 3;
+  }
+
+  bool isExpiredForBranches(List<String> bIds) {
+    final d = getEarliestExpiryDateForBranches(bIds);
+    if (d == null) return false;
+    return d.isBefore(DateTime.now());
+  }
+
   factory IngredientModel.fromFirestore(
       DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data()!;
@@ -228,6 +280,7 @@ class IngredientModel {
       branchReservedStocks: _parseNumMap(data, 'branchReservedStocks'),
       branchInTransitStocks: _parseNumMap(data, 'branchInTransitStocks'),
       branchParLevels: _parseNumMap(data, 'branchParLevels'),
+      branchExpiryBatches: _parseBranchExpiryBatches(data),
       supplierIds: List<String>.from(data['supplierIds'] as List? ?? []),
       allergenTags: List<String>.from(data['allergenTags'] as List? ?? []),
       isPerishable: data['isPerishable'] as bool? ?? false,
@@ -254,6 +307,7 @@ class IngredientModel {
       'branchReservedStocks': branchReservedStocks,
       'branchInTransitStocks': branchInTransitStocks,
       'branchParLevels': branchParLevels,
+      'branchExpiryBatches': _formatBranchExpiryBatches(),
       'supplierIds': supplierIds,
       'allergenTags': allergenTags,
       'isPerishable': isPerishable,
@@ -280,6 +334,7 @@ class IngredientModel {
     Map<String, double>? branchReservedStocks,
     Map<String, double>? branchInTransitStocks,
     Map<String, double>? branchParLevels,
+    Map<String, List<Map<String, dynamic>>>? branchExpiryBatches,
     List<String>? supplierIds,
     List<String>? allergenTags,
     bool? isPerishable,
@@ -302,12 +357,10 @@ class IngredientModel {
       branchStocks: branchStocks ?? Map.from(this.branchStocks),
       branchMinThresholds:
           branchMinThresholds ?? Map.from(this.branchMinThresholds),
-      branchReservedStocks:
-          branchReservedStocks ?? Map.from(this.branchReservedStocks),
-      branchInTransitStocks:
-          branchInTransitStocks ?? Map.from(this.branchInTransitStocks),
-      branchParLevels:
-          branchParLevels ?? Map.from(this.branchParLevels),
+      branchReservedStocks: branchReservedStocks ?? this.branchReservedStocks,
+      branchInTransitStocks: branchInTransitStocks ?? this.branchInTransitStocks,
+      branchParLevels: branchParLevels ?? this.branchParLevels,
+      branchExpiryBatches: branchExpiryBatches ?? this.branchExpiryBatches,
       supplierIds: supplierIds ?? this.supplierIds,
       allergenTags: allergenTags ?? this.allergenTags,
       isPerishable: isPerishable ?? this.isPerishable,
@@ -441,5 +494,40 @@ class IngredientModel {
       'sesame': 'Sesame',
     };
     return labels[a] ?? a;
+  }
+
+  static Map<String, List<Map<String, dynamic>>> _parseBranchExpiryBatches(Map<String, dynamic> data) {
+    if (data['branchExpiryBatches'] == null) return {};
+    final map = data['branchExpiryBatches'] as Map<String, dynamic>;
+    final result = <String, List<Map<String, dynamic>>>{};
+    map.forEach((key, value) {
+      if (value is List) {
+        result[key] = value.map((e) {
+          if (e is Map) {
+            return {
+              'quantity': (e['quantity'] as num?)?.toDouble() ?? 0.0,
+              'expiryDate': (e['expiryDate'] as Timestamp?)?.toDate(),
+              'poId': e['poId']?.toString(),
+            };
+          }
+          return <String, dynamic>{};
+        }).toList();
+      }
+    });
+    return result;
+  }
+
+  Map<String, dynamic> _formatBranchExpiryBatches() {
+    final result = <String, dynamic>{};
+    branchExpiryBatches.forEach((key, list) {
+      result[key] = list.map((e) {
+        final Map<String, dynamic> formatted = Map.from(e);
+        if (formatted['expiryDate'] is DateTime) {
+          formatted['expiryDate'] = Timestamp.fromDate(formatted['expiryDate']);
+        }
+        return formatted;
+      }).toList();
+    });
+    return result;
   }
 }

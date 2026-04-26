@@ -6,10 +6,14 @@ import '../../Models/RecipeModel.dart';
 import '../ingredients/IngredientService.dart';
 import '../ingredients/ingredient_usage_history_service.dart';
 
+import '../pos/bulk_order_service.dart';
+import 'package:rxdart/rxdart.dart';
+
 class InventoryService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final IngredientService _ingredientService = IngredientService();
   final IngredientUsageHistoryService _usageHistoryService = IngredientUsageHistoryService();
+  final BulkOrderService _bulkOrderService = BulkOrderService();
 
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
       _db.collection(AppConstants.collectionIngredients);
@@ -25,35 +29,61 @@ class InventoryService {
     
     Query<Map<String, dynamic>> q = _ingredientsCol.where('isActive', isEqualTo: true);
     
-    // If we have more than 10 branches, arrayContainsAny will fail.
-    // For SuperAdmins or large sets, we fetch and filter client-side to be safe and consistent.
-    if (branchIds.length > 10 || (isSuperAdmin && branchIds.isEmpty)) {
-      return q.snapshots().map((snap) {
-        final list = snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-        
-        // Filter client-side if specific branches were requested
-        final filtered = branchIds.isEmpty 
-            ? list 
-            : list.where((i) => i.branchIds.any((bid) => branchIds.contains(bid))).toList();
-            
-        filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-        return filtered;
-      });
-    }
-
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
+      } else if (branchIds.length <= 10) {
         q = q.where('branchIds', arrayContainsAny: branchIds);
       }
     }
 
-    return q.snapshots().map((snap) {
+    final ingredientsStream = q.snapshots().map((snap) {
       final list = snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-      list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-      return list;
+      
+      // Client-side filtering for large branch lists
+      List<IngredientModel> filtered = list;
+      if (branchIds.length > 10) {
+        filtered = list.where((i) => i.branchIds.any((bid) => branchIds.contains(bid))).toList();
+      }
+      
+      filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return filtered;
     });
+
+    final targetBranchIds = branchIds.where((id) => id.trim().isNotEmpty).toList();
+    if (targetBranchIds.isEmpty) return ingredientsStream;
+
+    // Merge real-time ingredient reservations from Branch docs
+    final reservationStreams = targetBranchIds.map((bid) => 
+      _bulkOrderService.streamIngredientReservationMap(bid)
+    ).toList();
+
+    return Rx.combineLatest2(
+      ingredientsStream,
+      Rx.combineLatest(reservationStreams, (List<Map<String, double>> maps) {
+        final combined = <String, Map<String, double>>{};
+        for (int i = 0; i < targetBranchIds.length; i++) {
+          final bid = targetBranchIds[i];
+          final map = maps[i];
+          for (final entry in map.entries) {
+            combined.putIfAbsent(entry.key, () => {})[bid] = entry.value;
+          }
+        }
+        return combined;
+      }),
+      (List<IngredientModel> ingredients, Map<String, Map<String, double>> resMap) {
+        return ingredients.map((ing) {
+          final ingRes = resMap[ing.id];
+          if (ingRes == null) return ing;
+          return ing.copyWith(
+            branchReservedStocks: {
+              ...ing.branchReservedStocks,
+              ...ingRes,
+            },
+          );
+        }).toList();
+      },
+    );
   }
 
   Stream<List<RecipeModel>> streamRecipes(List<String> branchIds, {bool isSuperAdmin = false}) {

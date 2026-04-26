@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../services/pos/pos_register_service.dart';
+import '../../utils/currency_formatter.dart';
 
 /// Dialog shown when POS starts for the day — cashier enters opening balance
 class PosRegisterOpeningDialog extends StatefulWidget {
@@ -776,12 +777,12 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   children: [
                     _buildSummaryCard(
                         'Opening Balance',
-                        'QAR ${widget.session.openingBalance.toStringAsFixed(2)}',
+                        CurrencyFormatter.format(widget.session.openingBalance),
                         Colors.deepPurple),
                     const SizedBox(width: 10),
                     _buildSummaryCard(
                         'Total Sales',
-                        'QAR ${widget.totalSales.toStringAsFixed(2)}',
+                        CurrencyFormatter.format(widget.totalSales),
                         Colors.green),
                     const SizedBox(width: 10),
                     _buildSummaryCard('Duration', hoursOpen, Colors.orange),
@@ -798,12 +799,12 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       const SizedBox(width: 10),
                       _buildSummaryCard(
                           'Cash Sales',
-                          'QAR ${m.totalCashSales.toStringAsFixed(2)}',
+                          CurrencyFormatter.format(m.totalCashSales),
                           Colors.teal),
                       const SizedBox(width: 10),
                       _buildSummaryCard(
                           'Card Sales',
-                          'QAR ${m.totalCardSales.toStringAsFixed(2)}',
+                          CurrencyFormatter.format(m.totalCardSales),
                           Colors.indigo),
                     ],
                   ),
@@ -814,7 +815,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         if (m.totalOnlineSales > 0) ...[
                           _buildSummaryCard(
                               'Online Sales',
-                              'QAR ${m.totalOnlineSales.toStringAsFixed(2)}',
+                              CurrencyFormatter.format(m.totalOnlineSales),
                               Colors.cyan),
                           const SizedBox(width: 10),
                         ],
@@ -853,7 +854,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                                   fontWeight: FontWeight.w600,
                                   color: Colors.grey[700])),
                           Text(
-                              'QAR ${_expectedCashBalance.toStringAsFixed(2)}',
+                              CurrencyFormatter.format(_expectedCashBalance),
                               style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w900,

@@ -1,0 +1,2106 @@
+// lib/Screens/pos/BulkOrderPanel.dart
+// Full-screen panel for Bulk / Event Order management in the POS.
+// Handles: create, confirm (with ingredient reservation), cancel, fulfill.
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../../constants.dart';
+import '../../main.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../services/pos/bulk_order_model.dart';
+import '../../services/pos/bulk_order_service.dart';
+import '../../services/pos/pos_service.dart';
+import '../../services/pos/pos_models.dart';
+import '../../Widgets/PrintingService.dart';
+import 'pos_payment_dialog.dart';
+
+
+class BulkOrderPanel extends StatefulWidget {
+  const BulkOrderPanel({super.key});
+
+  @override
+  State<BulkOrderPanel> createState() => _BulkOrderPanelState();
+}
+
+class _BulkOrderPanelState extends State<BulkOrderPanel>
+    with SingleTickerProviderStateMixin {
+  final _service = BulkOrderService();
+  late TabController _tabController;
+
+  // Form state
+  final _formKey = GlobalKey<FormState>();
+  final _eventNameCtrl = TextEditingController();
+  final _customerCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _notesCtrl = TextEditingController();
+  final _depositCtrl = TextEditingController(text: '0');
+  int _partySize = 10;
+  DateTime _eventDate = DateTime.now().add(const Duration(days: 3));
+  TimeOfDay _eventTime = const TimeOfDay(hour: 19, minute: 0);
+  String? _selectedTableId;
+  String? _selectedTableName;
+  Map<String, dynamic> _availableTables = {};
+  bool _isLoadingTables = true;
+  bool _isSubmitting = false;
+
+  BulkOrder? _editingOrder;
+
+  // Line items being built
+  final List<BulkOrderLineItem> _lineItems = [];
+  List<BulkIngredientReservation> _previewReservations = [];
+  bool _isLoadingPreview = false;
+
+  // Menu item search
+  final _menuSearchCtrl = TextEditingController();
+  String _menuSearchQuery = '';
+  Stream<QuerySnapshot>? _menuStream;
+  String? _lastMenuBranchId;
+
+  String? _activeBranchId;
+  Stream<List<BulkOrder>>? _currentStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(() {
+      if (!_tabController.indexIsChanging) {
+        // Only update if index changed to avoid loop
+        if (mounted) setState(() => _updateStream());
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final branchFilter = Provider.of<BranchFilterService>(context);
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final pos = Provider.of<PosService>(context, listen: false);
+    final branchId = pos.activeBranchId ??
+        branchFilter.getFilterBranchIds(userScope.branchIds).firstOrNull;
+    if (branchId != null && branchId != _activeBranchId) {
+      _activeBranchId = branchId;
+      _updateStream();
+      _loadTables(branchId);
+      _refreshMenuStream(branchId);
+    }
+  }
+
+  void _updateStream() {
+    if (_activeBranchId == null) return;
+    if (_tabController.index == 0) {
+      _currentStream = _service.streamConfirmedUpcoming(_activeBranchId!);
+    } else {
+      _currentStream = _service.streamBulkOrders(_activeBranchId!);
+    }
+  }
+
+  Future<void> _loadTables(String branchId) async {
+    setState(() => _isLoadingTables = true);
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionBranch)
+          .doc(branchId)
+          .get();
+      final data = snap.data() ?? {};
+      final tables =
+          (data['Tables'] as Map?)?.cast<String, dynamic>() ??
+          (data['tables'] as Map?)?.cast<String, dynamic>() ??
+          <String, dynamic>{};
+      if (mounted) setState(() {
+        _availableTables = tables;
+        _isLoadingTables = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingTables = false);
+    }
+  }
+
+  void _refreshMenuStream(String branchId) {
+    if (_lastMenuBranchId == branchId) return;
+    _lastMenuBranchId = branchId;
+    _menuStream = FirebaseFirestore.instance
+        .collection(AppConstants.collectionMenuItems)
+        .where('branchIds', arrayContains: branchId)
+        .snapshots();
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _eventNameCtrl.dispose();
+    _customerCtrl.dispose();
+    _phoneCtrl.dispose();
+    _notesCtrl.dispose();
+    _depositCtrl.dispose();
+    _menuSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  // ── Ingredient Preview ────────────────────────────────────────────────────
+
+  Future<void> _refreshIngredientPreview() async {
+    if (_lineItems.isEmpty || _activeBranchId == null) {
+      setState(() => _previewReservations = []);
+      return;
+    }
+    setState(() => _isLoadingPreview = true);
+    try {
+      final res = await _service.previewIngredientReservations(
+        branchId: _activeBranchId!,
+        lineItems: List.from(_lineItems),
+      );
+      if (mounted) setState(() => _previewReservations = res);
+    } catch (e) {
+      debugPrint('BulkOrderPanel: preview error: $e');
+    } finally {
+      if (mounted) setState(() => _isLoadingPreview = false);
+    }
+  }
+
+  // ── Create Draft + Confirm ────────────────────────────────────────────────
+
+  Future<void> _submitOrder() async {
+    if (!_formKey.currentState!.validate()) return;
+    if (_lineItems.isEmpty) {
+      _showSnack('Add at least one menu item.', isError: true);
+      return;
+    }
+    if (_activeBranchId == null) {
+      _showSnack('No branch selected.', isError: true);
+      return;
+    }
+
+    final userScope = context.read<UserScopeService>();
+    final eventDateTime = DateTime(
+      _eventDate.year, _eventDate.month, _eventDate.day,
+      _eventTime.hour, _eventTime.minute,
+    );
+
+    setState(() => _isSubmitting = true);
+    try {
+      if (_editingOrder != null) {
+        final newReservations = await _service.updateBulkOrder(
+          branchId: _activeBranchId!,
+          orderId: _editingOrder!.id,
+          eventName: _eventNameCtrl.text.trim(),
+          customerName: _customerCtrl.text.trim(),
+          customerPhone: _phoneCtrl.text.trim(),
+          partySize: _partySize,
+          eventDate: eventDateTime,
+          tableId: _selectedTableId,
+          tableName: _selectedTableName,
+          notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+          lineItems: List.from(_lineItems),
+          advanceDeposit: double.tryParse(_depositCtrl.text) ?? 0.0,
+          oldReservations: _editingOrder!.ingredientReservations,
+          isConfirmed: _editingOrder!.status == BulkOrderStatus.confirmed,
+        );
+
+        if (!mounted) return;
+        _showSnack(
+          'Bulk order updated! ${newReservations.length} ingredient${newReservations.length == 1 ? '' : 's'} reserved.',
+        );
+      } else {
+        // 1. Create draft
+        final orderId = await _service.createBulkOrder(
+          branchId: _activeBranchId!,
+          eventName: _eventNameCtrl.text.trim(),
+          customerName: _customerCtrl.text.trim(),
+          customerPhone: _phoneCtrl.text.trim(),
+          partySize: _partySize,
+          eventDate: eventDateTime,
+          tableId: _selectedTableId,
+          tableName: _selectedTableName,
+          notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+          lineItems: List.from(_lineItems),
+          advanceDeposit: double.tryParse(_depositCtrl.text) ?? 0.0,
+          createdBy: userScope.userIdentifier.isNotEmpty
+              ? userScope.userIdentifier
+              : userScope.userEmail,
+        );
+
+        // 2. Confirm (locks ingredients)
+        final reservations = await _service.confirmBulkOrder(
+          branchId: _activeBranchId!,
+          orderId: orderId,
+          lineItems: List.from(_lineItems),
+        );
+
+        if (!mounted) return;
+        _showSnack(
+          'Bulk order confirmed! ${reservations.length} ingredient${reservations.length == 1 ? '' : 's'} reserved.',
+        );
+      }
+
+      _resetForm();
+      // Switch to upcoming tab
+      _tabController.animateTo(0);
+    } catch (e) {
+      if (mounted) _showSnack('Failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  void _resetForm() {
+    _eventNameCtrl.clear();
+    _customerCtrl.clear();
+    _phoneCtrl.clear();
+    _notesCtrl.clear();
+    _depositCtrl.text = '0';
+    _menuSearchCtrl.clear();
+    setState(() {
+      _partySize = 10;
+      _eventDate = DateTime.now().add(const Duration(days: 3));
+      _eventTime = const TimeOfDay(hour: 19, minute: 0);
+      _selectedTableId = null;
+      _selectedTableName = null;
+      _lineItems.clear();
+      _previewReservations = [];
+      _menuSearchQuery = '';
+      _editingOrder = null;
+    });
+  }
+
+  void _editOrder(BulkOrder order) {
+    setState(() {
+      _editingOrder = order;
+      _eventNameCtrl.text = order.eventName;
+      _customerCtrl.text = order.customerName;
+      _phoneCtrl.text = order.customerPhone ?? '';
+      _notesCtrl.text = order.notes ?? '';
+      _depositCtrl.text = order.advanceDeposit.toStringAsFixed(2);
+      _partySize = order.partySize;
+      _eventDate = order.eventDate;
+      _eventTime = TimeOfDay.fromDateTime(order.eventDate);
+      _selectedTableId = order.tableId;
+      _selectedTableName = order.tableName;
+      _lineItems.clear();
+      _lineItems.addAll(order.lineItems);
+      _previewReservations = order.ingredientReservations;
+    });
+    _tabController.animateTo(2); // Go to form tab
+  }
+
+  void _showSnack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Row(children: [
+        Icon(
+          isError ? Icons.error_outline : Icons.check_circle_rounded,
+          color: Colors.white,
+          size: 18,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(msg,
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+        ),
+      ]),
+      backgroundColor: isError ? Colors.red[700] : Colors.green[700],
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      duration: const Duration(seconds: 4),
+    ));
+  }
+
+  // ── Build ─────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      body: Column(
+        children: [
+          _buildHeader(isDark),
+          _buildTabBar(isDark),
+          Expanded(child: _buildTabContent(isDark)),
+        ],
+      ),
+    );
+  }
+
+  // ── Header ────────────────────────────────────────────────────────────────
+
+  Widget _buildHeader(bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: isDark
+              ? [const Color(0xFF1A0533), const Color(0xFF2D1B69)]
+              : [const Color(0xFF7B1FA2), const Color(0xFFAB47BC)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.purple.withValues(alpha: 0.3),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          )
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Icon(Icons.celebration_rounded,
+                color: Colors.white, size: 26),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Event & Bulk Orders',
+                  style: GoogleFonts.outfit(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+                Text(
+                  'Pre-book events · Ingredient stock locked automatically',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: Colors.white.withValues(alpha: 0.8),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_activeBranchId != null)
+            _buildReservationSummaryBadge(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReservationSummaryBadge() {
+    return StreamBuilder<Map<String, double>>(
+      stream: _service.streamIngredientReservationMap(_activeBranchId!),
+      builder: (context, snap) {
+        final map = snap.data ?? {};
+        final count = map.values.where((v) => v > 0).length;
+        if (count == 0) return const SizedBox.shrink();
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.2),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.lock_clock_rounded,
+                  color: Colors.orange, size: 16),
+              const SizedBox(width: 6),
+              Text(
+                '$count ingredient${count == 1 ? '' : 's'} reserved',
+                style: GoogleFonts.outfit(
+                  color: Colors.orange,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // ── Tab Bar ───────────────────────────────────────────────────────────────
+
+  Widget _buildTabBar(bool isDark) {
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.03)
+            : Theme.of(context).cardColor,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          )
+        ],
+      ),
+      child: TabBar(
+        controller: _tabController,
+        indicatorColor: Colors.deepPurple,
+        indicatorWeight: 3,
+        labelColor: Colors.deepPurple,
+        unselectedLabelColor: Colors.grey[500],
+        labelStyle:
+            GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),
+        unselectedLabelStyle:
+            GoogleFonts.outfit(fontWeight: FontWeight.w500, fontSize: 13),
+        tabs: const [
+          Tab(icon: Icon(Icons.upcoming_rounded, size: 18), text: 'Upcoming'),
+          Tab(icon: Icon(Icons.history_rounded, size: 18), text: 'All Orders'),
+          Tab(icon: Icon(Icons.add_circle_outline_rounded, size: 18), text: 'New Booking'),
+        ],
+      ),
+    );
+  }
+
+  // ── Tab Content ───────────────────────────────────────────────────────────
+
+  Widget _buildTabContent(bool isDark) {
+    if (_activeBranchId == null) return _buildNoBranchState();
+    return TabBarView(
+      controller: _tabController,
+      children: [
+        _buildOrderList(isDark, upcomingOnly: true),
+        _buildOrderList(isDark, upcomingOnly: false),
+        _buildNewOrderForm(isDark),
+      ],
+    );
+  }
+
+  Widget _buildNoBranchState() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.storefront_outlined, size: 64, color: Colors.grey[300]),
+          const SizedBox(height: 16),
+          Text('No branch selected',
+              style: GoogleFonts.outfit(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey[600])),
+          const SizedBox(height: 8),
+          Text('Select a branch from the top filter to manage bulk orders.',
+              style: GoogleFonts.inter(fontSize: 14, color: Colors.grey[500]),
+              textAlign: TextAlign.center),
+        ],
+      ),
+    );
+  }
+
+  // ── Order List ────────────────────────────────────────────────────────────
+
+  Widget _buildOrderList(bool isDark, {required bool upcomingOnly}) {
+    return StreamBuilder<List<BulkOrder>>(
+      stream: _currentStream,
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Center(
+              child: CircularProgressIndicator(color: Colors.deepPurple));
+        }
+        final orders = snap.data ?? [];
+        if (orders.isEmpty) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.event_busy_rounded,
+                    size: 64,
+                    color: Colors.grey[300]),
+                const SizedBox(height: 16),
+                Text(
+                  upcomingOnly
+                      ? 'No upcoming confirmed events'
+                      : 'No bulk orders yet',
+                  style: GoogleFonts.outfit(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey[600]),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Create a new event booking using the "New Booking" tab.',
+                  style:
+                      GoogleFonts.inter(fontSize: 13, color: Colors.grey[500]),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          );
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.all(16),
+          itemCount: orders.length,
+          itemBuilder: (_, i) => _BulkOrderCard(
+            order: orders[i],
+            service: _service,
+            branchId: _activeBranchId!,
+            onEdit: _editOrder,
+            onCancelled: () => _showSnack('Bulk order cancelled & stock released.'),
+            onError: (e) => _showSnack(e, isError: true),
+          ),
+        );
+      },
+    );
+  }
+
+  // ── New Order Form ─────────────────────────────────────────────────────────
+
+  Widget _buildNewOrderForm(bool isDark) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Left: Event details + line items
+        Expanded(
+          flex: 55,
+          child: _buildLeftColumn(isDark),
+        ),
+        const VerticalDivider(width: 1),
+        // Right: Menu item picker
+        Expanded(
+          flex: 45,
+          child: _buildMenuPicker(isDark),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLeftColumn(bool isDark) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _fieldLabel('EVENT NAME *'),
+            const SizedBox(height: 6),
+            TextFormField(
+              controller: _eventNameCtrl,
+              decoration: _inputDeco(
+                  hint: 'e.g. Birthday Party - Ahmed',
+                  icon: Icons.celebration_rounded),
+              validator: (v) =>
+                  (v?.trim().isEmpty ?? true) ? 'Required' : null,
+              textCapitalization: TextCapitalization.words,
+            ),
+            const SizedBox(height: 14),
+
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _fieldLabel('CUSTOMER NAME *'),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _customerCtrl,
+                        decoration: _inputDeco(
+                            hint: 'Full name',
+                            icon: Icons.person_outline_rounded),
+                        validator: (v) =>
+                            (v?.trim().isEmpty ?? true) ? 'Required' : null,
+                        textCapitalization: TextCapitalization.words,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _fieldLabel('PHONE *'),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _phoneCtrl,
+                        decoration: _inputDeco(
+                            hint: 'Required',
+                            icon: Icons.phone_outlined),
+                        keyboardType: TextInputType.phone,
+                        validator: (v) =>
+                            (v?.trim().isEmpty ?? true) ? 'Required' : null,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _fieldLabel('EVENT DATE *'),
+                      const SizedBox(height: 6),
+                      InkWell(
+                        onTap: _pickDate,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 13),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .scaffoldBackgroundColor,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: Theme.of(context).dividerColor),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.calendar_today_rounded,
+                                  size: 16,
+                                  color: Colors.deepPurple),
+                              const SizedBox(width: 8),
+                              Text(
+                                _formatDate(_eventDate),
+                                style: GoogleFonts.outfit(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _fieldLabel('EVENT TIME *'),
+                      const SizedBox(height: 6),
+                      InkWell(
+                        onTap: _pickTime,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 13),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .scaffoldBackgroundColor,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: Theme.of(context).dividerColor),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.schedule_rounded,
+                                  size: 16,
+                                  color: Colors.deepPurple),
+                              const SizedBox(width: 8),
+                              Text(
+                                _eventTime.format(context),
+                                style: GoogleFonts.outfit(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _fieldLabel('PARTY SIZE *'),
+                      const SizedBox(height: 6),
+                      _buildPartySizePicker(),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _fieldLabel('ADVANCE DEPOSIT (QAR)'),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        controller: _depositCtrl,
+                        decoration: _inputDeco(
+                            hint: '0.00',
+                            icon: Icons.payments_outlined),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(
+                              RegExp(r'^\d+\.?\d{0,2}')),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            _fieldLabel('TABLE (OPTIONAL)'),
+            const SizedBox(height: 6),
+            _buildTableDropdown(isDark),
+            const SizedBox(height: 14),
+
+            _fieldLabel('NOTES'),
+            const SizedBox(height: 6),
+            TextFormField(
+              controller: _notesCtrl,
+              decoration: _inputDeco(
+                  hint: 'Special requests, dietary needs, setup notes...',
+                  icon: Icons.notes_rounded),
+              maxLines: 2,
+              maxLength: 300,
+            ),
+            const SizedBox(height: 16),
+
+            // Line items summary
+            if (_lineItems.isNotEmpty) ...[
+              _buildLineItemsSummary(isDark),
+              const SizedBox(height: 16),
+            ],
+
+            // Ingredient preview
+            if (_isLoadingPreview)
+              const LinearProgressIndicator(color: Colors.amber)
+            else if (_previewReservations.isNotEmpty)
+              _buildIngredientPreview(isDark),
+
+            const SizedBox(height: 20),
+
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton.icon(
+                onPressed: _isSubmitting ? null : _submitOrder,
+                icon: _isSubmitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.check_circle_rounded, size: 20),
+                label: Text(
+                  _isSubmitting ? 'Creating...' : 'Confirm Event Booking',
+                  style: GoogleFonts.outfit(
+                      fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.deepPurple,
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor:
+                      Colors.deepPurple.withValues(alpha: 0.5),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                  elevation: 2,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLineItemsSummary(bool isDark) {
+    final total =
+        _lineItems.fold<double>(0, (s, i) => s + i.subtotal);
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.04)
+            : Colors.grey[50],
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                Icon(Icons.restaurant_menu_rounded,
+                    size: 16, color: Colors.deepPurple),
+                const SizedBox(width: 8),
+                Text(
+                  'Selected Items (${_lineItems.length})',
+                  style: GoogleFonts.outfit(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color:
+                          Theme.of(context).textTheme.bodyLarge?.color),
+                ),
+                const Spacer(),
+                Text(
+                  'Total: ${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
+                  style: GoogleFonts.outfit(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color: Colors.deepPurple),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          ListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _lineItems.length,
+            itemBuilder: (_, i) {
+              final item = _lineItems[i];
+              return ListTile(
+                dense: true,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
+                leading: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: Colors.deepPurple.withValues(alpha: 0.1),
+                  child: Text(
+                    '${item.quantity}',
+                    style: GoogleFonts.outfit(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.deepPurple),
+                  ),
+                ),
+                title: Text(item.menuItemName,
+                    style: GoogleFonts.outfit(
+                        fontSize: 13, fontWeight: FontWeight.w600)),
+                subtitle: item.categoryName.isNotEmpty
+                    ? Text(item.categoryName,
+                        style: GoogleFonts.inter(
+                            fontSize: 11, color: Colors.grey[500]))
+                    : null,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${AppConstants.currencySymbol}${item.subtotal.toStringAsFixed(2)}',
+                      style: GoogleFonts.outfit(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.deepPurple[700]),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.remove_circle_outline_rounded,
+                          color: Colors.red, size: 18),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () {
+                        setState(() => _lineItems.removeAt(i));
+                        _refreshIngredientPreview();
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIngredientPreview(bool isDark) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                const Icon(Icons.lock_clock_rounded,
+                    size: 16, color: Colors.amber),
+                const SizedBox(width: 8),
+                Text(
+                  'Ingredient Reservations Preview',
+                  style: GoogleFonts.outfit(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Colors.amber[800]),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Colors.amber),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _previewReservations
+                  .map((r) => Chip(
+                        avatar: const Icon(Icons.inventory_2_outlined,
+                            size: 14, color: Colors.amber),
+                        label: Text(
+                          '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
+                          style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.amber[900]),
+                        ),
+                        backgroundColor: Colors.amber.withValues(alpha: 0.1),
+                        side: BorderSide(
+                            color: Colors.amber.withValues(alpha: 0.3)),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                      ))
+                  .toList(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Menu Item Picker (Right Column) ──────────────────────────────────────
+
+  Widget _buildMenuPicker(bool isDark) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: TextField(
+            controller: _menuSearchCtrl,
+            onChanged: (v) =>
+                setState(() => _menuSearchQuery = v.toLowerCase()),
+            decoration: InputDecoration(
+              hintText: 'Search menu items...',
+              hintStyle: TextStyle(color: Colors.grey[400], fontSize: 13),
+              prefixIcon: Icon(Icons.search,
+                  color: Colors.grey[400], size: 18),
+              suffixIcon: _menuSearchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: Icon(Icons.close,
+                          color: Colors.grey[400], size: 16),
+                      onPressed: () {
+                        _menuSearchCtrl.clear();
+                        setState(() => _menuSearchQuery = '');
+                      },
+                    )
+                  : null,
+              filled: true,
+              fillColor: isDark
+                  ? Colors.white.withValues(alpha: 0.05)
+                  : Colors.grey[100],
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide:
+                    BorderSide(color: Theme.of(context).dividerColor),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(
+                    color: Colors.deepPurple, width: 1.5),
+              ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 0),
+            ),
+          ),
+        ),
+        Expanded(
+          child: StreamBuilder<QuerySnapshot>(
+            stream: _menuStream,
+            builder: (context, snap) {
+              if (snap.connectionState == ConnectionState.waiting) {
+                return const Center(
+                    child:
+                        CircularProgressIndicator(color: Colors.deepPurple));
+              }
+              final docs = snap.data?.docs ?? [];
+              final filtered = docs.where((d) {
+                final data = d.data() as Map<String, dynamic>;
+                final name =
+                    (data['name'] ?? '').toString().toLowerCase();
+                final cat =
+                    (data['category'] ?? '').toString().toLowerCase();
+                return _menuSearchQuery.isEmpty ||
+                    name.contains(_menuSearchQuery) ||
+                    cat.contains(_menuSearchQuery);
+              }).toList();
+
+              if (filtered.isEmpty) {
+                return Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.dinner_dining_rounded,
+                          size: 48, color: Colors.grey[300]),
+                      const SizedBox(height: 12),
+                      Text('No items found',
+                          style: GoogleFonts.outfit(
+                              fontSize: 15, color: Colors.grey[500])),
+                    ],
+                  ),
+                );
+              }
+
+              return ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                itemCount: filtered.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                itemBuilder: (_, i) {
+                  final d = filtered[i];
+                  final data = d.data() as Map<String, dynamic>;
+                  final name =
+                      (data['name'] ?? data['itemName'] ?? 'Item')
+                          .toString();
+                  final price = (data['price'] as num?)?.toDouble() ?? 0.0;
+                  final cat =
+                      (data['category'] ?? data['categoryName'] ?? '')
+                          .toString();
+                  final recipeId =
+                      (data['recipeId'] ?? '').toString().trim();
+
+                  final existingIdx = _lineItems
+                      .indexWhere((li) => li.menuItemId == d.id);
+                  final existing = existingIdx >= 0
+                      ? _lineItems[existingIdx]
+                      : null;
+
+                  return _MenuPickerTile(
+                    id: d.id,
+                    name: name,
+                    price: price,
+                    category: cat,
+                    recipeId: recipeId,
+                    existingQty: existing?.quantity ?? 0,
+                    isDark: isDark,
+                    onAdd: (qty) {
+                      setState(() {
+                        if (existingIdx >= 0) {
+                          _lineItems[existingIdx] = BulkOrderLineItem(
+                            menuItemId: d.id,
+                            menuItemName: name,
+                            categoryName: cat,
+                            recipeId: recipeId.isEmpty ? null : recipeId,
+                            quantity: qty,
+                            unitPrice: price,
+                          );
+                        } else {
+                          _lineItems.add(BulkOrderLineItem(
+                            menuItemId: d.id,
+                            menuItemName: name,
+                            categoryName: cat,
+                            recipeId: recipeId.isEmpty ? null : recipeId,
+                            quantity: qty,
+                            unitPrice: price,
+                          ));
+                        }
+                      });
+                      _refreshIngredientPreview();
+                    },
+                    onRemove: () {
+                      setState(() => _lineItems
+                          .removeWhere((li) => li.menuItemId == d.id));
+                      _refreshIngredientPreview();
+                    },
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+
+  Widget _buildPartySizePicker() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.groups_rounded, size: 16, color: Colors.grey[500]),
+          const SizedBox(width: 8),
+          Text(
+            '$_partySize guests',
+            style: GoogleFonts.outfit(
+                fontWeight: FontWeight.bold, fontSize: 14),
+          ),
+          const Spacer(),
+          _SmallBtn(
+            icon: Icons.remove_rounded,
+            onTap: _partySize > 1 ? () => setState(() => _partySize--) : null,
+            color: Colors.red,
+          ),
+          const SizedBox(width: 6),
+          _SmallBtn(
+            icon: Icons.add_rounded,
+            onTap: _partySize < 500 ? () => setState(() => _partySize++) : null,
+            color: Colors.green,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTableDropdown(bool isDark) {
+    if (_isLoadingTables) {
+      return const LinearProgressIndicator(color: Colors.deepPurple);
+    }
+    if (_availableTables.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.grey.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Theme.of(context).dividerColor),
+        ),
+        child: Text(
+          'No tables configured – event venue to be confirmed separately.',
+          style: GoogleFonts.inter(fontSize: 12, color: Colors.grey[500]),
+        ),
+      );
+    }
+    final entries = _availableTables.entries.toList()
+      ..sort((a, b) => (a.value['name'] ?? a.key)
+          .toString()
+          .compareTo((b.value['name'] ?? b.key).toString()));
+
+    return DropdownButtonFormField<String>(
+      value: _selectedTableId,
+      decoration: _inputDeco(
+          hint: 'Select a table (optional)',
+          icon: Icons.table_bar_rounded),
+      items: [
+        const DropdownMenuItem(
+            value: null, child: Text('No specific table')),
+        ...entries.map((e) {
+          final name =
+              e.value['name']?.toString() ?? 'Table ${e.key}';
+          final seats = e.value['seats']?.toString();
+          return DropdownMenuItem(
+            value: e.key,
+            child: Text('$name${seats != null ? ' ($seats seats)' : ''}'),
+          );
+        }),
+      ],
+      onChanged: (id) {
+        setState(() {
+          _selectedTableId = id;
+          _selectedTableName = id != null
+              ? (_availableTables[id]?['name']?.toString() ??
+                  'Table $id')
+              : null;
+        });
+      },
+      isExpanded: true,
+      borderRadius: BorderRadius.circular(12),
+      dropdownColor:
+          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).cardColor,
+    );
+  }
+
+  Widget _fieldLabel(String text) => Text(
+        text,
+        style: GoogleFonts.inter(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: Colors.grey[500],
+          letterSpacing: 0.6,
+        ),
+      );
+
+  InputDecoration _inputDeco({required String hint, required IconData icon}) =>
+      InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(color: Colors.grey[400], fontSize: 13),
+        prefixIcon: Icon(icon, size: 16, color: Colors.grey[500]),
+        filled: true,
+        fillColor: Theme.of(context).scaffoldBackgroundColor,
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.grey[200]!)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Theme.of(context).dividerColor)),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5)),
+        errorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Colors.red)),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      );
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _eventDate,
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 365 * 2)),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: Theme.of(context)
+              .colorScheme
+              .copyWith(primary: Colors.deepPurple),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null) setState(() => _eventDate = picked);
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _eventTime,
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: Theme.of(context)
+              .colorScheme
+              .copyWith(primary: Colors.deepPurple),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null) setState(() => _eventTime = picked);
+  }
+
+  String _formatDate(DateTime d) {
+    const months = [
+      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[d.month]} ${d.day}, ${d.year}';
+  }
+}
+
+// ── Bulk Order Card ────────────────────────────────────────────────────────────
+
+class _BulkOrderCard extends StatefulWidget {
+  final BulkOrder order;
+  final BulkOrderService service;
+  final String branchId;
+  final void Function(BulkOrder) onEdit;
+  final VoidCallback onCancelled;
+  final void Function(String) onError;
+
+  const _BulkOrderCard({
+    required this.order,
+    required this.service,
+    required this.branchId,
+    required this.onEdit,
+    required this.onCancelled,
+    required this.onError,
+  });
+
+  @override
+  State<_BulkOrderCard> createState() => _BulkOrderCardState();
+}
+
+class _BulkOrderCardState extends State<_BulkOrderCard> {
+  bool _isExpanded = false;
+  bool _isBusy = false;
+
+  Color get _statusColor {
+    switch (widget.order.status) {
+      case BulkOrderStatus.confirmed:
+        return Colors.green;
+      case BulkOrderStatus.draft:
+        return Colors.orange;
+      case BulkOrderStatus.fulfilled:
+        return Colors.blue;
+      case BulkOrderStatus.cancelled:
+        return Colors.red;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final o = widget.order;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.04)
+            : Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: _statusColor.withValues(alpha: 0.3),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: _statusColor.withValues(alpha: 0.06),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          )
+        ],
+      ),
+      child: Column(
+        children: [
+          // ── Header Row ──
+          InkWell(
+            onTap: () => setState(() => _isExpanded = !_isExpanded),
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _statusColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(Icons.celebration_rounded,
+                        color: _statusColor, size: 22),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                o.eventName,
+                                style: GoogleFonts.outfit(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyLarge
+                                      ?.color,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _StatusChip(
+                                status: o.status, color: _statusColor),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(Icons.person_outline_rounded,
+                                size: 13, color: Colors.grey[500]),
+                            const SizedBox(width: 4),
+                            Text(o.customerName,
+                                style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: Colors.grey[600])),
+                            const SizedBox(width: 12),
+                            Icon(Icons.calendar_today_rounded,
+                                size: 13, color: Colors.grey[500]),
+                            const SizedBox(width: 4),
+                            Text(o.eventDateDisplay,
+                                style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: Colors.grey[600])),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '${AppConstants.currencySymbol}${o.totalAmount.toStringAsFixed(2)}',
+                        style: GoogleFonts.outfit(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.deepPurple,
+                        ),
+                      ),
+                      Text(
+                        '${o.partySize} guests',
+                        style: GoogleFonts.inter(
+                            fontSize: 11, color: Colors.grey[500]),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    _isExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: Colors.grey[400],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // ── Expanded Detail ──
+          if (_isExpanded) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Days countdown
+                  if (o.daysUntilEvent >= 0 &&
+                      !o.isCancelled &&
+                      !o.isFulfilled)
+                    _buildCountdownBanner(o.daysUntilEvent, isDark),
+
+                  // Line items
+                  _buildSectionTitle('Menu Items', Icons.restaurant_menu_rounded),
+                  const SizedBox(height: 8),
+                  ...o.lineItems.map((li) => Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: Colors.deepPurple.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text('${li.quantity}',
+                                  style: GoogleFonts.outfit(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.deepPurple)),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(li.menuItemName,
+                                  style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
+                            ),
+                            Text(
+                              '${AppConstants.currencySymbol}${li.subtotal.toStringAsFixed(2)}',
+                              style: GoogleFonts.outfit(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.deepPurple[700]),
+                            ),
+                          ],
+                        ),
+                      )),
+
+                  if (o.ingredientReservations.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    _buildSectionTitle(
+                        'Reserved Ingredients', Icons.lock_rounded),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: o.ingredientReservations
+                          .map((r) => Chip(
+                                avatar: const Icon(
+                                    Icons.inventory_2_outlined,
+                                    size: 14,
+                                    color: Colors.amber),
+                                label: Text(
+                                  '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.amber[900]),
+                                ),
+                                backgroundColor:
+                                    Colors.amber.withValues(alpha: 0.1),
+                                side: BorderSide(
+                                    color: Colors.amber.withValues(alpha: 0.3)),
+                                padding: EdgeInsets.zero,
+                                visualDensity: VisualDensity.compact,
+                              ))
+                          .toList(),
+                    ),
+                  ],
+
+                  if (o.advanceDeposit > 0) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        const Icon(Icons.payments_outlined,
+                            size: 14, color: Colors.green),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Advance Deposit: ${AppConstants.currencySymbol}${o.advanceDeposit.toStringAsFixed(2)}',
+                          style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.green[700]),
+                        ),
+                        const Spacer(),
+                        Text(
+                          'Balance Due: ${AppConstants.currencySymbol}${o.remainingBalance.toStringAsFixed(2)}',
+                          style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.red[700]),
+                        ),
+                      ],
+                    ),
+                  ],
+
+                  if (o.notes?.isNotEmpty == true) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.notes_rounded,
+                            size: 14, color: Colors.grey[500]),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(o.notes!,
+                              style: GoogleFonts.inter(
+                                  fontSize: 12, color: Colors.grey[600])),
+                        ),
+                      ],
+                    ),
+                  ],
+
+                  // Print buttons
+                  if (!o.isCancelled && !o.isDraft) ...[
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                               PrintingService.printBulkOrderReceipt(context, o, null);
+                            },
+                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                            label: Text('Print Receipt', style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600)),
+                            style: OutlinedButton.styleFrom(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                               PrintingService.printBulkOrderKOT(context, o);
+                            },
+                            icon: const Icon(Icons.kitchen_rounded, size: 16),
+                            label: Text('Print KOT', style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600)),
+                            style: OutlinedButton.styleFrom(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+
+                  // Action buttons
+                  if (!o.isCancelled && !o.isFulfilled) ...[
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        if (o.isCancelled || o.isFulfilled)
+                          const SizedBox.shrink()
+                        else
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _isBusy ? null : _cancelOrder,
+                              icon: const Icon(Icons.cancel_outlined,
+                                  size: 16),
+                              label: Text('Cancel',
+                                  style: GoogleFonts.outfit(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.red,
+                                side: const BorderSide(color: Colors.red),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 10),
+                              ),
+                            ),
+                          ),
+                        if (!o.isCancelled && !o.isFulfilled) const SizedBox(width: 12),
+                        if (!o.isCancelled && !o.isFulfilled)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _isBusy ? null : () => widget.onEdit(o),
+                              icon: const Icon(Icons.edit_rounded, size: 16),
+                              label: Text('Edit', style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600)),
+                              style: OutlinedButton.styleFrom(
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                              ),
+                            ),
+                          ),
+                        if (!o.isCancelled) const SizedBox(width: 12),
+                        if (o.isConfirmed)
+                          Expanded(
+                            flex: 2,
+                            child: ElevatedButton.icon(
+                              onPressed: _isBusy ? null : _fulfillOrder,
+                              icon: const Icon(Icons.check_circle_rounded,
+                                  size: 16),
+                              label: Text(
+                                'Mark Fulfilled',
+                                style: GoogleFonts.outfit(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green[700],
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 10),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCountdownBanner(int days, bool isDark) {
+    final color = days == 0
+        ? Colors.red
+        : days <= 3
+            ? Colors.orange
+            : Colors.green;
+    final label = days == 0
+        ? 'Today'
+        : days == 1
+            ? 'Tomorrow'
+            : 'In $days days';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.event_rounded, size: 16, color: color),
+          const SizedBox(width: 8),
+          Text(
+            'Event: $label',
+            style: GoogleFonts.outfit(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionTitle(String title, IconData icon) => Row(
+        children: [
+          Icon(icon, size: 14, color: Colors.grey[500]),
+          const SizedBox(width: 6),
+          Text(
+            title,
+            style: GoogleFonts.inter(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: Colors.grey[500],
+              letterSpacing: 0.6,
+            ),
+          ),
+        ],
+      );
+
+  Future<void> _cancelOrder() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Row(
+          children: [
+            Icon(Icons.cancel_outlined, color: Colors.red),
+            SizedBox(width: 10),
+            Text('Cancel Bulk Order'),
+          ],
+        ),
+        content: Text(
+          'Cancel "${widget.order.eventName}" for ${widget.order.customerName}?\n\n'
+          'All reserved ingredient quantities will be released back to available stock.',
+          style: GoogleFonts.inter(fontSize: 14, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10))),
+            child: const Text('Cancel Order'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isBusy = true);
+    try {
+      await widget.service.cancelBulkOrder(
+        branchId: widget.branchId,
+        orderId: widget.order.id,
+        ingredientReservations: widget.order.ingredientReservations,
+      );
+      widget.onCancelled();
+    } catch (e) {
+      widget.onError('Failed to cancel: $e');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _fulfillOrder() async {
+    final balanceDue = widget.order.remainingBalance;
+
+    if (balanceDue > 0) {
+      final payment = await showDialog<PosPayment>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => PosPaymentDialog(
+          totalAmount: balanceDue,
+          branchIds: [widget.branchId],
+          returnPaymentOnly: true,
+          additionalItems: widget.order.lineItems
+              .map((li) => {
+                    'productId': li.menuItemId,
+                    'menuItemId': li.menuItemId,
+                    'itemId': li.menuItemId,
+                    'name': li.menuItemName,
+                    'price': li.unitPrice,
+                    'quantity': li.quantity,
+                    'total': li.subtotal,
+                  })
+              .toList(),
+          onPaymentComplete: (_) {},
+        ),
+      );
+
+      if (payment == null) return; // User cancelled or dismissed the dialog
+    }
+
+    setState(() => _isBusy = true);
+    try {
+      // Mark as fulfilled — a POS order can be linked if needed in the future
+      await widget.service.fulfillBulkOrder(
+        branchId: widget.branchId,
+        orderId: widget.order.id,
+        posOrderId: '',
+        ingredientReservations: widget.order.ingredientReservations,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text(
+              'Bulk order fulfilled! Ingredient reservations released.'),
+          backgroundColor: Colors.blue[700],
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ));
+      }
+    } catch (e) {
+      widget.onError('Failed to fulfill: $e');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+}
+
+// ── Menu Picker Tile ───────────────────────────────────────────────────────────
+
+class _MenuPickerTile extends StatefulWidget {
+  final String id;
+  final String name;
+  final double price;
+  final String category;
+  final String recipeId;
+  final int existingQty;
+  final bool isDark;
+  final void Function(int qty) onAdd;
+  final VoidCallback onRemove;
+
+  const _MenuPickerTile({
+    required this.id,
+    required this.name,
+    required this.price,
+    required this.category,
+    required this.recipeId,
+    required this.existingQty,
+    required this.isDark,
+    required this.onAdd,
+    required this.onRemove,
+  });
+
+  @override
+  State<_MenuPickerTile> createState() => _MenuPickerTileState();
+}
+
+class _MenuPickerTileState extends State<_MenuPickerTile> {
+  late int _qty;
+
+  @override
+  void initState() {
+    super.initState();
+    _qty = widget.existingQty > 0 ? widget.existingQty : 1;
+  }
+
+  @override
+  void didUpdateWidget(_MenuPickerTile old) {
+    super.didUpdateWidget(old);
+    if (old.existingQty != widget.existingQty && widget.existingQty > 0) {
+      setState(() { _qty = widget.existingQty; });
+    }
+  }
+
+  bool get _isAdded => widget.existingQty > 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      decoration: BoxDecoration(
+        color: _isAdded
+            ? Colors.deepPurple.withValues(alpha: 0.06)
+            : widget.isDark
+                ? Colors.white.withValues(alpha: 0.04)
+                : Colors.grey[50],
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: _isAdded
+              ? Colors.deepPurple.withValues(alpha: 0.4)
+              : Theme.of(context).dividerColor,
+          width: _isAdded ? 1.5 : 1,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.name,
+                    style: GoogleFonts.outfit(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                    ),
+                  ),
+                  if (widget.category.isNotEmpty)
+                    Text(
+                      widget.category,
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: Colors.grey[500]),
+                    ),
+                  Text(
+                    '${AppConstants.currencySymbol}${widget.price.toStringAsFixed(2)}',
+                    style: GoogleFonts.outfit(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.deepPurple,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (_isAdded) ...[
+              _SmallBtn(
+                icon: Icons.remove_rounded,
+                onTap: _qty > 1
+                    ? () => setState(() => _qty--)
+                    : null,
+                color: Colors.red,
+                size: 32,
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                width: 28,
+                child: Text(
+                  '$_qty',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.outfit(
+                      fontSize: 14, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _SmallBtn(
+                icon: Icons.add_rounded,
+                onTap: _qty < 999
+                    ? () => setState(() => _qty++)
+                    : null,
+                color: Colors.green,
+                size: 32,
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                onPressed: () {
+                  widget.onAdd(_qty);
+                },
+                icon: const Icon(Icons.check_circle_rounded,
+                    color: Colors.deepPurple, size: 22),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                tooltip: 'Update quantity',
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                onPressed: widget.onRemove,
+                icon: const Icon(Icons.delete_outline_rounded,
+                    color: Colors.red, size: 20),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                tooltip: 'Remove',
+              ),
+            ] else ...[
+              _SmallBtn(
+                icon: Icons.add_rounded,
+                onTap: () => widget.onAdd(_qty),
+                color: Colors.deepPurple,
+                size: 36,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Status Chip ────────────────────────────────────────────────────────────────
+
+class _StatusChip extends StatelessWidget {
+  final BulkOrderStatus status;
+  final Color color;
+
+  const _StatusChip({required this.status, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Text(
+        status.displayLabel.toUpperCase(),
+        style: GoogleFonts.inter(
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+          color: color,
+          letterSpacing: 0.5,
+        ),
+      ),
+    );
+  }
+}
+
+// ── Small Button ───────────────────────────────────────────────────────────────
+
+class _SmallBtn extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback? onTap;
+  final Color color;
+  final double size;
+
+  const _SmallBtn({
+    required this.icon,
+    required this.onTap,
+    required this.color,
+    this.size = 28,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return AnimatedOpacity(
+      opacity: enabled ? 1.0 : 0.35,
+      duration: const Duration(milliseconds: 150),
+      child: GestureDetector(
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              }
+            : null,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: color.withValues(alpha: 0.3)),
+          ),
+          child: Icon(icon, color: color, size: size * 0.55),
+        ),
+      ),
+    );
+  }
+}

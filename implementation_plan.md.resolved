@@ -1,0 +1,693 @@
+# 5-System Restaurant Management — Full Implementation Plan (v3)
+
+## Tech Stack & Patterns
+
+| Aspect    | Detail                                                       |
+| --------- | ------------------------------------------------------------ |
+| Framework | Flutter (Dart)                                               |
+| Backend   | Firebase Firestore, Storage, Auth                            |
+| State     | `provider` — `ChangeNotifier`                                |
+| Charts    | `syncfusion_flutter_charts`                                  |
+| Color     | `Colors.deepPurple`, `Colors.grey[50]` scaffold, white cards |
+| Cards     | `BorderRadius(16-20)`, `BoxShadow(blurRadius:10)`            |
+| Nav       | `BottomNavigationBar` (mobile) + 280px sidebar (desktop)     |
+
+---
+
+## Amendments Baked In
+
+| #   | Change                                                                                      |
+| --- | ------------------------------------------------------------------------------------------- |
+| 1   | `expiryDate` on ingredients — set at PO receiving as `receivedDate + shelfLifeDays`         |
+| 2   | "Recalculate All Costs" batch button + auto-recalc on recipe save                           |
+| 3   | `ingredients.supplierIds` → `string[]` with bidirectional sync to `suppliers.ingredientIds` |
+| 4   | `currentStock` clamped ≥ 0; warning logged in `stock_movements` if clamped                  |
+| 5   | `Orders.inventoryDeducted: bool` — checked before deducting, prevents double-deduction      |
+| 6   | 10 composite Firestore indexes                                                              |
+| 7   | Firestore security rules for 6 new collections                                              |
+
+---
+
+## Database Schema
+
+### `ingredients`
+
+```
+id, branchId, name, category, unit, costPerUnit,
+currentStock (≥0), minStockThreshold, supplierIds[],
+allergenTags[], isPerishable, shelfLifeDays,
+expiryDate (Timestamp?), imageUrl, isActive,
+createdAt, updatedAt
+```
+
+### `recipes`
+
+```
+id, branchId, name, description,
+ingredients[{ingredientId, ingredientName, quantity, unit}],
+totalCost (auto-calculated), instructions[],
+prepTimeMinutes, yield, servingSize,
+difficultyLevel (easy|medium|hard), categoryTags[],
+photoUrls[], isActive, createdAt
+```
+
+### `suppliers`
+
+```
+id, branchId, companyName, contactPerson,
+phone, email, address, paymentTerms,
+notes, ingredientIds[], rating(1-5), isActive, createdAt
+```
+
+### `purchase_orders`
+
+```
+id, branchId, poNumber, supplierId, supplierName,
+lineItems[{ingredientId, ingredientName, unit,
+  orderedQty, receivedQty, unitCost, lineTotal}],
+totalAmount, status(draft|submitted|partial|received|cancelled),
+orderDate, expectedDeliveryDate, receivedDate, notes,
+createdBy, createdAt, updatedAt
+```
+
+### `waste_entries`
+
+```
+id, branchId, itemType(ingredient|menu_item),
+itemId, itemName, unit, quantity,
+reason(expired|spilled|damaged|overproduction|returned|quality|contamination|other),
+reasonNote, estimatedLoss, wasteDate,
+recordedBy, notes, photoUrls[], createdAt
+```
+
+### `stock_movements` (immutable audit log)
+
+```
+id, branchId, ingredientId, ingredientName,
+movementType(receiving|order_deduction|waste|manual_adjustment|stocktake),
+quantity (+in / -out), balanceBefore, balanceAfter,
+referenceId, reason, warning(if clamped),
+recordedBy, createdAt
+```
+
+### Modified: `menu_items` (existing) — new fields
+
+```
+recipeId?, prepTimeMinutes?, foodCostPercentage?,
+allergenWarnings[]?
+```
+
+### Modified: [Orders](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/RidersScreen.dart#3015-3063) (existing) — new field
+
+```
+inventoryDeducted: bool
+```
+
+---
+
+## Navigation Changes
+
+| #   | Tab                        | Icon              | Permission           |
+| --- | -------------------------- | ----------------- | -------------------- |
+| 1   | Dashboard _(existing)_     | `dashboard`       | `canViewDashboard`   |
+| 2   | **Inventory** _(expanded)_ | `inventory_2`     | `canManageInventory` |
+| 3   | Orders _(existing)_        | `receipt_long`    | `canManageOrders`    |
+| 4   | **Purchases** _(new)_      | `shopping_cart`   | `canManagePurchases` |
+| 5   | Riders _(merged)_          | `delivery_dining` | `canManageRiders`    |
+
+> All tabs are **permission-gated** — most staff see 3–4 tabs. This results in a clean **5-tab max** nav for all users including super admins.
+
+**Riders tab internal structure** (TabBar within the screen):
+- **Drivers** | **Assign Rider** *(only shown if user has `canManageManualAssignment`)*
+- "Assign Rider" tab shows a badge with the live count of `needs_rider_assignment` orders
+- [ManualAssignmentScreen](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/ManualAssignmentScreen.dart#13-19) widget drops in unchanged as the tab body — no logic changes needed
+- [RidersScreen](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/RidersScreen.dart#17-23) gets a `DefaultTabController` wrapper with `TabBar` in the AppBar
+
+**Inventory tab internal structure** (tab bar within the screen):
+
+- Stock Overview | Stock List | Stocktake | **Waste**
+
+**Settings → Administration** (super admin):
+
+- Ingredients & Recipes _(new)_
+- Supplier Management available from Purchases tab
+
+---
+
+## System 1 — Ingredients & Recipes
+
+### Entry Point: `IngredientsAndRecipesScreen`
+
+- 2-tab pill bar: **Ingredients** | **Recipes**
+- Accessed via Settings → Administration (super admin only)
+
+---
+
+### `IngredientsScreen`
+
+**List View**
+
+- Search bar (filter by name)
+- Filter chips: All categories (produce, dairy, meat, spices, dry goods, beverages, other)
+- Each card shows: name, category chip, unit, cost/unit, current stock with color badge (🔴 out/🟡 low/🟢 ok), allergen icons
+- FAB (+) to add new
+- Swipe-to-delete with confirmation dialog
+- Tap to edit
+
+**Add / Edit Form**
+
+- Name (required), Category dropdown (required)
+- Unit of measurement dropdown (kg, g, L, mL, pieces, dozen, bunch)
+- Cost per unit (number field, validated ≥ 0)
+- Current stock (number, validated ≥ 0)
+- Minimum stock threshold (number, ≥ 0)
+- Supplier(s) multi-select dropdown (links to suppliers collection)
+- Allergen tags multi-select checkboxes (gluten, dairy, nuts, shellfish, soy, eggs, sesame)
+- Perishable toggle → if on, show "Shelf life (days)" number field
+- Optional image (camera or gallery, via `image_picker` + `ImageUploadService`)
+- Save → writes to Firestore, bidirectional supplier sync
+
+---
+
+### `RecipesScreen`
+
+**List View**
+
+- Search bar
+- Each card: recipe name, difficulty chip, prep time, total cost, thumbnail photo
+- FAB (+) to add new
+- "Recalculate All Costs" button at top → batch-recalculates `totalCost` for all recipes using current ingredient `costPerUnit`
+- Tap to view/edit
+
+**Add / Edit Form**
+
+- Name (required), Description (optional text area)
+- **Ingredients table**: searchable ingredient dropdown, quantity field, unit auto-filled from ingredient; add/remove rows; running cost subtotal per row
+- **Total cost** shown live as ingredients are added/edited (auto-calculated)
+- **Instructions**: ordered list of steps; add/remove/reorder steps
+- Prep time (minutes, numeric)
+- Yield amount + serving size (text)
+- Difficulty level: Easy / Medium / Hard segmented control
+- Category tags (multi-select chips: breakfast, lunch, dinner, snack, dessert, beverage, etc.)
+- Photo(s): multiple images via camera/gallery
+- On save: recalculates `totalCost` from current ingredient prices, writes to Firestore
+
+---
+
+### Menu Item Enhancement (existing [MenuManagement.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/MenuManagement.dart))
+
+New fields added to menu item Add/Edit form:
+
+- **Linked Recipe**: searchable dropdown (optional) — selecting auto-fills prep time, food cost %, allergen warnings
+- **Prep Time Override**: number field, pre-filled from recipe if linked, editable
+- **Food Cost %** (read-only display): [(recipeTotalCost / sellingPrice) × 100](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/main.dart#430-434)
+- **Allergen Warnings** (read-only display): aggregated from linked recipe's ingredient allergen tags
+- **Ingredient List** (read-only display): ingredient names from linked recipe, visible to admin
+
+Auto-disable (`isAvailable = false`) toggle: shown when any key ingredient is at 0 stock — admin can manually re-enable.
+
+---
+
+## System 2 — Inventory Management
+
+### `InventoryDashboardScreen` (replaces existing placeholder)
+
+Top-level screen with 4 internal tabs: **Stock Overview | Stock List | Stocktake | Waste**
+
+---
+
+#### Tab 1 — Stock Overview
+
+**KPI Cards (top row)**
+
+- Total Inventory Value (Σ currentStock × costPerUnit across all ingredients)
+- Low Stock Items (count where `currentStock ≤ minStockThreshold`) — tappable
+- Out of Stock (count where `currentStock == 0`) — tappable
+- Expiring Soon (count where `expiryDate ≤ now + 3 days`) — tappable
+
+**Stock Movement Summary**
+
+- Date range chips (Today / 7 Days / 30 Days)
+- 3 counters: Items Received (+), Items Deducted (orders + waste, -), Manual Adjustments
+
+**Recent Movements**
+
+- Last 10 `stock_movements` entries as cards (item name, type badge, qty change, timestamp)
+- "View All" → Stock List tab
+
+**Quick Actions**
+
+- "Log Waste" button → switches to Waste tab
+- "New Purchase Order" button → navigates to `PurchaseOrdersScreen`
+- "Stocktake" button → switches to Stocktake tab
+
+---
+
+### `IngredientStockListScreen`
+
+- Full searchable, sortable list of all ingredients
+- Color-coded stock badge per row (🔴/🟡/🟢)
+- Expiry indicator: amber chip if expiring ≤ 3 days, red chip if expired
+- Filter tabs: All | Low Stock | Out of Stock | Expiring Soon
+- Tap ingredient row → inline bottom sheet:
+  - Current stock display
+  - **Manual Adjustment** form: delta quantity (+ or -), reason dropdown (correction, transfer, personal use, spoilage, other), optional note
+  - On confirm: writes `stock_movements`, updates `currentStock` (clamped ≥ 0), shows SnackBar confirmation
+- "View Movement History" per ingredient → filtered `stock_movements` list
+
+---
+
+### `StocktakeScreen`
+
+- Load all active ingredients for current branch
+- For each row: ingredient name, unit, **system quantity** (read-only), **actual count** (editable number field)
+- Discrepancy column: shows +/- difference, colored red if mismatch
+- "Confirm Stocktake" button:
+  - Shows summary dialog: X items matched, Y discrepancies listed
+  - On confirm: for each discrepancy, writes `stock_movements` (type: `stocktake`), updates `currentStock`
+- Partial save: can save and resume later (draft state stored locally)
+
+**Auto-deduction on order completion**
+
+- Triggered when `OrdersScreen` / [DashboardScreen](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/DashboardScreen.dart#18-26) marks order as delivered/paid/collected
+- Checks `inventoryDeducted` flag (Amendment 5)
+- Looks up linked recipe for each ordered item
+- For each recipe ingredient: deducts `quantity × orderedCount`, clamped ≥ 0
+- Writes one `stock_movements` entry per ingredient deducted
+- Sets `Orders/{id}.inventoryDeducted = true`
+
+**Unit conversion support**
+
+- `InventoryService` includes conversion table: kg↔g (×1000), L↔mL (×1000)
+- Applied automatically when recipe uses a different unit than the ingredient's base unit
+
+---
+
+## System 3 — Purchase Ordering
+
+### `SuppliersScreen`
+
+**List View**
+
+- Supplier cards: company name, contact person, phone (tap-to-call via `url_launcher`), email (tap-to-compose), active/inactive badge, rating stars
+- Filter: Active | Inactive
+- FAB (+) to add new
+- Tap to view/edit
+
+**Add / Edit Form**
+
+- Company name (required), Contact person name
+- Phone number → tapping phone chip anywhere in app opens dialer
+- Email → tapping opens mail compose
+- Address (multi-line)
+- Payment terms dropdown (Net 15, Net 30, COD, Prepaid)
+- Notes (free text)
+- Linked ingredients multi-select (bidirectional sync — Amendment 3)
+- Rating 1–5 stars (optional)
+- Active/inactive toggle
+
+---
+
+### `PurchaseOrdersScreen`
+
+**List View**
+
+- PO cards: PO number, supplier name, total amount, status chip (draft/submitted/partial/received/cancelled), order date, expected delivery
+- Filter bar: All | Draft | Submitted | Partial | Received | Cancelled
+- Date range filter
+- Supplier filter dropdown
+- Tap card → PO detail view
+- FAB (+) → `CreatePurchaseOrderScreen`
+- "Duplicate PO" action on each card (creates new draft PO with same supplier + items)
+
+---
+
+### `CreatePurchaseOrderScreen`
+
+- Supplier dropdown (required) → auto-populates that supplier's linked ingredients as suggested line items
+- PO number auto-generated (sequential per branch: `PO-YYYYMM-NNN`)
+- Order date (pre-filled today), Expected delivery date (date picker)
+- **Line items table**: ingredient dropdown, quantity, unit (pre-filled), unit cost (pre-filled from ingredient `costPerUnit`, editable), line total (auto)
+- Add/remove line item rows
+- **Order total** (auto-calculated, prominent display)
+- Notes / special instructions (free text)
+- **Save as Draft** button
+- **Submit to Supplier** button → updates status to `submitted`, opens email compose via `url_launcher` with formatted PO content (supplier email pre-filled, subject "Purchase Order - {PO number}", body contains line items table)
+
+---
+
+### `ReceivePurchaseOrderScreen`
+
+- Shows PO details: supplier, PO number, line items expected
+- For each line item: expected qty (read-only), **actual received qty** (editable)
+- Discrepancy indicator per row: short delivery / damaged / wrong item chips (multi-select)
+- Record received date (pre-filled today)
+- Received by (pre-filled current user)
+- Notes on discrepancies
+- **Partial Receive**: option to receive only some items now, rest later → status → `partial`
+- **Confirm Full Receipt**: status → `received`
+- On confirm:
+  - Updates `currentStock` for each received ingredient
+  - Sets `expiryDate` = `receivedDate + shelfLifeDays` (Amendment 1)
+  - Updates `costPerUnit` if received unit cost differs from existing
+  - Writes `stock_movements` entry per ingredient (type: `receiving`)
+
+**Direct Receiving (no PO)**
+
+- Separate "Direct Receive" floating button on `PurchaseOrdersScreen`
+- Simple form: select ingredients, enter quantities + costs, confirm
+- Immediately updates inventory + writes `stock_movements`
+
+---
+
+## System 4 — Waste Management
+
+> Waste is the 4th tab inside the Inventory screen. `WasteDashboardScreen` is the default view when that tab is selected.
+
+### `WasteDashboardScreen` (Inventory → Waste tab)
+
+**Top KPIs**
+
+- Total losses this month (QAR) with % change vs last month (green if lower, red if higher)
+- Waste count (number of entries this month)
+
+**Recent Entries**
+
+- Last 5 waste entries as cards: item name, reason chip, qty, estimated loss, date
+
+**Breakdown Chart**
+
+- Donut/pie chart (Syncfusion `SfCircularChart`) — waste by reason (expired, spilled, damaged, overproduction, returned, quality, contamination, other)
+- Legend below chart
+
+**Trend Chart**
+
+- Line/bar chart (Syncfusion) — daily waste cost over selected period
+- Toggle: Daily / Weekly / Monthly
+
+**Top Wasted Items**
+
+- Top 5 ingredients/items ranked by total wasted quantity (current month)
+
+**Actions**
+
+- "Log Waste" FAB → `WasteEntryScreen`
+- "View History" button → `WasteHistoryScreen`
+
+---
+
+### `WasteEntryScreen`
+
+**Item Details**
+
+- Item type toggle: Ingredient | Menu Item
+- Searchable dropdown (shows ingredients OR menu items based on toggle)
+- Quantity (number, required, > 0)
+- Unit (auto-filled from selection, editable)
+
+**Waste Reason**
+
+- Dropdown (required): Expired, Spilled, Damaged, Overproduction, Returned by Customer, Quality Issue, Contamination, Other
+- If "Other": free text note field appears
+
+**Value & Context**
+
+- Estimated loss: auto-calculated (quantity × `costPerUnit` for ingredient, or menu item price for menu items), but **manually overridable**
+- Date & time picker (pre-filled current date/time)
+- Recorded by (current user, auto-filled, read-only)
+- Notes (free text)
+
+**Photo Proof**
+
+- Multiple photo capture: camera or gallery
+- Thumbnail preview with remove button per photo
+- Uploaded to Firebase Storage
+
+**On Save**
+
+- Writes `waste_entries` document
+- Auto-deducts wasted quantity from `ingredients.currentStock` (clamped ≥ 0)
+- Writes `stock_movements` entry (type: `waste`)
+- Shows success SnackBar
+
+---
+
+### `WasteHistoryScreen`
+
+- Scrollable list of all waste entries for branch
+- Filter by: date range, item name (search), reason, value range (min/max loss)
+- Each entry card: item, qty + unit, reason chip, estimated loss, date, recorded-by
+- Tap to view full detail dialog (with photos)
+- Delete entry with confirmation (also reverses inventory deduction)
+- Export-ready: filtered list feeds into analytics export
+
+---
+
+## System 5 — Analytics Enhancements
+
+Second-level horizontal scroll filter row added below existing order-type tabs — **Analytics Category**:
+[Sales](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/AnalyticsScreen.dart#3030-3036) _(existing)_ | `Inventory` | `Food Cost` | `Waste` | `Purchases`
+
+---
+
+### Inventory Analytics Section
+
+- **Inventory Turnover Rate**: cost of goods used ÷ avg inventory value (for selected period)
+- **Carrying Cost Over Time**: line chart of total inventory value daily (Syncfusion)
+- **Dead Stock**: list of ingredients with 0 usage in selected period (never appeared in order deductions or waste)
+- **Stock Accuracy %**: from stocktakes — (matched items ÷ total counted) × 100
+
+### Food Cost Analytics Section
+
+- **Food Cost % Trend**: line chart — overall food cost % per day/week (recipe cost of sold items ÷ revenue)
+- **Top 10 Most Expensive Ingredients**: ranked by total spend (quantity used × costPerUnit)
+- **Cost per Serving Trend**: average recipe cost per completed order over time
+- **Ingredient Price Tracking**: table showing each ingredient's `costPerUnit` history (from PO receiving updates)
+
+### Waste Analytics Section
+
+- **Total Waste Cost**: bar chart — daily/weekly/monthly (Syncfusion)
+- **Waste as % of Food Cost**: single metric card with trend indicator
+- **Waste by Reason Breakdown**: donut chart (same as dashboard but for any date range)
+- **Waste Trend Analysis**: line chart over selected period
+- **Most Wasted Items**: ranked table — item name, total qty, total loss value
+
+### Purchase Analytics Section
+
+- **Total Spend by Supplier**: bar chart — top suppliers by QAR spend
+- **Average Delivery Time by Supplier**: (receivedDate - orderDate) per supplier, ranked
+- **Order Frequency**: how often each supplier is ordered from (count of POs)
+- **Price Comparison**: table — same ingredient, price per unit across different suppliers
+
+---
+
+### Export Enhancements (existing export + new)
+
+Existing PDF export extended to include new sections. Additional exports:
+
+- **CSV export** for: waste history, purchase orders list, stock movements log
+- All exports filterable by date range
+- Email export: `url_launcher` mailto: with file attached (where platform supports)
+
+---
+
+## Files to Create / Modify
+
+### Foundation
+
+| Action | File                                                                                                                | What changes                                                                          |
+| ------ | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| MODIFY | [constants.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/constants.dart)                                                                                                    | Add 6 collection constants, permission strings                                        |
+| MODIFY | [Widgets/Permissions.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Widgets/Permissions.dart)                                                                                          | Add `canManagePurchases`, `canManageWaste`, `canManageIngredients` + `AppTab` entries |
+| MODIFY | [Screens/MainScreen.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/MainScreen.dart) — add `purchases` tab to `_allScreens` and sidebar; Waste is internal to Inventory screen |
+| MODIFY | [Screens/SettingsScreen.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/SettingsScreen.dart)                                                                                       | Add "Ingredients & Recipes" [_SettingsItem](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/SettingsScreen.dart#1238-1255) (super admin)                             |
+| MODIFY | [firestore.indexes.json](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/firestore.indexes.json)                                                                                            | 10 new composite indexes                                                              |
+| MODIFY | [firestore.rules](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/firestore.rules)                                                                                                   | Rules for 6 new collections                                                           |
+
+### System 1 — Ingredients & Recipes
+
+| Action | File                                                    |
+| ------ | ------------------------------------------------------- |
+| NEW    | `lib/Screens/settings/IngredientsAndRecipesScreen.dart` |
+| NEW    | `lib/Screens/settings/IngredientsScreen.dart`           |
+| NEW    | `lib/Screens/settings/RecipesScreen.dart`               |
+| NEW    | `lib/services/ingredients/IngredientService.dart`       |
+| NEW    | `lib/services/ingredients/RecipeService.dart`           |
+| MODIFY | [lib/Screens/MenuManagement.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/MenuManagement.dart)                       |
+
+### System 2 — Inventory
+
+| Action | File                                                   |
+| ------ | ------------------------------------------------------ |
+| NEW    | `lib/Screens/inventory/InventoryDashboardScreen.dart`  |
+| NEW    | `lib/Screens/inventory/IngredientStockListScreen.dart` |
+| NEW    | `lib/Screens/inventory/StocktakeScreen.dart`           |
+| NEW    | `lib/services/inventory/InventoryService.dart`         |
+
+### System 3 — Purchases
+
+| Action | File                                                    |
+| ------ | ------------------------------------------------------- |
+| NEW    | `lib/Screens/purchases/SuppliersScreen.dart`            |
+| NEW    | `lib/Screens/purchases/PurchaseOrdersScreen.dart`       |
+| NEW    | `lib/Screens/purchases/CreatePurchaseOrderScreen.dart`  |
+| NEW    | `lib/Screens/purchases/ReceivePurchaseOrderScreen.dart` |
+| NEW    | `lib/services/inventory/PurchaseOrderService.dart`      |
+
+### System 4 — Waste (nested inside Inventory tab)
+
+| Action | File                                              |
+| ------ | ------------------------------------------------- |
+| NEW    | `lib/Screens/inventory/WasteDashboardScreen.dart` |
+| NEW    | `lib/Screens/inventory/WasteEntryScreen.dart`     |
+| NEW    | `lib/Screens/inventory/WasteHistoryScreen.dart`   |
+| NEW    | `lib/services/inventory/WasteService.dart`        |
+
+### System 5 — Analytics
+
+| Action | File                               |
+| ------ | ---------------------------------- |
+| MODIFY | [lib/Screens/AnalyticsScreen.dart](file:///c:/Users/Hamza/Desktop/Admin%20MDD/Admin%20Final%20-%20Test/lib/Screens/AnalyticsScreen.dart) |
+
+---
+
+## Firestore Indexes (Amendment 6)
+
+```json
+[
+  {
+    "collectionGroup": "ingredients",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "currentStock", "order": "ASCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "ingredients",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "expiryDate", "order": "ASCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "recipes",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "suppliers",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "isActive", "order": "ASCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "purchase_orders",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "purchase_orders",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "supplierId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "waste_entries",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "wasteDate", "order": "DESCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "waste_entries",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "reason", "order": "ASCENDING" },
+      { "fieldPath": "wasteDate", "order": "DESCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "stock_movements",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "ingredientId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "stock_movements",
+    "fields": [
+      { "fieldPath": "branchId", "order": "ASCENDING" },
+      { "fieldPath": "movementType", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]
+  }
+]
+```
+
+---
+
+## Firestore Security Rules (Amendment 7)
+
+```
+match /ingredients/{doc} {
+  allow read: if isAuthenticated();
+  allow write: if isAdmin();
+}
+match /recipes/{doc} {
+  allow read: if isAuthenticated();
+  allow write: if isAdmin();
+}
+match /suppliers/{doc} {
+  allow read: if isAuthenticated();
+  allow write: if isAdmin();
+}
+match /purchase_orders/{doc} {
+  allow read: if isAuthenticated();
+  allow write: if isAuthenticated(); // staff can create/receive POs
+}
+match /waste_entries/{doc} {
+  allow read: if isAuthenticated();
+  allow write: if isAuthenticated(); // all staff can log waste
+}
+match /stock_movements/{doc} {
+  allow read: if isAuthenticated();
+  allow create: if isAuthenticated(); // service-written only
+  allow update, delete: if false;    // immutable audit log
+}
+```
+
+---
+
+## Verification Checklist
+
+| System                  | Test                                                                                           |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| **Ingredients**         | Create → edit → delete; verify Firestore doc; allergen chips display                           |
+| **Recipes**             | Create with 2 ingredients → `totalCost` = correct sum; "Recalculate All" updates stale costs   |
+| **Supplier sync**       | Link ingredient to supplier → `suppliers/{id}.ingredientIds` updated; unlink → removed         |
+| **Menu link**           | Link recipe to menu item → food cost %, allergens, prep time auto-populate                     |
+| **Inventory dashboard** | Low stock count badge matches actual Firestore count                                           |
+| **Manual adjust**       | Adjust +10 → `stock_movements` entry + `currentStock` updated                                  |
+| **Clamp**               | Deduct 999 from stock=5 → stock stays 0, warning field in movement                             |
+| **Stocktake**           | Enter different counts → discrepancies flagged → confirm → stock updated                       |
+| **Order deduction**     | Mark order delivered → stock decreases. Mark again → no second deduction (`inventoryDeducted`) |
+| **Unit conversion**     | Recipe in g, ingredient base in kg → conversion applied correctly                              |
+| **Suppliers**           | Tap phone chip → dialer opens; tap email → mail app opens                                      |
+| **PO create**           | Select supplier → line items pre-load; auto-total; save as draft                               |
+| **PO submit**           | Submit → status `submitted`; email compose opens with PO content                               |
+| **PO receive**          | Receive partial → status `partial`; `expiryDate` set on ingredient; stock updated              |
+| **Direct receive**      | Receive without PO → stock updated immediately                                                 |
+| **Waste entry**         | Log waste → stock decreases; photo uploads to Storage; entry in history                        |
+| **Waste delete**        | Delete waste entry → inventory deduction reversed                                              |
+| **Analytics tabs**      | All 5 categories render; charts show data matching Firestore                                   |
+| **Indexes**             | No "requires index" errors in debug console                                                    |
+| **Rules**               | Unauthenticated Firestore read → denied                                                        |

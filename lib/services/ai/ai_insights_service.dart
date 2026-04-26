@@ -1,0 +1,1409 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
+import 'package:google_generative_ai/google_generative_ai.dart';
+import 'gemini_service.dart';
+import 'ai_cache_service.dart';
+import 'ai_data_fetcher.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../Models/ai_models.dart';
+import '../../constants.dart';
+
+// ---------------------------------------------------------------------------
+// Private normalized ingredient — used only inside the trending tools layer.
+// ---------------------------------------------------------------------------
+class _NormalizedIngredient {
+  final String id;
+  final String name;
+  final String normalizedName;
+  final String category;
+  final String unit;
+  final double costPerUnit;
+  final bool isActive;
+  final List<String> branchIds;
+  final Map<String, double> branchStocks;
+  final Map<String, double> branchMinThresholds;
+  final double? fallbackCurrentStock;
+  final double? fallbackLowStockThreshold;
+
+  const _NormalizedIngredient({
+    required this.id,
+    required this.name,
+    required this.normalizedName,
+    required this.category,
+    required this.unit,
+    required this.costPerUnit,
+    required this.isActive,
+    required this.branchIds,
+    required this.branchStocks,
+    required this.branchMinThresholds,
+    this.fallbackCurrentStock,
+    this.fallbackLowStockThreshold,
+  });
+}
+
+class AIInsightsService extends ChangeNotifier {
+  final GeminiService geminiService;
+  final AICacheService cacheService;
+  final AIDataFetcher dataFetcher;
+
+  AIInsightsService({
+    required this.geminiService,
+    required this.cacheService,
+    required this.dataFetcher,
+  });
+
+  // State
+  bool isBriefingLoading = false;
+  bool isReorderLoading = false;
+  bool isTrendingLoading = false;
+  bool isAnomalyLoading = false;
+
+  String? briefingText;
+  String? briefingError;
+  String? trendingError;
+
+  List<ReorderPrediction> reorderPredictions = [];
+  String? reorderError;
+  List<AnomalyAlert> anomalyAlerts = [];
+  List<TrendingSuggestion> trendingSuggestions = [];
+  DateTime? trendingCacheExpiry;
+  // In-memory guard: remembers which branch key is already loaded
+  String? _trendingLoadedForBranchKey;
+
+  // Budget/Cache indicators
+  bool isFromCache = false;
+  bool isThrottled = false;
+
+  // Last-updated timestamps for daily caching UI
+  DateTime? briefingLastUpdated;
+  DateTime? reorderLastUpdated;
+
+  // Internal flags to track if a force refresh was requested
+  bool _forceRefreshBriefing = false;
+  bool _forceRefreshReorder = false;
+
+  /// Force a fresh briefing fetch, bypassing the daily cache guard.
+  void forceRefreshBriefing(List<String> branchIds) {
+    _forceRefreshBriefing = true;
+    fetchUnifiedDailyInsights(branchIds);
+  }
+
+  /// Force a fresh reorder fetch, bypassing the daily cache guard.
+  void forceRefreshReorder(List<String> branchIds) {
+    _forceRefreshReorder = true;
+    getReorderPredictions(branchIds);
+  }
+
+  /// Helper to check if a DateTime is from the same calendar day as now.
+  bool _isSameDay(DateTime? dt) {
+    if (dt == null) return false;
+    final now = DateTime.now();
+    return dt.year == now.year && dt.month == now.month && dt.day == now.day;
+  }
+
+  /// Unified call to get both Briefing and Anomalies in one API hit.
+  Future<void> fetchUnifiedDailyInsights(List<String> branchIds) async {
+    if (branchIds.isEmpty) return;
+    if (isBriefingLoading || isAnomalyLoading)
+      return; // Prevent concurrent calls
+
+    // Daily cache guard: skip if already fetched today (unless force-refreshing)
+    if (_isSameDay(briefingLastUpdated) && !_forceRefreshBriefing) {
+      return;
+    }
+
+    final normalizedBranchIds = branchIds.toSet().toList()..sort();
+
+    isBriefingLoading = true;
+    isAnomalyLoading = true;
+    isFromCache = false;
+    isThrottled = false;
+    notifyListeners();
+
+    final today = DateTime.now().toIso8601String().split('T')[0];
+    final cacheKeyBase = normalizedBranchIds.join(',');
+
+    // 1. Check Cache (skip if force-refreshing)
+    if (!_forceRefreshBriefing) {
+      final cached =
+          await cacheService.getBriefing(cacheKeyBase, "unified_$today");
+      if (cached != null) {
+        _parseAndApplyUnifiedResponse(cached);
+        isFromCache = true;
+        briefingLastUpdated ??= DateTime.now();
+        isBriefingLoading = false;
+        isAnomalyLoading = false;
+        notifyListeners();
+        return;
+      }
+    }
+    _forceRefreshBriefing = false; // Reset flag after use
+
+    try {
+      // 2. Fetch & Summarize Data locally (MATH MIGRATION)
+      final yesterday =
+          await dataFetcher.fetchOrderSummary(normalizedBranchIds);
+      final history =
+          await dataFetcher.fetchRevenueHistory(normalizedBranchIds, days: 7);
+      final health =
+          dataFetcher.calculateBusinessHealthMetrics(yesterday, history);
+
+      if (yesterday['orders'] == 0) {
+        briefingText = "No orders recorded yesterday. A quiet day!";
+        anomalyAlerts = [];
+        return;
+      }
+
+      // 3. Terse Prompt Generation
+      final prompt = '''
+Persona: Calm, professional restaurant operations manager in Qatar.
+Today: ${DateTime.now().toIso8601String().split('T')[0]}.
+Data: Orders: ${yesterday['orders']}, Revenue: ${yesterday['revenue']} QAR, Top: ${yesterday['topItems']}.
+Health: Trend ${health['revenueChangePercent'].toStringAsFixed(1)}% vs 7-day avg. Outliers: ${health['outliers']}.
+
+Task: Write two sections.
+### Briefing: A concise operational summary of yesterday in under 45 words.
+### Alerts: List detected outliers or critical issues. Format each line exactly as:
+- Type | Severity | Title | Description | Action
+
+Rules:
+- Tone must be direct, neutral, and useful
+- Avoid hype, cheerleading, and overly happy phrasing
+- Do not include square brackets in any field
+- Do not include headings inside the alert lines
+- No "Day X"
+''';
+
+      final aiResponse =
+          await geminiService.callGemini(prompt, priority: GeminiPriority.high);
+
+      if (aiResponse == "THROTTLED") {
+        isThrottled = true;
+        if (briefingText == null) briefingError = "Service is throttled. Please try again later.";
+      } else if (aiResponse.isNotEmpty) {
+        briefingText = aiResponse;
+        await cacheService.setBriefing(
+            cacheKeyBase, "unified_$today", aiResponse);
+        _parseAndApplyUnifiedResponse(aiResponse);
+        briefingError = null;
+      } else {
+        if (briefingText == null) briefingError = "Failed to load briefing insights.";
+      }
+    } catch (e) {
+      briefingError = e.toString();
+    } finally {
+      briefingLastUpdated = DateTime.now();
+      isBriefingLoading = false;
+      isAnomalyLoading = false;
+      notifyListeners();
+    }
+  }
+
+  void _parseAndApplyUnifiedResponse(String response) {
+    try {
+      final parts = response.split('###');
+      for (var part in parts) {
+        if (part.toLowerCase().contains('briefing:')) {
+          briefingText = part.split('Briefing:').last.trim();
+        } else if (part.toLowerCase().contains('alerts:')) {
+          final alertsText = part.split('Alerts:').last.trim();
+          final lines = alertsText
+              .split('\n')
+              .where((l) => l.trim().startsWith('-'))
+              .toList();
+
+          List<AnomalyAlert> parsedAlerts = [];
+          for (var line in lines) {
+            final content = line.replaceFirst('-', '').trim();
+            final segments = content
+                .split('|')
+                .map((s) => _cleanAiField(s.trim()))
+                .toList();
+            if (segments.length >= 4) {
+              parsedAlerts.add(AnomalyAlert(
+                type: segments[0].toLowerCase(),
+                severity: segments[1].toLowerCase(),
+                title: segments[2],
+                description: segments[3],
+                suggestedAction:
+                    segments.length > 4 ? segments[4] : "Monitor closely",
+                detectedAt: DateTime.now(),
+                isResolved: false,
+              ));
+            }
+          }
+          anomalyAlerts = parsedAlerts;
+        }
+      }
+    } catch (e) {
+      debugPrint("Error parsing unified response: $e");
+    }
+  }
+
+  String _cleanAiField(String value) {
+    return value
+        .replaceAll(RegExp(r'^\[+|\]+$'), '')
+        .replaceAll(RegExp(r'^\*+|\*+$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  // Legacy wrappers updated to use the unified logic if desirable, or kept for specific triggers
+  Future<String> generateMorningBriefing(List<String> branchIds) async {
+    await fetchUnifiedDailyInsights(branchIds);
+    return briefingText ?? "";
+  }
+
+  Future<List<ReorderPrediction>> getReorderPredictions(
+      List<String> branchIds) async {
+    if (branchIds.isEmpty) return [];
+
+    // 1. In-memory check (fastest)
+    if (_isSameDay(reorderLastUpdated) && !_forceRefreshReorder && reorderPredictions.isNotEmpty) {
+      return reorderPredictions;
+    }
+    
+    final cacheKey = branchIds.join(',');
+
+    // 2. Persistent Cache check (survives restart)
+    if (!_forceRefreshReorder) {
+      final cachedEntry = await cacheService.getCacheWithExpiry(cacheService.getReorderKey(cacheKey));
+      if (cachedEntry != null && cachedEntry['data'] is List) {
+        final List<dynamic> data = cachedEntry['data'];
+        reorderPredictions = data
+            .map((e) => ReorderPrediction.fromJson(e as Map<String, dynamic>))
+            .toList();
+        reorderLastUpdated = (cachedEntry['expiry'] as DateTime).subtract(AICacheService.reorderTtl);
+        isReorderLoading = false;
+        notifyListeners();
+        return reorderPredictions;
+      }
+    }
+    
+    _forceRefreshReorder = false; // Reset flag after use
+
+    isReorderLoading = true;
+    notifyListeners();
+
+    try {
+      final cacheKey = branchIds.join(',');
+
+      // 3. Cache miss or Force Refresh — Fetch actual low stock data
+      final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
+
+      // If truly no low stock, clear and return empty
+      if (lowStock.isEmpty) {
+        await cacheService.clearReorder(cacheKey);
+        reorderPredictions = [];
+        isReorderLoading = false;
+        notifyListeners();
+        return [];
+      }
+
+      final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
+
+      // Build AI prompt
+      final promptBuf = StringBuffer();
+      promptBuf.writeln('Persona: Qatar Restaurant Inventory Manager.');
+      promptBuf.writeln(
+          'Task: Suggest reorder quantities and explain why warm/helpfully.');
+      promptBuf.writeln('Data:');
+
+      for (var item in lowStock) {
+        final id = item['ingredientId'];
+        final rate = rates[item['name']] ?? 0.0;
+        final current = item['currentStock'] as double;
+        final daysLeft = rate > 0 ? (current / rate).floor() : 999;
+
+        promptBuf.writeln(
+            '- $id | ${item['name']} | Days Left: $daysLeft (${current} ${item['unit']} left)');
+      }
+
+      promptBuf.writeln(
+          '\nRule: Output natural text list. Format: - [ID] | [Qty] | [Urgency] | [Reasoning]');
+
+      final responseText = await geminiService.callGemini(promptBuf.toString(),
+          priority: GeminiPriority.medium);
+
+      List<ReorderPrediction> parsed = [];
+
+      if (responseText != "THROTTLED" && responseText.isNotEmpty) {
+        parsed = _parseReorderNatural(responseText, lowStock, rates);
+      } else if (responseText == "THROTTLED") {
+        isThrottled = true;
+      }
+
+      // ROBUST FALLBACK: Ensure ALL low stock items are represented,
+      // even if the AI didn't mention them or was throttled.
+      final coveredIds = parsed.map((p) => p.ingredientId).toSet();
+      for (var item in lowStock) {
+        final id = item['ingredientId']?.toString() ?? '';
+        if (id.isNotEmpty && !coveredIds.contains(id)) {
+          final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
+          final rate = rates[item['name']] ?? 0.0;
+          final rawBreakdown = item['branchStockBreakdown'];
+          final Map<String, double> breakdown = rawBreakdown is Map
+              ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+              : {};
+
+          parsed.add(ReorderPrediction(
+            ingredientId: id,
+            ingredientName: item['name']?.toString() ?? 'Unknown',
+            ingredientUnit: item['unit']?.toString() ?? 'pcs',
+            costPerUnit: (item['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+            supplierName: item['defaultSupplierName']?.toString() ?? 'No Supplier',
+            supplierId: item['defaultSupplierId']?.toString() ?? '',
+            currentStock: current,
+            avgDailyConsumption: rate,
+            suggestedOrderQty: rate > 0 ? (rate * 7).ceilToDouble() : 10.0,
+            daysUntilStockout: _calculateStockout(current, rate),
+            urgency: current <= 0 ? 'critical' : 'urgent',
+            aiRecommendation: current <= 0
+                ? 'Out of stock — immediate restocking required.'
+                : 'Running low — consider restocking soon.',
+            branchStockBreakdown: breakdown,
+          ));
+        }
+      }
+
+      // Sort: out-of-stock first, then by days until stockout
+      parsed.sort((a, b) {
+        if (a.currentStock <= 0 && b.currentStock > 0) return -1;
+        if (b.currentStock <= 0 && a.currentStock > 0) return 1;
+        return a.daysUntilStockout.compareTo(b.daysUntilStockout);
+      });
+
+      reorderPredictions = parsed;
+      if (parsed.isNotEmpty) {
+        await cacheService.setReorder(
+            cacheKey, parsed.map((e) => e.toJson()).toList());
+      }
+      return reorderPredictions;
+    } catch (e) {
+      if (kDebugMode) {
+        print("Error getting reorder predictions: $e");
+      }
+      return reorderPredictions;
+    } finally {
+      reorderLastUpdated = DateTime.now();
+      isReorderLoading = false;
+      notifyListeners();
+    }
+  }
+
+  List<ReorderPrediction> _parseReorderNatural(String response,
+      List<Map<String, dynamic>> lowStock, Map<String, double> rates) {
+    try {
+      final lines =
+          response.split('\n').where((l) => l.trim().startsWith('-')).toList();
+      final List<ReorderPrediction> parsed = [];
+
+      for (var line in lines) {
+        final content = line.replaceFirst('-', '').trim();
+        final seg = content.split('|').map((s) => s.trim()).toList();
+        if (seg.length >= 4) {
+          final id = seg[0];
+          final lowStockItem = lowStock.firstWhere(
+              (e) => e['ingredientId'] == id,
+              orElse: () => <String, dynamic>{});
+
+          if (lowStockItem.isNotEmpty) {
+            // Extract per-branch breakdown if available
+            final rawBreakdown = lowStockItem['branchStockBreakdown'];
+            final Map<String, double> breakdown = rawBreakdown is Map
+                ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+                : {};
+
+            parsed.add(ReorderPrediction(
+              ingredientId: id,
+              ingredientName: lowStockItem['name'] ?? 'Unknown',
+              ingredientUnit: lowStockItem['unit'] ?? 'pcs',
+              costPerUnit: (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              supplierName: lowStockItem['defaultSupplierName']?.toString() ??
+                  'No Supplier',
+              supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
+              currentStock:
+                  (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0,
+              avgDailyConsumption: rates[lowStockItem['name']] ?? 0.0,
+              suggestedOrderQty:
+                  double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
+                      0.0,
+              daysUntilStockout: _calculateStockout(
+                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0,
+                rates[lowStockItem['name']] ?? 0.0,
+              ),
+              urgency: seg[2],
+              aiRecommendation: seg[3],
+              branchStockBreakdown: breakdown,
+            ));
+          }
+        }
+      }
+      return parsed;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  int _calculateStockout(double currentStock, double avgDailyRate) {
+    if (currentStock <= 0) return 0;
+    if (avgDailyRate <= 0) return 999;
+    return (currentStock / avgDailyRate).floor();
+  }
+
+  // FIXED: Classification method with proper prompt
+  Future<Map<String, dynamic>> classifyBusinessQuestion(String question) async {
+    final now = DateTime.now();
+    final prompt = '''
+Classify this restaurant business question. 
+Current Date: ${now.toString().split(' ')[0]}
+Today is: ${now.weekday == 7 ? 'Sunday' : now.weekday == 1 ? 'Monday' : now.weekday == 2 ? 'Tuesday' : now.weekday == 3 ? 'Wednesday' : now.weekday == 4 ? 'Thursday' : now.weekday == 5 ? 'Friday' : 'Saturday'}
+
+Return ONLY valid JSON without markdown.
+
+Question: "$question"
+
+Return exactly this format:
+{
+  "intent": "menu_query|revenue_analysis|unknown",
+  "search_name": null,
+  "category": "extract exact category word from question or null", 
+  "sort_by": "price|popularity|null",
+  "sort_order": "lowest|highest|null",
+  "target_date": "YYYY-MM-DD or 'yesterday' or 'today'"
+}
+
+Classification rules:
+- search_name is ALWAYS null unless user mentions a SPECIFIC item name
+- For category: Use the EXACT word from the question, don't standardize it
+- "cheapest starter" → category="starter" (not "Appetizer")  
+- "main course prices" → category="main course"
+- "beverage options" → category="beverage"
+- "dessert menu" → category="dessert"
+- "cheapest item" → category=null (no specific category mentioned)
+- "Do you have chicken burger?" → search_name="chicken burger", category=null
+- "How did yesterday go?" → intent="revenue_analysis", target_date="yesterday"
+- "sales on 3rd April" → intent="revenue_analysis", target_date="2026-04-03"
+- If unclear → intent="unknown"
+
+Examples:
+- "cheapest starter" → {"category": "starter", "sort_by": "price", "sort_order": "lowest"}
+- "most expensive main course" → {"category": "main course", "sort_by": "price", "sort_order": "highest"}
+- "appetizer prices" → {"category": "appetizer", "sort_by": "price"}
+- "what were sales on 3rd april" → {"intent": "revenue_analysis", "target_date": "2026-04-03"}
+''';
+
+    final aiResponse =
+        await geminiService.callGemini(prompt, priority: GeminiPriority.low);
+
+    if (aiResponse == "THROTTLED") return {'intent': 'unknown'};
+
+    try {
+      // More robust JSON extraction
+      String jsonStr = aiResponse.trim();
+
+      // Remove markdown code blocks if present
+      if (jsonStr.contains('```')) {
+        final start = jsonStr.indexOf('{');
+        final end = jsonStr.lastIndexOf('}');
+        if (start != -1 && end != -1) {
+          jsonStr = jsonStr.substring(start, end + 1);
+        }
+      }
+
+      // Find JSON object in response
+      final jsonStart = jsonStr.indexOf('{');
+      final jsonEnd = jsonStr.lastIndexOf('}');
+      if (jsonStart != -1 && jsonEnd != -1) {
+        jsonStr = jsonStr.substring(jsonStart, jsonEnd + 1);
+      }
+
+      final result = jsonDecode(jsonStr) as Map<String, dynamic>;
+
+      // Debug logging
+      if (kDebugMode) {
+        print("=== Classification Debug ===");
+        print("Question: $question");
+        print("Raw AI Response: $aiResponse");
+        print("Parsed Classification: $result");
+        print("=============================");
+      }
+
+      return result;
+    } catch (e) {
+      if (kDebugMode) {
+        print("Classification JSON error: $e");
+        print("Raw AI response: $aiResponse");
+      }
+      return {'intent': 'unknown'};
+    }
+  }
+
+  // Helper method to format data for prompts
+  String _formatDataForPrompt(Map<String, dynamic> relevantData) {
+    if (relevantData.containsKey('items') && relevantData['items'] is List) {
+      final items = List<Map<String, dynamic>>.from(relevantData['items']);
+      return items
+          .map((item) =>
+              "- ${item['name']}: QAR ${item['price']} ${item['category'] != null ? '(${item['category']})' : ''}")
+          .join('\n');
+    }
+
+    if (relevantData.containsKey('revenue')) {
+      final revenue = relevantData['revenue'];
+      final orders = relevantData['orders'];
+      final topItems = relevantData['top_items'] ?? [];
+      final date = relevantData['date'] ?? 'specified period';
+
+      return '''
+Date Context: $date
+Total Revenue: QAR $revenue
+Total Orders: $orders
+Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+''';
+    }
+
+    return jsonEncode(relevantData);
+  }
+
+  // FIXED: Natural and conversational answer generation
+  Future<String> answerBusinessQuestion(
+      String question, List<String> branchIds) async {
+    if (branchIds.isEmpty) return "Please select a branch first.";
+
+    // Check Cache
+    final cached = await cacheService.getChatResponse(question);
+    if (cached != null) return cached;
+
+    try {
+      // Step 1: Classify (Lightweight Call ~150 tokens)
+      final classification = await classifyBusinessQuestion(question);
+      final intent = classification['intent']?.toString() ?? 'unknown';
+
+      // Fallbacks / Validations
+      if (intent == 'unknown') {
+        return _intelligentFallback(question);
+      }
+
+      // Step 2: Fetch Targeted Data (Local / Free)
+      Map<String, dynamic> relevantData = {};
+
+      if (intent == 'menu_query') {
+        if (kDebugMode) {
+          print("=== Menu Query Debug ===");
+          print("Classification filters: $classification");
+        }
+
+        relevantData =
+            await dataFetcher.fetchTargetedMenuData(classification, branchIds);
+
+        if (kDebugMode) {
+          print("Data fetcher result: $relevantData");
+          print("========================");
+        }
+
+        // Handle negative queries or missing items
+        if (relevantData['error'] != null ||
+            (relevantData['items'] as List?)?.isEmpty == true) {
+          return "We don't currently offer that item or category on our menu. You can ask about Main Course, Appetizer, Beverage, or Dessert items.";
+        }
+      } else if (intent == 'revenue_analysis') {
+        DateTime? targetDate;
+        final dateStr = classification['target_date']?.toString();
+        
+        if (dateStr == 'yesterday') {
+          targetDate = DateTime.now().subtract(const Duration(days: 1));
+        } else if (dateStr == 'today') {
+          targetDate = DateTime.now();
+        } else if (dateStr != null && dateStr != 'null') {
+          try {
+            targetDate = DateTime.parse(dateStr);
+          } catch (e) {
+            targetDate = DateTime.now().subtract(const Duration(days: 1));
+          }
+        }
+
+        final stats = await dataFetcher.fetchOrderSummary(branchIds, date: targetDate);
+        relevantData = {
+          'revenue': stats['revenue'],
+          'orders': stats['orders'],
+          'top_items': stats['topItems'],
+          'date': dateStr ?? 'yesterday'
+        };
+      } else {
+        return "I can help with menu questions and revenue analysis. Try asking about specific food categories or yesterday's performance.";
+      }
+
+      // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
+      final prompt = '''
+You are a helpful restaurant assistant. Answer the customer's question using ONLY the data provided below.
+
+Customer Question: "$question"
+
+Available Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention items from the list above
+2. Be conversational and helpful  
+3. Always include "QAR" before prices
+4. If asking for cheapest, mention the cheapest item clearly
+5. Keep response under 2 sentences
+6. Use the exact item names and prices from the data
+
+Good response examples:
+- "Our cheapest menu item is [Name] at QAR [Price]."
+- "Our most affordable [category] is [Name] for QAR [Price]."
+- "Our best value options are [Name] at QAR [Price] and [Name] at QAR [Price]."
+''';
+
+      final aiResponse =
+          await geminiService.callGemini(prompt, priority: GeminiPriority.low);
+
+      if (kDebugMode) {
+        print("=== Answer Generation Debug ===");
+        print("Question: $question");
+        print("Provided Data: ${jsonEncode(relevantData)}");
+        print("AI Response: $aiResponse");
+        print("==================================");
+      }
+
+      if (aiResponse == "THROTTLED") {
+        return "I'm taking a short break. Please try again in a moment.";
+      }
+
+      if (aiResponse.isNotEmpty &&
+          !aiResponse.toLowerCase().contains('error')) {
+        // Validate response doesn't contain hallucinated items
+        final validatedResponse = _validateResponse(aiResponse, relevantData);
+        await cacheService.setChatResponse(question, validatedResponse);
+        return validatedResponse;
+      } else {
+        // Fallback to manual response if AI fails
+        return _createFallbackResponse(question, relevantData);
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print('Error in answerBusinessQuestion: $e');
+      }
+      return 'I encountered an error. Please try rephrasing your question.';
+    }
+  }
+
+  // Fallback response creator for when AI fails
+  String _createFallbackResponse(
+      String question, Map<String, dynamic> relevantData) {
+    if (relevantData['items'] is List) {
+      final items = List<Map<String, dynamic>>.from(relevantData['items']);
+      if (items.isNotEmpty) {
+        final cheapest = items.first;
+        if (question.toLowerCase().contains('cheap') ||
+            question.toLowerCase().contains('afford')) {
+          return "Our cheapest menu item is ${cheapest['name']} at QAR ${cheapest['price']}.";
+        } else {
+          return "We have ${items.length} items available. The most affordable is ${cheapest['name']} at QAR ${cheapest['price']}.";
+        }
+      }
+    }
+
+    return "I'm having trouble processing that request right now. Please try again.";
+  }
+
+  // Enhanced fallback with helpful suggestions
+  String _intelligentFallback(String originalQuestion) {
+    final question = originalQuestion.toLowerCase();
+
+    if (question.contains('price') ||
+        question.contains('cost') ||
+        question.contains('cheap') ||
+        question.contains('affordable')) {
+      return "I can help you find pricing information. Try asking: 'What's our most affordable main course?' or 'Which appetizer is cheapest?'";
+    }
+
+    if (question.contains('popular') ||
+        question.contains('best') ||
+        question.contains('trending')) {
+      return "I can show you our menu items and pricing. Try asking: 'What main courses do we have?' or 'What's the price of our appetizers?'";
+    }
+
+    if (question.contains('yesterday') ||
+        question.contains('revenue') ||
+        question.contains('sales')) {
+      return "I can provide business insights. Try asking: 'How did we do yesterday?' or 'What were our top selling items?'";
+    }
+
+    return "I can help with menu questions (items, prices, categories) and business data (yesterday's performance). "
+        "Try asking: 'What's our cheapest main course?' or 'How did yesterday go?'";
+  }
+
+  // Response validation to catch any remaining hallucinations
+  String _validateResponse(
+      String aiResponse, Map<String, dynamic> providedData) {
+    final response = aiResponse.toLowerCase();
+
+    // Check if response mentions items from our provided data
+    if (providedData['items'] is List) {
+      final providedItems =
+          List<Map<String, dynamic>>.from(providedData['items']);
+      final providedNames = providedItems
+          .map((item) => item['name'].toString().toLowerCase())
+          .toSet();
+
+      // Look for any food-related words not in our provided items
+      final suspiciousWords = [
+        'wrap',
+        'sandwich',
+        'pizza',
+        'pasta',
+        'noodle',
+        'soup'
+      ];
+      for (final word in suspiciousWords) {
+        if (response.contains(word) &&
+            !providedNames.any((name) => name.contains(word))) {
+          return "I can only provide information about items currently on our verified menu. "
+              "Please ask about our available categories: Main Course, Appetizer, Beverage, or Dessert.";
+        }
+      }
+    }
+
+    return aiResponse; // Validation passed
+  }
+
+  // =========================================================================
+  // TRENDING — Trend-First Pipeline v3
+  // =========================================================================
+
+  // -------------------------------------------------------------------------
+  // Public entry point
+  // -------------------------------------------------------------------------
+  Future<List<TrendingSuggestion>> getTrendingFoodSuggestions(
+      List<String> branchIds) async {
+    // 1. Normalize branch IDs
+    final normalizedIds = branchIds.toSet().toList()..sort();
+    final cacheKey = 'trending_v3|trend_first|${normalizedIds.join(",")}';
+
+    // 2. FAST in-memory guard — if we already have data for this branch scope
+    //    and it hasn't expired, return immediately without any async work.
+    //    This prevents re-fetching every time the Trending tab remounts.
+    if (_trendingLoadedForBranchKey == cacheKey &&
+        trendingSuggestions.isNotEmpty &&
+        !isTrendingLoading) {
+      final expiry = trendingCacheExpiry;
+      if (expiry == null || DateTime.now().isBefore(expiry)) {
+        // Already loaded and still valid — nothing to do.
+        return trendingSuggestions;
+      }
+    }
+
+    // 3. Check persistent SharedPreferences cache (cold start / after restart)
+    final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
+    final cachedData = cacheEntry?['data'];
+    final cachedExpiry = cacheEntry?['expiry'];
+
+    if (cachedData is List && cachedData.isNotEmpty) {
+      try {
+        final parsed = cachedData
+            .whereType<Map<String, dynamic>>()
+            .map(TrendingSuggestion.fromJson)
+            .toList();
+        if (parsed.isNotEmpty) {
+          trendingSuggestions = parsed;
+          trendingCacheExpiry = cachedExpiry;
+          _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+          isFromCache = true;
+          trendingError = null;
+          isTrendingLoading = false;
+          notifyListeners();
+          return trendingSuggestions;
+        }
+      } catch (_) {}
+    }
+
+    // Cache miss - proceed with background load/loading state
+    trendingError = null;
+    isTrendingLoading = true;
+    isFromCache = false;
+    notifyListeners();
+
+    try {
+      if (kDebugMode) print('=== Trending v3 (trend-first) ===');
+
+      // 3. PRE-LOAD ALL INVENTORY ONCE
+      final allInventory = await _fetchNormalizedIngredients(normalizedIds);
+      if (kDebugMode) {
+        print('Trending: loaded ${allInventory.length} active ingredients');
+      }
+
+      // 4. Build compact prompt (no inventory list — saves ~500-1500 tokens)
+      final prompt = _buildTrendPrompt();
+
+      // 5. Call Gemini with tool-calling loop
+      final tools = _getTrendingTools();
+      final response = await geminiService.callGeminiWithTools(
+        prompt: prompt,
+        tools: tools,
+        onFunctionCall: (name, params) => _handleIngredientFunctions(
+            name, params, normalizedIds, allInventory),
+        priority: GeminiPriority.low,
+      );
+
+      if (kDebugMode) {
+        print('Trending: response length=${response.length}');
+      }
+
+      // 6. Handle throttle
+      if (response == 'THROTTLED') {
+        isThrottled = true;
+        trendingError = 'Service busy';
+        if (kDebugMode) print('Trending: throttled');
+        return trendingSuggestions;
+      }
+
+      if (response.trim().isEmpty) {
+        trendingError = 'Empty response from AI.';
+        return trendingSuggestions;
+      }
+
+      // 7. Parse structured JSON
+      final parsed = _parseTrendingStructured(response);
+      if (kDebugMode) print('Trending: parsed ${parsed.length} suggestions');
+
+      // 8. Validate — each suggestion must have at minimum name, recipe ingredients, steps
+      final valid = parsed
+          .where((s) =>
+              s.name.isNotEmpty &&
+              s.description.isNotEmpty &&
+              s.recipeIngredients.isNotEmpty &&
+              s.recipeSteps.isNotEmpty)
+          .toList();
+
+      if (valid.isEmpty) {
+        trendingError = 'No valid trending suggestions found. Please try again.';
+        if (kDebugMode) print('Trending: no valid suggestions after validation');
+        return trendingSuggestions;
+      }
+
+      // 9. Cache and publish
+      trendingSuggestions = valid;
+      trendingError = null;
+      trendingCacheExpiry = DateTime.now().add(AICacheService.trendingTtl);
+      _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+      await cacheService.setCache(
+          cacheKey,
+          valid.map((e) => e.toJson()).toList(),
+          AICacheService.trendingTtl);
+
+      return valid;
+    } catch (e) {
+      trendingError = 'Processing error: $e';
+      if (kDebugMode) print('Trending error: $e');
+      return trendingSuggestions;
+    } finally {
+      isTrendingLoading = false;
+      notifyListeners();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Trend-first prompt — compact, no inventory list injected
+  // -------------------------------------------------------------------------
+  String _buildTrendPrompt() {
+    final today = DateTime.now().toIso8601String().split('T')[0];
+    return '''
+You are a Qatar culinary trend analyst for a restaurant management system.
+Today: $today.
+
+Task (3 steps):
+1. Choose 3 dishes currently trending in Qatar/GCC/Middle East RIGHT NOW.
+   Rules: halal-only, restaurant-menu realistic, chosen for trend relevance NOT inventory.
+2. For each dish write a practical recipe: ingredient list with measurements + concise numbered steps.
+3. Call check_recipe_ingredients ONCE with all 3 dishes batched (use dishName to group them).
+   Then call search_similar_ingredients for any missing ingredients if needed.
+
+Return ONLY a single JSON object with no text outside it:
+{"suggestions":[{"name":"...","description":"...","whyTrending":"...","difficulty":"Easy|Medium|Hard","isHalalConfirmed":true,"marketingAngle":"...","recipeIngredients":[{"name":"...","measurement":"..."}],"availableIngredients":[{"recipeName":"...","matchedInventoryName":"...","measurement":"...","matchType":"exact|fuzzy","stock":0,"unit":"...","category":"...","matchedBranches":[]}],"missingIngredients":[{"name":"...","measurement":"..."}],"substituteIngredients":[{"missingIngredient":"...","substituteName":"...","reason":"...","category":"...","stock":0,"unit":"..."}],"recipeSteps":["Step 1...","Step 2..."]}]}
+''';
+  }
+
+  // -------------------------------------------------------------------------
+  // Tool declarations — minimal descriptions to save tokens
+  // -------------------------------------------------------------------------
+  List<Tool> _getTrendingTools() {
+    return [
+      Tool(functionDeclarations: [
+        // Tool 1: batch-check all 3 dishes in one call
+        FunctionDeclaration(
+          'check_recipe_ingredients',
+          'Checks a list of recipe ingredients against current restaurant inventory. You must provide a list of dishes, each containing its specific ingredients.',
+          Schema(
+            SchemaType.object,
+            properties: {
+              'dishes': Schema(
+                SchemaType.array,
+                description: 'A list of dishes to check.',
+                items: Schema(
+                  SchemaType.object,
+                  properties: {
+                    'dishName': Schema(
+                      SchemaType.string,
+                      description: 'The name of the trending dish.',
+                    ),
+                    'ingredients': Schema(
+                      SchemaType.array,
+                      description: 'List of ingredients required for this dish.',
+                      items: Schema(
+                        SchemaType.object,
+                        properties: {
+                          'name': Schema(
+                            SchemaType.string,
+                            description: 'Name of the ingredient.',
+                          ),
+                          'measurement': Schema(
+                            SchemaType.string,
+                            description: 'Measurement (e.g., "500g", "2 pieces").',
+                          ),
+                        },
+                        requiredProperties: ['name', 'measurement'],
+                      ),
+                    ),
+                  },
+                  requiredProperties: ['dishName', 'ingredients'],
+                ),
+              ),
+            },
+            requiredProperties: ['dishes'],
+          ),
+        ),
+        // Tool 2: direct availability check
+        FunctionDeclaration(
+          'check_ingredient_availability',
+          'Checks specific ingredients for real-time stock levels across all branches.',
+          Schema(
+            SchemaType.object,
+            properties: {
+              'ingredients': Schema(
+                SchemaType.array,
+                description: 'List of ingredient names to check.',
+                items: Schema(SchemaType.string),
+              ),
+            },
+            requiredProperties: ['ingredients'],
+          ),
+        ),
+        // Tool 3: substitute search
+        FunctionDeclaration(
+          'search_similar_ingredients',
+          'Searches the current inventory for stocked substitutes for an out-of-stock item.',
+          Schema(
+            SchemaType.object,
+            properties: {
+              'ingredient': Schema(
+                SchemaType.string,
+                description: 'The name of the missing ingredient.',
+              ),
+              'category': Schema(
+                SchemaType.string,
+                description: 'The category (e.g., "meat", "dairy") to narrow the search.',
+                nullable: true,
+              ),
+            },
+            requiredProperties: ['ingredient'],
+          ),
+        ),
+      ]),
+    ];
+  }
+
+  // -------------------------------------------------------------------------
+  // Tool handler dispatcher — purely in-memory, no Firestore calls
+  // -------------------------------------------------------------------------
+  Future<Map<String, dynamic>> _handleIngredientFunctions(
+    String functionName,
+    Map<String, dynamic> parameters,
+    List<String> branchIds,
+    List<_NormalizedIngredient> inventory,
+  ) async {
+    if (kDebugMode) print('Trending tool call: $functionName');
+    switch (functionName) {
+      case 'check_recipe_ingredients':
+        return _checkRecipeIngredients(parameters, branchIds, inventory);
+      case 'check_ingredient_availability':
+        return _checkIngredientAvailability(parameters, branchIds, inventory);
+      case 'search_similar_ingredients':
+        return _searchSimilarIngredients(parameters, branchIds, inventory);
+      default:
+        return {'error': 'Unknown function: $functionName'};
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Tool: check_recipe_ingredients (batched — all 3 dishes at once)
+  // -------------------------------------------------------------------------
+  Map<String, dynamic> _checkRecipeIngredients(
+    Map<String, dynamic> parameters,
+    List<String> branchIds,
+    List<_NormalizedIngredient> inventory,
+  ) {
+    final dishes = parameters['dishes'] as List? ?? [];
+    final results = <Map<String, dynamic>>[];
+
+    for (final dish in dishes) {
+      if (dish is! Map) continue;
+      final dishName = dish['dishName']?.toString() ?? '';
+      final ingredients = dish['ingredients'] as List? ?? [];
+
+      final available = <Map<String, dynamic>>[];
+      final missing = <Map<String, dynamic>>[];
+      final substitutes = <Map<String, dynamic>>[];
+
+      for (final ing in ingredients) {
+        if (ing is! Map) continue;
+        final name = ing['name']?.toString() ?? '';
+        final measurement = ing['measurement']?.toString() ?? '';
+        if (name.isEmpty) continue;
+
+        final match = _findBestIngredientMatch(name, inventory, branchIds);
+        if (match != null) {
+          final inv = match['ingredient'] as _NormalizedIngredient;
+          final stock = _computeStockForBranches(inv, branchIds);
+          final matchedBranches =
+              branchIds.where((b) => (inv.branchStocks[b] ?? 0) > 0).toList();
+          available.add({
+            'recipeName': name,
+            'matchedInventoryName': inv.name,
+            'measurement': measurement,
+            'matchType': match['matchType'],
+            'stock': stock,
+            'unit': inv.unit,
+            'category': inv.category,
+            'matchedBranches': matchedBranches,
+            'usesBranchSpecificStock': inv.branchStocks.isNotEmpty,
+            'usesGlobalStockFallback':
+                inv.branchStocks.isEmpty && inv.fallbackCurrentStock != null,
+          });
+        } else {
+          missing.add({'name': name, 'measurement': measurement});
+          // Proactively find substitutes for missing ingredients
+          final subs = _findSubstituteCandidates(name, inventory, branchIds);
+          substitutes.addAll(subs);
+        }
+      }
+
+      results.add({
+        'dishName': dishName,
+        'available': available,
+        'missing': missing,
+        'substitutes': substitutes,
+        'summary': {
+          'totalRecipeIngredients': ingredients.length,
+          'availableCount': available.length,
+          'missingCount': missing.length,
+        },
+      });
+    }
+    return {'results': results};
+  }
+
+  // -------------------------------------------------------------------------
+  // Tool: check_ingredient_availability
+  // -------------------------------------------------------------------------
+  Map<String, dynamic> _checkIngredientAvailability(
+    Map<String, dynamic> parameters,
+    List<String> branchIds,
+    List<_NormalizedIngredient> inventory,
+  ) {
+    final names = (parameters['ingredients'] as List? ?? [])
+        .map((e) => e.toString())
+        .toList();
+    final results = <Map<String, dynamic>>[];
+
+    for (final name in names) {
+      final match = _findBestIngredientMatch(name, inventory, branchIds);
+      if (match != null) {
+        final inv = match['ingredient'] as _NormalizedIngredient;
+        final stock = _computeStockForBranches(inv, branchIds);
+        results.add({
+          'requestedName': name,
+          'found': true,
+          'matchedInventoryName': inv.name,
+          'matchType': match['matchType'],
+          'stock': stock,
+          'unit': inv.unit,
+          'category': inv.category,
+        });
+      } else {
+        results.add({'requestedName': name, 'found': false});
+      }
+    }
+    return {'results': results};
+  }
+
+  // -------------------------------------------------------------------------
+  // Tool: search_similar_ingredients
+  // -------------------------------------------------------------------------
+  Map<String, dynamic> _searchSimilarIngredients(
+    Map<String, dynamic> parameters,
+    List<String> branchIds,
+    List<_NormalizedIngredient> inventory,
+  ) {
+    final ingredient = parameters['ingredient']?.toString() ?? '';
+    final category = parameters['category']?.toString();
+    final candidates =
+        _findSubstituteCandidates(ingredient, inventory, branchIds,
+            category: category);
+    return {'candidates': candidates};
+  }
+
+  // -------------------------------------------------------------------------
+  // Inventory fetch — single Firestore hit per trending run
+  // -------------------------------------------------------------------------
+  Future<List<_NormalizedIngredient>> _fetchNormalizedIngredients(
+      List<String> branchIds) async {
+    final db = FirebaseFirestore.instance;
+    try {
+      final snapshot =
+          await db.collection(AppConstants.collectionIngredients).get();
+      final results = <_NormalizedIngredient>[];
+
+      for (final doc in snapshot.docs) {
+        final data = doc.data();
+        final isActive = data['isActive'] as bool? ?? true;
+        if (!isActive) continue;
+
+        // Collect branch IDs from all schema variants
+        final bIds = <String>{
+          ...List<String>.from(data['branchIds'] ?? []),
+          ...List<String>.from(data['branchids'] ?? []),
+          if ((data['branchId'] as String?)?.isNotEmpty == true)
+            data['branchId'] as String,
+          if (data['branchStocks'] is Map)
+            ...(data['branchStocks'] as Map).keys.map((e) => e.toString()),
+        }.toList();
+
+        // Skip if no intersection with selected branches
+        if (!bIds.any(branchIds.contains)) continue;
+
+        // Parse branchStocks
+        final rawStocks = data['branchStocks'];
+        final branchStocks = rawStocks is Map
+            ? rawStocks.map(
+                (k, v) =>
+                    MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
+            : <String, double>{};
+
+        // Parse branchMinThresholds (support both field name variants)
+        final rawThresholds =
+            data['branchMinThresholds'] ?? data['branchStockThresholds'];
+        final branchMinThresholds = rawThresholds is Map
+            ? rawThresholds.map(
+                (k, v) =>
+                    MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
+            : <String, double>{};
+
+        final name = (data['name'] ?? '').toString();
+        if (name.isEmpty) continue;
+
+        results.add(_NormalizedIngredient(
+          id: doc.id,
+          name: name,
+          normalizedName: _normalizeIngredientName(name),
+          category: (data['category'] ?? 'other').toString(),
+          unit: (data['unit'] ?? 'pcs').toString(),
+          costPerUnit: (data['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+          isActive: isActive,
+          branchIds: bIds,
+          branchStocks: Map<String, double>.from(branchStocks),
+          branchMinThresholds: Map<String, double>.from(branchMinThresholds),
+          fallbackCurrentStock: (data['currentStock'] as num?)?.toDouble(),
+          fallbackLowStockThreshold:
+              (data['lowStockThreshold'] as num?)?.toDouble(),
+        ));
+      }
+      return results;
+    } catch (e) {
+      if (kDebugMode) print('_fetchNormalizedIngredients error: $e');
+      return [];
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Inventory computation helpers
+  // -------------------------------------------------------------------------
+
+  /// Stock precedence: branchStocks sum → fallback currentStock → 0
+  double _computeStockForBranches(
+      _NormalizedIngredient ing, List<String> branchIds) {
+    double total = 0.0;
+    bool anyBranchPresent = false;
+    for (final b in branchIds) {
+      if (ing.branchStocks.containsKey(b)) {
+        total += ing.branchStocks[b]!;
+        anyBranchPresent = true;
+      }
+    }
+    return anyBranchPresent ? total : (ing.fallbackCurrentStock ?? 0.0);
+  }
+
+  bool _matchesBranch(_NormalizedIngredient ing, List<String> branchIds) {
+    return ing.branchIds.any(branchIds.contains);
+  }
+
+  /// Normalize: lowercase, trim, collapse spaces, strip punctuation
+  String _normalizeIngredientName(String value) {
+    return value
+        .toLowerCase()
+        .trim()
+        .replaceAll(RegExp(r'[^\w\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Levenshtein-based string similarity [0.0 – 1.0]
+  double _calculateSimilarity(String a, String b) {
+    if (a == b) return 1.0;
+    if (a.isEmpty || b.isEmpty) return 0.0;
+    final maxLen = math.max(a.length, b.length);
+    return 1.0 - _levenshteinDistance(a, b) / maxLen;
+  }
+
+  int _levenshteinDistance(String a, String b) {
+    final m = a.length, n = b.length;
+    final v0 = List<int>.generate(n + 1, (i) => i);
+    final v1 = List<int>.filled(n + 1, 0);
+    for (int i = 0; i < m; i++) {
+      v1[0] = i + 1;
+      for (int j = 0; j < n; j++) {
+        final cost = a[i] == b[j] ? 0 : 1;
+        v1[j + 1] =
+            math.min(math.min(v1[j] + 1, v0[j + 1] + 1), v0[j] + cost);
+      }
+      for (int j = 0; j <= n; j++) v0[j] = v1[j];
+    }
+    return v1[n];
+  }
+
+  // Similarity thresholds (tune after live testing)
+  static const double _exactThreshold = 0.85;
+  static const double _fuzzyThreshold = 0.55;
+
+  /// Find the best inventory match for a recipe ingredient name.
+  /// Returns null | {ingredient, matchType: 'exact'|'fuzzy', score}
+  Map<String, dynamic>? _findBestIngredientMatch(
+    String recipeIngredient,
+    List<_NormalizedIngredient> inventory,
+    List<String> branchIds,
+  ) {
+    final normalized = _normalizeIngredientName(recipeIngredient);
+    Map<String, dynamic>? best;
+    double bestScore = 0.0;
+
+    for (final inv in inventory) {
+      if (!_matchesBranch(inv, branchIds)) continue;
+      if (_computeStockForBranches(inv, branchIds) <= 0) continue;
+
+      double score;
+      // Fast-path: exact or contains match
+      if (inv.normalizedName == normalized ||
+          inv.normalizedName.contains(normalized) ||
+          normalized.contains(inv.normalizedName)) {
+        score = 1.0;
+      } else {
+        score = _calculateSimilarity(normalized, inv.normalizedName);
+        // Word-level similarity for multi-word ingredient names
+        final ingWords = normalized.split(' ');
+        final invWords = inv.normalizedName.split(' ');
+        for (final iw in ingWords) {
+          if (iw.length < 3) continue;
+          for (final vw in invWords) {
+            final ws = _calculateSimilarity(iw, vw);
+            if (ws > score) score = ws;
+          }
+        }
+      }
+
+      if (score >= _exactThreshold && score > bestScore) {
+        bestScore = score;
+        best = {'ingredient': inv, 'matchType': 'exact', 'score': score};
+      } else if (score >= _fuzzyThreshold && score > bestScore) {
+        bestScore = score;
+        best = {'ingredient': inv, 'matchType': 'fuzzy', 'score': score};
+      }
+    }
+    return best;
+  }
+
+  /// Return up to 5 substitute candidates (same category preferred).
+  List<Map<String, dynamic>> _findSubstituteCandidates(
+    String recipeIngredient,
+    List<_NormalizedIngredient> inventory,
+    List<String> branchIds, {
+    String? category,
+  }) {
+    final normalized = _normalizeIngredientName(recipeIngredient);
+    final scored = <Map<String, dynamic>>[];
+
+    for (final inv in inventory) {
+      if (!_matchesBranch(inv, branchIds)) continue;
+      if (_computeStockForBranches(inv, branchIds) <= 0) continue;
+
+      final score = _calculateSimilarity(normalized, inv.normalizedName);
+      final categoryBonus = (category != null &&
+              inv.category.toLowerCase() == category.toLowerCase())
+          ? 0.1
+          : 0.0;
+      scored.add({'ingredient': inv, 'score': score + categoryBonus});
+    }
+
+    scored.sort(
+        (a, b) => (b['score'] as double).compareTo(a['score'] as double));
+
+    return scored.take(5).map((e) {
+      final inv = e['ingredient'] as _NormalizedIngredient;
+      return {
+        'missingIngredient': recipeIngredient,
+        'substituteName': inv.name,
+        'category': inv.category,
+        'stock': _computeStockForBranches(inv, branchIds),
+        'unit': inv.unit,
+        'reason': 'Closest available ${inv.category} ingredient',
+        'matchType': 'substitute',
+      };
+    }).toList();
+  }
+
+  // -------------------------------------------------------------------------
+  // Structured JSON parser for Gemini final output
+  // -------------------------------------------------------------------------
+  List<TrendingSuggestion> _parseTrendingStructured(String response) {
+    try {
+      var s = response.trim();
+      // Strip markdown fences if present
+      s = s
+          .replaceAll(RegExp(r'```(?:json)?', caseSensitive: false), '')
+          .replaceAll('```', '')
+          .trim();
+      // Find outermost JSON object
+      final start = s.indexOf('{');
+      final end = s.lastIndexOf('}');
+      if (start == -1 || end == -1 || end <= start) return [];
+      s = s.substring(start, end + 1);
+
+      final decoded = jsonDecode(s) as Map<String, dynamic>;
+      final suggestions = decoded['suggestions'] as List? ?? [];
+      return suggestions
+          .whereType<Map<String, dynamic>>()
+          .map(TrendingSuggestion.fromJson)
+          .toList();
+    } catch (e) {
+      if (kDebugMode) print('_parseTrendingStructured error: $e');
+      return [];
+    }
+  }
+
+  Future<List<AnomalyAlert>> detectAnomalies(List<String> branchIds) async {
+    await fetchUnifiedDailyInsights(branchIds);
+    return anomalyAlerts;
+  }
+}

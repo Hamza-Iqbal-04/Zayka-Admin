@@ -1265,6 +1265,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final orderType =
         (_data['Order_type'] ?? _data['orderType'] ?? '').toString();
     final source = _data['source']?.toString();
+    final orderSource = _data['orderSource']?.toString();
+    final bool isQrOrder = orderSource == 'qr_table';
     final hasActiveAddOns = _data['hasActiveAddOns'] == true;
     final addOnRound = (_data['addOnRound'] as int?) ?? 0;
     final previousItemCount =
@@ -1420,6 +1422,33 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                               fontWeight: FontWeight.w800,
                               color: KDSConfig.getSourceColor(source),
                             ),
+                          ),
+                        ),
+                      // QR Order badge
+                      if (isQrOrder)
+                        Container(
+                          margin: const EdgeInsets.only(left: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.cyan.withOpacity(0.15),
+                            border: Border.all(color: Colors.cyan, width: 1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.phone_android, size: 9, color: Colors.cyan),
+                              SizedBox(width: 2),
+                              Text(
+                                'QR TABLE',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.cyan,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       const SizedBox(width: 6),

@@ -1,0 +1,544 @@
+// lib/Screens/pos/GenerateQrDialog.dart
+// Dialog for generating, viewing, and printing QR codes for table ordering.
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../services/qr/qr_token_service.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import '../../Widgets/PrintingService.dart';
+
+class GenerateQrDialog extends StatefulWidget {
+  final String branchId;
+  final String tableId;
+  final String tableName;
+
+  const GenerateQrDialog({
+    super.key,
+    required this.branchId,
+    required this.tableId,
+    required this.tableName,
+  });
+
+  static Future<void> show(
+    BuildContext context, {
+    required String branchId,
+    required String tableId,
+    required String tableName,
+  }) {
+    return showDialog(
+      context: context,
+      builder: (_) => GenerateQrDialog(
+        branchId: branchId,
+        tableId: tableId,
+        tableName: tableName,
+      ),
+    );
+  }
+
+  @override
+  State<GenerateQrDialog> createState() => _GenerateQrDialogState();
+}
+
+class _GenerateQrDialogState extends State<GenerateQrDialog> {
+  final _qrService = QrTokenService();
+  bool _loading = true;
+  bool _generating = false;
+  String? _qrUrl;
+  String? _tokenId;
+  String? _error;
+  Map<String, dynamic>? _activeSession;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadExistingToken();
+  }
+
+  Future<void> _loadExistingToken() async {
+    setState(() => _loading = true);
+    try {
+      final token = await _qrService.getActiveToken(
+        branchId: widget.branchId,
+        tableId: widget.tableId,
+      );
+      if (token != null) {
+        // Reconstruct QR URL from stored token data
+        final payload = token['payload'] as String?;
+        if (payload != null) {
+          final sig = token['token'] as String?;
+          final rotKey = token['rotationKey'];
+          if (sig != null && rotKey != null) {
+            _qrUrl =
+                'https://qr-mddprod-2954f.web.app/?token=$sig&t=${widget.tableId}&b=${widget.branchId}&r=$rotKey';
+            _tokenId = token['id'] as String?;
+          }
+        }
+      }
+
+      // Check for active session
+      _activeSession = await _qrService.getActiveSession(
+        branchId: widget.branchId,
+        tableId: widget.tableId,
+      );
+    } catch (e) {
+      _error = e.toString();
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _generateNew() async {
+    setState(() {
+      _generating = true;
+      _error = null;
+    });
+    try {
+      final result = await _qrService.generateQrToken(
+        branchId: widget.branchId,
+        tableId: widget.tableId,
+        tableName: widget.tableName,
+      );
+      _qrUrl = result['qrUrl'] as String?;
+      _tokenId = result['tokenId'] as String?;
+    } catch (e) {
+      _error = 'Failed to generate QR: $e';
+    }
+    if (mounted) setState(() => _generating = false);
+  }
+
+  Future<void> _rotateToken() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange[700]),
+            const SizedBox(width: 8),
+            const Text('Rotate QR Code?'),
+          ],
+        ),
+        content: const Text(
+          'This will invalidate the current QR code and disconnect any active customer sessions. '
+          'A new QR code will be generated.\n\n'
+          'Use this if the QR image was shared online or compromised.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.orange,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Rotate'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() {
+      _generating = true;
+      _error = null;
+    });
+    try {
+      final result = await _qrService.rotateQrToken(
+        branchId: widget.branchId,
+        tableId: widget.tableId,
+      );
+      _qrUrl = result['qrUrl'] as String?;
+      _tokenId = result['tokenId'] as String?;
+      _activeSession = null; // Session was closed by rotation
+    } catch (e) {
+      _error = 'Failed to rotate QR: $e';
+    }
+    if (mounted) setState(() => _generating = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 680),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF4A148C), Color(0xFF7B1FA2)],
+                ),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.qr_code_2,
+                        color: Colors.white, size: 28),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'QR Code — ${widget.tableName}',
+                          style: GoogleFonts.outfit(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Customers scan this to order from their phone',
+                          style: GoogleFonts.inter(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_qrUrl != null)
+                    IconButton(
+                      icon: const Icon(Icons.print, color: Colors.white70),
+                      tooltip: 'Print QR Code',
+                      onPressed: () => PrintingService.printTableQR(
+                        context,
+                        tableName: widget.tableName,
+                        qrUrl: _qrUrl!,
+                      ),
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white70),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+
+            // Content
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: _loading
+                    ? const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(40),
+                          child: CircularProgressIndicator(),
+                        ),
+                      )
+                    : Column(
+                        children: [
+                          if (_error != null) ...[
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.red.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                    color: Colors.red.withOpacity(0.3)),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.error_outline,
+                                      color: Colors.red, size: 20),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(_error!,
+                                        style: const TextStyle(
+                                            color: Colors.red, fontSize: 13)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
+
+                          // QR Display
+                          if (_qrUrl != null) ...[
+                            // QR Code visual placeholder (actual QR rendered via URL)
+                            Container(
+                              width: 220,
+                              height: 220,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(20),
+                                border:
+                                    Border.all(color: Colors.grey[300]!, width: 2),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.deepPurple.withOpacity(0.1),
+                                    blurRadius: 20,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  QrImageView(
+                                    data: _qrUrl!,
+                                    version: QrVersions.auto,
+                                    size: 140,
+                                    backgroundColor: Colors.white,
+                                    eyeStyle: const QrEyeStyle(
+                                      eyeShape: QrEyeShape.square,
+                                      color: Colors.black,
+                                    ),
+                                    dataModuleStyle: const QrDataModuleStyle(
+                                      dataModuleShape: QrDataModuleShape.square,
+                                      color: Colors.black,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    widget.tableName,
+                                    style: GoogleFonts.outfit(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.deepPurple[800],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+
+                            // QR URL with copy button
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? Colors.white.withOpacity(0.05)
+                                    : Colors.grey[100],
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                    color: isDark
+                                        ? Colors.white12
+                                        : Colors.grey[300]!),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.link,
+                                      size: 16, color: Colors.grey),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _qrUrl!,
+                                      style: const TextStyle(
+                                          fontSize: 11, color: Colors.grey),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.copy, size: 18),
+                                    tooltip: 'Copy URL',
+                                    onPressed: () {
+                                      Clipboard.setData(
+                                          ClipboardData(text: _qrUrl!));
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content:
+                                              Text('QR URL copied to clipboard'),
+                                          duration: Duration(seconds: 2),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+
+                            // Active session indicator
+                            if (_activeSession != null) ...[
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: Colors.cyan.withOpacity(0.1),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                      color: Colors.cyan.withOpacity(0.3)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.phone_android,
+                                        color: Colors.cyan, size: 20),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Active Session',
+                                            style: GoogleFonts.outfit(
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.cyan[800],
+                                              fontSize: 14,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${(_activeSession!['deviceIds'] as List?)?.length ?? 0} device(s) connected · '
+                                            '${(_activeSession!['orderIds'] as List?)?.length ?? 0} order(s) placed',
+                                            style: TextStyle(
+                                                fontSize: 12,
+                                                color: Colors.cyan[700]),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+
+                            // Action buttons
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: _generating ? null : _rotateToken,
+                                    icon: const Icon(Icons.refresh, size: 18),
+                                    label: const Text('Rotate QR'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.orange,
+                                      side: const BorderSide(
+                                          color: Colors.orange),
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 14),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    onPressed: _generating ? null : _generateNew,
+                                    icon: _generating
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white),
+                                          )
+                                        : const Icon(Icons.autorenew, size: 18),
+                                    label: const Text('Regenerate'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.deepPurple,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 14),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ] else ...[
+                            // No QR exists — show generate button
+                            Container(
+                              padding: const EdgeInsets.all(32),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? Colors.white.withOpacity(0.03)
+                                    : Colors.grey[50],
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: isDark
+                                      ? Colors.white10
+                                      : Colors.grey[200]!,
+                                  width: 2,
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  Icon(Icons.qr_code_scanner,
+                                      size: 64, color: Colors.grey[400]),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    'No QR Code Generated',
+                                    style: GoogleFonts.outfit(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.grey[600],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'Generate a QR code so customers can scan and order directly from their phone.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                        fontSize: 13, color: Colors.grey[500]),
+                                  ),
+                                  const SizedBox(height: 24),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      onPressed:
+                                          _generating ? null : _generateNew,
+                                      icon: _generating
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: Colors.white),
+                                            )
+                                          : const Icon(Icons.qr_code_2),
+                                      label: Text(_generating
+                                          ? 'Generating...'
+                                          : 'Generate QR Code'),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.deepPurple,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 16),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

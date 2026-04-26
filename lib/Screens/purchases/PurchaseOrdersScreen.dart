@@ -184,8 +184,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           label: const Text('Export'),
           style: ElevatedButton.styleFrom(
             backgroundColor: theme.cardColor,
-            foregroundColor: theme.colorScheme.primary,
-            side: BorderSide(color: theme.colorScheme.primary, width: 1),
+            foregroundColor: const Color(0xFF4A148C),
+            side: const BorderSide(color: Color(0xFF4A148C), width: 1),
             elevation: 0,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -208,11 +208,11 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Suppliers & Purchase Orders', 
+              Text('Purchase Management', 
                 style: GoogleFonts.outfit(
                   fontSize: 30, 
                   fontWeight: FontWeight.bold, 
-                  color: theme.brightness == Brightness.dark ? Colors.white : theme.primaryColor
+                  color: theme.brightness == Brightness.dark ? Colors.white : const Color(0xFF4A148C)
                 )),
               const SizedBox(height: 4),
               Text('Track inventory orders and manage supplier relationships.', 
@@ -228,7 +228,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                 icon: const Icon(Icons.add),
                 label: const Text('New Order'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: theme.colorScheme.primary,
+                  backgroundColor: const Color(0xFF4A148C),
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -347,8 +347,8 @@ class _ViewAllButton extends StatelessWidget {
     final theme = Theme.of(context);
     return TextButton.icon(
       onPressed: onTap,
-      label: Text('View All', style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.bold)),
-      icon: Icon(Icons.arrow_forward, size: 16, color: theme.colorScheme.primary),
+      label: Text('View All', style: const TextStyle(color: Color(0xFF4A148C), fontWeight: FontWeight.bold)),
+      icon: const Icon(Icons.arrow_forward, size: 16, color: Color(0xFF4A148C)),
     );
   }
 }

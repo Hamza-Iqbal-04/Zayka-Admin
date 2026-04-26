@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#4A148C">
+    <meta name="description" content="Scan, browse & order directly from your table">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>Order from your table</title>
+    <link rel="manifest" href="/manifest.json">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/main.css">
+    <link rel="stylesheet" href="/css/animations.css">
+</head>
+<body>
+
+    <!-- Toast Container -->
+    <div id="toast-container"></div>
+
+    <!-- Payment Done Overlay -->
+    <div id="payment-overlay" style="display:none;">
+        <div class="payment-anim-content">
+            <div class="payment-checkmark">✅</div>
+            <h2>Payment Received!</h2>
+            <p>Thank you for dining with us.</p>
+            <p class="payment-sub">We hope to see you again soon! 🍽️</p>
+        </div>
+    </div>
+
+    <!-- ═══ Loading Screen ═══════════════════════════════════════════════════ -->
+    <div id="loading-screen" class="screen loading-screen">
+        <div class="loading-logo">🍽️</div>
+        <div class="loading-spinner"></div>
+        <p class="loading-text">Connecting to your table…</p>
+    </div>
+
+    <!-- ═══ Error Screen ══════════════════════════════════════════════════════ -->
+    <div id="error-screen" class="screen" style="display:none;">
+        <div class="error-container">
+            <div class="error-icon">⚠️</div>
+            <h2 class="error-title">Cannot Load Menu</h2>
+            <p class="error-message" id="error-message">This QR code is invalid or has expired. Please ask your server for assistance.</p>
+            <button class="primary-btn" style="margin-top:24px;" onclick="window.location.reload()">Try Again</button>
+        </div>
+    </div>
+
+    <!-- ═══ Session Closed Screen ════════════════════════════════════════════ -->
+    <div id="closed-screen" class="screen" style="display:none;">
+        <div class="error-container">
+            <div class="error-icon">✅</div>
+            <h2 class="error-title">Session Closed</h2>
+            <p class="error-message">Thank you for dining with us! We hope to see you again soon.</p>
+        </div>
+    </div>
+
+    <!-- ═══ Landing Screen ═══════════════════════════════════════════════════ -->
+    <div id="landing-screen" class="screen" style="display:none; flex-direction:column;">
+        <div class="landing-header">
+            <div class="restaurant-logo">🍽️</div>
+            <h1 class="restaurant-name" id="restaurant-name">Restaurant</h1>
+            <div class="table-badge" id="table-badge">Table 1</div>
+        </div>
+        <div class="landing-body">
+            <p class="landing-subtitle">Scan, browse & order directly from your phone</p>
+            <div class="guest-selector">
+                <label>How many guests?</label>
+                <div class="guest-counter">
+                    <button class="counter-btn" id="guest-minus">−</button>
+                    <span class="counter-value" id="guest-count">1</span>
+                    <button class="counter-btn" id="guest-plus">+</button>
+                </div>
+            </div>
+            <button class="primary-btn pulse-btn" id="start-ordering-btn">
+                🍴 Start Ordering
+            </button>
+        </div>
+    </div>
+
+    <!-- ═══ Menu Screen ════════════════════════════════════════════════════════ -->
+    <div id="menu-screen" class="screen" style="display:none; flex-direction:column;">
+        <div class="menu-header">
+            <div class="menu-header-top">
+                <div>
+                    <h2 class="menu-title" id="menu-restaurant-name">Menu</h2>
+                    <div class="menu-table-chip" id="menu-table-name"></div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <button class="icon-btn" id="view-orders-btn" style="display:none;" title="View Orders">📋</button>
+                    <button class="icon-btn cart-btn" id="view-cart-btn">
+                        🛒 <span class="cart-count" id="cart-count" style="display:none;">0</span>
+                    </button>
+                </div>
+            </div>
+            <div class="search-bar">
+                <span class="search-icon">🔍</span>
+                <input type="text" id="menu-search" placeholder="Search dishes…" autocomplete="off">
+            </div>
+            <div class="category-tabs" id="category-tabs"></div>
+        </div>
+        <div class="menu-items" id="menu-items"></div>
+
+        <!-- Floating cart bar -->
+        <div class="floating-cart-bar" id="floating-cart" style="display:none;">
+            <div class="fcb-info">
+                <span class="fcb-count" id="fcb-count">0 items</span>
+                <span class="fcb-total" id="fcb-total">QAR 0.00</span>
+            </div>
+            <button class="fcb-btn" id="fcb-view-cart">View Cart →</button>
+        </div>
+    </div>
+
+    <!-- ═══ Item Detail Modal ══════════════════════════════════════════════════ -->
+    <div id="item-modal" class="modal" style="display:none;">
+        <div class="modal-overlay" id="modal-overlay"></div>
+        <div class="modal-content" id="modal-content">
+            <div class="modal-image" id="modal-image"></div>
+            <div class="modal-body">
+                <div class="modal-header-row">
+                    <h3 class="modal-item-name" id="modal-item-name"></h3>
+                    <button class="modal-close" id="modal-close" aria-label="Close">✕</button>
+                </div>
+                <p class="modal-item-desc" id="modal-item-desc"></p>
+                <div class="modal-price" id="modal-item-price"></div>
+                <div class="modal-modifiers" id="modal-modifiers"></div>
+                <div class="modal-notes">
+                    <label>Special instructions</label>
+                    <textarea id="modal-notes" placeholder="e.g. No onions, extra spicy…" maxlength="500" rows="2"></textarea>
+                </div>
+            </div>
+            <div class="modal-qty-row">
+                <div class="qty-control">
+                    <button class="qty-btn" id="modal-qty-minus">−</button>
+                    <span class="qty-value" id="modal-qty">1</span>
+                    <button class="qty-btn" id="modal-qty-plus">+</button>
+                </div>
+                <button class="add-to-cart-btn" id="modal-add-btn">Add to Order</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ═══ Cart Screen ════════════════════════════════════════════════════════ -->
+    <div id="cart-screen" class="screen" style="display:none; flex-direction:column;">
+        <div class="cart-header">
+            <button class="back-btn" id="cart-back-btn">← Menu</button>
+            <h2>Your Order</h2>
+        </div>
+        <div class="cart-items" id="cart-items"></div>
+        <div class="cart-empty" id="cart-empty" style="display:none;">
+            <div class="empty-icon">🛒</div>
+            <p>Your cart is empty</p>
+            <button class="secondary-btn" id="cart-browse-btn" style="margin-top:16px;">Browse Menu</button>
+        </div>
+        <div class="cart-footer" id="cart-footer" style="display:none;">
+            <div class="cart-notes">
+                <label>Order notes</label>
+                <textarea id="order-notes" placeholder="Any special requests for the kitchen…" maxlength="500" rows="2"></textarea>
+            </div>
+            <div class="cart-summary">
+                <div class="summary-row">
+                    <span>Subtotal</span>
+                    <span id="cart-subtotal">QAR 0.00</span>
+                </div>
+            </div>
+            <button class="primary-btn" id="place-order-btn">Place Order</button>
+        </div>
+    </div>
+
+    <!-- ═══ Order Tracker Screen ══════════════════════════════════════════════ -->
+    <div id="tracker-screen" class="screen" style="display:none; flex-direction:column;">
+        <div class="tracker-header">
+            <h2>Your Orders</h2>
+            <p class="tracker-subtitle">Real-time updates from the kitchen</p>
+        </div>
+
+        <!-- Progress Bar -->
+        <div class="tracker-status" id="tracker-status">
+            <div class="status-step active" data-status="pending">
+                <div class="step-dot"></div>
+                <div class="step-label">Order Placed</div>
+            </div>
+            <div class="status-step" data-status="preparing">
+                <div class="step-dot"></div>
+                <div class="step-label">Preparing</div>
+            </div>
+            <div class="status-step" data-status="prepared">
+                <div class="step-dot"></div>
+                <div class="step-label">Ready</div>
+            </div>
+            <div class="status-step" data-status="served">
+                <div class="step-dot"></div>
+                <div class="step-label">Served</div>
+            </div>
+        </div>
+
+        <!-- Individual Order Cards -->
+        <div class="tracker-order-items" id="tracker-items"></div>
+
+        <!-- Actions -->
+        <div class="tracker-actions">
+            <button class="primary-btn" id="order-more-btn" style="margin-bottom:12px;">
+                🍴 Order More Items
+            </button>
+            <div class="service-btns">
+                <button class="service-btn" id="call-waiter-btn">
+                    <span class="service-icon">🔔</span>
+                    <span>Call Waiter</span>
+                </button>
+                <button class="service-btn" id="request-bill-btn">
+                    <span class="service-icon">💳</span>
+                    <span>Request Bill</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-functions-compat.js"></script>
+
+    <!-- App Scripts (order matters) -->
+    <script src="/js/firebase.js"></script>
+    <script src="/js/session.js"></script>
+    <script src="/js/menu.js"></script>
+    <script src="/js/cart.js"></script>
+    <script src="/js/order.js"></script>
+    <script src="/js/app.js"></script>
+</body>
+</html>

@@ -11,6 +11,7 @@ import '../../services/ingredients/IngredientService.dart';
 import '../../main.dart'; // UserScopeService is defined here
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
+import '../../utils/currency_formatter.dart';
 
 class IngredientsScreen extends StatefulWidget {
   const IngredientsScreen({super.key});
@@ -244,7 +245,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
         const SizedBox(width: 16),
         _buildStatCard(
           title: 'Inventory Value',
-          value: 'QAR ${totalValue.toStringAsFixed(2)}',
+          value: CurrencyFormatter.format(totalValue),
           icon: Icons.payments_outlined,
           iconColor: Colors.teal.shade600,
           bgColor: Colors.teal.shade50,
@@ -521,19 +522,21 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     String statusStr = 'Good';
     
     if (i.isPerishable) {
-      if (i.isExpired) {
+      final currentExpiryDate = i.getEarliestExpiryDateForBranches(branchIds);
+
+      if (i.isExpiredForBranches(branchIds)) {
         expiryIcon = Icons.error_outline;
         expiryColor = Colors.red;
         expiryText = 'Expired';
         statusStr = 'Discard';
-      } else if (i.isExpiringSoon) {
+      } else if (i.isExpiringSoonForBranches(branchIds)) {
         expiryIcon = Icons.alarm;
         expiryColor = Colors.orange.shade700;
         expiryText = 'Expiring Soon';
         statusStr = 'Urgent';
-      } else if (i.expiryDate != null) {
+      } else if (currentExpiryDate != null) {
         expiryColor = Colors.green.shade600;
-        expiryText = '${i.expiryDate!.day}/${i.expiryDate!.month}/${i.expiryDate!.year}';
+        expiryText = '${currentExpiryDate.day}/${currentExpiryDate.month}/${currentExpiryDate.year}';
         statusStr = 'Fresh';
       } else if (i.shelfLifeDays != null) {
         expiryIcon = Icons.timer_outlined;
@@ -660,7 +663,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'QAR ${i.costPerUnit.toStringAsFixed(2)}', 
+                  CurrencyFormatter.format(i.costPerUnit), 
                   style: const TextStyle(color: Colors.black87, fontSize: 14, fontWeight: FontWeight.w600)
                 ),
                 const SizedBox(height: 2),
@@ -1145,9 +1148,9 @@ class _IngredientCard extends StatelessWidget {
                               color: Colors.grey[600],
                             ),
                           ),
-                          if (i.isExpiringSoon || i.isExpired) ...[
+                          if (i.isExpiringSoonForBranches(branchIds) || i.isExpiredForBranches(branchIds)) ...[
                             const SizedBox(width: 8),
-                            _expiryBadge(i),
+                            _expiryBadge(i, branchIds),
                           ],
                         ],
                       ),
@@ -1255,9 +1258,9 @@ class _IngredientCard extends StatelessWidget {
     );
   }
 
-  Widget _expiryBadge(IngredientModel i) {
-    final color = i.isExpired ? Colors.red : Colors.amber.shade700;
-    final label = i.isExpired ? 'Expired' : 'Expiring';
+  Widget _expiryBadge(IngredientModel i, List<String> branchIds) {
+    final color = i.isExpiredForBranches(branchIds) ? Colors.red : Colors.amber.shade700;
+    final label = i.isExpiredForBranches(branchIds) ? 'Expired' : 'Expiring';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(

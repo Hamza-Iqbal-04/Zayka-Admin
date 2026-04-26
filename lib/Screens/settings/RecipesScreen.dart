@@ -11,6 +11,7 @@ import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/RecipeService.dart';
 import '../../services/ingredients/IngredientService.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../utils/currency_formatter.dart';
 
 class RecipesScreen extends StatefulWidget {
   const RecipesScreen({super.key});
@@ -396,7 +397,7 @@ class _RecipeCard extends StatelessWidget {
                               border: Border.all(color: Colors.green.shade200),
                             ),
                             child: Text(
-                              'QAR ${r.totalCost.toStringAsFixed(2)}',
+                              CurrencyFormatter.format(r.totalCost),
                               style: TextStyle(
                                   color: Colors.green.shade700,
                                   fontSize: 12,
@@ -883,7 +884,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                               style: TextStyle(fontWeight: FontWeight.w600)),
                           const Spacer(),
                           Text(
-                            'QAR ${_liveCost.toStringAsFixed(2)}',
+                            CurrencyFormatter.format(_liveCost),
                             style: TextStyle(
                                 color: Colors.green.shade700,
                                 fontWeight: FontWeight.bold,

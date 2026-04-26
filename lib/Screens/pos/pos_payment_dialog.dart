@@ -49,6 +49,9 @@ class PosPaymentDialog extends StatefulWidget {
   /// existing orders.
   final bool returnPaymentOnly;
 
+  /// Optional items to include in itemized split, e.g., bulk order line items
+  final List<Map<String, dynamic>>? additionalItems;
+
   const PosPaymentDialog({
     super.key,
     required this.totalAmount,
@@ -57,6 +60,7 @@ class PosPaymentDialog extends StatefulWidget {
     this.existingTableTotal = 0.0,
     this.existingOrders = const [],
     this.returnPaymentOnly = false,
+    this.additionalItems,
   });
 
   final List<String> branchIds;
@@ -92,7 +96,20 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   double get _enteredAmount {
     if (_inputAmount.isEmpty) return 0;
-    return _roundMoney(double.tryParse(_inputAmount) ?? 0);
+    // Round to prevent precision errors
+    return (double.tryParse(_inputAmount) ?? 0);
+  }
+
+  double get _calculatedSubtotal {
+    if (widget.additionalItems != null && widget.additionalItems!.isNotEmpty) {
+      return widget.additionalItems!.fold(0.0, (sum, item) {
+        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
+        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        return sum + (price * qty);
+      });
+    }
+    final pos = context.read<PosService>();
+    return pos.subtotal + widget.existingTableTotal;
   }
 
   int get _selectedUnpaidShareIndex {
@@ -404,7 +421,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               style: TextStyle(
                 fontSize: 24,
                 fontWeight: FontWeight.bold,
-                color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                color: Theme.of(context).textTheme.bodyLarge?.color,
               ),
             ),
             Text(
@@ -489,8 +506,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             children: [
               Text(
                 '${AppConstants.currencySymbol}${_grandTotal.toStringAsFixed(2)}',
-                style: TextStyle(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+                style: const TextStyle(
+                  color: Colors.white,
                   fontSize: 32,
                   fontWeight: FontWeight.bold,
                 ),
@@ -505,8 +522,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   ),
                   child: Text(
                     '$_guestCount Guests',
-                    style: TextStyle(
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+                    style: const TextStyle(
+                      color: Colors.white,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -637,7 +654,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     );
   }
 
-  void _openItemizedSplitDialog() {
+  Future<void> _openItemizedSplitDialog() async {
     // Gather all order items: cart items + existing order items
     final pos = context.read<PosService>();
     final List<Map<String, dynamic>> allItems = [];
@@ -661,6 +678,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       allItems.add(cartItem.toOrderItemMap());
     }
 
+    if (widget.additionalItems != null) {
+      allItems.addAll(widget.additionalItems!);
+    }
+
     if (allItems.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -671,21 +692,19 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       return;
     }
 
-    // 🛠️ FIX: Capture root navigator context BEFORE popping the current dialog
-    final navContext = Navigator.of(context, rootNavigator: true).context;
-
     // Close current dialog and open itemized split
-    Navigator.pop(context);
-
-    showDialog(
-      context: navContext,
+    final result = await showDialog<PosPayment>(
+      context: context,
       barrierDismissible: false,
-      builder: (ctx) => ChangeNotifierProvider.value(
-        value: pos,
+      builder: (ctx) => MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: pos),
+          Provider.value(value: context.read<UserScopeService>()),
+        ],
         child: ItemizedSplitBillDialog(
           orderItems: allItems,
           totalAmount: _grandTotal,
-          subtotal: pos.subtotal + widget.existingTableTotal,
+          subtotal: _calculatedSubtotal,
           discountAmount: pos.discountAmount,
           taxAmount: pos.taxAmount,
           branchIds: widget.branchIds,
@@ -695,6 +714,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         ),
       ),
     );
+
+    if (result != null && mounted) {
+      Navigator.pop(context, result);
+    }
   }
 
   Widget _buildModeButton({

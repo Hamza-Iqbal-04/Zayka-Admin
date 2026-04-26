@@ -1,0 +1,189 @@
+// js/app.js — Main controller: screen navigation, URL parsing, init
+
+// ─── Screen Management ────────────────────────────────────────────────────────
+const SCREEN_IDS = ['loading','error','landing','menu','cart','tracker','closed'];
+const screens = {};
+SCREEN_IDS.forEach(id => { screens[id] = document.getElementById(`${id}-screen`); });
+
+function showScreen(screenId) {
+    SCREEN_IDS.forEach(id => {
+        const el = screens[id];
+        if (el) el.style.display = 'none';
+    });
+    const target = screens[screenId];
+    if (target) {
+        target.style.display = 'flex';
+        // Use scrollTop instead of window.scrollTo to avoid iOS PWA jank (M2)
+        target.scrollTop = 0;
+    }
+}
+
+function showError(message) {
+    const el = document.getElementById('error-message');
+    if (el) el.textContent = message || 'An unexpected error occurred.';
+    showScreen('error');
+}
+
+// ─── URL Params ───────────────────────────────────────────────────────────────
+function getUrlParams() {
+    const params = new URLSearchParams(window.location.search);
+    return {
+        token:       params.get('token'),
+        tableId:     params.get('t'),
+        branchId:    params.get('b'),
+        rotationKey: params.get('r'),
+    };
+}
+
+// ─── Device ID (persistent per-browser) ──────────────────────────────────────
+function getDeviceId() {
+    let id = localStorage.getItem('qr_device_id');
+    if (!id) {
+        id = 'dev_' + crypto.randomUUID?.() ?? (Math.random().toString(36).substr(2,9) + Date.now().toString(36));
+        localStorage.setItem('qr_device_id', id);
+    }
+    return id;
+}
+
+// ─── Global App State ─────────────────────────────────────────────────────────
+window.AppState = {
+    session:    null,
+    menu:       null,
+    branchInfo: { currency: 'QAR', name: '', tableName: '' }, // safe defaults (fixes H2)
+    cart:       [],
+    params:     getUrlParams(),
+};
+
+// ─── Entry Point ──────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+    // C3 fix: wrap everything so errors always show the error screen, never infinite spinner
+    try {
+        await _init();
+    } catch (err) {
+        console.error('[QR] Fatal init error:', err);
+        showError(err.message || 'Failed to load. Please refresh and try again.');
+    }
+});
+
+async function _init() {
+    // 1. Init Firebase (includes waiting for auth — C4 fix)
+    await initFirebase();
+
+    // 2. Validate URL params
+    const { token, tableId, branchId } = window.AppState.params;
+    if (!token || !tableId || !branchId) {
+        showError('Invalid QR Code. Please scan the code on your table again.');
+        return;
+    }
+
+    // 3. Validate QR + create/join session
+    let data;
+    try {
+        const validateFn = functions.httpsCallable('validateQrScan');
+        const result = await validateFn({
+            token,
+            tableId,
+            branchId,
+            rotationKey: window.AppState.params.rotationKey,
+            deviceId: getDeviceId(),
+        });
+        data = result.data;
+    } catch (err) {
+        const code = err.code || '';
+        if (code === 'functions/permission-denied') {
+            showError('This QR code has expired or been revoked. Please ask your server for a new one.');
+        } else if (code === 'functions/not-found') {
+            showError('This QR code is no longer active. Please ask your server for assistance.');
+        } else if (code === 'functions/failed-precondition') {
+            showError(err.message || 'The restaurant is currently closed.');
+        } else {
+            showError('Could not connect to the restaurant. Please check your connection and try again.');
+        }
+        return; // stop — error screen is already shown
+    }
+
+    // 4. Populate state
+    window.AppState.session    = { ...data.session, id: data.sessionId };
+    window.AppState.menu       = data.menu;
+    window.AppState.branchInfo = data.branchInfo;
+
+    // Restore cart from Firestore session (handles page refresh mid-order)
+    if (data.session.cart && Array.isArray(data.session.cart.items) && data.session.cart.items.length > 0) {
+        window.AppState.cart = data.session.cart.items;
+    }
+
+    // 5. Fill static UI strings
+    const name = data.branchInfo.name || 'Restaurant';
+    document.getElementById('restaurant-name').textContent      = name;
+    document.getElementById('menu-restaurant-name').textContent = name;
+    document.getElementById('table-badge').textContent          = data.session.tableName || tableId;
+
+    // 6. Start real-time listeners
+    startSessionListener(data.sessionId);
+
+    // 7. Render menu
+    renderCategories();
+    renderMenu();
+    updateCartUI();
+
+    // 8. Decide initial screen
+    if (data.session.status === 'closed') {
+        // Already closed — show closed screen directly without animation (H1 fix)
+        showScreen('closed');
+    } else if (data.session.orderIds && data.session.orderIds.length > 0) {
+        // Re-scan with existing orders — show tracker
+        renderTrackerOrders();
+        showScreen('tracker');
+    } else if (data.session.status === 'open') {
+        showScreen('landing');
+    } else {
+        showScreen('menu');
+    }
+}
+
+// ─── Landing ──────────────────────────────────────────────────────────────────
+document.getElementById('start-ordering-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('start-ordering-btn');
+    btn.disabled = true;
+
+    const count = parseInt(document.getElementById('guest-count').textContent) || 1;
+    try {
+        await db.collection('qr_sessions').doc(window.AppState.session.id).update({
+            coverCount:     count,
+            status:         'ordering',
+            lastActivityAt: firebase.firestore.FieldValue.serverTimestamp(),
+        });
+    } catch (e) {
+        console.warn('Could not update cover count:', e);
+    } finally {
+        btn.disabled = false;
+    }
+    showScreen('menu');
+});
+
+document.getElementById('guest-plus').addEventListener('click', () => {
+    const el = document.getElementById('guest-count');
+    el.textContent = Math.min(20, parseInt(el.textContent) + 1);
+});
+document.getElementById('guest-minus').addEventListener('click', () => {
+    const el = document.getElementById('guest-count');
+    el.textContent = Math.max(1, parseInt(el.textContent) - 1);
+});
+
+// ─── Navigation ───────────────────────────────────────────────────────────────
+document.getElementById('view-cart-btn').addEventListener('click',  () => showScreen('cart'));
+document.getElementById('fcb-view-cart').addEventListener('click',  () => showScreen('cart'));
+document.getElementById('cart-back-btn').addEventListener('click',  () => showScreen('menu'));
+document.getElementById('cart-browse-btn').addEventListener('click',() => showScreen('menu'));
+
+document.getElementById('order-more-btn').addEventListener('click', () => {
+    window.AppState.cart = [];
+    syncCart();           // push empty cart to Firestore
+    updateCartUI();
+    showScreen('menu');
+});
+
+document.getElementById('view-orders-btn').addEventListener('click', () => {
+    renderTrackerOrders();
+    showScreen('tracker');
+});

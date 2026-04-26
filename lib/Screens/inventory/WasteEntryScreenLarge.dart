@@ -111,11 +111,44 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    if (branchIds.isEmpty) {
+      _showError('No branch selected. Please select a branch from the top menu.');
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
     if (_itemId == null || _itemId!.isEmpty) {
       _showError('Please select an item to log waste for.');
       return;
     }
+
+    final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0.0;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm Waste Entry', style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Text('Are you sure you want to log $qty ${_unitCtrl.text.trim()} of $_itemName as waste?\n\nThis will permanently deduct the quantity from your inventory.', style: const TextStyle(fontSize: 15)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: const Text('Log Waste'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
 
     setState(() => _isLoading = true);
 
@@ -304,8 +337,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           OutlinedButton(
             onPressed: _isLoading ? null : () => Navigator.of(context).pop(),
             style: OutlinedButton.styleFrom(
-              foregroundColor: Theme.of(context).colorScheme.primary,
-              side: BorderSide(color: Theme.of(context).colorScheme.primary.withOpacity(0.3)),
+              foregroundColor: const Color(0xFF4A148C),
+              side: BorderSide(color: const Color(0xFF4A148C).withOpacity(0.3)),
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
@@ -328,7 +361,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                 : const Icon(Icons.save_rounded, size: 18),
             label: const Text('Save Entry'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
+              backgroundColor: const Color(0xFF4A148C),
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
               shape: RoundedRectangleBorder(
@@ -382,9 +415,9 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                     backgroundColor: WidgetStateProperty.resolveWith<Color?>(
                       (Set<WidgetState> states) {
                         if (states.contains(WidgetState.selected)) {
-                          return Theme.of(context).colorScheme.primary;
+                          return const Color(0xFF4A148C);
                         }
-                        return Theme.of(context).colorScheme.primary.withOpacity(0.08);
+                        return const Color(0xFF4A148C).withOpacity(0.08);
                       },
                     ),
                     foregroundColor: WidgetStateProperty.resolveWith<Color?>(
@@ -392,10 +425,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                         if (states.contains(WidgetState.selected)) {
                           return Colors.white;
                         }
-                        return Theme.of(context).colorScheme.primary;
+                        return const Color(0xFF4A148C);
                       },
                     ),
-                    side: WidgetStateProperty.all(BorderSide(color: Theme.of(context).colorScheme.primary.withOpacity(0.2))),
+                    side: WidgetStateProperty.all(BorderSide(color: const Color(0xFF4A148C).withOpacity(0.2))),
                   ),
                 ),
               ),
@@ -465,7 +498,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                       ? Icons.kitchen
                       : Icons.restaurant_menu_outlined,
                   size: 20,
-                  color: Colors.deepPurple.shade300),
+                  color: const Color(0xFF4A148C).withOpacity(0.4)),
               suffixIcon: Icon(Icons.keyboard_arrow_down_rounded,
                   color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.4)),
               border: OutlineInputBorder(
@@ -479,7 +512,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
                 borderSide:
-                    const BorderSide(color: Colors.deepPurple, width: 1.5),
+                    const BorderSide(color: Color(0xFF4A148C), width: 1.5),
               ),
               errorText: state.errorText,
               contentPadding:
@@ -627,7 +660,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
             ),
             child: ListTile(
               leading: Icon(Icons.event_outlined,
-                  size: 20, color: Colors.deepPurple.shade300),
+                  size: 20, color: const Color(0xFF4A148C).withOpacity(0.4)),
               title: const Text('Waste date & time',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
               subtitle: Text(
@@ -636,7 +669,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               ),
               trailing: IconButton(
                 icon: const Icon(Icons.edit_calendar_outlined,
-                    color: Colors.deepPurple, size: 20),
+                    color: Color(0xFF4A148C), size: 20),
                 onPressed: _pickDateTime,
               ),
             ),
@@ -761,8 +794,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
               label: const Text('Add Photo'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.deepPurple,
-                side: BorderSide(color: Colors.deepPurple.shade200),
+                foregroundColor: const Color(0xFF4A148C),
+                side: BorderSide(color: const Color(0xFF4A148C).withOpacity(0.4)),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8)),
               ),

@@ -1,0 +1,2414 @@
+import 'dart:math' as math;
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/CancellationDialog.dart';
+import '../../Widgets/RiderAssignment.dart';
+import '../../Widgets/AutoAssignmentTracker.dart';
+import '../../constants.dart';
+import '../../main.dart';
+import '../../services/DashboardThemeService.dart';
+import '../../utils/currency_formatter.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Date Preset Enum
+// ─────────────────────────────────────────────────────────────────────────────
+enum _DatePreset { today, yesterday, last7, last30, allTime, custom }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Main Screen
+// ─────────────────────────────────────────────────────────────────────────────
+class ManualAssignmentScreenLarge extends StatefulWidget {
+  const ManualAssignmentScreenLarge({super.key});
+
+  @override
+  State<ManualAssignmentScreenLarge> createState() =>
+      _ManualAssignmentScreenLargeState();
+}
+
+class _ManualAssignmentScreenLargeState
+    extends State<ManualAssignmentScreenLarge> {
+  String? _selectedOrderId;
+  bool _selectionDismissed = false;
+  String _searchQuery = '';
+  _DatePreset _datePreset = _DatePreset.today;
+  late DateTimeRange _customDateRange;
+
+  @override
+  void initState() {
+    super.initState();
+    _customDateRange = _todayRange();
+  }
+
+  // ── Query Builder ────────────────────────────────────────────────────────
+  Query<Map<String, dynamic>> _buildOrdersQuery(
+    UserScopeService userScope,
+    BranchFilterService branchFilter,
+  ) {
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+        .collection('Orders')
+        .where('status', isEqualTo: 'needs_rider_assignment')
+        .where('Order_type', isEqualTo: 'delivery')
+        .orderBy('timestamp', descending: true);
+
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
+
+    if (userScope.isSuperAdmin &&
+        (branchFilter.selectedBranchId == null ||
+            filterBranchIds.length > 10)) {
+      return query;
+    }
+
+    if (filterBranchIds.isNotEmpty) {
+      if (filterBranchIds.length == 1) {
+        return query.where('branchIds', arrayContains: filterBranchIds.first);
+      }
+      return query.where(
+        'branchIds',
+        arrayContainsAny: filterBranchIds.take(10).toList(),
+      );
+    }
+
+    if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
+      if (userScope.branchIds.length == 1) {
+        return query.where(
+          'branchIds',
+          arrayContains: userScope.branchIds.first,
+        );
+      }
+      return query.where(
+        'branchIds',
+        arrayContainsAny: userScope.branchIds.take(10).toList(),
+      );
+    }
+
+    if (!userScope.isSuperAdmin && userScope.branchIds.isEmpty) {
+      return query.where(FieldPath.documentId, isEqualTo: '__no_orders__');
+    }
+
+    return query;
+  }
+
+  // ── Build ────────────────────────────────────────────────────────────────
+  @override
+  Widget build(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = Provider.of<BranchFilterService>(context);
+    final theme = Theme.of(context);
+    final primaryColor = theme.primaryColor;
+    final themeService = context.watch<DashboardThemeService>();
+    final isDark = themeService.isDarkMode;
+    final primary = theme.primaryColor;
+    final surfaceColor = isDark ? Colors.white.withOpacity(0.02) : theme.cardColor;
+    final fieldColor = isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100];
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (userScope.branchIds.length > 1 && !branchFilter.isLoaded) {
+        branchFilter.loadBranchNames(userScope.branchIds);
+      }
+    });
+
+    final query = _buildOrdersQuery(userScope, branchFilter);
+
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: query.snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.error_outline_rounded,
+                      size: 48, color: theme.colorScheme.error.withOpacity(0.5)),
+                  const SizedBox(height: 16),
+                  Text('Unable to load assignments',
+                      style: TextStyle(
+                          color: theme.textTheme.bodyLarge?.color,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  Text('${snapshot.error}',
+                      style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 13)),
+                ],
+              ),
+            );
+          }
+
+          if (!snapshot.hasData) {
+            return Center(
+              child: CircularProgressIndicator(color: primary),
+            );
+          }
+
+          final allDocs = snapshot.data!.docs;
+          final filteredDocs = _applyFilters(allDocs, branchFilter);
+          _syncSelectedOrder(filteredDocs);
+
+          final selectedDoc = _selectionDismissed && _selectedOrderId == null
+              ? null
+              : (_resolveSelectedDoc(filteredDocs) ??
+                  (filteredDocs.isNotEmpty ? filteredDocs.first : null));
+
+          final overdueCount = filteredDocs.where((doc) {
+            final ts = (doc.data()['timestamp'] as Timestamp?)?.toDate();
+            return ts != null &&
+                DateTime.now().difference(ts).inMinutes >= 25;
+          }).length;
+
+          final avgWait = _calculateAvgWait(filteredDocs);
+
+          return Column(
+            children: [
+              // ═══════ TOP APP BAR ═══════
+              _buildAppBar(
+                theme,
+                primary,
+                branchFilter,
+                userScope,
+              ),
+
+              // ═══════ MAIN CONTENT ═══════
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Subtitle
+                      Text(
+                        'Dispatch pending delivery orders to available riders.',
+                        style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                      ),
+                      const SizedBox(height: 20),
+
+                      // ═══════ METRICS ROW ═══════
+                      _buildMetricsRow(
+                        primary: primary,
+                        pending: filteredDocs.length,
+                        overdue: overdueCount,
+                        avgWait: avgWait,
+                        branchLabel:
+                            _buildBranchLabel(userScope, branchFilter),
+                      ),
+                      const SizedBox(height: 20),
+
+                      // ═══════ FILTER BAR ═══════
+                      _buildFilterBar(context, primary),
+                      const SizedBox(height: 20),
+
+                      // ═══════ TWO-PANEL LAYOUT ═══════
+                      SizedBox(
+                        height: math.max(
+                          640.0,
+                          MediaQuery.of(context).size.height - 340,
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // Left: Order Queue
+                            SizedBox(
+                              width: 360,
+                              child: _buildOrderQueue(
+                                filteredDocs,
+                                branchFilter,
+                                selectedDoc?.id,
+                                primary,
+                              ),
+                            ),
+                            const SizedBox(width: 20),
+
+                            // Right: Detail Pane
+                            Expanded(
+                              child: selectedDoc != null
+                                  ? _AssignmentDetailPane(
+                                      orderId: selectedDoc.id,
+                                      initialOrderDoc: selectedDoc,
+                                      userScope: userScope,
+                                      branchFilter: branchFilter,
+                                      onClose: _clearSelection,
+                                    )
+                                  : _buildEmptyDetail(primary),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ── Top App Bar ──────────────────────────────────────────────────────────
+  Widget _buildAppBar(
+    ThemeData theme,
+    Color primary,
+    BranchFilterService branchFilter,
+    UserScopeService userScope,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        border: Border(
+          bottom: BorderSide(color: theme.dividerColor),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: primary.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(Icons.assignment_ind_rounded,
+                color: primary, size: 24),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            'Manual Assignment',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: theme.textTheme.bodyLarge?.color,
+            ),
+          ),
+          const Spacer(),
+          // Branch scope pill
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: primary.withOpacity(0.15)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.storefront_rounded, size: 16, color: primary),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 200),
+                  child: Text(
+                    _buildBranchLabel(userScope, branchFilter),
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: primary,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Metrics Row ──────────────────────────────────────────────────────────
+  Widget _buildMetricsRow({
+    required Color primary,
+    required int pending,
+    required int overdue,
+    required String avgWait,
+    required String branchLabel,
+  }) {
+    // Pending: scale to a reasonable ceiling (20 orders max)
+    final pendingProgress = (pending / 20).clamp(0.0, 1.0);
+
+    // Avg Wait: parse minutes from display string (e.g. "12 min", "5m", "0 min")
+    final waitMinutes = double.tryParse(
+            avgWait.replaceAll(RegExp(r'[^0-9.]'), '')) ??
+        0.0;
+    // Scale to 30 min target — higher = worse
+    final waitProgress = (waitMinutes / 30).clamp(0.0, 1.0);
+    final isWaitHigh = waitMinutes > 15;
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _MetricCard(
+            title: 'Pending Orders',
+            value: '$pending',
+            change: pending == 0 ? 'Clear' : 'Live',
+            progress: pendingProgress,
+            color: primary,
+            icon: Icons.assignment_outlined,
+          ),
+          const SizedBox(width: 16),
+          _MetricCard(
+            title: 'Overdue (25m+)',
+            value: '$overdue',
+            change: overdue > 0 ? 'Attention' : 'Stable',
+            progress: pending > 0 ? (overdue / pending).clamp(0.0, 1.0) : 0.0,
+            color: overdue > 0 ? Colors.red : primary,
+            isIncident: overdue > 0,
+            icon: Icons.access_time_filled_rounded,
+          ),
+          const SizedBox(width: 16),
+          _MetricCard(
+            title: 'Avg. Wait Time',
+            value: avgWait,
+            change: isWaitHigh ? 'Slow' : 'Good',
+            progress: waitProgress,
+            color: isWaitHigh ? Colors.orange : primary,
+            icon: Icons.hourglass_empty_rounded,
+          ),
+          const SizedBox(width: 16),
+          _MetricCard(
+            title: 'Branch Scope',
+            value: branchLabel,
+            change: 'Active',
+            progress: 1.0,
+            color: primary,
+            icon: Icons.store_mall_directory_outlined,
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Filter Bar ───────────────────────────────────────────────────────────
+  Widget _buildFilterBar(BuildContext context, Color primary) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          // Search
+          SizedBox(
+            width: 260,
+            child: TextField(
+              onChanged: (v) => setState(() => _searchQuery = v),
+              style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
+              decoration: InputDecoration(
+                hintText: 'Search order, customer, phone...',
+                hintStyle: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                prefixIcon: Icon(Icons.search, size: 18, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide.none,
+                ),
+                filled: true,
+                fillColor: Theme.of(context).brightness == Brightness.dark 
+                    ? Colors.white.withOpacity(0.05) 
+                    : Colors.grey[100],
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              ),
+            ),
+          ),
+
+          // Date chips
+          _DateChip(
+            label: 'Today',
+            selected: _datePreset == _DatePreset.today,
+            primary: primary,
+            onTap: () => setState(() => _datePreset = _DatePreset.today),
+          ),
+          _DateChip(
+            label: 'Yesterday',
+            selected: _datePreset == _DatePreset.yesterday,
+            primary: primary,
+            onTap: () => setState(() => _datePreset = _DatePreset.yesterday),
+          ),
+          _DateChip(
+            label: '7 Days',
+            selected: _datePreset == _DatePreset.last7,
+            primary: primary,
+            onTap: () => setState(() => _datePreset = _DatePreset.last7),
+          ),
+          _DateChip(
+            label: '30 Days',
+            selected: _datePreset == _DatePreset.last30,
+            primary: primary,
+            onTap: () => setState(() => _datePreset = _DatePreset.last30),
+          ),
+          _DateChip(
+            label: 'All Time',
+            selected: _datePreset == _DatePreset.allTime,
+            primary: primary,
+            onTap: () => setState(() => _datePreset = _DatePreset.allTime),
+          ),
+
+          // Custom range button
+          OutlinedButton.icon(
+            onPressed: _pickCustomRange,
+            icon: const Icon(Icons.calendar_month_rounded, size: 16),
+            label: Text(
+              _datePreset == _DatePreset.custom
+                  ? _dateRangeLabel()
+                  : 'Custom Range',
+              style: const TextStyle(fontSize: 13),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: primary,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              side: BorderSide(color: primary.withOpacity(0.2)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Order Queue Panel ────────────────────────────────────────────────────
+  Widget _buildOrderQueue(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    BranchFilterService branchFilter,
+    String? selectedOrderId,
+    Color primary,
+  ) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Column(
+        children: [
+          // Header
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Assignment Queue',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${docs.length} orders • ${_dateRangeLabel()}',
+                        style: TextStyle(
+                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: primary.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(
+                    '${docs.length}',
+                    style: TextStyle(
+                      color: primary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: Theme.of(context).dividerColor),
+
+          // List
+          Expanded(
+            child: docs.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.assignment_turned_in_outlined,
+                            size: 48, color: Theme.of(context).dividerColor),
+                        const SizedBox(height: 16),
+                        Text(
+                          'No pending assignments',
+                          style: TextStyle(
+                            color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.5),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Adjust filters to see more orders.',
+                          style: TextStyle(
+                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.4),
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: docs.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      final doc = docs[index];
+                      return _OrderTile(
+                        doc: doc,
+                        isSelected: doc.id == selectedOrderId,
+                        branchFilter: branchFilter,
+                        onTap: () {
+                          setState(() {
+                            _selectedOrderId = doc.id;
+                            _selectionDismissed = false;
+                          });
+                        },
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Empty Detail State ───────────────────────────────────────────────────
+  Widget _buildEmptyDetail(Color primary) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.touch_app_rounded, size: 64, color: Theme.of(context).dividerColor),
+            const SizedBox(height: 16),
+            Text(
+              'Select an order to view details',
+              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 16),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Order info, customer details, and rider selection will appear here.',
+              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.3), fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Helpers ──────────────────────────────────────────────────────────────
+
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _applyFilters(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    BranchFilterService branchFilter,
+  ) {
+    return docs.where((doc) {
+      final data = doc.data();
+      final ts = (data['timestamp'] as Timestamp?)?.toDate();
+      if (!_matchesDateRange(ts)) return false;
+      if (!_matchesSearch(data, doc.id, branchFilter)) return false;
+      return true;
+    }).toList()
+      ..sort((a, b) {
+        final aTime = (a.data()['timestamp'] as Timestamp?)?.toDate() ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final bTime = (b.data()['timestamp'] as Timestamp?)?.toDate() ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return bTime.compareTo(aTime);
+      });
+  }
+
+  bool _matchesSearch(
+    Map<String, dynamic> data,
+    String orderId,
+    BranchFilterService branchFilter,
+  ) {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+
+    final branchIds =
+        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    final branchNames =
+        branchIds.map((id) => branchFilter.getBranchName(id)).join(' ').toLowerCase();
+
+    final values = [
+      orderId,
+      OrderNumberHelper.getDisplayNumber(data, orderId: orderId),
+      data['customerName']?.toString() ?? '',
+      data['customerPhone']?.toString() ?? '',
+      data['assignmentNotes']?.toString() ?? '',
+      branchNames,
+    ];
+    return values.any((v) => v.toLowerCase().contains(q));
+  }
+
+  bool _matchesDateRange(DateTime? ts) {
+    if (ts == null) return false;
+    final range = _activeDateRange;
+    return !ts.isBefore(range.start) && !ts.isAfter(range.end);
+  }
+
+  DateTimeRange get _activeDateRange {
+    switch (_datePreset) {
+      case _DatePreset.today:
+        return _todayRange();
+      case _DatePreset.yesterday:
+        final now = DateTime.now();
+        final start = DateTime(now.year, now.month, now.day)
+            .subtract(const Duration(days: 1));
+        return DateTimeRange(
+          start: start,
+          end: DateTime(start.year, start.month, start.day, 23, 59, 59, 999),
+        );
+      case _DatePreset.last7:
+        final now = DateTime.now();
+        return DateTimeRange(
+          start: DateTime(now.year, now.month, now.day)
+              .subtract(const Duration(days: 6)),
+          end: DateTime(now.year, now.month, now.day, 23, 59, 59, 999),
+        );
+      case _DatePreset.last30:
+        final now = DateTime.now();
+        return DateTimeRange(
+          start: DateTime(now.year, now.month, now.day)
+              .subtract(const Duration(days: 29)),
+          end: DateTime(now.year, now.month, now.day, 23, 59, 59, 999),
+        );
+      case _DatePreset.allTime:
+        return DateTimeRange(
+          start: DateTime.fromMillisecondsSinceEpoch(0),
+          end: DateTime(9999, 12, 31, 23, 59, 59, 999),
+        );
+      case _DatePreset.custom:
+        return _customDateRange;
+    }
+  }
+
+  DateTimeRange _todayRange() {
+    final now = DateTime.now();
+    return DateTimeRange(
+      start: DateTime(now.year, now.month, now.day),
+      end: DateTime(now.year, now.month, now.day, 23, 59, 59, 999),
+    );
+  }
+
+  String _dateRangeLabel() {
+    switch (_datePreset) {
+      case _DatePreset.today:
+        return 'Today';
+      case _DatePreset.yesterday:
+        return 'Yesterday';
+      case _DatePreset.last7:
+        return 'Last 7 Days';
+      case _DatePreset.last30:
+        return 'Last 30 Days';
+      case _DatePreset.allTime:
+        return 'All Time';
+      case _DatePreset.custom:
+        return '${DateFormat('MMM d').format(_customDateRange.start)} – ${DateFormat('MMM d, yyyy').format(_customDateRange.end)}';
+    }
+  }
+
+  String _buildBranchLabel(
+    UserScopeService userScope,
+    BranchFilterService branchFilter,
+  ) {
+    if (branchFilter.selectedBranchId != null) {
+      return branchFilter.getBranchName(branchFilter.selectedBranchId!);
+    }
+    if (userScope.isSuperAdmin) return 'All Branches';
+    if (userScope.branchIds.length == 1) {
+      return branchFilter.getBranchName(userScope.branchIds.first);
+    }
+    return '${userScope.branchIds.length} Branches';
+  }
+
+  String _calculateAvgWait(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    if (docs.isEmpty) return '0m';
+    final now = DateTime.now();
+    double total = 0;
+    int count = 0;
+    for (final doc in docs) {
+      final ts = (doc.data()['timestamp'] as Timestamp?)?.toDate();
+      if (ts != null) {
+        total += now.difference(ts).inMinutes;
+        count++;
+      }
+    }
+    if (count == 0) return '0m';
+    final avg = total / count;
+    if (avg < 60) return '${avg.round()}m';
+    return '${(avg / 60).toStringAsFixed(1)}h';
+  }
+
+  Future<void> _pickCustomRange() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+      initialDateRange: _customDateRange,
+      helpText: 'Select Assignment Date Range',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _customDateRange = DateTimeRange(
+        start: DateTime(picked.start.year, picked.start.month, picked.start.day),
+        end: DateTime(
+          picked.end.year, picked.end.month, picked.end.day, 23, 59, 59, 999,
+        ),
+      );
+      _datePreset = _DatePreset.custom;
+    });
+  }
+
+  void _syncSelectedOrder(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    final currentSelection = _resolveSelectedDoc(docs);
+    final shouldKeepDismissed =
+        _selectionDismissed && _selectedOrderId == null && docs.isNotEmpty;
+    final nextSelected = shouldKeepDismissed
+        ? null
+        : (currentSelection ?? (docs.isNotEmpty ? docs.first : null));
+
+    if (nextSelected == null) {
+      if (_selectedOrderId == null && docs.isNotEmpty) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _selectedOrderId = null;
+          if (docs.isEmpty) _selectionDismissed = false;
+        });
+      });
+      return;
+    }
+
+    if (_selectedOrderId == nextSelected.id) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _selectedOrderId == nextSelected.id) return;
+      setState(() => _selectedOrderId = nextSelected.id);
+    });
+  }
+
+  QueryDocumentSnapshot<Map<String, dynamic>>? _resolveSelectedDoc(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    for (final doc in docs) {
+      if (doc.id == _selectedOrderId) return doc;
+    }
+    return null;
+  }
+
+  void _clearSelection() {
+    if (!mounted) return;
+    setState(() {
+      _selectedOrderId = null;
+      _selectionDismissed = true;
+    });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Metric Card (same style as Riders screen)
+// ─────────────────────────────────────────────────────────────────────────────
+class _MetricCard extends StatelessWidget {
+  final String title;
+  final String value;
+  final String change;
+  final double progress;
+  final Color color;
+  final bool isIncident;
+  final IconData? icon;
+
+  const _MetricCard({
+    required this.title,
+    required this.value,
+    required this.change,
+    required this.progress,
+    required this.color,
+    this.isIncident = false,
+    this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final statusColor = isIncident ? Colors.red : color;
+
+    return Container(
+      width: 210,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.dividerColor),
+      ),
+      child: Stack(
+        children: [
+          if (icon != null)
+            Positioned(
+              top: 0,
+              right: 0,
+              child: Icon(
+                icon,
+                color: statusColor.withOpacity(isDark ? 0.18 : 0.05),
+                size: 48,
+              ),
+            ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: theme.textTheme.bodyMedium?.color?.withOpacity(isDark ? 0.8 : 0.5),
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: statusColor.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      change,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: statusColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  height: 1.2,
+                  color: theme.textTheme.bodyLarge?.color,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  minHeight: 5,
+                  value: progress.clamp(0.0, 1.0),
+                  backgroundColor: isDark 
+                      ? Colors.white.withOpacity(0.08) 
+                      : Colors.grey[200]!.withOpacity(0.2),
+                  valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Date Preset Chip
+// ─────────────────────────────────────────────────────────────────────────────
+class _DateChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final Color primary;
+  final VoidCallback onTap;
+
+  const _DateChip({
+    required this.label,
+    required this.selected,
+    required this.primary,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? primary : primary.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.05 : 0.08),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: selected ? primary : Theme.of(context).dividerColor.withOpacity(0.5),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected 
+                ? Colors.white 
+                : (Theme.of(context).brightness == Brightness.dark 
+                    ? Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7) 
+                    : primary),
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Order List Tile (compact)
+// ─────────────────────────────────────────────────────────────────────────────
+class _OrderTile extends StatelessWidget {
+  final QueryDocumentSnapshot<Map<String, dynamic>> doc;
+  final bool isSelected;
+  final BranchFilterService branchFilter;
+  final VoidCallback onTap;
+
+  const _OrderTile({
+    required this.doc,
+    required this.isSelected,
+    required this.branchFilter,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final data = doc.data();
+    final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
+    final totalAmount = (data['totalAmount'] as num? ?? 0).toDouble();
+    final customerName =
+        (data['customerName'] ?? 'Unknown Customer').toString();
+    final orderNumber =
+        OrderNumberHelper.getDisplayNumber(data, orderId: doc.id);
+    final branchLabel = _branchLabel(data);
+    final manualNote = (data['assignmentNotes'] ?? '').toString().trim();
+    final waitDuration =
+        timestamp != null ? DateTime.now().difference(timestamp) : null;
+    final waitColor = _waitColor(waitDuration, context);
+    final primary = Theme.of(context).primaryColor;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? primary.withOpacity(0.06)
+                : Theme.of(context).cardColor,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isSelected
+                  ? primary.withOpacity(0.3)
+                  : Theme.of(context).dividerColor,
+              width: isSelected ? 1.5 : 1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Row 1: Order number + wait badge
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Order #$orderNumber',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: isSelected
+                            ? primary
+                            : Theme.of(context).textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: waitColor.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      waitDuration == null
+                          ? '--'
+                          : _formatWait(waitDuration),
+                      style: TextStyle(
+                        color: waitColor,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+
+              // Row 2: Customer name
+              Text(
+                customerName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Row 3: Info pills
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _Pill(
+                    icon: Icons.schedule_rounded,
+                    label: timestamp == null
+                        ? 'No time'
+                        : DateFormat('hh:mm a').format(timestamp),
+                  ),
+                  _Pill(
+                    icon: Icons.storefront_rounded,
+                    label: branchLabel,
+                  ),
+                  _Pill(
+                    icon: Icons.payments_outlined,
+                    label: CurrencyFormatter.format(totalAmount),
+                  ),
+                ],
+              ),
+
+              // Optional: manual note
+              if (manualNote.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.12 : 0.06),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.25 : 0.12)),
+                  ),
+                  child: Text(
+                    manualNote,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Theme.of(context).brightness == Brightness.dark ? Colors.orange[300] : Colors.orange.shade900,
+                      fontWeight: FontWeight.w500,
+                      fontSize: 11,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _branchLabel(Map<String, dynamic> data) {
+    final branchIds =
+        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    if (branchIds.isEmpty) return 'No Branch';
+    final first = branchFilter.getBranchName(branchIds.first);
+    if (branchIds.length == 1) return first;
+    return '$first +${branchIds.length - 1}';
+  }
+
+  static Color _waitColor(Duration? d, BuildContext context) {
+    if (d == null) return Theme.of(context).hintColor.withOpacity(0.5);
+    if (d.inMinutes >= 25) return Colors.red;
+    if (d.inMinutes >= 12) return Colors.orange;
+    return Colors.green;
+  }
+
+  static String _formatWait(Duration d) {
+    if (d.inMinutes < 1) return '< 1m';
+    if (d.inHours < 1) return '${d.inMinutes}m';
+    return '${d.inHours}h ${d.inMinutes % 60}m';
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Info Pill
+// ─────────────────────────────────────────────────────────────────────────────
+class _Pill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _Pill({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: Theme.of(context).dividerColor.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 130),
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7),
+                fontWeight: FontWeight.w600,
+                fontSize: 11,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Detail Pane
+// ─────────────────────────────────────────────────────────────────────────────
+class _AssignmentDetailPane extends StatefulWidget {
+  final String orderId;
+  final QueryDocumentSnapshot<Map<String, dynamic>> initialOrderDoc;
+  final UserScopeService userScope;
+  final BranchFilterService branchFilter;
+  final VoidCallback onClose;
+
+  const _AssignmentDetailPane({
+    required this.orderId,
+    required this.initialOrderDoc,
+    required this.userScope,
+    required this.branchFilter,
+    required this.onClose,
+  });
+
+  @override
+  State<_AssignmentDetailPane> createState() => _AssignmentDetailPaneState();
+}
+
+class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
+  bool _isCancelling = false;
+  String? _assigningRiderId;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.primaryColor;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.dividerColor),
+      ),
+      child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: FirebaseFirestore.instance
+            .collection('Orders')
+            .doc(widget.orderId)
+            .snapshots(),
+        builder: (context, snapshot) {
+          final doc = snapshot.data;
+          final fallbackData = widget.initialOrderDoc.data();
+          final data = doc?.data() ?? fallbackData;
+
+          if (snapshot.hasError) {
+            return _StateCard(
+              icon: Icons.error_outline_rounded,
+              title: 'Unable to open order details',
+              subtitle: '${snapshot.error}',
+              color: Colors.red,
+              actionLabel: 'Close',
+              onAction: widget.onClose,
+            );
+          }
+
+          if (!snapshot.hasData && data.isEmpty) {
+            return Center(child: CircularProgressIndicator(color: primary));
+          }
+
+          if (doc != null && !doc.exists) {
+            return _StateCard(
+              icon: Icons.inventory_2_outlined,
+              title: 'Order no longer available',
+              subtitle:
+                  'This assignment was removed or completed from another screen.',
+              color: Colors.grey,
+              actionLabel: 'Close',
+              onAction: widget.onClose,
+            );
+          }
+
+          final status = (data['status'] ?? '').toString();
+          if (status.isNotEmpty && status != 'needs_rider_assignment') {
+            return _StateCard(
+              icon: Icons.check_circle_outline_rounded,
+              title: 'Assignment no longer required',
+              subtitle:
+                  'This order is now in "$status" status and has left the manual assignment queue.',
+              color: Colors.green,
+              actionLabel: 'Back to Queue',
+              onAction: widget.onClose,
+            );
+          }
+
+          final orderNumber =
+              OrderNumberHelper.getDisplayNumber(data, orderId: widget.orderId);
+          final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
+          final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
+          final targetBranchId = _resolveTargetBranchId(data);
+          final branchLabel = _resolveBranchLabel(data);
+          final waitDuration =
+              timestamp != null ? DateTime.now().difference(timestamp) : null;
+
+          return Column(
+            children: [
+              // ── Detail Header ──
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Row(
+                  children: [
+                    IconButton(
+                      onPressed: widget.onClose,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      tooltip: 'Back to queue',
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Order #$orderNumber',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              color: theme.textTheme.bodyLarge?.color,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              _Pill(
+                                icon: Icons.schedule_rounded,
+                                label: timestamp == null
+                                    ? 'No timestamp'
+                                    : DateFormat('MMM d, hh:mm a')
+                                        .format(timestamp),
+                              ),
+                              _Pill(
+                                icon: Icons.timer_rounded,
+                                label: waitDuration == null
+                                    ? '--'
+                                    : _formatWaitDuration(waitDuration),
+                              ),
+                              _Pill(
+                                icon: Icons.storefront_rounded,
+                                label: branchLabel,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _isCancelling ? null : _handleCancelOrder,
+                      icon: _isCancelling
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child:
+                                  CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.cancel_outlined, size: 18),
+                      label: Text(
+                          _isCancelling ? 'Cancelling...' : 'Cancel Order'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red,
+                        side: BorderSide(color: Colors.red.withOpacity(0.3)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: theme.dividerColor),
+
+              // ── Detail Body ──
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final stacked = constraints.maxWidth < 960;
+
+                    if (stacked) {
+                      return Column(
+                        children: [
+                          Expanded(
+                            flex: 4,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                children: [
+                                  if (data['autoAssignFailed'] == true ||
+                                      data['autoAssignStarted'] == true) ...[
+                                    AutoAssignmentTracker(
+                                      orderId: widget.orderId,
+                                      compact: false,
+                                      onManualAssign: () {},
+                                    ),
+                                    const SizedBox(height: 16),
+                                  ],
+                                  _OrderOverview(
+                                    data: data,
+                                    branchLabel: branchLabel,
+                                    timestamp: timestamp,
+                                    items: items,
+                                    theme: theme,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const Divider(height: 1),
+                          Expanded(
+                            flex: 3,
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: _RiderSelectionPanel(
+                                branchId: targetBranchId,
+                                branchLabel: branchLabel,
+                                assigningRiderId: _assigningRiderId,
+                                onAssign: _handleAssign,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        Expanded(
+                          flex: 5,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              children: [
+                                if (data['autoAssignFailed'] == true ||
+                                    data['autoAssignStarted'] == true) ...[
+                                  AutoAssignmentTracker(
+                                    orderId: widget.orderId,
+                                    compact: false,
+                                    onManualAssign: () {},
+                                  ),
+                                  const SizedBox(height: 16),
+                                ],
+                                _OrderOverview(
+                                  data: data,
+                                  branchLabel: branchLabel,
+                                  timestamp: timestamp,
+                                  items: items,
+                                  theme: theme,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        VerticalDivider(width: 1, color: theme.dividerColor),
+                        SizedBox(
+                          width: math.min(380, constraints.maxWidth * 0.36),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: _RiderSelectionPanel(
+                              branchId: targetBranchId,
+                              branchLabel: branchLabel,
+                              assigningRiderId: _assigningRiderId,
+                              onAssign: _handleAssign,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  String _resolveTargetBranchId(Map<String, dynamic> data) {
+    final branchIds =
+        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    if (branchIds.isNotEmpty) return branchIds.first;
+    if (widget.userScope.branchIds.isNotEmpty) {
+      return widget.userScope.branchIds.first;
+    }
+    return '';
+  }
+
+  String _resolveBranchLabel(Map<String, dynamic> data) {
+    final branchIds =
+        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    if (branchIds.isEmpty) return 'Unassigned Branch';
+    final firstName = widget.branchFilter.getBranchName(branchIds.first);
+    if (branchIds.length == 1) return firstName;
+    return '$firstName +${branchIds.length - 1}';
+  }
+
+  Future<void> _handleCancelOrder() async {
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => const CancellationReasonDialog(
+        title: 'Cancel Order?',
+        confirmText: 'Confirm Cancel',
+        reasons: CancellationReasons.orderReasons,
+      ),
+    );
+
+    if (reason == null || reason.trim().isEmpty) return;
+
+    setState(() => _isCancelling = true);
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(widget.orderId)
+          .update({
+        'status': 'cancelled',
+        'cancellationReason': reason.trim(),
+        'cancelledAt': FieldValue.serverTimestamp(),
+        'cancelledBy': 'Admin Integration',
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Order cancelled successfully'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      widget.onClose();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to cancel order: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isCancelling = false);
+    }
+  }
+
+  Future<void> _handleAssign(String riderId) async {
+    setState(() => _assigningRiderId = riderId);
+
+    final result = await RiderAssignmentService.manualAssignRider(
+      orderId: widget.orderId,
+      riderId: riderId,
+    );
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor: result.backgroundColor,
+      ),
+    );
+
+    if (result.isSuccess) {
+      widget.onClose();
+      return;
+    }
+
+    setState(() => _assigningRiderId = null);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Order Overview (detail sections)
+// ─────────────────────────────────────────────────────────────────────────────
+class _OrderOverview extends StatelessWidget {
+  final Map<String, dynamic> data;
+  final String branchLabel;
+  final DateTime? timestamp;
+  final List<Map<String, dynamic>> items;
+  final ThemeData theme;
+
+  const _OrderOverview({
+    required this.data,
+    required this.branchLabel,
+    required this.timestamp,
+    required this.items,
+    required this.theme,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final customerName =
+        (data['customerName'] ?? 'Unknown Customer').toString();
+    final customerPhone = (data['customerPhone'] ?? 'No phone').toString();
+    final paymentMethod =
+        (data['paymentMethod'] ?? 'Not specified').toString();
+    final manualNote =
+        (data['assignmentNotes'] ?? data['autoAssignError'] ?? '')
+            .toString()
+            .trim();
+    final orderNotes = (data['orderNotes'] ?? '').toString().trim();
+    final totalAmount = (data['totalAmount'] as num? ?? 0).toDouble();
+    final subtotal = (data['subtotal'] as num? ?? 0).toDouble();
+    final deliveryCharge = (data['riderPaymentAmount'] as num? ??
+            data['deliveryFee'] as num? ??
+            data['deliveryCharge'] as num? ??
+            0)
+        .toDouble();
+    final waitDuration =
+        timestamp != null ? DateTime.now().difference(timestamp!) : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Assignment Summary
+        _Section(
+          title: 'Assignment Summary',
+          icon: Icons.assignment_late_outlined,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final tileWidth = constraints.maxWidth < 520
+                  ? constraints.maxWidth
+                  : math.min((constraints.maxWidth - 12) / 2, 200.0);
+
+              return Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  SizedBox(
+                    width: tileWidth,
+                    child: _SummaryTile(
+                        label: 'Placed At',
+                        value: timestamp == null
+                            ? 'Unavailable'
+                            : DateFormat('MMM d, yyyy hh:mm a')
+                                .format(timestamp!)),
+                  ),
+                  SizedBox(
+                    width: tileWidth,
+                    child: _SummaryTile(
+                        label: 'Wait Time',
+                        value: waitDuration == null
+                            ? '--'
+                            : _formatWaitDuration(waitDuration)),
+                  ),
+                  SizedBox(
+                    width: tileWidth,
+                    child: _SummaryTile(label: 'Branch', value: branchLabel),
+                  ),
+                  SizedBox(
+                    width: tileWidth,
+                    child:
+                        _SummaryTile(label: 'Payment', value: paymentMethod),
+                  ),
+                  SizedBox(
+                    width: tileWidth,
+                    child: _SummaryTile(
+                        label: 'Order Type',
+                        value:
+                            (data['Order_type'] ?? 'delivery').toString()),
+                  ),
+                  SizedBox(
+                    width: tileWidth,
+                    child: _SummaryTile(label: 'Items', value: '${items.length}'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Customer Details
+        _Section(
+          title: 'Customer Details',
+          icon: Icons.person_outline_rounded,
+          child: Column(
+            children: [
+              _DetailRow(
+                  icon: Icons.badge_outlined,
+                  label: 'Customer',
+                  value: customerName),
+              const SizedBox(height: 12),
+              _DetailRow(
+                  icon: Icons.phone_outlined,
+                  label: 'Phone',
+                  value: customerPhone),
+              const SizedBox(height: 12),
+              _DetailRow(
+                  icon: Icons.location_on_outlined,
+                  label: 'Address',
+                  value: _formatAddress(data['deliveryAddress'])),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Items & Notes
+        _Section(
+          title: 'Items & Notes',
+          icon: Icons.receipt_long_outlined,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (items.isEmpty)
+                Text('No line items available.',
+                    style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)))
+              else
+                ...items.take(8).map((item) => _buildItemRow(context, item)),
+              if (items.length > 8) ...[
+                const SizedBox(height: 10),
+                Text('+${items.length - 8} more items',
+                    style: TextStyle(
+                        color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5), fontWeight: FontWeight.w600)),
+              ],
+              if (orderNotes.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withOpacity(0.04),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(orderNotes,
+                      style: TextStyle(
+                          color: theme.textTheme.bodyLarge?.color, height: 1.45)),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Billing
+        _Section(
+          title: 'Billing',
+          icon: Icons.payments_outlined,
+          child: Column(
+            children: [
+              _AmountRow(label: 'Subtotal', amount: subtotal),
+              if (deliveryCharge > 0) ...[
+                const SizedBox(height: 10),
+                _AmountRow(label: 'Delivery Fee', amount: deliveryCharge),
+              ],
+              const SizedBox(height: 10),
+              Divider(height: 1, color: theme.dividerColor),
+              const SizedBox(height: 10),
+              _AmountRow(label: 'Total', amount: totalAmount, emphasize: true),
+            ],
+          ),
+        ),
+
+        // Manual assignment reason
+        if (manualNote.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.orange.withOpacity(0.07),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.orange.withOpacity(0.15)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Manual Assignment Reason',
+                    style: TextStyle(
+                        color: Colors.orange.shade900,
+                        fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                Text(manualNote,
+                    style: TextStyle(
+                        color: Colors.orange.shade900, height: 1.45)),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildItemRow(BuildContext context, Map<String, dynamic> item) {
+    final name = (item['name'] ?? item['title'] ?? 'Unknown Item').toString();
+    final qty = item['quantity'] ?? item['qty'] ?? 1;
+    final note = (item['note'] ?? '').toString();
+    final primary = Theme.of(context).primaryColor;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Center(
+              child: Text('$qty',
+                  style: TextStyle(
+                      color: primary, fontWeight: FontWeight.w700)),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name,
+                    style: TextStyle(fontWeight: FontWeight.w700, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                if (note.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(note,
+                        style: TextStyle(
+                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 13)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _formatAddress(dynamic addressData) {
+    if (addressData == null) return 'No address provided';
+    if (addressData is String) {
+      final v = addressData.trim();
+      return v.isEmpty ? 'No address provided' : v;
+    }
+    if (addressData is Map) {
+      final parts = [
+        addressData['buildingName']?.toString() ?? '',
+        addressData['street']?.toString() ?? '',
+        addressData['area']?.toString() ?? '',
+        addressData['zone']?.toString() ?? '',
+        addressData['landmark']?.toString() ?? '',
+      ].where((p) => p.trim().isNotEmpty).toList();
+      return parts.isEmpty ? 'No address provided' : parts.join(', ');
+    }
+    return addressData.toString();
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Rider Selection Panel
+// ─────────────────────────────────────────────────────────────────────────────
+class _RiderSelectionPanel extends StatefulWidget {
+  final String branchId;
+  final String branchLabel;
+  final String? assigningRiderId;
+  final ValueChanged<String> onAssign;
+
+  const _RiderSelectionPanel({
+    required this.branchId,
+    required this.branchLabel,
+    required this.assigningRiderId,
+    required this.onAssign,
+  });
+
+  @override
+  State<_RiderSelectionPanel> createState() => _RiderSelectionPanelState();
+}
+
+class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
+  String _searchQuery = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).primaryColor;
+
+    if (widget.branchId.isEmpty) {
+      return _StateCard(
+        icon: Icons.storefront_outlined,
+        title: 'Branch missing on order',
+        subtitle:
+            'This order has no branch assigned, so rider availability cannot be scoped correctly.',
+        color: Colors.orange,
+      );
+    }
+
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+        .collection('staff')
+        .where('staffType', isEqualTo: 'driver');
+    query = query.where('branchIds', arrayContains: widget.branchId);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Available Riders',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Theme.of(context).textTheme.bodyLarge?.color),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Riders from ${widget.branchLabel}',
+          style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 13),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
+          decoration: InputDecoration(
+            hintText: 'Search rider...',
+            prefixIcon: Icon(Icons.search, size: 18, color: Theme.of(context).hintColor),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide.none,
+            ),
+            filled: true,
+            fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Expanded(
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: query.snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return _StateCard(
+                  icon: Icons.error_outline_rounded,
+                  title: 'Rider feed unavailable',
+                  subtitle: '${snapshot.error}',
+                  color: Colors.red,
+                );
+              }
+
+              if (!snapshot.hasData) {
+                return Center(
+                    child: CircularProgressIndicator(color: primary));
+              }
+
+              final docs = snapshot.data!.docs.where((doc) {
+                final data = doc.data();
+                if (_searchQuery.isEmpty) return true;
+                final name = (data['name'] ?? '').toString().toLowerCase();
+                final phone = (data['phone'] ?? '').toString().toLowerCase();
+                return name.contains(_searchQuery) ||
+                    phone.contains(_searchQuery);
+              }).toList()
+                ..sort((a, b) {
+                  final aName = (a.data()['name'] ?? '').toString();
+                  final bName = (b.data()['name'] ?? '').toString();
+                  return aName.toLowerCase().compareTo(bName.toLowerCase());
+                });
+
+              if (docs.isEmpty) {
+                return _StateCard(
+                  icon: Icons.delivery_dining_rounded,
+                  title: 'No riders found',
+                  subtitle:
+                      'No riders assigned to this branch match your search.',
+                  color: primary,
+                );
+              }
+
+              return ListView.separated(
+                itemCount: docs.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, index) {
+                  final doc = docs[index];
+                  final data = doc.data();
+                  final vehicleMap =
+                      (data['vehicle'] as Map?)?.cast<String, dynamic>() ??
+                          <String, dynamic>{};
+                  final isAssigning = widget.assigningRiderId == doc.id;
+                  final name = (data['name'] ?? 'Unknown Rider').toString();
+                  final phone = (data['phone'] ?? 'No phone').toString();
+                  final rating =
+                      (data['rating'] ?? data['riderRating'] ?? '0')
+                          .toString();
+                  final totalDeliveries =
+                      (data['totalDeliveries'] as num?)?.toInt() ?? 0;
+                  final vehicleType =
+                      (vehicleMap['type'] ?? 'Vehicle').toString();
+                  final vehicleNumber =
+                      (vehicleMap['number'] ?? '').toString().trim();
+
+                  final isOnline = data['status'] == 'online';
+                  final isAvailable = data['isAvailable'] ?? false;
+
+                  return Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Stack(
+                              children: [
+                                CircleAvatar(
+                                  radius: 20,
+                                  backgroundColor:
+                                      primary.withOpacity(0.1),
+                                  child: Icon(
+                                      Icons.person_outline_rounded,
+                                      color: primary,
+                                      size: 20),
+                                ),
+                                Positioned(
+                                  right: 0,
+                                  bottom: 0,
+                                  child: Container(
+                                    width: 12,
+                                    height: 12,
+                                    decoration: BoxDecoration(
+                                      color: (isOnline && isAvailable)
+                                          ? Colors.green
+                                          : isOnline
+                                              ? Colors.orange
+                                              : Colors.grey,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                          color: Theme.of(context).cardColor, width: 2),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.start,
+                                children: [
+                                  Text(name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w800)),
+                                  const SizedBox(height: 2),
+                                  Text(phone,
+                                      style: TextStyle(
+                                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                                          fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: (isOnline
+                                        ? Colors.green
+                                        : Colors.grey)
+                                    .withOpacity(0.08),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                isOnline ? 'ONLINE' : 'OFFLINE',
+                                style: TextStyle(
+                                  color:
+                                      isOnline ? Colors.green : Colors.grey,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _Pill(
+                              icon: Icons.two_wheeler_rounded,
+                              label: vehicleNumber.isEmpty
+                                  ? vehicleType
+                                  : '$vehicleType • $vehicleNumber',
+                            ),
+                            _Pill(
+                              icon: Icons.star_rounded,
+                              label: rating,
+                            ),
+                            _Pill(
+                              icon: Icons.local_shipping_outlined,
+                              label: '$totalDeliveries deliveries',
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: widget.assigningRiderId == null
+                                ? () => widget.onAssign(doc.id)
+                                : null,
+                            icon: isAssigning
+                                ? SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.check_circle_outline_rounded),
+                            label: Text(
+                                isAssigning ? 'Assigning...' : 'Assign Rider'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primary,
+                              foregroundColor: Colors.white,
+                              disabledBackgroundColor:
+                                  primary.withOpacity(0.5),
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared Building Blocks
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _Section extends StatelessWidget {
+  final String title;
+  final IconData icon;
+  final Widget child;
+
+  const _Section({
+    required this.title,
+    required this.icon,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).primaryColor;
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.dividerColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: theme.textTheme.bodyLarge?.color,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryTile extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _SummaryTile({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).primaryColor;
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: primary.withOpacity(theme.brightness == Brightness.dark ? 0.08 : 0.04),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label.toUpperCase(),
+            style: TextStyle(
+              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4),
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.0,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            value,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: theme.textTheme.bodyLarge?.color,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              height: 1.35,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+
+  const _DetailRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+        const SizedBox(width: 12),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 72, maxWidth: 110),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            value.isEmpty ? '-' : value,
+            style: TextStyle(fontWeight: FontWeight.w600, height: 1.45, color: theme.textTheme.bodyLarge?.color),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AmountRow extends StatelessWidget {
+  final String label;
+  final double amount;
+  final bool emphasize;
+
+  const _AmountRow({
+    required this.label,
+    required this.amount,
+    this.emphasize = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.primaryColor;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: emphasize ? theme.textTheme.bodyLarge?.color : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+            fontWeight: emphasize ? FontWeight.w800 : FontWeight.w600,
+          ),
+        ),
+        Text(
+          CurrencyFormatter.format(amount),
+          style: TextStyle(
+            color: emphasize ? primary : theme.textTheme.bodyLarge?.color,
+            fontWeight: emphasize ? FontWeight.w800 : FontWeight.w700,
+            fontSize: emphasize ? 16 : 14,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StateCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  const _StateCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 400),
+        padding: const EdgeInsets.all(32),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withOpacity(0.15)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 48, color: color),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+            ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 18),
+              FilledButton.tonalIcon(
+                onPressed: onAction,
+                icon: const Icon(Icons.arrow_back_rounded),
+                label: Text(actionLabel!),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Utility
+// ─────────────────────────────────────────────────────────────────────────────
+String _formatWaitDuration(Duration d) {
+  if (d.inMinutes < 1) return '< 1m';
+  if (d.inHours < 1) return '${d.inMinutes}m waiting';
+  return '${d.inHours}h ${d.inMinutes % 60}m waiting';
+}

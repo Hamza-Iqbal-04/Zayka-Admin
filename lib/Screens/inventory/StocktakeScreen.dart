@@ -11,6 +11,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/InventoryService.dart';
 import '../../services/CsvExportService.dart';
+import '../../utils/currency_formatter.dart';
 
 
 
@@ -598,7 +599,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
             Column(
               children: [
                 _summaryRow('Total Variance Value',
-                    'QAR ${totalVarianceValue.toStringAsFixed(2)}',
+                    CurrencyFormatter.format(totalVarianceValue),
                     color: totalVarianceValue < 0
                         ? Colors.red
                         : (totalVarianceValue > 0

@@ -162,6 +162,26 @@ class AppConstants {
   // Transfer Types (extended)
   static const String transferTypeInterBranch = 'inter_branch';
 
+  // --- QR Table Ordering ---
+  static const String collectionQrSessions = 'qr_sessions';
+  static const String collectionQrTokens = 'qr_tokens';
+  static const String collectionQrServiceRequests = 'qr_service_requests';
+
+  // QR Session Statuses
+  static const String qrSessionOpen = 'open';
+  static const String qrSessionOrdering = 'ordering';
+  static const String qrSessionWaitingPayment = 'waiting_payment';
+  static const String qrSessionClosed = 'closed';
+
+  // QR Service Request Types
+  static const String qrRequestCallWaiter = 'call_waiter';
+  static const String qrRequestBill = 'request_bill';
+  static const String qrRequestIssue = 'report_issue';
+
+  // Order Source (for KDS/Analytics differentiation)
+  static const String orderSourcePos = 'pos';
+  static const String orderSourceQr = 'qr_table';
+
   /// Normalize order type for consistent comparison
   /// Handles variations like 'dine-in', 'dine_in', 'DineIn', 'Dine In', etc.
   static String normalizeOrderType(String? orderType) {

@@ -3,6 +3,7 @@
 // Allows: Pay individual order, Pay All, Add more items
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
@@ -194,6 +195,18 @@ class TableOrdersDialog extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
+          // Force Clear (SuperAdmin only)
+          if (context.read<UserScopeService>().isSuperAdmin)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: IconButton(
+                onPressed: () => _forceClearTable(context),
+                icon: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent, size: 22),
+                tooltip: 'Force Clear Table & Session',
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.all(8),
+              ),
+            ),
           // Close
           IconButton(
             onPressed: () => Navigator.pop(context),
@@ -205,6 +218,75 @@ class TableOrdersDialog extends StatelessWidget {
       ),
     );
   }
+
+  Future<void> _forceClearTable(BuildContext context) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Force Clear Table?'),
+        content: const Text(
+          'This will terminate any active QR session and mark the table as dirty.\n\n'
+          'Use this ONLY if the table is stuck or customers have left without payment.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Force Clear'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true && context.mounted) {
+      final pos = context.read<PosService>();
+      
+      // 1. Check for QR session to close
+      try {
+        final branchSnap = await FirebaseFirestore.instance
+            .collection('Branch')
+            .doc(branchIds.first)
+            .get();
+        
+        final tables = branchSnap.data()?['Tables'] as Map? ?? {};
+        final tableData = tables[tableId] as Map? ?? {};
+        final sessionId = tableData['qrSessionId']?.toString();
+
+        if (sessionId != null && sessionId.isNotEmpty) {
+           await FirebaseFunctions.instanceFor(region: 'us-central1')
+               .httpsCallable('closeQrSession')
+               .call({'sessionId': sessionId});
+        }
+      } catch (e) {
+        debugPrint('Force Clear: QR Session closure error (ignoring): $e');
+      }
+
+      // 2. Mark table as dirty (clears currentOrderId)
+      await PosService.cleanupTableIfEmpty(
+        branchIds: branchIds,
+        tableId: tableId,
+      );
+
+      // Also force set to dirty if cleanupTableIfEmpty didn't because of pending orders
+      await FirebaseFirestore.instance.collection('Branch').doc(branchIds.first).update({
+        'Tables.$tableId.status': 'dirty',
+        'Tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
+        'Tables.$tableId.currentOrderId': FieldValue.delete(),
+        'Tables.$tableId.qrSessionActive': false,
+        'Tables.$tableId.qrSessionId': FieldValue.delete(),
+      });
+
+      if (context.mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Table and session have been cleared.'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
 
   // ── Orders List (real-time) ────────────────────────────────────
   Widget _buildOrdersList(BuildContext context) {

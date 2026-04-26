@@ -10,6 +10,7 @@ class PosProductTile extends StatelessWidget {
   final bool isAvailable;
   final bool disableTapWhenUnavailable;
   final String unavailableLabel;
+  final String? unavailableReason;
   final Color? chinColor;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -22,6 +23,7 @@ class PosProductTile extends StatelessWidget {
     this.isAvailable = true,
     this.disableTapWhenUnavailable = true,
     this.unavailableLabel = 'Unavailable',
+    this.unavailableReason,
     this.chinColor,
     required this.onTap,
     this.onLongPress,
@@ -30,7 +32,9 @@ class PosProductTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: isAvailable && onLongPress != null ? 'Hold for bulk order' : '',
+      message: !isAvailable && unavailableReason != null
+          ? unavailableReason!
+          : (isAvailable && onLongPress != null ? 'Hold for bulk order' : ''),
       waitDuration: const Duration(seconds: 1),
       child: Material(
       color: Colors.transparent,

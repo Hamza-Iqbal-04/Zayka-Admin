@@ -135,38 +135,80 @@ class WasteService {
   }) async {
     final doc = _wasteCol.doc();
     final now = Timestamp.fromDate(DateTime.now());
-    await doc.set({
-      'branchIds': branchIds,
-      'itemType': itemType,
-      'itemId': itemId,
-      'itemName': itemName,
-      'unit': unit,
-      'quantity': quantity,
-      'reason': reason,
-      'reasonNote': reasonNote,
-      'estimatedLoss': estimatedLoss,
-      'wasteDate': Timestamp.fromDate(wasteDate),
-      'recordedBy': recordedBy,
-      'notes': notes,
-      'photoUrls': photoUrls,
-      'createdAt': now,
-      'updatedAt': now,
-      'inventoryDeducted': false,
-    });
 
-    if (itemType == 'ingredient') {
-      final delta = -quantity;
-      await _ingredientService.adjustStock(
-        ingredientId: itemId,
-        branchIds: branchIds,
-        delta: delta,
-        movementType: 'waste',
-        recordedBy: recordedBy,
-        referenceId: doc.id,
-        reason: 'Waste entry: $reason',
-      );
-      await doc.update({'inventoryDeducted': true});
-    }
+    await _db.runTransaction((tx) async {
+      double actualDeducted = 0.0;
+      bool inventoryDeducted = false;
+      String? warningMessage;
+
+      if (itemType == 'ingredient') {
+        final ingRef = _ingredientsCol.doc(itemId);
+        final ingSnap = await tx.get(ingRef);
+        
+        if (ingSnap.exists) {
+          final ingData = ingSnap.data()!;
+          final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+          final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+          final currentStock = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+          
+          final desiredStock = currentStock - quantity;
+          
+          // Clamp to 0.0
+          double newStock = desiredStock < 0 ? 0.0 : desiredStock;
+          actualDeducted = currentStock - newStock;
+
+          if (desiredStock < 0) {
+             warningMessage = 'Deduction clamped: requested $quantity but only $currentStock available';
+          }
+
+          tx.update(ingRef, {
+            'branchStocks.$targetBranch': newStock,
+            'updatedAt': now,
+          });
+
+          // Stock Movement Log
+          final movRef = _db.collection(AppConstants.collectionStockMovements).doc();
+          tx.set(movRef, {
+            'branchIds': branchIds,
+            'ingredientId': itemId,
+            'ingredientName': itemName,
+            'movementType': 'waste',
+            'quantity': -actualDeducted,
+            'balanceBefore': currentStock,
+            'balanceAfter': newStock,
+            'referenceId': doc.id,
+            'reason': 'Waste entry: $reason',
+            if (warningMessage != null) 'warning': warningMessage,
+            'recordedBy': recordedBy,
+            'createdAt': now,
+          });
+          
+          inventoryDeducted = true;
+        }
+      }
+
+      // Create Waste Entry atomically
+      tx.set(doc, {
+        'branchIds': branchIds,
+        'itemType': itemType,
+        'itemId': itemId,
+        'itemName': itemName,
+        'unit': unit,
+        'quantity': quantity,
+        'actualDeducted': actualDeducted,
+        'reason': reason,
+        'reasonNote': reasonNote,
+        'estimatedLoss': estimatedLoss,
+        'wasteDate': Timestamp.fromDate(wasteDate),
+        'recordedBy': recordedBy,
+        'notes': notes,
+        if (warningMessage != null) 'warning': warningMessage,
+        'photoUrls': photoUrls,
+        'createdAt': now,
+        'updatedAt': now,
+        'inventoryDeducted': inventoryDeducted,
+      });
+    });
 
     return doc.id;
   }

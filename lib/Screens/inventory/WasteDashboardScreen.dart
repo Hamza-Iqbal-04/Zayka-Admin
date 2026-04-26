@@ -8,13 +8,14 @@ import '../../services/inventory/WasteService.dart';
 import 'WasteEntryScreenLarge.dart';
 import 'WasteHistoryScreen.dart';
 import 'WasteLoggingScannerScreen.dart';
+import '../../utils/currency_formatter.dart';
 
 // ─── Theme Colors (deepPurple-based to match app theme) ─────────────────────
 class _WColors {
   static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
   static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
-  static Color primary(BuildContext context) => Theme.of(context).colorScheme.primary;
+  static Color primary(BuildContext context) => const Color(0xFF4A148C);
   static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
   static Color textMuted(BuildContext context) => Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6) ?? const Color(0xFF64748B);
 }
@@ -115,6 +116,21 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
             child: Text(
               'Failed to load waste data: ${snapshot.error}',
               style: const TextStyle(color: Colors.red),
+            ),
+          );
+        }
+
+        if (branchIds.isEmpty && !userScope.isSuperAdmin) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.store_mall_directory_outlined, size: 64, color: _WColors.primary(context).withOpacity(0.5)),
+                const SizedBox(height: 16),
+                Text('No Branch Selected', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: _WColors.textMain(context))),
+                const SizedBox(height: 8),
+                Text('Please select one or more branches from the top menu to view waste data.', style: TextStyle(color: _WColors.textMuted(context))),
+              ],
             ),
           );
         }
@@ -304,7 +320,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               Expanded(
                                 flex: 2,
                                 child: Text(
-                                  'QAR ${loss.toStringAsFixed(2)}',
+                                  CurrencyFormatter.format(loss),
                                   textAlign: TextAlign.right,
                                   style: TextStyle(
                                     fontSize: 13, fontWeight: FontWeight.bold, color: _WColors.textMain(context),
@@ -466,7 +482,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               ),
                               const SizedBox(width: 14),
                               Text(
-                                'QAR ${e.loss.toStringAsFixed(2)}',
+                                CurrencyFormatter.format(e.loss),
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.red),
                               ),
                             ],
@@ -644,7 +660,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   }
 
   Color _reasonColor(int index) {
-    final palette = [Colors.deepPurple, Colors.deepPurple.shade300, const Color(0xFF25254A), Colors.red, Colors.orange];
+    final palette = [const Color(0xFF4A148C), const Color(0xFF4A148C).withOpacity(0.7), const Color(0xFF25254A), Colors.red, Colors.orange];
     return palette[index % palette.length];
   }
 
@@ -659,7 +675,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         Expanded(
           child: _kpiCard(
             title: 'This Month Loss',
-            value: 'QAR ${currentLoss.toStringAsFixed(2)}',
+            value: CurrencyFormatter.format(currentLoss),
             subtitle: '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs last month',
             color: improving ? Colors.green : Colors.red,
             icon: Icons.trending_down,

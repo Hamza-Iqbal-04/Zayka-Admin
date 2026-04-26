@@ -11,6 +11,7 @@ import '../../main.dart';
 import '../../services/ingredients/IngredientService.dart';
 import '../../services/inventory/InventoryService.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
+import '../../utils/currency_formatter.dart';
 
 class IngredientStockListScreen extends StatefulWidget {
   const IngredientStockListScreen({super.key});
@@ -59,8 +60,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       builder: (context, constraints) {
         final isLargeScreen = constraints.maxWidth > 800;
 
-        return StreamBuilder(
-          stream: Rx.combineLatest2(
+        return StreamBuilder<Map<String, dynamic>>(
+          stream: Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>, Map<String, dynamic>>(
             _service.streamIngredients(branchIds,
                 isSuperAdmin: userScope.isSuperAdmin),
             _service.streamRecipes(branchIds,
@@ -71,7 +72,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(
-                child: CircularProgressIndicator(color: Colors.deepPurple),
+                child: CircularProgressIndicator(color: Color(0xFF4A148C)),
               );
             }
             if (snapshot.hasError) {
@@ -175,19 +176,42 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _buildSummaryStatsRow(all, branchIds),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 28),
                   _buildFiltersBarPC(),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 28),
                   if (filtered.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: 48.0),
+                      padding: const EdgeInsets.only(top: 64.0),
                       child: Center(
-                        child: Text(
-                          _search.isNotEmpty
-                              ? 'No ingredients match this search.'
-                              : 'No ingredients available in inventory.',
-                          style:
-                              TextStyle(color: Colors.grey[500], fontSize: 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.inventory_2_outlined,
+                                size: 56, color: Colors.grey[300]),
+                            const SizedBox(height: 16),
+                            Text(
+                              _search.isNotEmpty
+                                  ? 'No ingredients match "$_search"'
+                                  : _filter != 'all'
+                                      ? 'No ingredients in this category.'
+                                      : 'No ingredients available in inventory.',
+                              style: TextStyle(
+                                  color: Colors.grey[500], fontSize: 16),
+                            ),
+                            if (_search.isNotEmpty || _filter != 'all') ...[
+                              const SizedBox(height: 12),
+                              TextButton.icon(
+                                onPressed: () => setState(() {
+                                  _search = '';
+                                  _searchController.clear();
+                                  _filter = 'all';
+                                  _selectedCategory = 'all';
+                                }),
+                                icon: const Icon(Icons.clear),
+                                label: const Text('Clear Filters'),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     )
@@ -205,6 +229,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       ),
     );
   }
+
 
   void _openEditIngredientForm(
       BuildContext context, IngredientModel ingredient) {
@@ -251,8 +276,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           title: 'Total Ingredients',
           value: all.length.toString(),
           icon: Icons.inventory_2_outlined,
-          iconColor: Theme.of(context).colorScheme.primary,
-          bgColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+          iconColor: const Color(0xFF4A148C),
+          bgColor: const Color(0xFF4A148C).withOpacity(0.1),
           subtitle: 'Active inventory',
         ),
         const SizedBox(width: 16),
@@ -282,7 +307,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         const SizedBox(width: 16),
         _buildStatCard(
           title: 'Inventory Value',
-          value: 'QAR ${totalValue.toStringAsFixed(2)}',
+          value: CurrencyFormatter.format(totalValue),
           icon: Icons.payments_outlined,
           iconColor: Colors.teal.shade600,
           bgColor: Colors.teal.withOpacity(0.1),
@@ -320,11 +345,18 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(title,
-                    style: TextStyle(
-                        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600)),
+                Expanded(
+                  child: Text(title,
+                      style: TextStyle(
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.6),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis),
+                ),
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
@@ -336,9 +368,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             const SizedBox(height: 16),
             Text(value,
                 style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                    color: Theme.of(context)
+                        .textTheme
+                        .bodyLarge
+                        ?.color
+                        ?.withOpacity(0.87),
                     fontSize: 28,
-                    fontWeight: FontWeight.bold)),
+                    fontWeight: FontWeight.bold),
+                overflow: TextOverflow.ellipsis),
             const SizedBox(height: 8),
             Text(subtitle,
                 style: TextStyle(
@@ -355,26 +392,79 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.primary.withOpacity(0.04),
-        border: Border.all(color: Theme.of(context).colorScheme.primary.withOpacity(0.1)),
+        color: const Color(0xFF4A148C).withOpacity(0.04),
+        border: Border.all(color: const Color(0xFF4A148C).withOpacity(0.1)),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
+          // ── Inline Search ──────────────────────────────────────
+          SizedBox(
+            width: 260,
+            height: 38,
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) => setState(() => _search = v.toLowerCase()),
+              style: TextStyle(
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                  fontSize: 13),
+              decoration: InputDecoration(
+                hintText: 'Search ingredients…',
+                hintStyle:
+                    TextStyle(color: Theme.of(context).hintColor, fontSize: 13),
+                prefixIcon:
+                    Icon(Icons.search, color: Theme.of(context).hintColor, size: 18),
+                suffixIcon: _search.isNotEmpty
+                    ? IconButton(
+                        icon: Icon(Icons.close,
+                            color: Theme.of(context).hintColor, size: 16),
+                        onPressed: () => setState(() {
+                          _search = '';
+                          _searchController.clear();
+                        }),
+                      )
+                    : null,
+                filled: true,
+                fillColor: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white.withOpacity(0.04)
+                    : Colors.white,
+                contentPadding:
+                    const EdgeInsets.symmetric(vertical: 0, horizontal: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide:
+                      const BorderSide(color: Color(0xFF4A148C), width: 1.5),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Container(
+              height: 28,
+              width: 1,
+              color: Theme.of(context).dividerColor),
+          const SizedBox(width: 16),
           Text('FILTERS:',
               style: TextStyle(
                   color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 1.0)),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
           _buildFilterDropdown(
             label: 'Category',
             value: _selectedCategory,
             items: ['all', ...IngredientModel.categories],
-            labelFn: (v) => v == 'all'
-                ? 'All Categories'
-                : IngredientModel.categoryLabel(v),
+            labelFn: (v) =>
+                v == 'all' ? 'All Categories' : IngredientModel.categoryLabel(v),
             onChanged: (v) => setState(() => _selectedCategory = v ?? 'all'),
           ),
           const SizedBox(width: 12),
@@ -392,12 +482,37 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             onChanged: (v) => setState(() => _filter = v ?? 'all'),
           ),
           const Spacer(),
+          // ── Active filter chip ─────────────────────────────────
+          if (_search.isNotEmpty || _filter != 'all' || _selectedCategory != 'all')
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: ActionChip(
+                avatar: const Icon(Icons.clear, size: 14, color: Colors.white),
+                label: const Text('Clear All',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600)),
+                backgroundColor: const Color(0xFF4A148C),
+                side: BorderSide.none,
+                onPressed: () => setState(() {
+                  _search = '';
+                  _searchController.clear();
+                  _filter = 'all';
+                  _selectedCategory = 'all';
+                }),
+              ),
+            ),
           GestureDetector(
             onTap: () => setState(() => _isGridView = false),
             child: Container(
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: !_isGridView ? Theme.of(context).colorScheme.primary.withOpacity(0.2) : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white),
+                color: !_isGridView
+                    ? const Color(0xFF4A148C).withOpacity(0.2)
+                    : (Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withOpacity(0.02)
+                        : Colors.white),
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
                     color: !_isGridView
@@ -405,8 +520,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         : Theme.of(context).dividerColor),
               ),
               child: Icon(Icons.view_list,
-                  color:
-                      !_isGridView ? Theme.of(context).colorScheme.primary : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.4) : Colors.grey.shade400),
+                  color: !_isGridView
+                      ? const Color(0xFF4A148C)
+                      : (Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withOpacity(0.4)
+                          : Colors.grey.shade400),
                   size: 18),
             ),
           ),
@@ -416,7 +534,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             child: Container(
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: _isGridView ? Theme.of(context).colorScheme.primary.withOpacity(0.2) : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white),
+                color: _isGridView
+                    ? const Color(0xFF4A148C).withOpacity(0.2)
+                    : (Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withOpacity(0.02)
+                        : Colors.white),
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
                     color: _isGridView
@@ -424,7 +546,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         : Theme.of(context).dividerColor),
               ),
               child: Icon(Icons.grid_view,
-                  color: _isGridView ? Theme.of(context).colorScheme.primary : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.4) : Colors.grey.shade400),
+                  color: _isGridView
+                      ? const Color(0xFF4A148C)
+                      : (Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withOpacity(0.4)
+                          : Colors.grey.shade400),
                   size: 18),
             ),
           ),
@@ -482,7 +608,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   ) {
     return Container(
       decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.white.withOpacity(0.02)
+              : Theme.of(context).cardColor,
           border: Border.all(color: Theme.of(context).dividerColor),
           borderRadius: BorderRadius.circular(16),
           boxShadow: [
@@ -498,23 +626,26 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: SizedBox(
-              width: 1200,
+              width: 1400,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
+                    color: const Color(0xFF4A148C).withOpacity(0.05),
                     padding: const EdgeInsets.symmetric(
                         horizontal: 24, vertical: 16),
                     child: Row(
                       children: [
-                        _buildTableHeaderCell('Ingredient / SKU', 300),
+                        _buildTableHeaderCell('Ingredient / SKU', 280),
                         _buildTableHeaderCell('Category', 110),
-                        _buildTableHeaderCell('Current Stock', 200),
+                        _buildTableHeaderCell('On-Hand', 130),
+                        _buildTableHeaderCell('Reserved', 120),
+                        _buildTableHeaderCell('Available', 130),
+                        _buildTableHeaderCell('Min Threshold', 120),
                         _buildTableHeaderCell('Unit Cost', 110),
-                        _buildTableHeaderCell('Allergens', 110),
-                        _buildTableHeaderCell('Expiry / Status', 150),
-                        _buildTableHeaderCell('Actions', 150,
+                        _buildTableHeaderCell('Allergens', 100),
+                        _buildTableHeaderCell('Expiry / Status', 130),
+                        _buildTableHeaderCell('Actions', 160,
                             alignment: Alignment.centerRight),
                       ],
                     ),
@@ -530,16 +661,22 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             ),
           ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
             decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: Theme.of(context).dividerColor))),
+                border: Border(
+                    top: BorderSide(color: Theme.of(context).dividerColor))),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 RichText(
                   text: TextSpan(
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.6),
                           fontSize: 13,
                           fontWeight: FontWeight.w500),
                       children: [
@@ -547,10 +684,33 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         TextSpan(
                             text: '${ingredients.length}',
                             style: TextStyle(
-                                color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color
+                                    ?.withOpacity(0.87),
                                 fontWeight: FontWeight.bold)),
                         const TextSpan(text: ' entries'),
                       ]),
+                ),
+                // Legend for reservation indicator
+                Row(
+                  children: [
+                    Container(
+                      width: 10, height: 10,
+                      decoration: BoxDecoration(
+                        color: Colors.orange.shade400,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Reserved = locked for bulk/event orders',
+                      style: TextStyle(
+                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                          fontSize: 11),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -605,20 +765,22 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     String statusStr = 'Good';
 
     if (i.isPerishable) {
-      if (i.isExpired) {
+      final currentExpiryDate = i.getEarliestExpiryDateForBranches(branchIds);
+
+      if (i.isExpiredForBranches(branchIds)) {
         expiryIcon = Icons.error_outline;
         expiryColor = Colors.red;
         expiryText = 'Expired';
         statusStr = 'Discard needed';
-      } else if (i.isExpiringSoon) {
+      } else if (i.isExpiringSoonForBranches(branchIds)) {
         expiryIcon = Icons.alarm;
         expiryColor = Colors.orange.shade700;
         expiryText = 'Expiring Soon';
         statusStr = 'Urgent update';
-      } else if (i.expiryDate != null) {
+      } else if (currentExpiryDate != null) {
         expiryColor = Colors.green.shade600;
         expiryText =
-            '${i.expiryDate!.day}/${i.expiryDate!.month}/${i.expiryDate!.year}';
+            '${currentExpiryDate.day}/${currentExpiryDate.month}/${currentExpiryDate.year}';
         statusStr = 'Fresh';
       } else if (i.shelfLifeDays != null) {
         expiryIcon = Icons.timer_outlined;
@@ -650,7 +812,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           child: Row(
             children: [
               SizedBox(
-                width: 300,
+                width: 280,
                 child: Row(
                   children: [
                     _buildAvatarPC(i, catColor, catIcon),
@@ -689,13 +851,19 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                         color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
                                         fontSize: 11)),
                             ],
-                          )
+                          ),
+                          // Per-branch chips when "All Branches" is selected
+                          if (branchIds.length > 1) ...[
+                            const SizedBox(height: 4),
+                            ..._buildPerBranchStockChips(i, branchIds),
+                          ],
                         ],
                       ),
                     )
                   ],
                 ),
               ),
+              // Category
               SizedBox(
                 width: 110,
                 child: Align(
@@ -716,64 +884,150 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   ),
                 ),
               ),
+              // ── On-Hand ──
               SizedBox(
-                width: 200,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 32),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                width: 130,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${stock.toStringAsFixed(2)} ${i.unit}',
+                      style: TextStyle(
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyLarge
+                              ?.color
+                              ?.withOpacity(0.87),
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      height: 4,
+                      decoration: BoxDecoration(
+                          color: Theme.of(context).dividerColor,
+                          borderRadius: BorderRadius.circular(2)),
+                      child: Row(
                         children: [
-                          Text(
-                              '${stock.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
-                              style: TextStyle(
-                                  color: stockColor,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold)),
-                          Text(
-                              'Min: ${minThreshold.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')}${i.unit}',
-                              style: TextStyle(
-                                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 10)),
+                          Expanded(
+                              flex: (stockPercent * 100).toInt(),
+                              child: Container(
+                                  decoration: BoxDecoration(
+                                      color: stockColor,
+                                      borderRadius: BorderRadius.circular(2)))),
+                          Expanded(
+                              flex: ((1 - stockPercent) * 100)
+                                  .toInt()
+                                  .clamp(0, 100),
+                              child: Container())
                         ],
                       ),
-                      const SizedBox(height: 6),
+                    ),
+                  ],
+                ),
+              ),
+              // ── Reserved ──
+              SizedBox(
+                width: 120,
+                child: () {
+                  final reserved = i.getReservedForBranches(branchIds);
+                  if (reserved <= 0) {
+                    return Text('-',
+                        style: TextStyle(
+                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.3),
+                            fontSize: 13));
+                  }
+                  return Row(
+                    children: [
                       Container(
-                        height: 5,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 3),
                         decoration: BoxDecoration(
-                            color: Theme.of(context).dividerColor,
-                            borderRadius: BorderRadius.circular(3)),
+                          color: Colors.orange.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                              color: Colors.orange.withOpacity(0.35)),
+                        ),
                         child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Expanded(
-                                flex: (stockPercent * 100).toInt(),
-                                child: Container(
-                                    decoration: BoxDecoration(
-                                        color: stockColor,
-                                        borderRadius:
-                                            BorderRadius.circular(3)))),
-                            Expanded(
-                                flex: ((1 - stockPercent) * 100)
-                                    .toInt()
-                                    .clamp(0, 100),
-                                child: Container())
+                            Icon(Icons.lock_outline,
+                                size: 11, color: Colors.orange.shade700),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                '${reserved.toStringAsFixed(2)} ${i.unit}',
+                                style: TextStyle(
+                                    color: Colors.orange.shade800,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                      // ── Per-branch breakdown when viewing All branches ──
-                      if (branchIds.length > 1)
-                        ..._buildPerBranchStockChips(i, branchIds),
                     ],
-                  ),
+                  );
+                }(),
+              ),
+              // ── Available ──
+              SizedBox(
+                width: 130,
+                child: () {
+                  final available = i.getAvailableForBranches(branchIds);
+                  final isOos = i.isOutOfStockForBranches(branchIds);
+                  final isLow = i.isLowStockForBranches(branchIds);
+                  final avColor = isOos
+                      ? Colors.red
+                      : isLow
+                          ? Colors.orange
+                          : Colors.green.shade600;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${available.toStringAsFixed(2)} ${i.unit}',
+                        style: TextStyle(
+                            color: avColor,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (isOos)
+                        Text('OUT OF STOCK',
+                            style: TextStyle(
+                                color: Colors.red.shade700,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold))
+                      else if (isLow)
+                        Text('LOW STOCK',
+                            style: TextStyle(
+                                color: Colors.orange.shade700,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold)),
+                    ],
+                  );
+                }(),
+              ),
+              // ── Min Threshold ──
+              SizedBox(
+                width: 120,
+                child: Text(
+                  '${minThreshold.toStringAsFixed(2)} ${i.unit}',
+                  style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.55),
+                      fontSize: 12),
                 ),
               ),
+
               SizedBox(
                 width: 110,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('QAR ${i.costPerUnit.toStringAsFixed(2)}',
+                    Text(CurrencyFormatter.format(i.costPerUnit),
                         style: TextStyle(
                             color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
                             fontSize: 13,
@@ -786,7 +1040,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 ),
               ),
               SizedBox(
-                width: 110,
+                width: 100,
                 child: i.allergenTags.isEmpty
                     ? Container(
                         width: 20,
@@ -825,7 +1079,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       ),
               ),
               SizedBox(
-                width: 150,
+                width: 130,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -849,7 +1103,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   ],
                 ),
               ),
-              Expanded(
+              SizedBox(
+                width: 160,
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: Row(
@@ -859,14 +1114,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       if (i.isOutOfStockForBranches(branchIds) ||
                           i.isLowStockForBranches(branchIds))
                         Padding(
-                          padding: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.only(right: 4),
                           child: ElevatedButton.icon(
                             onPressed: () =>
                                 _openRestockOrder(context, i, branchIds),
-                            icon: const Icon(Icons.add_shopping_cart, size: 14),
+                            icon: const Icon(Icons.add_shopping_cart, size: 12),
                             label: const Text('Restock',
                                 style: TextStyle(
-                                    fontSize: 12, fontWeight: FontWeight.bold)),
+                                    fontSize: 11, fontWeight: FontWeight.bold)),
                             style: ElevatedButton.styleFrom(
                               backgroundColor:
                                   i.isOutOfStockForBranches(branchIds)
@@ -874,7 +1129,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                       : Colors.orange.shade600,
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8),
+                                  horizontal: 8, vertical: 6),
                               shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(8)),
                               elevation: 0,
@@ -883,27 +1138,26 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         ),
                       IconButton(
                         icon: Icon(Icons.edit,
-                            size: 20, color: Colors.blue.shade400),
+                            size: 18, color: Colors.blue.shade400),
                         onPressed: () => _openEditIngredientForm(context, i),
                         tooltip: 'Edit Details',
-                        splashRadius: 24,
+                        splashRadius: 20,
                       ),
                       IconButton(
                         icon: Icon(Icons.iso,
-                            size: 20, color: Colors.deepPurple.shade300),
+                            size: 18, color: Colors.deepPurple.shade300),
                         onPressed: () => _openAdjustmentSheet(
                             context, i, userScope, branchIds),
                         tooltip: 'Adjust Stock',
-                        splashRadius: 24,
+                        splashRadius: 20,
                       ),
                       IconButton(
                         icon: Icon(Icons.history,
-                            size: 20, color: Colors.grey.shade400),
+                            size: 18, color: Colors.grey.shade400),
                         onPressed: () => _showMovementHistory(
                             context, i.name, i.id, branchIds),
                         tooltip: 'History Logs',
-                        hoverColor: Colors.deepPurple.shade50,
-                        splashRadius: 24,
+                        splashRadius: 20,
                       ),
                     ],
                   ),
@@ -924,13 +1178,16 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         color: catColor.withOpacity(0.08),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: catColor.withOpacity(0.2)),
-        image: i.imageUrl != null
-            ? DecorationImage(
-                image: NetworkImage(i.imageUrl!), fit: BoxFit.cover)
-            : null,
       ),
-      child:
-          i.imageUrl == null ? Icon(catIcon, color: catColor, size: 22) : null,
+      clipBehavior: Clip.antiAlias,
+      child: i.imageUrl != null && i.imageUrl!.isNotEmpty
+          ? Image.network(
+              i.imageUrl!,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) =>
+                  Icon(catIcon, color: catColor, size: 22),
+            )
+          : Icon(catIcon, color: catColor, size: 22),
     );
   }
 
@@ -1084,52 +1341,86 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               const SizedBox(height: 20),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text('SKU:',
-                      style:
-                          TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 12)),
-                  Text(i.sku?.isNotEmpty == true ? i.sku! : '-',
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600)),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.5),
+                          fontSize: 12)),
+                  const Spacer(),
+                  Flexible(
+                    child: Text(i.sku?.isNotEmpty == true ? i.sku! : '-',
+                        style: TextStyle(
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyLarge
+                                ?.color
+                                ?.withOpacity(0.87),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text('Cost:',
-                      style:
-                          TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 12)),
-                  Text('QAR ${i.costPerUnit.toStringAsFixed(2)} / ${i.unit}',
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600)),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.5),
+                          fontSize: 12)),
+                  const Spacer(),
+                  Flexible(
+                    child: Text('QAR ${i.costPerUnit.toStringAsFixed(2)} / ${i.unit}',
+                        style: TextStyle(
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyLarge
+                                ?.color
+                                ?.withOpacity(0.87),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text('Category:',
-                      style:
-                          TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 12)),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: catColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      IngredientModel.categoryLabel(i.category).toUpperCase(),
                       style: TextStyle(
-                          color: catColor,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.5),
+                          fontSize: 12)),
+                  const Spacer(),
+                  Flexible(
+                    child: Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: catColor.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        IngredientModel.categoryLabel(i.category).toUpperCase(),
+                        style: TextStyle(
+                            color: catColor,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -1556,10 +1847,24 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       children: [
                         _stockBadge(i, branchIds),
                         const SizedBox(width: 8),
-                        Text(
-                          '${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
-                          style:
-                              TextStyle(fontSize: 12, color: Colors.grey[700]),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'On-hand: ${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                              style:
+                                  TextStyle(fontSize: 12, color: Colors.grey[700], fontWeight: FontWeight.bold),
+                            ),
+                            if (i.getReservedForBranches(branchIds) > 0)
+                              Text(
+                                'Available: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.orange.shade800,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                          ],
                         ),
                       ],
                     ),
@@ -2198,7 +2503,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                           _infoRow(context, 'SKU', ingredient.sku ?? '—'),
                           _infoRow(context, 'Unit', ingredient.unit),
                           _infoRow(context, 'Cost per Unit',
-                              'QAR ${ingredient.costPerUnit.toStringAsFixed(2)}'),
+                              CurrencyFormatter.format(ingredient.costPerUnit)),
                           _infoRow(
                             context,
                             'Suggested Qty',
@@ -2208,7 +2513,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                           _infoRow(
                             context,
                             'Estimated Cost',
-                            'QAR ${(restockQty * ingredient.costPerUnit).toStringAsFixed(2)}',
+                            CurrencyFormatter.format((restockQty * ingredient.costPerUnit)),
                             highlight: true,
                             isLast: true,
                           ),

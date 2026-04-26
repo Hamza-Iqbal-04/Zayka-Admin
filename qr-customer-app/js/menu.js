@@ -1,0 +1,288 @@
+// js/menu.js
+// Handles menu rendering, category filtering, and item modals
+
+let activeCategory = 'all';
+let currentModalItem = null;
+
+// ─── Category Tabs ─────────────────────────────────────────────────────────────
+function renderCategories() {
+    const container = document.getElementById('category-tabs');
+    const categories = window.AppState.menu.categories || [];
+    const items = window.AppState.menu.items || [];
+    const branchInfo = window.AppState.branchInfo || {};
+
+    // Update table name in menu header
+    const tableNameEl = document.getElementById('menu-table-name');
+    if (tableNameEl) tableNameEl.textContent = branchInfo.tableName || window.AppState.params.tableId || '';
+
+    // Only show categories that have at least one available item
+    const categoriesWithItems = categories.filter(cat => {
+        if (cat.isActive === false) return false;
+        return items.some(item => item.categoryId === cat.id);
+    });
+    categoriesWithItems.sort((a, b) => (a.sortOrder || a.index || 0) - (b.sortOrder || b.index || 0));
+
+    let html = `<button class="tab-btn active" data-id="all">All</button>`;
+    categoriesWithItems.forEach(cat => {
+        html += `<button class="tab-btn" data-id="${cat.id}">${escapeHtml(cat.name || 'Category')}</button>`;
+    });
+    container.innerHTML = html;
+    container.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', e => {
+            container.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            e.target.classList.add('active');
+            activeCategory = e.target.getAttribute('data-id');
+            renderMenu(document.getElementById('menu-search').value);
+        });
+    });
+}
+
+// ─── Menu Grid ─────────────────────────────────────────────────────────────────
+function renderMenu(searchQuery = '') {
+    const container = document.getElementById('menu-items');
+    let items = window.AppState.menu.items || [];
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+
+    // Filter by category
+    if (activeCategory !== 'all') {
+        items = items.filter(item => item.categoryId === activeCategory);
+    }
+
+    // Filter by search
+    if (searchQuery) {
+        const lowerQ = searchQuery.toLowerCase();
+        items = items.filter(item =>
+            (item.name && item.name.toLowerCase().includes(lowerQ)) ||
+            (item.description && item.description.toLowerCase().includes(lowerQ))
+        );
+    }
+
+    if (items.length === 0) {
+        container.innerHTML = `
+            <div class="empty-search">
+                <div style="font-size:48px; margin-bottom:12px;">🍽️</div>
+                <div style="font-size:16px; font-weight:600; color:var(--text-muted);">
+                    ${searchQuery ? 'No items match your search' : 'No items in this category'}
+                </div>
+            </div>`;
+        return;
+    }
+
+    // Group by category for visual separation
+    const html = items.map(item => buildMenuCard(item, currency)).join('');
+    container.innerHTML = html;
+}
+
+function buildMenuCard(item, currency) {
+    const price = item.price || item.basePrice || 0;
+    const discountedPrice = item.discountedPrice;
+    const hasDiscount = discountedPrice && discountedPrice > 0 && discountedPrice < price;
+    const displayPrice = hasDiscount ? discountedPrice : price;
+    const isPopular = item.isPopular === true;
+    const isOOS = item.isOutOfStock === true;
+
+    const priceHtml = hasDiscount
+        ? `<span class="item-price">${currency} ${displayPrice.toFixed(2)}</span>
+           <span class="item-price-original">${currency} ${price.toFixed(2)}</span>`
+        : `<span class="item-price">${currency} ${price.toFixed(2)}</span>`;
+
+    const badges = [
+        isOOS ? `<span class="oos-badge">Out of Stock</span>` : '',
+        isPopular && !isOOS ? `<span class="popular-badge">⭐ Popular</span>` : '',
+    ].filter(Boolean).join('');
+
+    const imageHtml = item.imageUrl
+        ? `<div class="item-image-wrap" ${isOOS ? 'style="opacity:0.45;"' : ''}>
+               <img class="item-image" src="${escapeHtml(item.imageUrl)}"
+                    alt="${escapeHtml(item.name)}" loading="lazy"
+                    onerror="this.parentElement.style.display='none'">
+           </div>`
+        : '';
+
+    return `
+        <div class="menu-item-card${isOOS ? ' oos-card' : ''}" data-id="${item.id}" onclick="openItemModal('${item.id}')">
+            <div class="item-info">
+                ${badges}
+                <div class="item-name">${escapeHtml(item.name)}</div>
+                ${item.description ? `<div class="item-desc">${escapeHtml(item.description)}</div>` : ''}
+                <div class="item-price-row">${isOOS ? '<span class="item-oos-text">Currently unavailable</span>' : priceHtml}</div>
+            </div>
+            ${imageHtml}
+        </div>`;
+}
+
+// ─── Search ─────────────────────────────────────────────────────────────────────
+document.getElementById('menu-search').addEventListener('input', (e) => {
+    renderMenu(e.target.value.trim());
+});
+
+// ─── Item Detail Modal ─────────────────────────────────────────────────────────
+function openItemModal(itemId) {
+    const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
+    if (!item) return;
+
+    // Block out-of-stock items
+    if (item.isOutOfStock) {
+        showToast('This item is currently out of stock.', 'warning');
+        return;
+    }
+
+    currentModalItem = item;
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const price = item.price || item.basePrice || 0;
+    const discountedPrice = item.discountedPrice;
+    const hasDiscount = discountedPrice && discountedPrice > 0 && discountedPrice < price;
+    const displayPrice = hasDiscount ? discountedPrice : price;
+
+    document.getElementById('modal-item-name').textContent = item.name;
+    document.getElementById('modal-item-desc').textContent = item.description || '';
+
+    // Price display
+    const modalPriceEl = document.getElementById('modal-item-price');
+    if (hasDiscount) {
+        modalPriceEl.innerHTML = `
+            <span style="color:var(--primary); font-size:20px; font-weight:700;">${currency} ${displayPrice.toFixed(2)}</span>
+            <span style="color:var(--text-muted); text-decoration:line-through; font-size:15px; margin-left:8px;">${currency} ${price.toFixed(2)}</span>`;
+    } else {
+        modalPriceEl.innerHTML = `<span style="color:var(--primary); font-size:20px; font-weight:700;">${currency} ${displayPrice.toFixed(2)}</span>`;
+    }
+
+    // Image
+    const imgEl = document.getElementById('modal-image');
+    if (item.imageUrl) {
+        imgEl.style.display = 'block';
+        imgEl.innerHTML = `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.name)}" 
+            style="width:100%; height:100%; object-fit:cover; border-radius:inherit;"
+            onerror="this.parentElement.style.display='none'">`;
+    } else {
+        imgEl.style.display = 'none';
+    }
+
+    // Reset qty & notes
+    document.getElementById('modal-qty').textContent = '1';
+    document.getElementById('modal-notes').value = '';
+
+    // Addons / Modifiers
+    const modContainer = document.getElementById('modal-modifiers');
+    const addons = item.addons || [];
+
+    if (addons.length > 0) {
+        let modHtml = `<h4 class="modifiers-title">Add Extras</h4>`;
+        addons.forEach((addon, idx) => {
+            modHtml += `
+                <label class="modifier-row" for="mod-${idx}">
+                    <div class="modifier-info">
+                        <div class="modifier-name">${escapeHtml(addon.name)}</div>
+                        <div class="modifier-price">+${currency} ${(addon.price || 0).toFixed(2)}</div>
+                    </div>
+                    <input type="checkbox" id="mod-${idx}" value="${idx}" class="modifier-checkbox">
+                </label>`;
+        });
+        modContainer.innerHTML = modHtml;
+    } else {
+        modContainer.innerHTML = '';
+    }
+
+    updateModalPrice();
+    document.getElementById('item-modal').style.display = 'flex';
+    document.body.style.overflow = 'hidden'; // Prevent background scroll
+}
+
+function closeModal() {
+    document.getElementById('item-modal').style.display = 'none';
+    document.body.style.overflow = '';
+    currentModalItem = null;
+}
+
+function updateModalPrice() {
+    if (!currentModalItem) return;
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const basePrice = (currentModalItem.discountedPrice || currentModalItem.price || currentModalItem.basePrice || 0);
+    let modPrice = 0;
+
+    document.querySelectorAll('#modal-modifiers input[type="checkbox"]:checked').forEach(cb => {
+        const idx = parseInt(cb.value);
+        if (currentModalItem.addons && currentModalItem.addons[idx]) {
+            modPrice += (currentModalItem.addons[idx].price || 0);
+        }
+    });
+
+    const qty = parseInt(document.getElementById('modal-qty').textContent) || 1;
+    const total = (basePrice + modPrice) * qty;
+    document.getElementById('modal-add-btn').textContent = `Add to Order — ${currency} ${total.toFixed(2)}`;
+}
+
+// ─── Modal Bindings ────────────────────────────────────────────────────────────
+document.getElementById('modal-close').addEventListener('click', closeModal);
+document.getElementById('modal-overlay').addEventListener('click', closeModal);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+document.getElementById('modal-qty-plus').addEventListener('click', () => {
+    const el = document.getElementById('modal-qty');
+    el.textContent = Math.min(20, parseInt(el.textContent) + 1);
+    updateModalPrice();
+});
+document.getElementById('modal-qty-minus').addEventListener('click', () => {
+    const el = document.getElementById('modal-qty');
+    el.textContent = Math.max(1, parseInt(el.textContent) - 1);
+    updateModalPrice();
+});
+
+document.getElementById('modal-modifiers').addEventListener('change', updateModalPrice);
+
+document.getElementById('modal-add-btn').addEventListener('click', () => {
+    if (!currentModalItem) return;
+
+    const qty = parseInt(document.getElementById('modal-qty').textContent) || 1;
+    const notes = document.getElementById('modal-notes').value.trim();
+    const selectedMods = [];
+
+    document.querySelectorAll('#modal-modifiers input[type="checkbox"]:checked').forEach(cb => {
+        const idx = parseInt(cb.value);
+        if (currentModalItem.addons && currentModalItem.addons[idx]) {
+            selectedMods.push({
+                name: currentModalItem.addons[idx].name,
+                price: currentModalItem.addons[idx].price || 0,
+            });
+        }
+    });
+
+    const displayPrice = currentModalItem.discountedPrice || currentModalItem.price || currentModalItem.basePrice || 0;
+
+    // Check if identical item+mods already in cart — merge quantities
+    const existingIdx = window.AppState.cart.findIndex(c =>
+        c.itemId === currentModalItem.id &&
+        c.specialInstructions === notes &&
+        JSON.stringify(c.modifiers) === JSON.stringify(selectedMods)
+    );
+
+    if (existingIdx >= 0) {
+        window.AppState.cart[existingIdx].quantity = Math.min(
+            20, window.AppState.cart[existingIdx].quantity + qty
+        );
+    } else {
+        window.AppState.cart.push({
+            itemId: currentModalItem.id,
+            name: currentModalItem.name,
+            price: displayPrice,
+            quantity: qty,
+            modifiers: selectedMods,
+            specialInstructions: notes,
+        });
+    }
+
+    closeModal();
+    syncCart();
+    showToast(`${currentModalItem.name} added to cart`, 'success', 2000);
+});
+
+// ─── Utility ───────────────────────────────────────────────────────────────────
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}

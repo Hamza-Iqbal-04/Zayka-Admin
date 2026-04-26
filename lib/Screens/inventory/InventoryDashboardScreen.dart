@@ -26,13 +26,14 @@ import 'QuickStockInScreen.dart';
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
+import '../../utils/currency_formatter.dart';
 
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {
   static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
   static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
-  static Color primary(BuildContext context) => Theme.of(context).colorScheme.primary;
+  static Color primary(BuildContext context) => const Color(0xFF4A148C);
   static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
   static Color textMuted(BuildContext context) => Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6) ?? const Color(0xFF64748B);
 }
@@ -153,7 +154,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                     height: 24,
                     child: CircularProgressIndicator(
                       strokeWidth: 2.4,
-                      color: Colors.deepPurple,
+                      color: Color(0xFF4A148C),
                     ),
                   ),
                   const SizedBox(width: 16),
@@ -312,7 +313,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
       _showSnackBar(
         'Generating ${selectedFormat.toUpperCase()} report...',
-        backgroundColor: Theme.of(context).colorScheme.primary,
+        backgroundColor: const Color(0xFF4A148C),
       );
       await ExportReportService.generateReport(
         context: context,
@@ -395,7 +396,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Theme.of(context).colorScheme.primary),
+                    borderSide: const BorderSide(color: Color(0xFF4A148C)),
                   ),
                   contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 ),
@@ -552,19 +553,19 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                               horizontal: 16, vertical: 10),
                           decoration: BoxDecoration(
                             color: selected
-                                ? Theme.of(context).colorScheme.primary
-                                : Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                                ? const Color(0xFF4A148C)
+                                : const Color(0xFF4A148C).withOpacity(0.2),
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: selected
-                                  ? Theme.of(context).colorScheme.primary
-                                  : Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                                  ? const Color(0xFF4A148C)
+                                  : const Color(0xFF4A148C).withOpacity(0.2),
                               width: 1.2,
                             ),
                             boxShadow: selected
                                 ? [
                                     BoxShadow(
-                                      color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                                      color: const Color(0xFF4A148C).withOpacity(0.2),
                                       blurRadius: 8,
                                       offset: const Offset(0, 4),
                                     )
@@ -579,7 +580,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                                 size: 16,
                                 color: selected
                                     ? Colors.white
-                                    : Theme.of(context).colorScheme.primary,
+                                    : const Color(0xFF4A148C),
                               ),
                               const SizedBox(width: 8),
                               Text(
@@ -591,7 +592,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                                       : FontWeight.w600,
                                   color: selected
                                       ? Colors.white
-                                      : Theme.of(context).colorScheme.primary,
+                                      : const Color(0xFF4A148C),
                                 ),
                               ),
                             ],
@@ -623,9 +624,9 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: filled ? Theme.of(context).colorScheme.primary : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : const Color(0xFFF1F5F9)),
+            color: filled ? const Color(0xFF4A148C) : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : const Color(0xFFF1F5F9)),
             borderRadius: BorderRadius.circular(10),
-            border: filled ? null : Border.all(color: Theme.of(context).colorScheme.primary.withOpacity(0.2)),
+            border: filled ? null : Border.all(color: const Color(0xFF4A148C).withOpacity(0.2)),
             boxShadow: filled
                 ? [
                     BoxShadow(
@@ -639,14 +640,14 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
             children: [
               Icon(icon,
                   size: 18,
-                  color: filled ? Colors.white : Theme.of(context).colorScheme.primary),
+                  color: filled ? Colors.white : const Color(0xFF4A148C)),
               const SizedBox(width: 6),
               Text(
                 label,
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: filled ? Colors.white : Theme.of(context).colorScheme.primary,
+                  color: filled ? Colors.white : const Color(0xFF4A148C),
                 ),
               ),
             ],
@@ -705,8 +706,8 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           );
         }
         if (ingSnap.connectionState == ConnectionState.waiting) {
-          return Center(
-            child: CircularProgressIndicator(color: Theme.of(context).colorScheme.primary),
+          return const Center(
+            child: CircularProgressIndicator(color: Color(0xFF4A148C)),
           );
         }
         if (ingSnap.hasError) {
@@ -826,45 +827,47 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                 ...ranged.take(5).map((m) {
                                   final qty = (m['quantity'] as num?)?.toDouble() ?? 0.0;
                                   final isPositive = qty >= 0;
-                                  final name = (m['ingredientName'] ?? '').toString();
-                                  final type = (m['movementType'] ?? '').toString().replaceAll('_', ' ');
-                                  final dt = (m['createdAt'] as Timestamp?)?.toDate();
-                                  return Padding(
-                                    padding: const EdgeInsets.only(bottom: 10),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          width: 30,
-                                          height: 30,
-                                          decoration: BoxDecoration(
-                                            color: (isPositive ? Colors.green : Colors.red).withOpacity(0.1),
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                          child: Icon(
-                                            isPositive ? Icons.add_rounded : Icons.remove_rounded,
-                                            size: 14,
-                                            color: isPositive ? Colors.green.shade600 : Colors.red.shade600,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                name,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                              Text(
-                                                type,
-                                                style: TextStyle(fontSize: 10, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
-                                              ),
+                                                  final name = (m['ingredientName'] ?? '').toString();
+                                                  final type = (m['movementType'] ?? '').toString().replaceAll('_', ' ');
+                                                  final source = m['sourceBranch'] ?? m['supplierName'] ?? m['reference'] ?? m['notes'];
+                                                  final sourceText = source != null && source.toString().isNotEmpty ? ' • $source' : '';
+                                                  final dt = (m['createdAt'] as Timestamp?)?.toDate();
+                                                  return Padding(
+                                                    padding: const EdgeInsets.only(bottom: 10),
+                                                    child: Row(
+                                                      children: [
+                                                        Container(
+                                                          width: 30,
+                                                          height: 30,
+                                                          decoration: BoxDecoration(
+                                                            color: (isPositive ? Colors.green : Colors.red).withOpacity(0.1),
+                                                            borderRadius: BorderRadius.circular(8),
+                                                          ),
+                                                          child: Icon(
+                                                            isPositive ? Icons.add_rounded : Icons.remove_rounded,
+                                                            size: 14,
+                                                            color: isPositive ? Colors.green.shade600 : Colors.red.shade600,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 10),
+                                                        Expanded(
+                                                          child: Column(
+                                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                                            children: [
+                                                              Text(
+                                                                name,
+                                                                style: TextStyle(
+                                                                  fontSize: 12,
+                                                                  fontWeight: FontWeight.w600,
+                                                                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                                                                ),
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                              ),
+                                                              Text(
+                                                                '$type$sourceText',
+                                                                style: TextStyle(fontSize: 10, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                              ),
                                             ],
                                           ),
                                         ),
@@ -1090,7 +1093,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
         ),
         _kpiCard(
           title: 'Inventory Value',
-          value: 'QAR ${totalValue.toStringAsFixed(0)}',
+          value: CurrencyFormatter.format(totalValue),
           icon: Icons.account_balance_wallet_outlined,
           color: Colors.blue,
         ),
@@ -2077,7 +2080,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'QAR ${(hasDiscount ? discountedPrice : price).toStringAsFixed(2)}',
+                                          CurrencyFormatter.format((hasDiscount ? discountedPrice : price)),
                                           style: TextStyle(
                                               fontSize: 13,
                                               fontWeight: FontWeight.w600,
@@ -2087,7 +2090,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                         ),
                                         if (hasDiscount)
                                           Text(
-                                              'QAR ${price.toStringAsFixed(2)}',
+                                              CurrencyFormatter.format(price),
                                               style: TextStyle(
                                                   fontSize: 11,
                                                   color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),

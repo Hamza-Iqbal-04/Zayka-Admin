@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/PurchaseOrderService.dart';
 import '../../services/inventory/SupplierImportService.dart';
 import '../../Models/inventory/supplier.dart';
+import '../../Models/IngredientModel.dart';
+import '../../services/ingredients/IngredientService.dart';
 import 'supplier_import_format_dialog.dart';
 import 'components/supplier_card.dart';
 import 'components/supplier_form_sheet.dart';
@@ -29,6 +33,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   String? _expandedSupplierId;
 
+  List<IngredientModel> _allIngredients = [];
+  IngredientModel? _selectedIngredientFilter;
+  StreamSubscription? _ingredientSub;
+
   final List<String> availableCategories = [
     'Produce', 'Dairy', 'Meat', 'Poultry', 'Seafood',
     'Spices', 'Dry Goods', 'Beverages', 'Packaging', 'Other'
@@ -42,11 +50,26 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       _searchCtrl.text = initialQuery;
       _searchQuery = initialQuery.toLowerCase();
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadIngredients();
+    });
+  }
+
+  void _loadIngredients() {
+    final userScope = context.read<UserScopeService>();
+    final branchIds = context.read<BranchFilterService>().getFilterBranchIds(userScope.branchIds);
+    final service = context.read<IngredientService>();
+    _ingredientSub = service.streamAllIngredients(branchIds).listen((list) {
+      if (mounted) {
+        setState(() => _allIngredients = list);
+      }
+    });
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _ingredientSub?.cancel();
     super.dispose();
   }
 
@@ -59,10 +82,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Future<void> _handleSupplierImport(List<String> branchIds) async {
     if (_isImportingSuppliers) return;
-    if (branchIds.isEmpty) {
-      _showSnackBar('Select at least one branch before importing.');
-      return;
-    }
 
     final progress = ValueNotifier<String>('Preparing supplier import');
     setState(() => _isImportingSuppliers = true);
@@ -148,16 +167,21 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                 children: [
                   _buildFilterRow(theme),
                   const SizedBox(height: 16),
-                  _buildCategoryFilter(theme),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: _buildCategoryFilter(theme)),
+                      const SizedBox(width: 16),
+                      SizedBox(width: 260, child: _buildIngredientFilter(theme)),
+                    ],
+                  ),
                   const SizedBox(height: 24),
                   Expanded(
-                    child: branchIds.isEmpty
-                        ? _buildEmptyState('Select a branch to manage suppliers.', theme)
-                        : StreamBuilder<List<Supplier>>(
+                    child: StreamBuilder<List<Supplier>>(
                             stream: poService.streamSuppliers(branchIds, isActive: streamIsActive),
                             builder: (context, snapshot) {
                               if (snapshot.connectionState == ConnectionState.waiting) {
-                                return Center(child: CircularProgressIndicator(color: theme.colorScheme.primary));
+                                return const Center(child: CircularProgressIndicator(color: Color(0xFF4A148C)));
                               }
                               if (snapshot.hasError) {
                                 return _buildEmptyState('Error loading suppliers: ${snapshot.error}', theme);
@@ -173,6 +197,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
                               if (_categoryFilter != 'All') {
                                 suppliers = suppliers.where((s) => s.supplierCategories.contains(_categoryFilter)).toList();
+                              }
+
+                              if (_selectedIngredientFilter != null) {
+                                suppliers = suppliers.where((s) => s.ingredientIds.contains(_selectedIngredientFilter!.id)).toList();
                               }
 
                               if (suppliers.isEmpty) return _buildEmptyState('No suppliers found matching your criteria.', theme);
@@ -192,7 +220,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Widget _buildHeader(List<String> branchIds, ThemeData theme) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+      padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
       decoration: BoxDecoration(
         color: theme.cardColor,
         border: Border(bottom: BorderSide(color: theme.dividerColor)),
@@ -203,8 +231,15 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Suppliers', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color)),
-              Text('Manage relationships, contacts, and purchase history.', style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6))),
+              Text('Supplier Management', 
+                style: GoogleFonts.outfit(
+                  fontSize: 30, 
+                  fontWeight: FontWeight.bold, 
+                  color: theme.brightness == Brightness.dark ? Colors.white : const Color(0xFF4A148C)
+                )),
+              const SizedBox(height: 4),
+              Text('Manage relationships, contacts, and purchase history.', 
+                style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6))),
             ],
           ),
           Row(
@@ -212,11 +247,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               _buildSearchBar(theme),
               const SizedBox(width: 16),
               OutlinedButton.icon(
-                onPressed: branchIds.isEmpty ? null : () => _handleSupplierImport(branchIds),
+                onPressed: () => _handleSupplierImport(branchIds),
                 icon: const Icon(Icons.upload_file_outlined, size: 18),
                 label: const Text('Import'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: theme.colorScheme.primary,
+                  foregroundColor: const Color(0xFF4A148C),
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
                   side: BorderSide(color: theme.dividerColor),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -224,11 +259,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               ),
               const SizedBox(width: 12),
               ElevatedButton.icon(
-                onPressed: branchIds.isEmpty ? null : () => _openSupplierForm(branchIds),
+                onPressed: () => _openSupplierForm(branchIds),
                 icon: const Icon(Icons.add, size: 20),
                 label: const Text('Add New Supplier', style: TextStyle(fontWeight: FontWeight.bold)),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: theme.colorScheme.primary,
+                  backgroundColor: const Color(0xFF4A148C),
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -292,13 +327,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: isSelected ? theme.colorScheme.primary.withOpacity(0.1) : Colors.transparent,
+          color: isSelected ? const Color(0xFF4A148C).withOpacity(0.1) : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: isSelected ? theme.colorScheme.primary : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+          color: isSelected ? const Color(0xFF4A148C) : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
             fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
             fontSize: 14,
           ),
@@ -328,12 +363,103 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       label: Text(label),
       selected: selected,
       onSelected: (_) => setState(() => _categoryFilter = label),
-      selectedColor: theme.colorScheme.primary,
+      selectedColor: const Color(0xFF4A148C),
       backgroundColor: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : const Color(0xFFF1F5F9),
       labelStyle: TextStyle(
         color: selected ? Colors.white : theme.textTheme.bodyMedium?.color?.withOpacity(0.8),
         fontWeight: selected ? FontWeight.bold : FontWeight.normal,
       ),
+    );
+  }
+
+  Widget _buildIngredientFilter(ThemeData theme) {
+    return Autocomplete<IngredientModel>(
+      displayStringForOption: (i) => i.name,
+      optionsBuilder: (TextEditingValue textEditingValue) {
+        if (textEditingValue.text.isEmpty) {
+          return const Iterable<IngredientModel>.empty();
+        }
+        return _allIngredients.where((i) {
+          return i.name.toLowerCase().contains(textEditingValue.text.toLowerCase());
+        });
+      },
+      onSelected: (IngredientModel selection) {
+        setState(() {
+          _selectedIngredientFilter = selection;
+        });
+      },
+      fieldViewBuilder: (context, textEditingController, focusNode, onFieldSubmitted) {
+        // Keep the field text synced if selected
+        if (_selectedIngredientFilter != null && textEditingController.text != _selectedIngredientFilter!.name) {
+           textEditingController.text = _selectedIngredientFilter!.name;
+        }
+
+        return TextField(
+          controller: textEditingController,
+          focusNode: focusNode,
+          style: TextStyle(color: theme.textTheme.bodyLarge?.color, fontSize: 14),
+          decoration: InputDecoration(
+            hintText: 'Filter by ingredient...',
+            hintStyle: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 14),
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            filled: true,
+            fillColor: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.white,
+            prefixIcon: Icon(Icons.eco_outlined, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+            suffixIcon: _selectedIngredientFilter != null || textEditingController.text.isNotEmpty
+                ? IconButton(
+                    icon: Icon(Icons.clear, size: 16, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                    onPressed: () {
+                      textEditingController.clear();
+                      setState(() {
+                        _selectedIngredientFilter = null;
+                      });
+                    },
+                  )
+                : null,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: theme.dividerColor),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: theme.dividerColor),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: Color(0xFF4A148C)),
+            ),
+          ),
+          onChanged: (val) {
+             if (val.isEmpty) {
+               setState(() => _selectedIngredientFilter = null);
+             } else {
+               final exactMatch = _allIngredients.cast<IngredientModel?>().firstWhere(
+                 (i) => i!.name.toLowerCase() == val.trim().toLowerCase(),
+                 orElse: () => null,
+               );
+               if (exactMatch != null && exactMatch.id != _selectedIngredientFilter?.id) {
+                 setState(() => _selectedIngredientFilter = exactMatch);
+               } else if (exactMatch == null && _selectedIngredientFilter != null) {
+                 setState(() => _selectedIngredientFilter = null);
+               }
+             }
+          },
+          onSubmitted: (val) {
+             if (val.isNotEmpty && _selectedIngredientFilter == null) {
+               final bestMatch = _allIngredients.cast<IngredientModel?>().firstWhere(
+                 (i) => i!.name.toLowerCase().contains(val.trim().toLowerCase()),
+                 orElse: () => null,
+               );
+               if (bestMatch != null) {
+                 setState(() => _selectedIngredientFilter = bestMatch);
+                 textEditingController.text = bestMatch.name;
+               }
+             }
+             onFieldSubmitted();
+          },
+        );
+      },
     );
   }
 

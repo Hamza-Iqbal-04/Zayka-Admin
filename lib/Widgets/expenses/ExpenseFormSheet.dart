@@ -1,0 +1,560 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../Models/expense_model.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../services/expenses/expense_service.dart';
+import '../../main.dart'; // UserScopeService
+import 'package:intl/intl.dart';
+import '../../services/document_upload_service.dart';
+import '../../services/DashboardThemeService.dart';
+
+class ExpenseFormSheet extends StatefulWidget {
+  final ExpenseModel? expenseToEdit;
+  const ExpenseFormSheet({super.key, this.expenseToEdit});
+
+  @override
+  State<ExpenseFormSheet> createState() => _ExpenseFormSheetState();
+}
+
+class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
+  final _formKey = GlobalKey<FormState>();
+
+  late TextEditingController _titleController;
+  late TextEditingController _amountController;
+  late TextEditingController _vendorController;
+  late TextEditingController _vendorContactController;
+  late TextEditingController _descriptionController;
+
+  ExpenseCategory _category = ExpenseCategory.other;
+  ExpenseFrequency _frequency = ExpenseFrequency.oneTime;
+  ExpenseStatus _status = ExpenseStatus.active;
+  DateTime _startDate = DateTime.now();
+  List<String> _selectedBranchIds = [];
+  List<UploadedDocument> _attachments = [];
+
+  bool _isLoading = false;
+  bool _branchSelectionInitialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.expenseToEdit;
+    _titleController = TextEditingController(text: e?.title ?? '');
+    _amountController =
+        TextEditingController(text: e != null ? e.amount.toString() : '');
+    _vendorController = TextEditingController(text: e?.vendorName ?? '');
+    _vendorContactController = TextEditingController(text: e?.vendorContact ?? '');
+    _descriptionController = TextEditingController(text: e?.description ?? '');
+
+    if (e != null) {
+      _category = e.category;
+      _frequency = e.frequency;
+      _status = e.status;
+      _startDate = e.startDate;
+      _attachments = e.attachments.map((a) => UploadedDocument.fromMap(a)).toList();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_branchSelectionInitialized) return;
+    _branchSelectionInitialized = true;
+
+    final e = widget.expenseToEdit;
+    if (e != null && e.branchIds.isNotEmpty) {
+      _selectedBranchIds = [e.branchIds.first];
+      return;
+    }
+
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final selectedBranchId = branchFilter.selectedBranchId;
+    if (selectedBranchId != null &&
+        selectedBranchId != BranchFilterService.allBranchesValue) {
+      _selectedBranchIds = [selectedBranchId];
+    } else if (userScope.branchIds.length == 1) {
+      _selectedBranchIds = [userScope.branchIds.first];
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _amountController.dispose();
+    _vendorController.dispose();
+    _vendorContactController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickStartDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _startDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+      builder: (context, child) => Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: Theme.of(context).brightness == Brightness.dark
+                ? const ColorScheme.dark(
+                    primary: Colors.deepPurple,
+                    onPrimary: Colors.white,
+                    surface: Color(0xFF1E1E1E),
+                    onSurface: Colors.white,
+                  )
+                : const ColorScheme.light(
+                    primary: Colors.deepPurple,
+                    onPrimary: Colors.white,
+                    onSurface: Colors.deepPurple,
+                  ),
+          ),
+          child: child!),
+    );
+    if (picked != null) {
+      setState(() => _startDate = picked);
+    }
+  }
+
+  DateTime? _calculateInitialNextDueDate(
+      DateTime start, ExpenseFrequency freq) {
+    if (freq == ExpenseFrequency.oneTime) return null;
+    return start; // if it starts today, the next due date is today.
+  }
+
+  void _save() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      final userScope = context.read<UserScopeService>();
+      final service = context.read<ExpenseService>();
+
+      final amount = double.tryParse(_amountController.text) ?? 0.0;
+      final selectedBranchIds = _selectedBranchIds
+          .where((id) => id.trim().isNotEmpty)
+          .toSet()
+          .toList();
+
+      if (selectedBranchIds.isEmpty) {
+        throw Exception('Please select a branch for this expense.');
+      }
+
+      if (widget.expenseToEdit == null) {
+        // Create
+        final newExpense = ExpenseModel(
+          id: '',
+          title: _titleController.text.trim(),
+          description: _descriptionController.text.trim(),
+          category: _category,
+          frequency: _frequency,
+          amount: amount,
+          status: _frequency == ExpenseFrequency.oneTime
+              ? ExpenseStatus.active
+              : _status,
+          startDate: _startDate,
+          nextDueDate: _calculateInitialNextDueDate(_startDate, _frequency),
+          branchIds: selectedBranchIds,
+          createdBy: userScope.userIdentifier,
+          createdByName: userScope.userEmail.isNotEmpty
+              ? userScope.userEmail
+              : userScope.userIdentifier,
+          createdAt: DateTime.now(),
+          vendorName: _vendorController.text.trim().isEmpty
+              ? null
+              : _vendorController.text.trim(),
+          vendorContact: _vendorContactController.text.trim().isEmpty
+              ? null
+              : _vendorContactController.text.trim(),
+          attachments: _attachments.map((a) => a.toMap()).toList(),
+          isRecurring: _frequency != ExpenseFrequency.oneTime,
+        );
+        await service.addExpense(newExpense);
+      } else {
+        // Update
+        final updated = widget.expenseToEdit!.copyWith(
+          title: _titleController.text.trim(),
+          description: _descriptionController.text.trim(),
+          category: _category,
+          frequency: _frequency,
+          amount: amount,
+          status: _status,
+          startDate: _startDate,
+          nextDueDate: _calculateInitialNextDueDate(_startDate, _frequency),
+          vendorName: _vendorController.text.trim().isEmpty
+              ? null
+              : _vendorController.text.trim(),
+          vendorContact: _vendorContactController.text.trim().isEmpty
+              ? null
+              : _vendorContactController.text.trim(),
+          attachments: _attachments.map((a) => a.toMap()).toList(),
+          branchIds: selectedBranchIds,
+          isRecurring: _frequency != ExpenseFrequency.oneTime,
+        );
+        await service.updateExpense(widget.expenseToEdit!.id, updated);
+      }
+
+      if (mounted) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Error saving: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  String _capitalize(String value) =>
+      value.isNotEmpty ? '${value[0].toUpperCase()}${value.substring(1)}' : '';
+
+  Widget _buildBranchSelector(
+    UserScopeService userScope,
+    BranchFilterService branchFilter,
+  ) {
+    final branchIds = {
+      ...userScope.branchIds.where((id) => id.trim().isNotEmpty),
+      ..._selectedBranchIds.where((id) => id.trim().isNotEmpty),
+    }.toList();
+    final selectedValue = _selectedBranchIds.isNotEmpty &&
+            branchIds.contains(_selectedBranchIds.first)
+        ? _selectedBranchIds.first
+        : null;
+
+    return DropdownButtonFormField<String>(
+      value: selectedValue,
+      decoration: const InputDecoration(labelText: 'Branch *'),
+      items: branchIds
+          .map(
+            (branchId) => DropdownMenuItem(
+              value: branchId,
+              child: Text(branchFilter.getBranchName(branchId)),
+            ),
+          )
+          .toList(),
+      validator: (value) =>
+          value == null || value.isEmpty ? 'Select a branch' : null,
+      onChanged: (value) {
+        setState(() {
+          _selectedBranchIds = value == null ? [] : [value];
+        });
+      },
+    );
+  }
+
+  Widget _buildAttachmentsSection(UserScopeService userScope) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('Attachments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            TextButton.icon(
+              onPressed: _isLoading ? null : () async {
+                final doc = await DocumentUploadService().pickAndUploadDocument(
+                  context: context,
+                  storageFolder: 'expenses/${userScope.userIdentifier}',
+                );
+                if (doc != null) {
+                  setState(() => _attachments.add(doc));
+                }
+              },
+              icon: const Icon(Icons.add_link),
+              label: const Text('Add Document'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_attachments.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(12),
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey.shade50,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Theme.of(context).dividerColor),
+            ),
+            child: Text('No documents attached.', style: TextStyle(color: Theme.of(context).hintColor, fontSize: 13)),
+          )
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _attachments.asMap().entries.map((entry) {
+              final index = entry.key;
+              final doc = entry.value;
+              final isImage = ['jpg', 'jpeg', 'png'].contains(doc.extension.toLowerCase());
+              
+              return Container(
+                width: 140,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).cardColor,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        InkWell(
+                          onTap: () => setState(() => _attachments.removeAt(index)),
+                          child: Icon(Icons.cancel, size: 18, color: Theme.of(context).hintColor),
+                        ),
+                      ],
+                    ),
+                    Icon(
+                      isImage ? Icons.image : (doc.extension.toLowerCase() == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
+                      color: Colors.deepPurple,
+                      size: 32,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      doc.fileName,
+                      style: const TextStyle(fontSize: 11),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+
+    final themeService = context.watch<DashboardThemeService>();
+    final isDark = themeService.isDarkMode;
+    final theme = Theme.of(context);
+
+    return PopScope(
+      canPop: !_isLoading,
+      child: Drawer(
+      width: 500,
+      backgroundColor: theme.cardColor,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
+      child: SafeArea(
+        child: Column(
+          children: [
+            // Header
+            Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                        color: isDark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50,
+                        borderRadius: BorderRadius.circular(8)),
+                    child: const Icon(Icons.receipt_long,
+                        color: Colors.deepPurple),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    widget.expenseToEdit == null
+                        ? 'New Expense'
+                        : 'Edit Expense',
+                    style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.deepPurple),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: _isLoading ? null : () => Navigator.pop(context)),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: theme.dividerColor),
+
+            // Form Content
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextFormField(
+                        controller: _titleController,
+                        decoration: const InputDecoration(
+                            labelText: 'Expense Title*',
+                            hintText: 'e.g. Monthly Rent'),
+                        validator: (v) =>
+                            v == null || v.isEmpty ? 'Required' : null,
+                      ),
+                      const SizedBox(height: 16),
+                      _buildBranchSelector(userScope, branchFilter),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _amountController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                      decimal: true),
+                              decoration: const InputDecoration(
+                                  labelText: 'Amount (QAR)*',
+                                  prefixText: 'QAR '),
+                              validator: (v) {
+                                if (v == null || v.trim().isEmpty) return 'Required';
+                                final amount = double.tryParse(v.trim());
+                                if (amount == null) return 'Invalid number';
+                                if (amount <= 0) return 'Must be > 0';
+                                return null;
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: DropdownButtonFormField<ExpenseFrequency>(
+                              value: _frequency,
+                              decoration:
+                                  const InputDecoration(labelText: 'Frequency'),
+                              items: ExpenseFrequency.values
+                                  .map((f) => DropdownMenuItem(
+                                      value: f,
+                                      child: Text(_capitalize(f.name))))
+                                  .toList(),
+                              onChanged: (v) => setState(() => _frequency = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<ExpenseCategory>(
+                              value: _category,
+                              decoration:
+                                  const InputDecoration(labelText: 'Category'),
+                              items: ExpenseCategory.values
+                                  .map((c) => DropdownMenuItem(
+                                      value: c,
+                                      child: Text(_capitalize(c.name))))
+                                  .toList(),
+                              onChanged: (v) => setState(() => _category = v!),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: InkWell(
+                              onTap: _pickStartDate,
+                              child: InputDecorator(
+                                decoration: const InputDecoration(
+                                    labelText: 'Start / Due Date'),
+                                child: Text(DateFormat('MMM dd, yyyy')
+                                    .format(_startDate), style: TextStyle(color: theme.textTheme.bodyLarge?.color)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      if (widget.expenseToEdit != null) ...[
+                        DropdownButtonFormField<ExpenseStatus>(
+                          value: _status,
+                          decoration:
+                              const InputDecoration(labelText: 'Status'),
+                          items: ExpenseStatus.values
+                              .map((s) => DropdownMenuItem(
+                                  value: s, child: Text(_capitalize(s.name))))
+                              .toList(),
+                          onChanged: (v) => setState(() => _status = v!),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _vendorController,
+                              decoration: const InputDecoration(
+                                labelText: 'Vendor / Payee',
+                                hintText: 'e.g. Gulf Rentals Co.',
+                                prefixIcon: Icon(Icons.store_outlined, size: 18),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _vendorContactController,
+                              keyboardType: TextInputType.phone,
+                              decoration: const InputDecoration(
+                                labelText: 'Vendor Contact',
+                                hintText: 'e.g. +974 5555 0000',
+                                prefixIcon: Icon(Icons.phone_outlined, size: 18),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: _descriptionController,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                            labelText: 'Description / Notes'),
+                      ),
+                      const SizedBox(height: 24),
+                      Divider(color: theme.dividerColor),
+                      const SizedBox(height: 16),
+                      _buildAttachmentsSection(userScope),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // Footer
+            Divider(height: 1, color: theme.dividerColor),
+            Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: _isLoading ? null : _save,
+                  style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16)),
+                  child: _isLoading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                              color: Colors.white, strokeWidth: 2))
+                      : Text(
+                          widget.expenseToEdit == null
+                              ? 'Save Expense'
+                              : 'Update Expense',
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+  }
+}

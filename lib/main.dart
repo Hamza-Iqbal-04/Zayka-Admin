@@ -31,6 +31,7 @@ import 'services/DashboardThemeService.dart'; // ✅ Added for Dashboard Dark/Li
 import 'services/pos/pos_service.dart';
 import 'services/staff/staff_service.dart';
 import 'services/ai/ai_cache_service.dart';
+import 'services/app_update_service.dart'; // ✅ Force cache clear & reload
 import 'services/ai/gemini_service.dart';
 import 'services/ai/ai_data_fetcher.dart';
 import 'services/ai/ai_insights_service.dart';
@@ -184,6 +185,11 @@ void main() async {
       // ✅ Initialize DashboardThemeService before runApp
       final dashboardThemeService = DashboardThemeService();
       await dashboardThemeService.initialize();
+
+      // ✅ Start listening for force-update signals (web only)
+      final appUpdateService = AppUpdateService();
+      await appUpdateService.startListening();
+      debugPrint('🚀 [DIAGNOSTIC] AppUpdateService initialized');
 
       debugPrint('🚀 [DIAGNOSTIC] Calling runApp(MyApp())');
       runApp(MyApp(dashboardThemeService: dashboardThemeService));
@@ -795,6 +801,8 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 class UserScopeService with ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   StreamSubscription? _scopeSubscription;
+  StreamSubscription? _branchSubscription;
+  List<String> _explicitBranchIds = [];
 
   String _role = 'unknown';
   List<String> _branchIds = [];
@@ -882,28 +890,46 @@ class UserScopeService with ChangeNotifier {
     _role = data['role'] as String? ?? 'unknown';
     _permissions = Map<String, bool>.from(data['permissions'] ?? {});
 
-    final List<String> explicitBranchIds =
+    _explicitBranchIds =
         List<String>.from(data['branchIds'] ?? []).toSet().toList();
 
     if (_isSuperAdminRole(_role)) {
-      try {
-        // Super Admins should have access to ALL branches
-        final branchesSnap =
-            await _db.collection(AppConstants.collectionBranch).get();
-        final allIds = branchesSnap.docs.map((doc) => doc.id).toSet();
-
-        // Combine explicitly assigned with all available
-        final combined = explicitBranchIds.toSet()..addAll(allIds);
-        _branchIds = combined.toList();
-      } catch (e) {
-        debugPrint('Error fetching all branches for super admin: $e');
-        _branchIds = explicitBranchIds; // Fallback
-      }
+      _startBranchListener();
     } else {
-      _branchIds = explicitBranchIds;
+      // Non-SuperAdmin: stop any branch listener, use explicit IDs only
+      _branchSubscription?.cancel();
+      _branchSubscription = null;
+      _branchIds = _explicitBranchIds;
     }
 
     if (notify) notifyListeners();
+  }
+
+  /// Starts (or restarts) a real-time listener on the Branch collection.
+  /// Merges all branch doc IDs with the user's explicit branchIds whenever
+  /// a branch is added or removed in Firestore.
+  void _startBranchListener() {
+    // Avoid duplicate listeners
+    _branchSubscription?.cancel();
+    _branchSubscription = _db
+        .collection(AppConstants.collectionBranch)
+        .snapshots()
+        .listen((snapshot) {
+      final allIds = snapshot.docs.map((doc) => doc.id).toSet();
+      final combined = _explicitBranchIds.toSet()..addAll(allIds);
+      final newList = combined.toList();
+
+      // Only notify if the set of branch IDs actually changed
+      if (newList.length != _branchIds.length ||
+          !newList.toSet().containsAll(_branchIds)) {
+        _branchIds = newList;
+        debugPrint(
+            '🔄 [BranchSync] Branch list updated: ${_branchIds.length} branches');
+        notifyListeners();
+      }
+    }, onError: (error) {
+      debugPrint('⚠️ [BranchSync] Branch listener error: $error');
+    });
   }
 
   void _handleScopeUpdate(
@@ -940,8 +966,11 @@ class UserScopeService with ChangeNotifier {
   Future<void> clearScope() async {
     await _scopeSubscription?.cancel();
     _scopeSubscription = null;
+    await _branchSubscription?.cancel();
+    _branchSubscription = null;
     _role = 'unknown';
     _branchIds = [];
+    _explicitBranchIds = [];
     _permissions = {};
     _isLoaded = false;
     _isAccountMissing = false;
