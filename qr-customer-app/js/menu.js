@@ -99,13 +99,17 @@ function buildMenuCard(item, currency) {
            </div>`
         : '';
 
+    /* Added item-bottom-row and card-add-btn directly to the card template */
     return `
         <div class="menu-item-card${isOOS ? ' oos-card' : ''}" data-id="${item.id}" onclick="openItemModal('${item.id}')">
             <div class="item-info">
                 ${badges}
                 <div class="item-name">${escapeHtml(item.name)}</div>
                 ${item.description ? `<div class="item-desc">${escapeHtml(item.description)}</div>` : ''}
-                <div class="item-price-row">${isOOS ? '<span class="item-oos-text">Currently unavailable</span>' : priceHtml}</div>
+                <div class="item-bottom-row">
+                    <div class="item-price-row">${isOOS ? '<span class="item-oos-text">Currently unavailable</span>' : priceHtml}</div>
+                    ${!isOOS ? `<div class="card-add-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> Add</div>` : ''}
+                </div>
             </div>
             ${imageHtml}
         </div>`;

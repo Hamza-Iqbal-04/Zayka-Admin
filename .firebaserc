@@ -1,5 +1,15 @@
 {
   "projects": {
     "default": "mddprod-2954f"
-  }
+  },
+  "targets": {
+    "mddprod-2954f": {
+      "hosting": {
+        "qore-app": [
+          "qr-mddprod-2954f"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }
