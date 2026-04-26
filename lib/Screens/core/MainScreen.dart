@@ -28,6 +28,31 @@ import '../../services/staff/attendance_config_service.dart';
 import '../../services/staff/attendance_auto_absent_service.dart';
 import '../attendance/AttendanceScreen.dart';
 
+// ═══════════════════════════════════════════════════════════════════════════
+//  MODERN SIDEBAR - Glass morphism design constants
+// ═══════════════════════════════════════════════════════════════════════════
+class _SidebarColors {
+  static const Color surfaceVariant = Color(0xFF353534);
+  static const Color surfaceDim = Color(0xFF131313);
+  static const Color outline = Color(0xFF968E9D);
+  static const Color surfaceBright = Color(0xFF3A3939);
+  static const Color surfaceContainer = Color(0xFF201F1F);
+  static const Color surfaceContainerLow = Color(0xFF1C1B1B);
+  static const Color surfaceContainerHigh = Color(0xFF2A2A2A);
+  static const Color surfaceContainerLowest = Color(0xFF0E0E0E);
+  static const Color primary = Color(0xFFD7BAFF);
+  static const Color onPrimary = Color(0xFF430585);
+  static const Color onPrimaryContainer = Color(0xFFB889FF);
+  static const Color primaryContainer = Color(0xFF4A148C);
+  static const Color error = Color(0xFFFFB4AB);
+  static const Color onSurfaceVariant = Color(0xFFCDC3D4);
+  static const Color onSurface = Color(0xFFE5E2E1);
+  static const Color surface = Color(0xFF131313);
+  static const Color surfaceTint = Color(0xFFD7BAFF);
+  static const Color outlineVariant = Color(0xFF4A4452);
+}
+
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -702,8 +727,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final timeUntilClose = statusService.timeUntilClose;
 
     final String appBarTitle = _navItems.isNotEmpty && _currentIndex < _navItems.length
-        ? _navItems[_currentIndex].label ?? 'Zayka Admin'
-        : 'Zayka Admin';
+        ? _navItems[_currentIndex].label ?? 'Qore Admin'
+        : 'Qore Admin';
 
     final bool isMobile = ResponsiveHelper.isMobile(context);
 
@@ -762,7 +787,6 @@ class _HomeScreenState extends State<HomeScreen> {
         body: Row(
           children: [
             _buildSidebar(context),
-            const VerticalDivider(thickness: 1, width: 1),
             Expanded(
               child: Scaffold(
                 appBar: _buildAppBar(appBarTitle, statusService,
@@ -947,7 +971,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       actions: [
         IconButton(
-          tooltip: 'Ask Zayka AI',
+          tooltip: 'Ask Qore AI',
           onPressed: () => AskQoreChatSheet.show(context),
           icon: Icon(Icons.auto_awesome, color: Colors.deepPurple),
         ),
@@ -1020,118 +1044,95 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         // Only show Settings icon in app bar on mobile
         if (isMobile && userScope.can(Permissions.canManageSettings))
-          IconButton(
-            tooltip: 'Settings',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              );
-            },
-            icon: Icon(
-              Icons.settings_rounded,
-              size: 22,
-              color: Theme.of(context).colorScheme.primary,
+          Padding(
+            padding: const EdgeInsets.only(right: 8.0),
+            child: IconButton(
+              tooltip: 'Settings',
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                );
+              },
+              icon: Icon(
+                Icons.settings_rounded,
+                size: 22,
+                color: Theme.of(context).colorScheme.primary,
+              ),
             ),
           ),
       ],
     );
   }
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  //  MODERN SIDEBAR - Glass morphism design from UICode
+  // ═══════════════════════════════════════════════════════════════════════════
+
   Widget _buildSidebar(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
+    final authService = context.read<AuthService>();
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
+    // Use modernist colors only in dark mode; light uses adapted theme colors
+    final Color sidebarBg = isDark
+        ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
+        : Theme.of(context).cardColor;
+
+    final Color glassBorder = isDark
+        ? _SidebarColors.outlineVariant.withOpacity(0.15)
+        : Theme.of(context).dividerColor.withOpacity(0.15);
+
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
       width: _isSidebarCollapsed ? 80 : 280,
-      color: Theme.of(context).cardColor,
-      child: Column(
-        children: [
-          _buildSidebarHeader(),
-          const Divider(height: 1),
-          Expanded(
-            child: ListView.separated(
-              padding: EdgeInsets.symmetric(
-                vertical: 20,
-                horizontal: _isSidebarCollapsed ? 0 : 12,
-              ),
-              itemCount: _navItems.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final item = _navItems[index];
-                final isSelected = _currentIndex == index;
-                return _buildSidebarItem(item, isSelected, index);
-              },
-            ),
+      margin: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: sidebarBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: [
+          BoxShadow(
+            color: isDark
+                ? const Color(0xFF4A148C).withOpacity(0.12)
+                : Colors.black.withOpacity(0.04),
+            blurRadius: 40,
+            offset: const Offset(0, 20),
           ),
-          // Settings item in sidebar
-          _buildSettingsSidebarItem(),
-          const Divider(height: 1),
-          _buildSidebarFooter(),
         ],
       ),
-    );
-  }
-
-  Widget _buildSidebarHeader() {
-    return Container(
-      height: 80,
-      padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 16,
-        vertical: 12,
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        physics: const NeverScrollableScrollPhysics(),
-        child: SizedBox(
-          width: _isSidebarCollapsed ? 80 : 248,
-          child: Row(
-            mainAxisAlignment: _isSidebarCollapsed
-                ? MainAxisAlignment.center
-                : MainAxisAlignment.start,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: BackdropFilter(
+          filter: isDark
+              ? const ColorFilter.mode(Colors.black26, BlendMode.srcOver) // Approximated blur effect
+              : const ColorFilter.mode(Colors.white10, BlendMode.srcOver),
+          child: Column(
             children: [
-              if (!_isSidebarCollapsed) ...[
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.deepPurple.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(12),
+              _buildModernSidebarHeader(isDark),
+              const Divider(height: 1, color: _SidebarColors.outlineVariant, thickness: 0.5),
+
+              Expanded(
+                child: ListView.separated(
+                  padding: EdgeInsets.symmetric(
+                    vertical: 16,
+                    horizontal: _isSidebarCollapsed ? 0 : 16,
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4.0),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Image.asset(
-                        'assets/Qore.JPG',
-                        height: 32,
-                        width: 32,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                  ),
+                  itemCount: _navItems.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 4),
+                  itemBuilder: (context, index) {
+                    final item = _navItems[index];
+                    final isSelected = _currentIndex == index;
+                    return _buildModernSidebarItem(item, isSelected, index, isDark);
+                  },
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Qore Admin',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-              IconButton(
-                onPressed: () =>
-                    setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
-                icon: Icon(
-                  _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
-                  color: Theme.of(context).colorScheme.primary,
-                  size: 26,
-                ),
-                tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
               ),
+
+              // Settings
+              _buildModernSettingsItem(isDark),
+
+              const Divider(height: 1, color: _SidebarColors.outlineVariant, thickness: 0.5),
+              _buildModernSidebarFooter(isDark, userScope, authService),
             ],
           ),
         ),
@@ -1139,8 +1140,127 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSidebarItem(
-      BottomNavigationBarItem item, bool isSelected, int index) {
+  Widget _buildModernSidebarHeader(bool isDark) {
+    return Container(
+      height: 80,
+      padding: EdgeInsets.symmetric(
+        horizontal: _isSidebarCollapsed ? 0 : 24,
+        vertical: 12,
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        child: SizedBox(
+          width: _isSidebarCollapsed ? 80 : 232,
+          child: Row(
+            mainAxisAlignment: _isSidebarCollapsed
+                ? MainAxisAlignment.center
+                : MainAxisAlignment.start,
+            children: [
+              if (!_isSidebarCollapsed) ...[
+                // Logo container with gradient
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    gradient: LinearGradient(
+                      colors: isDark
+                          ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
+                          : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.deepPurple.withOpacity(0.3),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      'assets/Qore.JPG',
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Qore',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -1,
+                          color: isDark ? Colors.white : Colors.black,
+                        ),
+                      ),
+                      Text(
+                        'Management Suite',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 2,
+                          color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else ...[
+                // Small logo when collapsed
+                GestureDetector(
+                  onTap: () => setState(() => _isSidebarCollapsed = false),
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      gradient: LinearGradient(
+                        colors: isDark
+                            ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
+                            : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
+                      ),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.asset(
+                        'assets/Qore.JPG',
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (!_isSidebarCollapsed)
+                IconButton(
+                  onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
+                  icon: Icon(
+                    _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
+                    color: isDark ? const Color(0xFFA1A1A1) : Colors.deepPurple,
+                    size: 22,
+                  ),
+                  tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildModernSidebarItem(BottomNavigationBarItem item, bool isSelected, int index, bool isDark) {
+    final Color activeColor = isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple;
+    final Color inactiveColor = isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1153,16 +1273,24 @@ class _HomeScreenState extends State<HomeScreen> {
             vertical: 12,
           ),
           decoration: BoxDecoration(
-            color: isSelected
-                ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
-                : Colors.transparent,
+            gradient: isSelected
+                ? LinearGradient(
+                    colors: isDark
+                        ? [const Color(0xFFD7BAFF).withOpacity(0.1), Colors.transparent]
+                        : [Colors.deepPurple.withOpacity(0.08), Colors.transparent],
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                  )
+                : null,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected
-                  ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
-                  : Colors.transparent,
-              width: 1.2,
-            ),
+            border: isSelected
+                ? Border(
+                    right: BorderSide(
+                      color: activeColor,
+                      width: 2,
+                    ),
+                  )
+                : null,
           ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -1174,35 +1302,37 @@ class _HomeScreenState extends State<HomeScreen> {
                     ? MainAxisAlignment.center
                     : MainAxisAlignment.start,
                 children: [
-                  IconTheme(
-                    data: IconThemeData(
-                      color: isSelected 
-                          ? Theme.of(context).colorScheme.primary 
-                          : Theme.of(context).iconTheme.color?.withOpacity(0.7),
-                      size: 24,
+                  if (_isSidebarCollapsed)
+                    Center(
+                      child: IconTheme(
+                        data: IconThemeData(
+                          color: isSelected ? activeColor : inactiveColor,
+                          size: 24,
+                        ),
+                        child: isSelected ? item.activeIcon : item.icon,
+                      ),
+                    )
+                  else ...[
+                    IconTheme(
+                      data: IconThemeData(
+                        color: isSelected ? activeColor : inactiveColor,
+                        size: 20,
+                      ),
+                      child: isSelected ? item.activeIcon : item.icon,
                     ),
-                    child: isSelected ? item.activeIcon : item.icon,
-                  ),
-                  if (!_isSidebarCollapsed) ...[
-                    const SizedBox(width: 16),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Text(
                         item.label ?? '',
                         style: TextStyle(
-                          color: isSelected 
-                              ? Theme.of(context).colorScheme.primary 
-                              : Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.8),
-                          fontWeight:
-                              isSelected ? FontWeight.bold : FontWeight.w500,
-                          fontSize: 15,
+                          color: isSelected ? activeColor : inactiveColor,
+                          fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                          fontSize: 14,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    if (isSelected)
-                      Icon(Icons.chevron_right,
-                          size: 16, color: Theme.of(context).colorScheme.primary),
                   ],
                 ],
               ),
@@ -1213,15 +1343,18 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSettingsSidebarItem() {
+  Widget _buildModernSettingsItem(bool isDark) {
     final userScope = context.read<UserScopeService>();
     if (!userScope.can(Permissions.canManageSettings)) {
       return const SizedBox.shrink();
     }
+
+    final Color inactiveColor = isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+
     return Padding(
       padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 12,
-        vertical: 8,
+        horizontal: _isSidebarCollapsed ? 0 : 16,
+        vertical: 4,
       ),
       child: Material(
         color: Colors.transparent,
@@ -1237,11 +1370,6 @@ class _HomeScreenState extends State<HomeScreen> {
               horizontal: _isSidebarCollapsed ? 0 : 16,
               vertical: 12,
             ),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.onSurface.withOpacity(0.05),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Theme.of(context).colorScheme.onSurface.withOpacity(0.1)),
-            ),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               physics: const NeverScrollableScrollPhysics(),
@@ -1252,19 +1380,19 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? MainAxisAlignment.center
                       : MainAxisAlignment.start,
                   children: [
-                    Icon(Icons.settings_rounded,
-                        size: 24, color: Theme.of(context).iconTheme.color?.withOpacity(0.7)),
+                    Icon(
+                      Icons.settings_rounded,
+                      size: _isSidebarCollapsed ? 24 : 20,
+                      color: inactiveColor,
+                    ),
                     if (!_isSidebarCollapsed) ...[
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Text(
-                          'Settings',
-                          style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
-                            fontWeight: FontWeight.w500,
-                            fontSize: 15,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                      const SizedBox(width: 12),
+                      Text(
+                        'Settings',
+                        style: TextStyle(
+                          color: inactiveColor,
+                          fontWeight: FontWeight.w500,
+                          fontSize: 14,
                         ),
                       ),
                     ],
@@ -1274,6 +1402,156 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildModernSidebarFooter(bool isDark, UserScopeService userScope, AuthService authService) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: _isSidebarCollapsed ? 0 : 20,
+        vertical: 20,
+      ),
+      child: Column(
+        children: [
+          // Help item
+          Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: _isSidebarCollapsed ? 0 : 4,
+              vertical: 4,
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () {
+                  // Navigate to help/support
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: _isSidebarCollapsed ? 0 : 16,
+                    vertical: 12,
+                  ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const NeverScrollableScrollPhysics(),
+                    child: SizedBox(
+                      width: _isSidebarCollapsed ? 80 : 220,
+                      child: Row(
+                        mainAxisAlignment: _isSidebarCollapsed
+                            ? MainAxisAlignment.center
+                            : MainAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.help_center,
+                            size: _isSidebarCollapsed ? 24 : 20,
+                            color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
+                          ),
+                          if (!_isSidebarCollapsed) ...[
+                            const SizedBox(width: 12),
+                            Text(
+                              'Help',
+                              style: TextStyle(
+                                color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
+                                fontWeight: FontWeight.w500,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          // User info and logout
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            child: SizedBox(
+              width: _isSidebarCollapsed ? 80 : 220,
+              child: Row(
+                mainAxisAlignment: _isSidebarCollapsed
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                children: [
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: isDark
+                        ? const Color(0xFF4A148C).withOpacity(0.2)
+                        : Colors.deepPurple.withOpacity(0.1),
+                    child: Icon(
+                      Icons.person,
+                      color: isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
+                      size: 18,
+                    ),
+                  ),
+                  if (!_isSidebarCollapsed) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            userScope.userEmail.isNotEmpty
+                                ? userScope.userEmail.split('@').first
+                                : userScope.userIdentifier,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: isDark ? Colors.white : Colors.black,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            userScope.isSuperAdmin ? 'Super Admin' : 'Branch Admin',
+                            style: TextStyle(
+                              color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (!_isSidebarCollapsed)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => _showLogoutDialog(context, authService),
+                icon: const Icon(Icons.logout, size: 16),
+                label: const Text('Logout'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade300,
+                  side: BorderSide(color: Colors.red.withOpacity(0.2)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+              ),
+            )
+          else
+            IconButton(
+              onPressed: () => _showLogoutDialog(context, authService),
+              icon: Icon(
+                Icons.logout,
+                color: Colors.red.shade300,
+                size: 20,
+              ),
+              tooltip: 'Logout',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            ),
+        ],
       ),
     );
   }
@@ -1302,90 +1580,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSidebarFooter() {
-    final userScope = context.read<UserScopeService>();
-    final authService = context.read<AuthService>();
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 20,
-        vertical: 20,
-      ),
-      child: Column(
-        children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            child: SizedBox(
-              width: _isSidebarCollapsed ? 80 : 240,
-              child: Row(
-                mainAxisAlignment: _isSidebarCollapsed
-                    ? MainAxisAlignment.center
-                    : MainAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    backgroundColor: Colors.deepPurple.withOpacity(0.1),
-                    child: const Icon(Icons.person, color: Colors.deepPurple),
-                  ),
-                  if (!_isSidebarCollapsed) ...[
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // ✅ Support both email and phone users for display
-                          Text(
-                            userScope.userEmail.isNotEmpty
-                                ? userScope.userEmail.split('@').first
-                                : userScope.userIdentifier, // Phone number
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            userScope.isSuperAdmin
-                                ? 'Super Admin'
-                                : 'Branch Admin',
-                            style: TextStyle(
-                              color: Theme.of(context).textTheme.bodySmall?.color,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (!_isSidebarCollapsed)
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => _showLogoutDialog(context, authService),
-                icon: const Icon(Icons.logout, size: 18),
-                label: const Text('Logout'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.red,
-                  side: BorderSide(color: Colors.red.withOpacity(0.3)),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-            )
-          else
-            IconButton(
-              onPressed: () => _showLogoutDialog(context, authService),
-              icon: const Icon(Icons.logout, color: Colors.red),
-              tooltip: 'Logout',
-            ),
-        ],
-      ),
-    );
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

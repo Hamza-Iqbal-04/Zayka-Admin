@@ -19,6 +19,16 @@ import '../management/TableManagement.dart';
 import 'BranchManagementScreenLarge.dart';
 import '../settings/ThemeSettingsScreen.dart'; // ✅ Added
 
+
+class _SidebarColors {
+  static const Color surfaceVariant = Color(0xFF353534);
+  static const Color outlineVariant = Color(0xFF4A4452);
+  static const Color onSurfaceVariant = Color(0xFFCDC3D4);
+  static const Color primary = Color(0xFFD7BAFF);
+  static const Color onPrimary = Color(0xFF430585);
+  static const Color primaryContainer = Color(0xFF4A148C);
+}
+
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
 
@@ -52,215 +62,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       body: SafeArea(
         child: Row(
           children: [
-            ClipRect(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeInOut,
-                width: _isSidebarCollapsed
-                    ? _collapsedSidebarWidth
-                    : _expandedSidebarWidth,
-                decoration: BoxDecoration(
-                  color: Theme.of(context).cardColor,
-                  border: Border(
-                      right: BorderSide(color: Theme.of(context).dividerColor)),
-                ),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final showExpanded =
-                        constraints.maxWidth >= _sidebarExpandedThreshold;
-
-                    return Column(
-                      children: [
-                        _buildSidebarHeader(
-                          showExpanded: showExpanded,
-                        ),
-                        Expanded(
-                          child: ListView(
-                            padding: EdgeInsets.symmetric(
-                              vertical: 20,
-                              horizontal: showExpanded ? 12 : 0,
-                            ),
-                            children: [
-                              _buildSectionHeader(
-                                'Administration',
-                                showExpanded: showExpanded,
-                              ),
-                              if (userScope.isSuperAdmin)
-                                _NavItem(
-                                  icon: Icons.access_time_rounded,
-                                  label: 'Timings',
-                                  id: 'timings',
-                                  isSelected:
-                                      effectiveSelectedSection == 'timings',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'timings',
-                                  ),
-                                ),
-                              if (userScope.isSuperAdmin ||
-                                  userScope.role
-                                      .toLowerCase()
-                                      .contains('branch'))
-                                _NavItem(
-                                  icon: Icons.history_edu_rounded,
-                                  label: 'Order History',
-                                  id: 'history',
-                                  isSelected:
-                                      effectiveSelectedSection == 'history',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'history',
-                                  ),
-                                ),
-                              if (userScope.isSuperAdmin) ...[
-                                _NavItem(
-                                  icon: Icons.people_alt,
-                                  label: 'Staff',
-                                  id: 'staff',
-                                  isSelected:
-                                      effectiveSelectedSection == 'staff',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'staff',
-                                  ),
-                                ),
-                                _NavItem(
-                                  icon: Icons.business_outlined,
-                                  label: 'Branches',
-                                  id: 'branches',
-                                  isSelected:
-                                      effectiveSelectedSection == 'branches',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'branches',
-                                  ),
-                                ),
-                                _NavItem(
-                                  icon: Icons.analytics_outlined,
-                                  label: 'Analytics',
-                                  id: 'analytics',
-                                  isSelected:
-                                      effectiveSelectedSection == 'analytics',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'analytics',
-                                  ),
-                                ),
-                                _NavItem(
-                                  icon: Icons.color_lens_outlined,
-                                  label: 'App Theme',
-                                  id: 'app_theme',
-                                  isSelected:
-                                      effectiveSelectedSection == 'app_theme',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'app_theme',
-                                  ),
-                                ),
-                              ],
-                              if (userScope.can(Permissions.canManageCoupons))
-                                _NavItem(
-                                  icon: Icons.local_offer_rounded,
-                                  label: 'Promotions',
-                                  id: 'promotions',
-                                  isSelected:
-                                      effectiveSelectedSection == 'promotions',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'promotions',
-                                  ),
-                                ),
-                              if (userScope.isSuperAdmin ||
-                                  userScope.role == 'branch_admin')
-                                _NavItem(
-                                  icon: Icons.table_restaurant_rounded,
-                                  label: 'Tables',
-                                  id: 'tables',
-                                  isSelected:
-                                      effectiveSelectedSection == 'tables',
-                                  isCollapsed: !showExpanded,
-                                  onTap: () => setState(
-                                    () => _selectedSection = 'tables',
-                                  ),
-                                ),
-                              // ✅ Force Update — SuperAdmin only
-                              if (userScope.isSuperAdmin)
-                                _NavItem(
-                                  icon: Icons.system_update_alt_rounded,
-                                  label: 'Force Update',
-                                  id: 'force_update',
-                                  isSelected: false,
-                                  isCollapsed: !showExpanded,
-                                  iconColor: Colors.cyan,
-                                  onTap: () => _showForceUpdateDialog(context),
-                                ),
-                              const SizedBox(height: 24),
-                              _buildSectionHeader(
-                                'Preferences',
-                                showExpanded: showExpanded,
-                              ),
-                              _NavItem(
-                                icon: context
-                                        .watch<DashboardThemeService>()
-                                        .isDarkMode
-                                    ? Icons.dark_mode_rounded
-                                    : Icons.light_mode_rounded,
-                                label: 'Dark Mode',
-                                id: 'dark_mode',
-                                isSelected: false,
-                                isCollapsed: !showExpanded,
-                                iconColor: Colors.amber,
-                                trailing: Switch(
-                                  value: context
-                                      .watch<DashboardThemeService>()
-                                      .isDarkMode,
-                                  onChanged: (value) {
-                                    context
-                                        .read<DashboardThemeService>()
-                                        .toggleDarkMode();
-                                  },
-                                  activeColor:
-                                      Theme.of(context).colorScheme.primary,
-                                ),
-                                onTap: () {
-                                  context
-                                      .read<DashboardThemeService>()
-                                      .toggleDarkMode();
-                                },
-                              ),
-                              _NavItem(
-                                icon: Icons.notifications_outlined,
-                                label: 'Notifications',
-                                id: 'notifications',
-                                isSelected: false,
-                                isCollapsed: !showExpanded,
-                                iconColor: Colors.red,
-                                onTap: () => _showNotificationSettings(context),
-                              ),
-                              const SizedBox(height: 24),
-                              _buildSectionHeader(
-                                'Support',
-                                showExpanded: showExpanded,
-                              ),
-                              _NavItem(
-                                icon: Icons.bug_report_rounded,
-                                label: 'Report a Bug',
-                                id: 'bug_report',
-                                isSelected: false,
-                                isCollapsed: !showExpanded,
-                                iconColor: const Color(0xFFD32F2F),
-                                onTap: () => BugReportDialog.show(context),
-                              ),
-                              _buildSidebarFooter(showExpanded: showExpanded),
-                            ],
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ),
+            _buildModernSettingsSidebar(context, userScope, authService),
             Expanded(
               child: Container(
                 color: Theme.of(context).scaffoldBackgroundColor,
@@ -518,67 +320,277 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     }
   }
 
-  Widget _buildSidebarHeader({required bool showExpanded}) {
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //  MODERN SIDEBAR - Settings Variant
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  Widget _buildModernSettingsSidebar(BuildContext context, UserScopeService userScope, AuthService authService) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final Color sidebarBg = isDark
+        ? const Color(0xFF1C1B1B).withOpacity(0.85)
+        : Theme.of(context).cardColor;
+
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Theme.of(context).dividerColor.withOpacity(0.15);
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeInOut,
+      width: _isSidebarCollapsed ? 80 : 280,
+      margin: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: sidebarBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: [
+          BoxShadow(
+            color: isDark
+                ? const Color(0xFF4A148C).withOpacity(0.12)
+                : Colors.black.withOpacity(0.04),
+            blurRadius: 40,
+            offset: const Offset(0, 20),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: Column(
+          children: [
+            _buildSettingsSidebarHeader(isDark),
+            const Divider(height: 1, color: Color(0xFF4A4452), thickness: 0.5),
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.symmetric(
+                  vertical: 16,
+                  horizontal: _isSidebarCollapsed ? 0 : 16,
+                ),
+                children: [
+                  _buildSidebarSectionHeader('Administration', isDark),
+                  if (userScope.isSuperAdmin)
+                    _buildSettingsNavItem(
+                      icon: Icons.access_time_rounded,
+                      label: 'Timings',
+                      id: 'timings',
+                      isSelected: _selectedSection == 'timings',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'timings'),
+                    ),
+                  if (userScope.isSuperAdmin || userScope.role.toLowerCase().contains('branch'))
+                    _buildSettingsNavItem(
+                      icon: Icons.history_edu_rounded,
+                      label: 'Order History',
+                      id: 'history',
+                      isSelected: _selectedSection == 'history',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'history'),
+                    ),
+                  if (userScope.isSuperAdmin) ...[
+                    _buildSettingsNavItem(
+                      icon: Icons.people_alt,
+                      label: 'Staff',
+                      id: 'staff',
+                      isSelected: _selectedSection == 'staff',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'staff'),
+                    ),
+                    _buildSettingsNavItem(
+                      icon: Icons.business_outlined,
+                      label: 'Branches',
+                      id: 'branches',
+                      isSelected: _selectedSection == 'branches',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'branches'),
+                    ),
+                    _buildSettingsNavItem(
+                      icon: Icons.analytics_outlined,
+                      label: 'Analytics',
+                      id: 'analytics',
+                      isSelected: _selectedSection == 'analytics',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'analytics'),
+                    ),
+                    _buildSettingsNavItem(
+                      icon: Icons.color_lens_outlined,
+                      label: 'App Theme',
+                      id: 'app_theme',
+                      isSelected: _selectedSection == 'app_theme',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'app_theme'),
+                    ),
+                  ],
+                  if (userScope.can(Permissions.canManageCoupons))
+                    _buildSettingsNavItem(
+                      icon: Icons.local_offer_rounded,
+                      label: 'Promotions',
+                      id: 'promotions',
+                      isSelected: _selectedSection == 'promotions',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'promotions'),
+                    ),
+                  if (userScope.isSuperAdmin || userScope.role == 'branch_admin')
+                    _buildSettingsNavItem(
+                      icon: Icons.table_restaurant_rounded,
+                      label: 'Tables',
+                      id: 'tables',
+                      isSelected: _selectedSection == 'tables',
+                      isDark: isDark,
+                      onTap: () => setState(() => _selectedSection = 'tables'),
+                    ),
+                  if (userScope.isSuperAdmin)
+                    _buildSettingsNavItem(
+                      icon: Icons.system_update_alt_rounded,
+                      label: 'Force Update',
+                      id: 'force_update',
+                      isSelected: false,
+                      isDark: isDark,
+                      iconColor: Colors.cyan,
+                      onTap: () => _showForceUpdateDialog(context),
+                    ),
+                  const SizedBox(height: 24),
+                  _buildSidebarSectionHeader('Preferences', isDark),
+                  _buildDarkModeToggle(isDark),
+                  _buildSettingsNavItem(
+                    icon: Icons.notifications_outlined,
+                    label: 'Notifications',
+                    id: 'notifications',
+                    isSelected: false,
+                    isDark: isDark,
+                    iconColor: Colors.red,
+                    onTap: () => _showNotificationSettings(context),
+                  ),
+                  const SizedBox(height: 24),
+                  _buildSidebarSectionHeader('Support', isDark),
+                  _buildSettingsNavItem(
+                    icon: Icons.bug_report_rounded,
+                    label: 'Report a Bug',
+                    id: 'bug_report',
+                    isSelected: false,
+                    isDark: isDark,
+                    iconColor: const Color(0xFFD32F2F),
+                    onTap: () => BugReportDialog.show(context),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: Color(0xFF4A4452), thickness: 0.5),
+            _buildSettingsSidebarFooter(isDark, userScope, authService),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsSidebarHeader(bool isDark) {
     return Container(
       height: 80,
       padding: EdgeInsets.symmetric(
-        horizontal: !showExpanded ? 0 : 16,
+        horizontal: _isSidebarCollapsed ? 0 : 24,
         vertical: 12,
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
         child: SizedBox(
-          width: !showExpanded ? 80 : 248,
+          width: _isSidebarCollapsed ? 80 : 232,
           child: Row(
-            mainAxisAlignment: !showExpanded
+            mainAxisAlignment: _isSidebarCollapsed
                 ? MainAxisAlignment.center
                 : MainAxisAlignment.start,
             children: [
-              if (showExpanded) ...[
+              if (!_isSidebarCollapsed) ...[
                 Container(
-                  padding: const EdgeInsets.all(8),
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
-                    color: Colors.deepPurple.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4.0),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Image.asset(
-                        'assets/Qore.JPG',
-                        height: 32,
-                        width: 32,
-                        fit: BoxFit.contain,
+                    gradient: LinearGradient(
+                      colors: isDark
+                          ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
+                          : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.deepPurple.withOpacity(0.3),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      'assets/Qore.JPG',
+                      fit: BoxFit.cover,
                     ),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    'Qore Admin',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.primary,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Qore',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -1,
+                          color: isDark ? Colors.white : Colors.black,
+                        ),
+                      ),
+                      Text(
+                        'Settings',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 2,
+                          color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else ...[
+                // Small logo when collapsed
+                GestureDetector(
+                  onTap: () => setState(() => _isSidebarCollapsed = false),
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      gradient: LinearGradient(
+                        colors: isDark
+                            ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
+                            : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.asset(
+                        'assets/Qore.JPG',
+                        fit: BoxFit.cover,
+                      ),
+                    ),
                   ),
                 ),
               ],
-              IconButton(
-                onPressed: () =>
-                    setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
-                icon: Icon(
-                  !showExpanded ? Icons.menu : Icons.menu_open,
-                  color: Theme.of(context).colorScheme.primary,
-                  size: 26,
+              if (!_isSidebarCollapsed)
+                IconButton(
+                  onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
+                  icon: Icon(
+                    _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
+                    color: isDark ? const Color(0xFFA1A1A1) : Colors.deepPurple,
+                    size: 22,
+                  ),
+                  tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 ),
-                tooltip: !showExpanded ? 'Expand' : 'Collapse',
-              ),
             ],
           ),
         ),
@@ -586,13 +598,134 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     );
   }
 
-  Widget _buildSidebarFooter({required bool showExpanded}) {
-    final userScope = context.read<UserScopeService>();
-    final authService = context.read<AuthService>();
+  Widget _buildSettingsNavItem({
+    required IconData icon,
+    required String label,
+    required String id,
+    required bool isSelected,
+    required bool isDark,
+    required VoidCallback onTap,
+    Color? iconColor,
+    Widget? trailing,
+  }) {
+    final Color activeColor = isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple;
+    final Color inactiveColor = isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+    final Color effectiveIconColor = iconColor ?? (isSelected ? activeColor : inactiveColor);
 
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: EdgeInsets.symmetric(
+              horizontal: _isSidebarCollapsed ? 0 : 16,
+              vertical: 12,
+            ),
+            decoration: BoxDecoration(
+              gradient: isSelected
+                  ? LinearGradient(
+                      colors: isDark
+                          ? [const Color(0xFFD7BAFF).withOpacity(0.1), Colors.transparent]
+                          : [Colors.deepPurple.withOpacity(0.08), Colors.transparent],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    )
+                  : null,
+              borderRadius: BorderRadius.circular(12),
+              border: isSelected
+                  ? Border(
+                      right: BorderSide(color: activeColor, width: 2),
+                    )
+                  : null,
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              child: SizedBox(
+                width: _isSidebarCollapsed ? 80 : 220,
+                child: Row(
+                  mainAxisAlignment: _isSidebarCollapsed
+                      ? MainAxisAlignment.center
+                      : MainAxisAlignment.start,
+                  children: [
+                    Icon(icon, size: _isSidebarCollapsed ? 24 : 20, color: effectiveIconColor),
+                    if (!_isSidebarCollapsed) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            color: isSelected ? activeColor : inactiveColor,
+                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                            fontSize: 14,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (trailing != null) trailing,
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDarkModeToggle(bool isDark) {
+    return _buildSettingsNavItem(
+      icon: context.watch<DashboardThemeService>().isDarkMode
+          ? Icons.dark_mode_rounded
+          : Icons.light_mode_rounded,
+      label: 'Dark Mode',
+      id: 'dark_mode',
+      isSelected: false,
+      isDark: isDark,
+      iconColor: Colors.amber,
+      trailing: Switch(
+        value: context.watch<DashboardThemeService>().isDarkMode,
+        onChanged: (value) {
+          context.read<DashboardThemeService>().toggleDarkMode();
+        },
+        activeColor: isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
+      ),
+      onTap: () {
+        context.read<DashboardThemeService>().toggleDarkMode();
+      },
+    );
+  }
+
+  Widget _buildSidebarSectionHeader(String title, bool isDark) {
+    if (!_isSidebarCollapsed) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+        child: Text(
+          title.toUpperCase(),
+          style: TextStyle(
+            color: isDark
+                ? const Color(0xFFA1A1A1).withOpacity(0.5)
+                : Colors.grey.shade500,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.2,
+          ),
+        ),
+      );
+    }
+    return const Divider(height: 32, indent: 16, endIndent: 16, color: Color(0xFF4A4452));
+  }
+
+  Widget _buildSettingsSidebarFooter(bool isDark, UserScopeService userScope, AuthService authService) {
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: !showExpanded ? 0 : 20,
+        horizontal: _isSidebarCollapsed ? 0 : 20,
         vertical: 20,
       ),
       child: Column(
@@ -601,17 +734,24 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             scrollDirection: Axis.horizontal,
             physics: const NeverScrollableScrollPhysics(),
             child: SizedBox(
-              width: !showExpanded ? 80 : 240,
+              width: _isSidebarCollapsed ? 80 : 220,
               child: Row(
-                mainAxisAlignment: !showExpanded
+                mainAxisAlignment: _isSidebarCollapsed
                     ? MainAxisAlignment.center
                     : MainAxisAlignment.start,
                 children: [
                   CircleAvatar(
-                    backgroundColor: Colors.deepPurple.withOpacity(0.1),
-                    child: const Icon(Icons.person, color: Colors.deepPurple),
+                    radius: 16,
+                    backgroundColor: isDark
+                        ? const Color(0xFF4A148C).withOpacity(0.2)
+                        : Colors.deepPurple.withOpacity(0.1),
+                    child: Icon(
+                      Icons.person,
+                      color: isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
+                      size: 18,
+                    ),
                   ),
-                  if (showExpanded) ...[
+                  if (!_isSidebarCollapsed) ...[
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -621,18 +761,18 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                             userScope.userEmail.isNotEmpty
                                 ? userScope.userEmail.split('@').first
                                 : userScope.userIdentifier,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontWeight: FontWeight.bold,
-                              fontSize: 14,
+                              fontSize: 13,
+                              color: isDark ? Colors.white : Colors.black,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            userScope.role.toUpperCase(),
+                            userScope.isSuperAdmin ? 'Super Admin' : 'Branch Admin',
                             style: TextStyle(
-                              color:
-                                  Theme.of(context).textTheme.bodySmall?.color,
-                              fontSize: 12,
+                              color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
+                              fontSize: 11,
                             ),
                           ),
                         ],
@@ -644,46 +784,32 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             ),
           ),
           const SizedBox(height: 16),
-          if (showExpanded)
+          if (!_isSidebarCollapsed)
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: () => _showLogoutDialog(context, authService),
-                icon: const Icon(Icons.logout, size: 18),
+                icon: const Icon(Icons.logout, size: 16),
                 label: const Text('Logout'),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.red,
-                  side: BorderSide(color: Colors.red.withOpacity(0.3)),
+                  foregroundColor: Colors.red.shade300,
+                  side: BorderSide(color: Colors.red.withOpacity(0.2)),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
                 ),
               ),
             )
           else
             IconButton(
               onPressed: () => _showLogoutDialog(context, authService),
-              icon: const Icon(Icons.logout, color: Colors.red),
+              icon: Icon(Icons.logout, color: Colors.red.shade300, size: 20),
               tooltip: 'Logout',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSectionHeader(String title, {required bool showExpanded}) {
-    if (!showExpanded) {
-      return const Divider(height: 32, indent: 16, endIndent: 16);
-    }
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
-      child: Text(
-        title.toUpperCase(),
-        style: TextStyle(
-          color: Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.5),
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.0,
-        ),
       ),
     );
   }
@@ -833,106 +959,6 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   }
 }
 
-class _NavItem extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String id;
-  final bool isSelected;
-  final VoidCallback onTap;
-  final Widget? trailing;
-  final Color? iconColor;
-  final Color? textColor;
-  final bool isCollapsed; // ✅ Added
-
-  const _NavItem({
-    required this.icon,
-    required this.label,
-    required this.id,
-    required this.isSelected,
-    required this.onTap,
-    this.trailing,
-    this.iconColor,
-    this.textColor,
-    this.isCollapsed = false, // ✅ Added
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final effectiveIconColor = iconColor ??
-        (isSelected
-            ? Theme.of(context).colorScheme.primary
-            : Theme.of(context).iconTheme.color?.withOpacity(0.6));
-    final effectiveTextColor = textColor ??
-        (isSelected
-            ? Theme.of(context).colorScheme.primary
-            : Theme.of(context).textTheme.bodyLarge?.color);
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: EdgeInsets.symmetric(
-            horizontal: isCollapsed ? 0 : 16,
-            vertical: 12,
-          ),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected
-                  ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.2)
-                  : Colors.transparent,
-            ),
-          ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final showLabel = !isCollapsed && constraints.maxWidth >= 140;
-              final showTrailing =
-                  showLabel && trailing != null && constraints.maxWidth >= 210;
-
-              return ClipRect(
-                child: Row(
-                  mainAxisAlignment: showLabel
-                      ? MainAxisAlignment.start
-                      : MainAxisAlignment.center,
-                  children: [
-                    Icon(icon, size: 24, color: effectiveIconColor),
-                    if (showLabel) ...[
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            color: effectiveTextColor,
-                            fontWeight:
-                                isSelected ? FontWeight.bold : FontWeight.w500,
-                            fontSize: 14,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (isSelected)
-                        Icon(Icons.chevron_right,
-                            size: 16,
-                            color: Theme.of(context).colorScheme.primary),
-                      if (showTrailing) trailing!,
-                    ],
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _NotificationSettingItem extends StatelessWidget {
   final String title;
