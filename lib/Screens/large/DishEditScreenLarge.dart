@@ -93,6 +93,28 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     60
   ];
 
+  static const List<String> _standardUnits = [
+    'Kg',
+    'g',
+    'gms',
+    'L',
+    'ml',
+    'Pcs',
+    'Unit',
+    'Tbsp',
+    'Tsp',
+    'Cup',
+    'Bunch',
+    'Pinch',
+    'Box',
+    'Pkt',
+    'Oz',
+    'Lb',
+    'Gal',
+    'Quart',
+    'Pint',
+  ];
+
   final List<Map<String, dynamic>> _variants = [];
   final Map<String, bool> _tags = {
     'Vegan': false,
@@ -2335,8 +2357,36 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             ),
           ),
           const SizedBox(width: 8),
-          Text(selectedIngredient?.unit ?? line.unit,
-              style: TextStyle(color: _textMuted, fontSize: 12)),
+          SizedBox(
+            width: 90,
+            child: DropdownButtonFormField<String>(
+              value: _standardUnits.any((u) => u.toLowerCase() == line.unit.toLowerCase())
+                  ? _standardUnits.firstWhere((u) => u.toLowerCase() == line.unit.toLowerCase())
+                  : (line.unit.isEmpty ? _standardUnits[5] : null), // Default to Pcs if empty
+              dropdownColor: _surface,
+              style: TextStyle(fontSize: 12, color: _text),
+              decoration: InputDecoration(
+                labelText: 'Unit',
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                border:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                isDense: true,
+              ),
+              items: _standardUnits
+                  .map((u) => DropdownMenuItem(
+                        value: u,
+                        child: Text(u, style: const TextStyle(fontSize: 11)),
+                      ))
+                  .toList(),
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() {
+                  _ingredientLines[idx] = line.copyWith(unit: v);
+                });
+              },
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
             onPressed: () {

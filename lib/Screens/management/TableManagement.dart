@@ -9,6 +9,7 @@ import '../../utils/responsive_helper.dart';
 import 'TableDialogHelper.dart';
 
 class TableManagementScreen extends StatefulWidget {
+  static final globalKey = GlobalKey<_TableManagementScreenState>();
   const TableManagementScreen({super.key});
 
   @override
@@ -17,6 +18,12 @@ class TableManagementScreen extends StatefulWidget {
 
 class _TableManagementScreenState extends State<TableManagementScreen> {
   String _searchQuery = '';
+
+  void updateSearchQuery(String query) {
+    setState(() {
+      _searchQuery = query.toLowerCase().trim();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,7 +54,8 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
           constraints: const BoxConstraints(maxWidth: 1200),
           child: Column(
             children: [
-              _buildMasterFilterCard(context, userScope, branchFilter),
+              if (!ResponsiveHelper.isDesktop(context))
+                _buildMasterFilterCard(context, userScope, branchFilter),
               const SizedBox(height: 12),
 
               // Enhanced Branch List

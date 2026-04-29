@@ -28,6 +28,7 @@ class _BranchManagementScreenLargeState
   String _searchQuery = '';
   String _statusFilter = 'All';
   String _cityFilter = 'All';
+  String _sortBy = 'brand';
   final BranchMetricsService _metricsService = BranchMetricsService();
 
   // Industrial Grade Palette Getters
@@ -209,8 +210,7 @@ class _BranchManagementScreenLargeState
           ),
           const SizedBox(width: 16),
           _buildActionButton('Advanced', Icons.filter_list, () {
-            ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Advanced filters coming soon!')));
+            _showAdvancedFilters();
           }),
         ],
       ),
@@ -289,7 +289,7 @@ class _BranchManagementScreenLargeState
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance
           .collection('Branch')
-          .orderBy('name')
+          .orderBy(_sortBy == 'city' ? 'address.city' : _sortBy)
           .snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
@@ -355,6 +355,7 @@ class _BranchManagementScreenLargeState
     final isOpen = data['isOpen'] ?? false;
     final city = (data['address'] as Map?)?['city'] ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
+    final brand = data['brand'] as String? ?? '';
 
     return Container(
       decoration: BoxDecoration(
@@ -439,6 +440,25 @@ class _BranchManagementScreenLargeState
                         ],
                       ),
                       const SizedBox(height: 4),
+                      if (brand.isNotEmpty) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: Colors.orange.withOpacity(0.3)),
+                          ),
+                          child: Text(
+                            brand.toUpperCase(),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.orange,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                      ],
                       Row(
                         children: [
                           Icon(Icons.location_on,
@@ -741,6 +761,71 @@ class _BranchManagementScreenLargeState
                 }).toList(),
               );
             },
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAdvancedFilters() {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Advanced Filters & Sorting'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text('Sort By Brand'),
+              leading: Radio<String>(
+                value: 'brand',
+                groupValue: _sortBy,
+                onChanged: (val) {
+                  setState(() => _sortBy = val!);
+                  Navigator.pop(context);
+                },
+              ),
+              onTap: () {
+                setState(() => _sortBy = 'brand');
+                Navigator.pop(context);
+              },
+            ),
+            ListTile(
+              title: const Text('Sort By Name'),
+              leading: Radio<String>(
+                value: 'name',
+                groupValue: _sortBy,
+                onChanged: (val) {
+                  setState(() => _sortBy = val!);
+                  Navigator.pop(context);
+                },
+              ),
+              onTap: () {
+                setState(() => _sortBy = 'name');
+                Navigator.pop(context);
+              },
+            ),
+            ListTile(
+              title: const Text('Sort By City'),
+              leading: Radio<String>(
+                value: 'city',
+                groupValue: _sortBy,
+                onChanged: (val) {
+                  setState(() => _sortBy = val!);
+                  Navigator.pop(context);
+                },
+              ),
+              onTap: () {
+                setState(() => _sortBy = 'city');
+                Navigator.pop(context);
+              },
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
           ),
         ],
       ),

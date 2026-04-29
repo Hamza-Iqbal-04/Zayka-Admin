@@ -359,7 +359,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
           // Enhanced Branch List
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
-              stream: branchCollection.orderBy('name').snapshots(),
+              stream: FirebaseFirestore.instance.collection('Branch').orderBy('brand').snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return Center(
@@ -649,6 +649,7 @@ class _BranchCard extends StatelessWidget {
         (data['noDeliveryRange'] as num?)?.toDouble() ?? 0.0;
     final tables = data['Tables'] as Map? ?? {};
     final isCentralKitchen = data['isCentralKitchen'] ?? false;
+    final brand = data['brand'] as String? ?? '';
 
     return Container(
       decoration: BoxDecoration(
@@ -723,12 +724,32 @@ class _BranchCard extends StatelessWidget {
                             ),
                             // Status Switch
                             // Status Switch with proper safety checks
+                            // Status Switch with proper safety checks
                             _BranchStatusSwitch(
                               branchId: doc.id,
                               initialIsOpen: isOpen,
                             ),
                           ],
                         ),
+                        if (brand.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.orange.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: Colors.orange.withOpacity(0.3)),
+                            ),
+                            child: Text(
+                              brand.toUpperCase(),
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.orange,
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 4),
                         if (city.isNotEmpty)
                           Row(
@@ -1003,6 +1024,7 @@ class _BranchCard extends StatelessWidget {
     final offerCarousel = List.from(data['offer_carousel'] ?? []);
     final tables = data['Tables'] as Map? ?? {};
     final isCentralKitchen = data['isCentralKitchen'] ?? false;
+    final brand = data['brand'] as String? ?? 'Not specified';
 
     showDialog(
       context: context,
@@ -1059,6 +1081,7 @@ class _BranchCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _buildDetailSection('Contact Information', [
+                  _buildDetailRow(Icons.branding_watermark_outlined, 'Brand', brand),
                   _buildDetailRow(Icons.email_outlined, 'Email', email),
                   _buildDetailRow(Icons.phone_outlined, 'Phone', phone),
                 ]),
@@ -1290,7 +1313,8 @@ class _BranchDialogState extends State<BranchDialog> {
       _phoneCtrl,
       _estimatedTimeCtrl,
       _logoUrlCtrl,
-      _deliveryFeeCtrl;
+      _deliveryFeeCtrl,
+      _brandCtrl;
   late TextEditingController _cityCtrl, _streetCtrl, _latCtrl, _lngCtrl;
   late TextEditingController _cityArCtrl,
       _streetArCtrl; // <-- ADDED ARABIC CONTROLLERS
@@ -1327,6 +1351,7 @@ class _BranchDialogState extends State<BranchDialog> {
         text: (data['freeDeliveryRange'] as num?)?.toString() ?? '0');
     _noDeliveryRangeCtrl = TextEditingController(
         text: (data['noDeliveryRange'] as num?)?.toString() ?? '0');
+    _brandCtrl = TextEditingController(text: data['brand'] ?? '');
 
     final address = data['address'] as Map<String, dynamic>? ?? {};
     _cityCtrl = TextEditingController(text: address['city'] ?? '');
@@ -1481,6 +1506,7 @@ class _BranchDialogState extends State<BranchDialog> {
     _streetCtrl.dispose();
     _latCtrl.dispose();
     _lngCtrl.dispose();
+    _brandCtrl.dispose();
 
     // <-- DISPOSE NEW ARABIC CONTROLLERS
     _cityArCtrl.dispose();
@@ -1537,6 +1563,7 @@ class _BranchDialogState extends State<BranchDialog> {
         'deliveryFee': double.tryParse(_deliveryFeeCtrl.text) ?? 0,
         'freeDeliveryRange': double.tryParse(_freeDeliveryRangeCtrl.text) ?? 0,
         'noDeliveryRange': double.tryParse(_noDeliveryRangeCtrl.text) ?? 0,
+        'brand': _brandCtrl.text.trim(),
         'isOpen': _isOpen,
         'isCentralKitchen': _isCentralKitchen,
         'address': {
@@ -1710,6 +1737,23 @@ class _BranchDialogState extends State<BranchDialog> {
                                 ),
                                 validator: (v) => v?.isEmpty ?? true
                                     ? 'Branch name is required'
+                                    : null,
+                              ),
+                              const SizedBox(height: 16),
+                              TextFormField(
+                                controller: _brandCtrl,
+                                decoration: InputDecoration(
+                                  labelText: 'Brand *',
+                                  hintText: 'e.g., Zayka, Qore, etc.',
+                                  border: OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(12.0)),
+                                  prefixIcon: const Icon(
+                                      Icons.branding_watermark_outlined,
+                                      color: Colors.deepPurple),
+                                ),
+                                validator: (v) => v?.isEmpty ?? true
+                                    ? 'Brand is required'
                                     : null,
                               ),
                               const SizedBox(height: 16),

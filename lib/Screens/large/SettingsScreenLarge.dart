@@ -72,7 +72,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 child: Column(
                   children: [
                     _buildContentHeader(effectiveSelectedSection),
-                    const SizedBox(height: 12),
+                    SizedBox(height: effectiveSelectedSection == 'app_theme' ? 0 : 8),
                     Expanded(
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(28),
@@ -289,6 +289,33 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (selectedSection == 'tables') ...[
+                SizedBox(
+                  width: 240,
+                  child: TextField(
+                    onChanged: (v) => TableManagementScreen.globalKey.currentState
+                        ?.updateSearchQuery(v),
+                    decoration: InputDecoration(
+                      hintText: 'Search branches or tables...',
+                      prefixIcon: Icon(Icons.search,
+                          color: Theme.of(context).disabledColor, size: 18),
+                      filled: true,
+                      fillColor: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withOpacity(0.05)
+                          : const Color(0xFFF1F5F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                      contentPadding:
+                          const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+                      isDense: true,
+                    ),
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
               if (selectedSection == 'history') ...[
                 SizedBox(
                   width: 220,
@@ -456,7 +483,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       case 'promotions':
         return const PromotionsScreenLarge();
       case 'tables':
-        return const TableManagementScreen();
+        return TableManagementScreen(key: TableManagementScreen.globalKey);
       case 'app_theme':
         return const ThemeSettingsScreen();
       default:
