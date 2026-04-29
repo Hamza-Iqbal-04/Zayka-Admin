@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../services/core/GlobalSearchService.dart';
 
 import '../../Widgets/Authorization.dart'; // For AuthService
 import '../../Widgets/Permissions.dart'; // For permission constants
@@ -288,6 +289,50 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (selectedSection == 'history') ...[
+                SizedBox(
+                  width: 220,
+                  child: Builder(builder: (ctx) {
+                    final searchService = ctx.watch<GlobalSearchService>();
+                    return TextField(
+                      onChanged: (v) => searchService.updateQuery(v.trim().toLowerCase()),
+                      decoration: InputDecoration(
+                        hintText: 'Search orders...',
+                        prefixIcon: Icon(Icons.search, color: Theme.of(ctx).disabledColor, size: 18),
+                        filled: true,
+                        fillColor: Theme.of(ctx).brightness == Brightness.dark
+                            ? Colors.white.withOpacity(0.05)
+                            : const Color(0xFFF1F5F9),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+                        isDense: true,
+                      ),
+                      style: const TextStyle(fontSize: 14),
+                    );
+                  }),
+                ),
+                const SizedBox(width: 10),
+                // Date filter button — calls into the embedded OrderHistoryScreen
+                StatefulBuilder(builder: (ctx, localSetState) {
+                  return OutlinedButton.icon(
+                    onPressed: () {
+                      OrderHistoryScreen.globalKey.currentState?.selectDateRange(ctx);
+                    },
+                    icon: const Icon(Icons.calendar_month_rounded, size: 16),
+                    label: const Text('Filter Date', style: TextStyle(fontWeight: FontWeight.bold)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(ctx).colorScheme.primary,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                      side: BorderSide(color: Theme.of(ctx).colorScheme.primary.withOpacity(0.2)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  );
+                }),
+                const SizedBox(width: 12),
+              ],
               if (selectedSection == 'branches' || selectedSection == 'analytics' || selectedSection == 'promotions') ...[
                 OutlinedButton.icon(
                   onPressed: () {
@@ -399,7 +444,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       case 'timings':
         return const RestaurantTimingScreen();
       case 'history':
-        return const OrderHistoryScreen();
+        return OrderHistoryScreen(key: OrderHistoryScreen.globalKey);
       // Placeholder for StaffManagementScreen check
       case 'staff':
         return const StaffManagementScreenLarge();

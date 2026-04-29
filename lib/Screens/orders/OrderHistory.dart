@@ -8,9 +8,13 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../utils/web_download.dart';
 import 'dart:convert';
+import '../../services/core/GlobalSearchService.dart';
 
 class OrderHistoryScreen extends StatefulWidget {
   const OrderHistoryScreen({super.key});
+
+  static final GlobalKey<_OrderHistoryScreenState> globalKey =
+      GlobalKey<_OrderHistoryScreenState>();
 
   @override
   State<OrderHistoryScreen> createState() => _OrderHistoryScreenState();
@@ -28,6 +32,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   DateTime? _startDate;
   DateTime? _endDate;
   String _searchQuery = '';
+  String _globalSearchQuery = '';
   String _orderTypeFilter = 'All'; // New filter
   final TextEditingController _searchController = TextEditingController();
 
@@ -198,9 +203,12 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   List<DocumentSnapshot> get _filteredOrders {
-    if (_searchQuery.isEmpty) return _orders;
+    // Prefer global search query (from App Bar), fall back to local
+    final query = _globalSearchQuery.isNotEmpty
+        ? _globalSearchQuery
+        : _searchQuery.toLowerCase();
+    if (query.isEmpty) return _orders;
     
-    final query = _searchQuery.toLowerCase();
     return _orders.where((doc) {
       final data = doc.data() as Map<String, dynamic>;
       final orderId = doc.id.toLowerCase();
@@ -251,6 +259,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Wire up global search service
+    _globalSearchQuery = context.watch<GlobalSearchService>().query.toLowerCase();
     final isLarge = MediaQuery.of(context).size.width > 900;
     
     if (isLarge) {
@@ -321,6 +331,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
+  Future<void> selectDateRange(BuildContext ctx) => _selectDateRange(ctx);
+
   Widget _buildZenithLayout() {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -335,8 +347,6 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildZenithHeader(primaryColor),
-            const SizedBox(height: 32),
             _buildKPIGrid(primaryColor, isSmallZenith),
             const SizedBox(height: 32),
             Row(
@@ -377,8 +387,6 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       ),
       child: Row(
         children: [
-          _buildSearchBox(primaryColor),
-          const Spacer(),
           ElevatedButton.icon(
             onPressed: () => _selectDateRange(context),
             icon: Icon(
