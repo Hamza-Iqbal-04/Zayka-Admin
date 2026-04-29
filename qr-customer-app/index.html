@@ -57,6 +57,20 @@
         </div>
     </div>
 
+    <!-- Service Request Confirmation Dialog -->
+    <div id="service-confirm-dialog" class="confirm-dialog" style="display:none;">
+        <div class="confirm-overlay"></div>
+        <div class="confirm-content">
+            <div class="confirm-icon">🔔</div>
+            <h3 class="confirm-title">Call a Waiter?</h3>
+            <p class="confirm-message">A waiter will be notified and will come to your table shortly.</p>
+            <div class="confirm-actions">
+                <button class="confirm-no">Cancel</button>
+                <button class="confirm-yes">Confirm</button>
+            </div>
+        </div>
+    </div>
+
     <!-- ═══ Loading Screen ═══════════════════════════════════════════════════ -->
     <div id="loading-screen" class="screen loading-screen">
         <div class="loading-card">
@@ -301,6 +315,15 @@
 
         <!-- Individual Order Cards -->
         <div class="tracker-order-items" id="tracker-items"></div>
+
+        <!-- Bill Requested Badge -->
+        <div class="bill-requested-badge" id="bill-requested-badge" style="display:none;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect>
+                <line x1="1" y1="10" x2="23" y2="10"></line>
+            </svg>
+            <span>Bill has been requested — a waiter will bring it shortly</span>
+        </div>
 
         <!-- Actions -->
         <div class="tracker-actions">

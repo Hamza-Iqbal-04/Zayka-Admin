@@ -18,7 +18,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   final ReplenishmentService _replenishmentService = ReplenishmentService();
 
   Map<String, String> _branchNames = {};
-  String _selectedBranchId = '';
+  String? _selectedBranchId;
   String _selectedPeriod = '7d';
   bool _isLoading = false;
   Map<String, dynamic>? _report;
@@ -54,12 +54,12 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   }
 
   Future<void> _loadReport() async {
-    if (_selectedBranchId.isEmpty) return;
+    if (_selectedBranchId == null || _selectedBranchId!.isEmpty) return;
     setState(() => _isLoading = true);
     try {
       final range = _getDateRange();
       final report = await _varianceService.getVarianceSummary(
-        branchId: _selectedBranchId, startDate: range.start, endDate: range.end,
+        branchId: _selectedBranchId!, startDate: range.start, endDate: range.end,
       );
       if (mounted) setState(() { _report = report; _isLoading = false; });
     } catch (e) {
@@ -96,32 +96,35 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
-                    value: _selectedBranchId.isNotEmpty ? _selectedBranchId : null,
-                    hint: const Text('Select Branch', style: TextStyle(fontSize: 12)),
+                    value: _selectedBranchId,
+                    hint: const Text('Select Branch', style: TextStyle(fontSize: 14)),
                     isDense: true,
-                    style: TextStyle(fontSize: 12, color: theme.textTheme.bodyMedium?.color),
+                    style: TextStyle(fontSize: 14, color: theme.textTheme.bodyMedium?.color),
                     items: branchIds.map((bid) => DropdownMenuItem(
                       value: bid, child: Text(_branchNames[bid] ?? bid),
                     )).toList(),
-                    onChanged: (v) { _selectedBranchId = v ?? ''; _loadReport(); },
+                    onChanged: (v) { _selectedBranchId = v; _loadReport(); },
                   ),
                 ),
               ),
               const SizedBox(width: 12),
               // Period selector
-              ...['7d', '14d', '30d'].map((p) => Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ChoiceChip(
-                  label: Text(p == '7d' ? '7 Days' : p == '14d' ? '14 Days' : '30 Days',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
-                      color: _selectedPeriod == p ? Colors.white : theme.textTheme.bodyMedium?.color)),
-                  selected: _selectedPeriod == p,
-                  selectedColor: primary,
-                  onSelected: (_) { _selectedPeriod = p; _loadReport(); },
-                  visualDensity: VisualDensity.compact,
+              ...['7d', '14d', '30d'].map((p) => Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Center(
+                      child: Text(p == '7d' ? '7 Days' : p == '14d' ? '14 Days' : '30 Days',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold,
+                          color: _selectedPeriod == p ? Colors.white : theme.textTheme.bodyMedium?.color)),
+                    ),
+                    selected: _selectedPeriod == p,
+                    selectedColor: primary,
+                    onSelected: (_) { _selectedPeriod = p; _loadReport(); },
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
               )),
-              const Spacer(),
               IconButton(onPressed: _loadReport, icon: const Icon(Icons.refresh, size: 18), tooltip: 'Refresh'),
             ],
           ),
@@ -174,13 +177,13 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           ),
           child: Row(
             children: [
-              const Expanded(flex: 3, child: Text('INGREDIENT', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5))),
-              const Expanded(flex: 2, child: Text('OPENING', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5), textAlign: TextAlign.right)),
-              const Expanded(flex: 2, child: Text('IN (+)', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5), textAlign: TextAlign.right)),
-              const Expanded(flex: 2, child: Text('OUT (−)', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5), textAlign: TextAlign.right)),
-              const Expanded(flex: 2, child: Text('THEORETICAL', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5), textAlign: TextAlign.right)),
-              const Expanded(flex: 2, child: Text('ACTUAL', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5), textAlign: TextAlign.right)),
-              const Expanded(flex: 2, child: Text('VARIANCE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5), textAlign: TextAlign.right)),
+              const Expanded(flex: 3, child: Text('INGREDIENT', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5))),
+              const Expanded(flex: 2, child: Text('OPENING', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5), textAlign: TextAlign.right)),
+              const Expanded(flex: 2, child: Text('IN (+)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5), textAlign: TextAlign.right)),
+              const Expanded(flex: 2, child: Text('OUT (−)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5), textAlign: TextAlign.right)),
+              const Expanded(flex: 2, child: Text('THEORETICAL', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5), textAlign: TextAlign.right)),
+              const Expanded(flex: 2, child: Text('ACTUAL', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5), textAlign: TextAlign.right)),
+              const Expanded(flex: 2, child: Text('VARIANCE', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5), textAlign: TextAlign.right)),
             ],
           ),
         ),
@@ -205,20 +208,20 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
             child: Row(
               children: [
                 Expanded(flex: 3, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(v.ingredientName, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color)),
-                  Text(v.unit, style: TextStyle(fontSize: 9, color: theme.textTheme.bodySmall?.color)),
+                  Text(v.ingredientName, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color)),
+                  Text(v.unit, style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color)),
                 ])),
-                Expanded(flex: 2, child: Text(v.openingStock.toStringAsFixed(1), style: TextStyle(fontSize: 12, color: theme.textTheme.bodyMedium?.color), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text('+${totalIn.toStringAsFixed(1)}', style: const TextStyle(fontSize: 12, color: Colors.green), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text('-${totalOut.toStringAsFixed(1)}', style: const TextStyle(fontSize: 12, color: Colors.red), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text(v.theoreticalClosing.toStringAsFixed(1), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color), textAlign: TextAlign.right)),
-                Expanded(flex: 2, child: Text(v.actualClosing.toStringAsFixed(1), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color), textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text(v.openingStock.toStringAsFixed(1), style: TextStyle(fontSize: 14, color: theme.textTheme.bodyMedium?.color), textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text('+${totalIn.toStringAsFixed(1)}', style: const TextStyle(fontSize: 14, color: Colors.green), textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text('-${totalOut.toStringAsFixed(1)}', style: const TextStyle(fontSize: 14, color: Colors.red), textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text(v.theoreticalClosing.toStringAsFixed(1), style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color), textAlign: TextAlign.right)),
+                Expanded(flex: 2, child: Text(v.actualClosing.toStringAsFixed(1), style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color), textAlign: TextAlign.right)),
                 Expanded(flex: 2, child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(color: vColor.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
                   child: Text(
                     '${v.variance >= 0 ? '+' : ''}${v.variance.toStringAsFixed(1)} (${v.variancePercent.toStringAsFixed(1)}%)',
-                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: vColor),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: vColor),
                     textAlign: TextAlign.right,
                   ),
                 )),
@@ -247,8 +250,8 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           ),
           const SizedBox(width: 10),
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: theme.textTheme.bodyLarge?.color)),
-            Text(label.toUpperCase(), style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: theme.textTheme.bodySmall?.color?.withOpacity(0.6), letterSpacing: 0.5)),
+            Text(value, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color)),
+            Text(label.toUpperCase(), style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color?.withOpacity(0.6), letterSpacing: 0.5)),
           ]),
         ]),
       ),

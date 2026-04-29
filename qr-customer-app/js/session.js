@@ -1,4 +1,5 @@
 // js/session.js — Production-grade session + tracker management
+// Robust: handles offline, visibility change, reconnection, service requests
 
 let sessionUnsubscribe = null;
 let orderUnsubscribes = [];
@@ -70,6 +71,13 @@ function startSessionListener(sessionId) {
                 }
             });
 
+            // Handle session status transitions
+            if (data.status === 'waiting_payment' && cur === 'tracker') {
+                updateBillRequestedUI(true);
+            } else {
+                updateBillRequestedUI(false);
+            }
+
             // C1/C7: staff closed session (could be with or without payment)
             if (data.status === 'closed' && !paymentAnimationTriggered) {
                 paymentAnimationTriggered = true;
@@ -92,7 +100,18 @@ function startSessionListener(sessionId) {
 
             if (cur === 'tracker') renderTrackerOrders();
 
-        }, err => console.error('Session listener error:', err));
+        }, err => {
+            console.error('Session listener error:', err);
+            // Attempt to reconnect after error
+            if (!paymentAnimationTriggered) {
+                setTimeout(() => {
+                    if (window.AppState.session?.id) {
+                        console.log('[QR] Reconnecting session listener...');
+                        startSessionListener(window.AppState.session.id);
+                    }
+                }, 3000);
+            }
+        });
 }
 
 // ─── Per-Order Listener ───────────────────────────────────────────────────────
@@ -130,8 +149,29 @@ function startOrderListener(orderId) {
                 }
             }
 
+            // Status change toast notifications
+            if (prev && prev.status !== data.status) {
+                const statusMessages = {
+                    'accepted':  '✅ Order confirmed by the kitchen!',
+                    'preparing': '👨‍🍳 Your food is being prepared!',
+                    'prepared':  '🔔 Your food is ready!',
+                    'served':    '🍽️ Your food has been served! Enjoy!',
+                };
+                const msg = statusMessages[data.status];
+                if (msg) showToast(msg, 'success', 4000);
+            }
+
             renderTrackerOrders();
-        }, err => console.error(`Order listener error (${orderId}):`, err));
+        }, err => {
+            console.error(`Order listener error (${orderId}):`, err);
+            // Reconnect order listener
+            setTimeout(() => {
+                if (trackedOrderIds.has(orderId) && !paymentAnimationTriggered) {
+                    console.log(`[QR] Reconnecting order listener for ${orderId}...`);
+                    startOrderListener(orderId);
+                }
+            }, 3000);
+        });
 
     orderUnsubscribes.push(unsub);
 }
@@ -273,57 +313,282 @@ function updateTrackerProgressBar(status) {
     });
 }
 
-// ─── Service Requests ─────────────────────────────────────────────────────────
-const lastServiceRequest = {};   // P6: reset on each page load (acceptable)
+// ─── Bill Requested UI ────────────────────────────────────────────────────────
+function updateBillRequestedUI(show) {
+    const badge = document.getElementById('bill-requested-badge');
+    const billBtn = document.getElementById('request-bill-btn');
+    if (badge) badge.style.display = show ? 'flex' : 'none';
+    if (billBtn && show) {
+        billBtn.disabled = true;
+        billBtn.querySelector('span').textContent = 'Bill Requested';
+        billBtn.classList.add('service-btn-active');
+    } else if (billBtn && !show) {
+        billBtn.classList.remove('service-btn-active');
+    }
+}
+
+// ─── Service Requests (Robust) ────────────────────────────────────────────────
+const serviceRequestState = {
+    call_waiter:  { lastSentAt: 0, cooldownTimer: null, inFlight: false },
+    request_bill: { lastSentAt: 0, cooldownTimer: null, inFlight: false },
+};
 
 async function requestService(type) {
-    if (!window.AppState.session) return;
+    console.log(`[QR] requestService called: type=${type}`);
+
+    const state = serviceRequestState[type];
+
+    // Guard: prevent double-tap while in flight
+    if (state.inFlight) {
+        console.log('[QR] Request already in flight, ignoring');
+        return;
+    }
+
+    if (!window.AppState.session) {
+        showToast('Session not found. Please refresh.', 'error');
+        return;
+    }
+
+    // Check connectivity
+    if (!navigator.onLine) {
+        showToast('You are offline. Please check your connection.', 'warning');
+        return;
+    }
+
     const now = Date.now();
-    if (lastServiceRequest[type] && now - lastServiceRequest[type] < 30000) {
-        const secsLeft = Math.ceil((30000 - (now - lastServiceRequest[type])) / 1000);
+    const cooldownMs = 30000;
+
+    // Check cooldown
+    if (state.lastSentAt && now - state.lastSentAt < cooldownMs) {
+        const secsLeft = Math.ceil((cooldownMs - (now - state.lastSentAt)) / 1000);
         showToast(`Please wait ${secsLeft}s before sending another request.`, 'warning');
         return;
     }
 
+    // For bill request, check if there are any orders
+    if (type === 'request_bill') {
+        const orderIds = window.AppState.session.orderIds || [];
+        if (orderIds.length === 0) {
+            showToast('You haven\'t placed any orders yet.', 'warning');
+            return;
+        }
+    }
+
+    // Show confirmation dialog (with timeout safety)
+    let confirmed = false;
+    try {
+        confirmed = await showServiceConfirmation(type);
+    } catch (dialogErr) {
+        console.error('[QR] Confirmation dialog error:', dialogErr);
+        // Fallback: treat as confirmed if dialog itself broke
+        confirmed = true;
+    }
+    if (!confirmed) return;
+
     const btnId = type === 'call_waiter' ? 'call-waiter-btn' : 'request-bill-btn';
     const btn   = document.getElementById(btnId);
+    const spanEl = btn?.querySelector('span');
+    const originalText = type === 'call_waiter' ? 'Call Waiter' : 'Request Bill';
+
+    // Visual loading state
+    state.inFlight = true;
     if (btn) { btn.disabled = true; btn.style.opacity = '0.55'; }
+    if (spanEl) spanEl.textContent = 'Sending…';
 
     try {
-        await functions.httpsCallable('createServiceRequest')({
+        console.log(`[QR] Calling createServiceRequest: sessionId=${window.AppState.session.id}, type=${type}`);
+        // Log functions state for debugging
+        console.log('[QR] Functions object state:', { 
+            exists: !!functions, 
+            type: typeof functions 
+        });
+
+        const result = await functions.httpsCallable('createServiceRequest')({
             sessionId: window.AppState.session.id,
             type,
             message: ''
         });
-        lastServiceRequest[type] = now;
+        console.log('[QR] createServiceRequest success:', result?.data);
+
+        state.lastSentAt = Date.now();
         showToast(
             type === 'call_waiter'
                 ? '🔔 A waiter has been notified!'
                 : '💳 Bill is being prepared. Please wait.',
             'success', 4000
         );
-    } catch (err) {
-        console.error('Service request failed:', err);
-        showToast(err.message || 'Request failed. Please try again.', 'error');
-        if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
-        return; // don't start re-enable timer on failure
-    }
 
-    // M4: track the exact re-enable time using a stored timestamp
-    if (btn) {
-        const enableAt = Date.now() + 30000;
-        const interval = setInterval(() => {
-            if (Date.now() >= enableAt) {
-                btn.disabled = false;
-                btn.style.opacity = '1';
-                clearInterval(interval);
-            }
-        }, 1000);
+        // Start countdown UI
+        startServiceCooldown(type, btnId, cooldownMs);
+
+    } catch (err) {
+        console.error('[QR] Service request failed:', err);
+        console.error('[QR] Error properties:', {
+            code: err?.code,
+            message: err?.message,
+            details: err?.details,
+            stack: err?.stack
+        });
+
+        const code = err?.code || '';
+        let userMsg = 'Request failed. Please try again.';
+        
+        if (code === 'functions/resource-exhausted' || code === 'resource-exhausted') {
+            userMsg = 'Too many requests. Please wait a moment.';
+        } else if (code === 'functions/not-found' || code === 'not-found') {
+            userMsg = 'Session not found. Please refresh the page.';
+        } else if (code === 'functions/unauthenticated' || code === 'unauthenticated') {
+            userMsg = 'Authentication error. Please refresh the page.';
+        } else if (err.message) {
+            // Show the actual error message to the user for better debugging
+            userMsg = `Error: ${err.message}`;
+        }
+        
+        showToast(userMsg, 'error', 5000);
+        if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
+        if (spanEl) spanEl.textContent = originalText;
+    } finally {
+        state.inFlight = false;
     }
 }
 
-document.getElementById('call-waiter-btn').addEventListener('click', () => requestService('call_waiter'));
-document.getElementById('request-bill-btn').addEventListener('click', () => requestService('request_bill'));
+function startServiceCooldown(type, btnId, cooldownMs) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+
+    const state = serviceRequestState[type];
+    const spanEl = btn.querySelector('span');
+    const originalText = type === 'call_waiter' ? 'Call Waiter' : 'Request Bill';
+
+    // Clear any existing timer
+    if (state.cooldownTimer) clearInterval(state.cooldownTimer);
+
+    const updateCountdown = () => {
+        const elapsed = Date.now() - state.lastSentAt;
+        const remaining = Math.max(0, cooldownMs - elapsed);
+        const secs = Math.ceil(remaining / 1000);
+
+        if (remaining <= 0) {
+            clearInterval(state.cooldownTimer);
+            state.cooldownTimer = null;
+            btn.disabled = false;
+            btn.style.opacity = '1';
+            if (spanEl) spanEl.textContent = originalText;
+            btn.classList.remove('service-btn-cooldown');
+            return;
+        }
+
+        if (spanEl) spanEl.textContent = `${originalText} (${secs}s)`;
+        btn.classList.add('service-btn-cooldown');
+    };
+
+    updateCountdown();
+    state.cooldownTimer = setInterval(updateCountdown, 1000);
+}
+
+function showServiceConfirmation(type) {
+    return new Promise((resolve) => {
+        const dialog = document.getElementById('service-confirm-dialog');
+        if (!dialog) {
+            console.warn('[QR] service-confirm-dialog not found, auto-confirming');
+            resolve(true);
+            return;
+        }
+
+        const title = dialog.querySelector('.confirm-title');
+        const msg = dialog.querySelector('.confirm-message');
+        const icon = dialog.querySelector('.confirm-icon');
+        const confirmBtn = dialog.querySelector('.confirm-yes');
+        const cancelBtn = dialog.querySelector('.confirm-no');
+        const overlay = dialog.querySelector('.confirm-overlay');
+
+        // Safety: if dialog elements are missing, auto-confirm
+        if (!confirmBtn || !cancelBtn) {
+            console.warn('[QR] Confirm/cancel buttons missing, auto-confirming');
+            resolve(true);
+            return;
+        }
+
+        if (type === 'call_waiter') {
+            if (icon) icon.textContent = '🔔';
+            if (title) title.textContent = 'Call a Waiter?';
+            if (msg) msg.textContent = 'A waiter will be notified and will come to your table shortly.';
+        } else {
+            if (icon) icon.textContent = '💳';
+            if (title) title.textContent = 'Request Bill?';
+            if (msg) msg.textContent = 'Your bill will be prepared and a waiter will bring it to your table.';
+        }
+
+        dialog.style.display = 'flex';
+        document.body.style.overflow = 'hidden';
+
+        let resolved = false;
+
+        const cleanup = (result) => {
+            if (resolved) return; // Prevent double-resolve
+            resolved = true;
+            dialog.style.display = 'none';
+            document.body.style.overflow = '';
+            confirmBtn.removeEventListener('click', onConfirm);
+            cancelBtn.removeEventListener('click', onCancel);
+            if (overlay) overlay.removeEventListener('click', onCancel);
+            clearTimeout(safetyTimeout);
+            resolve(result);
+        };
+
+        const onConfirm = () => cleanup(true);
+        const onCancel = () => cleanup(false);
+
+        confirmBtn.addEventListener('click', onConfirm);
+        cancelBtn.addEventListener('click', onCancel);
+        if (overlay) overlay.addEventListener('click', onCancel);
+
+        // Safety timeout: auto-cancel after 30s if dialog is stuck
+        const safetyTimeout = setTimeout(() => {
+            console.warn('[QR] Service confirmation dialog timed out after 30s');
+            cleanup(false);
+        }, 30000);
+    });
+}
+
+// Attach button listeners with safety checks
+try {
+    const callWaiterBtn = document.getElementById('call-waiter-btn');
+    const requestBillBtn = document.getElementById('request-bill-btn');
+    if (callWaiterBtn) {
+        callWaiterBtn.addEventListener('click', () => requestService('call_waiter'));
+    } else {
+        console.warn('[QR] call-waiter-btn not found in DOM');
+    }
+    if (requestBillBtn) {
+        requestBillBtn.addEventListener('click', () => requestService('request_bill'));
+    } else {
+        console.warn('[QR] request-bill-btn not found in DOM');
+    }
+} catch (btnErr) {
+    console.error('[QR] Failed to attach service request listeners:', btnErr);
+}
+
+// ─── Visibility Change Handler ────────────────────────────────────────────────
+// Re-sync session data when user returns from background (lock screen, tab switch)
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!window.AppState.session?.id) return;
+    if (paymentAnimationTriggered) return;
+
+    console.log('[QR] Tab regained focus — re-syncing...');
+
+    // Force sync cart if on menu/cart screen
+    const cur = getCurrentScreen();
+    if ((cur === 'menu' || cur === 'cart') && window.AppState.cart.length > 0) {
+        _doSyncCart();
+    }
+
+    // Touch session to keep it alive
+    db.collection('qr_sessions').doc(window.AppState.session.id).update({
+        lastActivityAt: firebase.firestore.FieldValue.serverTimestamp(),
+    }).catch(err => console.warn('Activity touch failed:', err));
+});
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
 function getCurrentScreen() {

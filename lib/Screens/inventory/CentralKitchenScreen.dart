@@ -7,6 +7,8 @@ import '../../services/inventory/CentralKitchenService.dart';
 import '../../services/inventory/InventoryService.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../utils/currency_formatter.dart';
+import '../../services/core/ScreenActionService.dart';
+import '../../utils/responsive_helper.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CENTRAL KITCHEN DASHBOARD
@@ -52,13 +54,23 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
+    final isDesktop = ResponsiveHelper.isDesktop(context);
+    final actionService = context.watch<ScreenActionService>();
+
+    if (actionService.pendingAction == ScreenAction.newTransfer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        actionService.clearAction();
+        _showCreateTransferDialog(context);
+      });
+    }
 
     return Container(
       color: theme.scaffoldBackgroundColor,
       child: Column(
         children: [
-          // ── Header ──
-          Container(
+          // ── Header (Hidden on Desktop because MainScreen has its own AppBar) ──
+          if (!isDesktop)
+            Container(
             padding: const EdgeInsets.fromLTRB(32, 28, 32, 0),
             child: Row(
               children: [
@@ -323,7 +335,7 @@ class _StatCard extends StatelessWidget {
                     color: theme.textTheme.bodyLarge?.color)),
             Text(label.toUpperCase(),
                 style: TextStyle(
-                    fontSize: 9,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
                     letterSpacing: 1)),
@@ -636,7 +648,7 @@ class _TransferListView extends StatelessWidget {
                           const SizedBox(width: 4),
                           Text(t['sourceBranchName'] ?? '',
                               style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   color: theme.textTheme.bodySmall?.color)),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -648,7 +660,7 @@ class _TransferListView extends StatelessWidget {
                           const SizedBox(width: 4),
                           Text(t['destinationBranchName'] ?? '',
                               style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   color: theme.textTheme.bodySmall?.color)),
                         ]),
                       ],
@@ -664,7 +676,7 @@ class _TransferListView extends StatelessWidget {
                     ),
                     child: Text(statusLabel,
                         style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 12,
                             fontWeight: FontWeight.w800,
                             color: statusColor,
                             letterSpacing: 0.5)),
@@ -707,7 +719,7 @@ class _TransferListView extends StatelessWidget {
                           child: Text(
                               '+${items.length - 3} more items',
                               style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   fontStyle: FontStyle.italic,
                                   color: theme.textTheme.bodySmall?.color)),
                         ),
@@ -722,7 +734,7 @@ class _TransferListView extends StatelessWidget {
                     Text(
                       '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}',
                       style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: theme.textTheme.bodySmall?.color),
                     ),
                   const SizedBox(width: 12),
@@ -973,7 +985,7 @@ class _TransferListView extends StatelessWidget {
                               Text(
                                 statusLabel,
                                 style: TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.bold,
                                     color: statusColor,
                                     letterSpacing: 0.5),
@@ -1063,7 +1075,7 @@ class _TransferListView extends StatelessWidget {
                                         Text(
                                           isDish ? 'Dish Transfer' : 'Ingredient Transfer',
                                           style: TextStyle(
-                                            fontSize: 10,
+                                            fontSize: 12,
                                             fontWeight: FontWeight.w600,
                                             letterSpacing: 0.5,
                                             color: (isDark ? Colors.white : Colors.black).withOpacity(0.5),
@@ -1083,7 +1095,7 @@ class _TransferListView extends StatelessWidget {
                                       Text(
                                         'Total: QAR ${total.toStringAsFixed(2)}',
                                         style: TextStyle(
-                                          fontSize: 11,
+                                          fontSize: 12,
                                           color: theme.colorScheme.primary,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -1276,7 +1288,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
               // Transfer Type
               Text('TRANSFER TYPE',
                   style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 12,
                       fontWeight: FontWeight.w800,
                       color: theme.textTheme.bodySmall?.color,
                       letterSpacing: 1)),
@@ -1325,7 +1337,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                     children: [
                       Text('SOURCE',
                           style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 12,
                               fontWeight: FontWeight.w800,
                               color: theme.textTheme.bodySmall?.color,
                               letterSpacing: 1)),
@@ -1375,7 +1387,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                     children: [
                       Text('DESTINATION',
                           style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 12,
                               fontWeight: FontWeight.w800,
                               color: theme.textTheme.bodySmall?.color,
                               letterSpacing: 1)),
@@ -1423,7 +1435,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
               Row(children: [
                 Text('ITEMS',
                     style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: theme.textTheme.bodySmall?.color,
                         letterSpacing: 1)),
@@ -1494,7 +1506,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                             const SizedBox(width: 4),
                             Text('Ingredient',
                                 style: TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     color: primary)),
                           ]),
@@ -1600,7 +1612,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
                               hintText: 'Qty',
-                              hintStyle: const TextStyle(fontSize: 11),
+                              hintStyle: const TextStyle(fontSize: 12),
                               border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(8)),
                               isDense: true,
@@ -1613,7 +1625,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                         const SizedBox(width: 6),
                         Text(item.unit,
                             style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
                                 color: theme.textTheme.bodySmall?.color)),
                       ]),
                     ],

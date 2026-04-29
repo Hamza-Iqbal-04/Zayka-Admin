@@ -1,4 +1,5 @@
 // js/app.js — Main controller: screen navigation, URL parsing, init
+// Robust: better screen routing, session expiry handling, visibility listener
 
 // ─── Screen Management ────────────────────────────────────────────────────────
 const SCREEN_IDS = ['loading','error','landing','menu','cart','tracker','closed'];
@@ -142,13 +143,19 @@ async function _init() {
     renderMenu();
     updateCartUI();
 
-    // 8. Decide initial screen
-    if (data.session.status === 'closed') {
+    // 8. Decide initial screen — handle all session states
+    const sessionStatus = data.session.status;
+    if (sessionStatus === 'closed') {
         showScreen('closed');
+    } else if (sessionStatus === 'waiting_payment') {
+        // Session is waiting for bill — show tracker with bill-requested indicator
+        renderTrackerOrders();
+        showScreen('tracker');
+        // Bill UI will be updated by session listener
     } else if (data.session.orderIds && data.session.orderIds.length > 0) {
         renderTrackerOrders();
         showScreen('tracker');
-    } else if (data.session.status === 'open') {
+    } else if (sessionStatus === 'open') {
         showScreen('landing');
     } else {
         showScreen('menu');
@@ -220,9 +227,15 @@ document.getElementById('cart-back-btn').addEventListener('click',  () => showSc
 document.getElementById('cart-browse-btn').addEventListener('click',() => showScreen('menu'));
 
 document.getElementById('order-more-btn').addEventListener('click', () => {
-    window.AppState.cart = [];
-    syncCart();           // push empty cart to Firestore
-    updateCartUI();
+    // Don't clear cart — user may have items in it already
+    // Just navigate back to menu so they can browse and add more
+    const session = window.AppState.session;
+
+    // If session was waiting_payment (bill requested), warn user
+    if (session && session.status === 'waiting_payment') {
+        showToast('📋 Adding more items will cancel your bill request.', 'info', 3000);
+    }
+
     showScreen('menu');
 });
 

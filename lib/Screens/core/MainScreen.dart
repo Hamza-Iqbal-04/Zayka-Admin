@@ -7,6 +7,7 @@ import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../dashboard/DashboardScreen.dart';
+import '../../Widgets/ExportReportDialog.dart';
 import '../inventory/InventoryDashboardScreen.dart';
 import '../orders/OrdersScreen.dart';
 import '../purchases/PurchaseOrdersScreen.dart';
@@ -27,6 +28,8 @@ import '../../services/inventory/CKAlertService.dart';
 import '../../services/staff/attendance_config_service.dart';
 import '../../services/staff/attendance_auto_absent_service.dart';
 import '../attendance/AttendanceScreen.dart';
+import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/ScreenActionService.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  MODERN SIDEBAR - Glass morphism design constants
@@ -37,9 +40,9 @@ class _SidebarColors {
   static const Color outline = Color(0xFF968E9D);
   static const Color surfaceBright = Color(0xFF3A3939);
   static const Color surfaceContainer = Color(0xFF201F1F);
-  static const Color surfaceContainerLow = Color(0xFF1C1B1B);
+  static const Color surfaceContainerLow = Color(0xFF1D1B26); // Tinted purple
   static const Color surfaceContainerHigh = Color(0xFF2A2A2A);
-  static const Color surfaceContainerLowest = Color(0xFF0E0E0E);
+  static const Color surfaceContainerLowest = Color(0xFF13111C); // Tinted purple canvas
   static const Color primary = Color(0xFFD7BAFF);
   static const Color onPrimary = Color(0xFF430585);
   static const Color onPrimaryContainer = Color(0xFFB889FF);
@@ -725,12 +728,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final userScope = context.watch<UserScopeService>();
     final statusService = context.watch<RestaurantStatusService>();
     final timeUntilClose = statusService.timeUntilClose;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final bool isMobile = ResponsiveHelper.isMobile(context);
 
     final String appBarTitle = _navItems.isNotEmpty && _currentIndex < _navItems.length
         ? _navItems[_currentIndex].label ?? 'Qore Admin'
         : 'Qore Admin';
-
-    final bool isMobile = ResponsiveHelper.isMobile(context);
+    final pageActions = _getScreenActions(appBarTitle, context);
+    final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
 
     if (_navItems.isEmpty || _screens.isEmpty) {
       return const Scaffold(
@@ -783,15 +789,89 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (!isMobile) {
+      final Color cardBg = isDark
+          ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
+          : Theme.of(context).cardColor;
+      final Color glassBorder = isDark
+          ? _SidebarColors.outlineVariant.withOpacity(0.15)
+          : Theme.of(context).dividerColor.withOpacity(0.15);
+
       return Scaffold(
+        backgroundColor: isDark ? _SidebarColors.surfaceContainerLowest : Colors.grey[50],
         body: Row(
           children: [
             _buildSidebar(context),
             Expanded(
-              child: Scaffold(
-                appBar: _buildAppBar(appBarTitle, statusService,
-                    isMobile: false),
-                body: mainBody,
+              child: Column(
+                children: [
+                  // ─── Floating AppBar ──────────────────────────────────────
+                  Container(
+                    margin: const EdgeInsets.only(top: 16, right: 16, bottom: 8),
+                    height: hasBottomRow ? 140 : 80,
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: isDark ? glassBorder : Colors.black.withOpacity(0.8),
+                        width: 0.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: isDark
+                              ? const Color(0xFF4A148C).withOpacity(0.12)
+                              : Colors.black.withOpacity(0.04),
+                          blurRadius: 40,
+                          offset: const Offset(0, 20),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(24),
+                      child: PreferredSize(
+                        preferredSize: Size.fromHeight(hasBottomRow ? 140 : 80),
+                        child: _buildAppBar(
+                          appBarTitle, 
+                          statusService, 
+                          isMobile: false,
+                          backgroundColor: Colors.transparent,
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // ─── Floating Main Content ────────────────────────────────
+                  Expanded(
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 16, bottom: 16),
+                      decoration: BoxDecoration(
+                        color: cardBg,
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(
+                          color: isDark ? glassBorder : Colors.black.withOpacity(0.8),
+                          width: 0.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: isDark
+                                ? const Color(0xFF4A148C).withOpacity(0.12)
+                                : Colors.black.withOpacity(0.04),
+                            blurRadius: 40,
+                            offset: const Offset(0, 20),
+                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(24),
+                        child: Theme(
+                          data: Theme.of(context).copyWith(
+                            scaffoldBackgroundColor: Colors.transparent,
+                          ),
+                          child: mainBody,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -809,9 +889,12 @@ class _HomeScreenState extends State<HomeScreen> {
               BottomNavigationBar(
                 type: BottomNavigationBarType.fixed,
                 currentIndex: _currentIndex,
-                onTap: (index) => setState(() => _currentIndex = index),
+                onTap: (index) {
+                  context.read<GlobalSearchService>().clearQuery();
+                  setState(() => _currentIndex = index);
+                },
                 items: _navItems,
-                selectedItemColor: Colors.deepPurple,
+                selectedItemColor: Theme.of(context).colorScheme.primary,
                 unselectedItemColor: Colors.grey[600],
                 showUnselectedLabels: true,
                 selectedFontSize: 12,
@@ -841,16 +924,17 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withOpacity(0.08),
+            color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: Colors.deepPurple.withOpacity(0.2),
+              color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
             ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.store, size: 16, color: Colors.deepPurple),
+              Icon(Icons.store, size: 16,
+                  color: Theme.of(context).colorScheme.primary),
               const SizedBox(width: 6),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 120),
@@ -859,8 +943,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? 'All Branches'
                       : branchFilter
                           .getBranchName(branchFilter.selectedBranchId!),
-                  style: const TextStyle(
-                    color: Colors.deepPurple,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
                     fontWeight: FontWeight.w600,
                     fontSize: 12,
                   ),
@@ -868,8 +952,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(width: 2),
-              const Icon(Icons.arrow_drop_down,
-                  color: Colors.deepPurple, size: 18),
+              Icon(Icons.arrow_drop_down,
+                  color: Theme.of(context).colorScheme.primary, size: 18),
             ],
           ),
         ),
@@ -884,7 +968,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       : Icons.circle_outlined,
                   size: 18,
                   color: branchFilter.selectedBranchId == null
-                      ? Colors.deepPurple
+                      ? Theme.of(context).colorScheme.primary
                       : Colors.grey,
                 ),
                 const SizedBox(width: 10),
@@ -903,7 +987,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           : Icons.circle_outlined,
                       size: 18,
                       color: branchFilter.selectedBranchId == branchId
-                          ? Colors.deepPurple
+                          ? Theme.of(context).colorScheme.primary
                           : Colors.grey,
                     ),
                     const SizedBox(width: 10),
@@ -929,51 +1013,358 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  //  UNIFIED HEADER REGISTRY
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  String _getScreenSubtitle(String title) {
+    switch (title) {
+      case 'Dashboard':
+        return 'Track orders, riders, and revenue in real-time';
+      case 'Inventory':
+        return 'Monitor stock levels, waste, and stocktakes';
+      case 'Orders':
+        return 'Monitor and manage real-time customer orders';
+      case 'Purchases':
+        return 'Create and manage purchase orders and suppliers';
+      case 'Riders':
+        return 'Track rider locations and delivery performance';
+      case 'Assignments':
+        return 'Manual rider assignment and tracking';
+      case 'Suppliers':
+        return 'Manage your procurement network and vendors';
+      case 'Expenses':
+        return 'Track and categorize business expenses';
+      case 'Central Kitchen':
+        return 'Manage global production and distribution';
+      case 'Attendance':
+        return 'Employee clock-in and attendance records';
+      default:
+        return '';
+    }
+  }
+
+  Widget _buildAppBarButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    required Color primary,
+    required BuildContext context,
+    bool filled = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 12),
+      child: filled
+          ? ElevatedButton.icon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 18),
+              label: Text(label),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
+              ),
+            )
+          : OutlinedButton.icon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 18),
+              label: Text(label),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Theme.of(context).textTheme.bodyLarge?.color,
+                side: BorderSide(color: Theme.of(context).dividerColor),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+    );
+  }
+
+  Widget _buildAppBarSearch({required String hint, required BuildContext context}) {
+    final searchService = context.watch<GlobalSearchService>();
+    return Container(
+      width: 300,
+      margin: const EdgeInsets.only(right: 16),
+      child: TextField(
+        onChanged: (v) => searchService.updateQuery(v.trim().toLowerCase()),
+        decoration: InputDecoration(
+          hintText: hint,
+          prefixIcon: Icon(Icons.search,
+              color: Theme.of(context).disabledColor, size: 18),
+          filled: true,
+          fillColor: Theme.of(context).brightness == Brightness.dark
+              ? Colors.white.withOpacity(0.05)
+              : const Color(0xFFF1F5F9),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide.none),
+          contentPadding:
+              const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+          isDense: true,
+        ),
+        style: const TextStyle(fontSize: 14),
+      ),
+    );
+  }
+
+  List<Widget> _getScreenActions(String title, BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    final actionService = context.read<ScreenActionService>();
+
+    Widget buildButton({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+      bool filled = false,
+    }) =>
+        _buildAppBarButton(
+          icon: icon,
+          label: label,
+          onTap: onTap,
+          primary: primary,
+          context: context,
+          filled: filled,
+        );
+
+    Widget buildSearch({required String hint}) =>
+        _buildAppBarSearch(hint: hint, context: context);
+
+    switch (title) {
+      case 'Dashboard':
+        return []; // Moved to main actions in _buildAppBar
+      case 'Inventory':
+        return []; // Moved to main actions in _buildAppBar
+      case 'Orders':
+        return []; // Moved to main actions in _buildAppBar
+      case 'Purchases':
+        return []; // Moved to main actions in _buildAppBar
+      case 'Suppliers':
+        return [
+          buildSearch(hint: 'Search Suppliers...'),
+          buildButton(
+            icon: Icons.upload_file_rounded,
+            label: 'Import',
+            onTap: () => actionService.triggerAction(ScreenAction.importSuppliers),
+          ),
+          buildButton(
+            icon: Icons.add,
+            label: 'Add Supplier',
+            filled: true,
+            onTap: () => actionService.triggerAction(ScreenAction.addSupplier),
+          ),
+        ];
+      case 'Staff Management':
+        return [
+          buildButton(
+            icon: Icons.person_add,
+            label: 'Add Staff',
+            filled: true,
+            onTap: () => actionService.triggerAction(ScreenAction.addStaff),
+          ),
+        ];
+      case 'Riders':
+        return [
+          buildButton(
+            icon: Icons.person_add,
+            label: 'Add Rider',
+            filled: true,
+            onTap: () => actionService.triggerAction(ScreenAction.addRider),
+          ),
+        ];
+      case 'Assignments':
+        return [
+          buildSearch(hint: 'Search order, customer, phone...'),
+        ];
+      case 'Attendance':
+        return [
+          buildButton(
+            icon: Icons.download_rounded,
+            label: 'Export Attendance',
+            onTap: () => ExportReportDialog.show(context, preSelectedSections: {'attendance'}),
+          ),
+        ];
+      case 'Expenses':
+        return [
+          buildButton(
+            icon: Icons.add,
+            label: 'New Expense',
+            filled: true,
+            onTap: () => actionService.triggerAction(ScreenAction.newExpense),
+          ),
+          buildButton(
+            icon: Icons.settings,
+            label: 'Budgets',
+            onTap: () => actionService.triggerAction(ScreenAction.setBudgets),
+          ),
+        ];
+      case 'Central Kitchen':
+        return [
+          buildButton(
+            icon: Icons.add,
+            label: 'New Transfer',
+            filled: true,
+            onTap: () => actionService.triggerAction(ScreenAction.newTransfer),
+          ),
+        ];
+      default:
+        return [];
+    }
+  }
+
   PreferredSizeWidget _buildAppBar(
       String appBarTitle,
       RestaurantStatusService statusService,
-      {bool isMobile = true}) {
+      {bool isMobile = true, Color? backgroundColor}) {
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    final actionService = context.read<ScreenActionService>();
+    final subtitle = _getScreenSubtitle(appBarTitle);
+    final pageActions = _getScreenActions(appBarTitle, context);
+    final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
+
     return AppBar(
-      title: Row(
+      toolbarHeight: isMobile ? kToolbarHeight : 80,
+      titleSpacing: isMobile ? null : 24,
+      centerTitle: isMobile,
+      elevation: 0,
+      backgroundColor: backgroundColor,
+      primary: isMobile,
+      title: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: isMobile ? CrossAxisAlignment.center : CrossAxisAlignment.start,
         children: [
-          Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.1),
-                  blurRadius: 4,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-              border: Border.all(color: Colors.white24, width: 1),
+          Text(
+            appBarTitle == 'Dashboard' ? 'Dashboard Overview' : appBarTitle,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: isMobile ? 20 : 26,
+              letterSpacing: -0.5,
             ),
-            child: Padding(
-              padding: const EdgeInsets.all(4.0),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.asset(
-                  'assets/Qore.JPG',
-                  height: 40,
-                  width: 40,
-                  fit: BoxFit.contain,
+          ),
+          if (!isMobile && subtitle.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: Colors.grey.shade500,
+                  fontWeight: FontWeight.normal,
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 14),
-          Text(
-            appBarTitle,
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
-          ),
         ],
       ),
       actions: [
+        if (appBarTitle == 'Dashboard' ||
+            appBarTitle == 'Inventory' ||
+            appBarTitle == 'Orders' ||
+            appBarTitle == 'Purchases') ...[
+          if (appBarTitle == 'Dashboard')
+            TextButton.icon(
+              onPressed: () => ExportReportDialog.show(context),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export Report',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          if (appBarTitle == 'Inventory') ...[
+            TextButton.icon(
+              onPressed: () =>
+                  actionService.triggerAction(ScreenAction.quickStockIn),
+              icon: Icon(Icons.qr_code_scanner,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Quick Stock-In',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => ExportReportDialog.show(context,
+                  preSelectedSections: {'inventory'}),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export Inventory',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          ],
+          if (appBarTitle == 'Orders') ...[
+            if (!isMobile)
+              _buildAppBarSearch(
+                  hint: 'Search order, customer, phone...', context: context),
+            TextButton.icon(
+              onPressed: () => ExportReportDialog.show(context,
+                  preSelectedSections: {'orders'}),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export Orders',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          ],
+          if (appBarTitle == 'Purchases') ...[
+            if (!isMobile)
+              _buildAppBarSearch(
+                  hint: 'Search PO #, supplier...', context: context),
+            _buildAppBarButton(
+              icon: Icons.add,
+              label: 'New Order',
+              filled: true,
+              onTap: () =>
+                  actionService.triggerAction(ScreenAction.newPurchaseOrder),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+          ],
+          Container(
+            height: 24,
+            width: 1,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            color: Theme.of(context).dividerColor,
+          ),
+        ],
         IconButton(
           tooltip: 'Ask Qore AI',
           onPressed: () => AskQoreChatSheet.show(context),
-          icon: Icon(Icons.auto_awesome, color: Colors.deepPurple),
+          icon: Icon(Icons.auto_awesome,
+              color: Theme.of(context).colorScheme.primary),
         ),
         const MyTimeClockWidget(),
         // ✅ Global branch selector
@@ -1042,7 +1433,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-        // Only show Settings icon in app bar on mobile
         if (isMobile && userScope.can(Permissions.canManageSettings))
           Padding(
             padding: const EdgeInsets.only(right: 8.0),
@@ -1061,8 +1451,20 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
       ],
+      bottom: hasBottomRow
+          ? PreferredSize(
+              preferredSize: const Size.fromHeight(60),
+              child: Container(
+                padding: const EdgeInsets.only(left: 24, right: 24, bottom: 16),
+                child: Row(
+                  children: pageActions,
+                ),
+              ),
+            )
+          : null,
     );
   }
+
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  MODERN SIDEBAR - Glass morphism design from UICode
@@ -1090,7 +1492,10 @@ class _HomeScreenState extends State<HomeScreen> {
       decoration: BoxDecoration(
         color: sidebarBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
+        border: Border.all(
+          color: isDark ? glassBorder : Colors.black.withOpacity(0.8),
+          width: 0.5,
+        ),
         boxShadow: [
           BoxShadow(
             color: isDark
@@ -1264,7 +1669,10 @@ class _HomeScreenState extends State<HomeScreen> {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => setState(() => _currentIndex = index),
+        onTap: () {
+          context.read<GlobalSearchService>().clearQuery();
+          setState(() => _currentIndex = index);
+        },
         borderRadius: BorderRadius.circular(12),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),

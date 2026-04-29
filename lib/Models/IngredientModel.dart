@@ -81,13 +81,13 @@ class IngredientModel {
   }
 
   bool isOutOfStockForBranches(List<String> bIds) {
-    return getStockForBranches(bIds) <= 0;
+    return getAvailableForBranches(bIds) <= 0;
   }
 
   bool isLowStockForBranches(List<String> bIds) {
-    final stock = getStockForBranches(bIds);
+    final available = getAvailableForBranches(bIds);
     final threshold = getMinThresholdForBranches(bIds);
-    return stock > 0 && stock <= threshold;
+    return available > 0 && available <= threshold;
   }
 
   DateTime? getEarliestExpiryDate(String branchId) {
@@ -177,9 +177,11 @@ class IngredientModel {
     return getAvailable(branchId) <= par;
   }
 
-  bool isOutOfStock(String branchId) => getStock(branchId) <= 0;
+  /// Available = On-hand − Reserved. Reservation-aware out-of-stock check.
+  /// This ensures bulk order reservations properly reduce sellable stock.
+  bool isOutOfStock(String branchId) => getAvailable(branchId) <= 0;
   bool isLowStock(String branchId) =>
-      getStock(branchId) > 0 && getStock(branchId) <= getMinThreshold(branchId);
+      getAvailable(branchId) > 0 && getAvailable(branchId) <= getMinThreshold(branchId);
 
   /// Returns true if ANY of the given branches has this ingredient out of stock.
   /// Used for alert counts so that a per-branch stockout isn't hidden by
@@ -192,7 +194,7 @@ class IngredientModel {
     final relevant = effective.where((id) => this.branchIds.contains(id)).toList();
     if (relevant.isEmpty) return false;
     
-    return relevant.any((bId) => getStock(bId) <= 0);
+    return relevant.any((bId) => getAvailable(bId) <= 0);
   }
 
   /// Returns true if ANY of the given branches has this ingredient at low stock.

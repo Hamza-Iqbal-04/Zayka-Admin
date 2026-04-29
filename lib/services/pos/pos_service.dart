@@ -161,6 +161,8 @@ class PosService extends ChangeNotifier {
       'paymentAppliedAmount': _roundMoney(payment.appliedAmount),
       'paymentChange': _roundMoney(payment.change),
       'payments': breakdown.map((part) => part.toMap()).toList(),
+      if (payment.itemAssignments != null && payment.itemAssignments!.isNotEmpty)
+        'itemAssignments': payment.itemAssignments,
     };
   }
 
@@ -2040,11 +2042,22 @@ class PosService extends ChangeNotifier {
           .get();
 
       // ── DUAL STATUS CHECK ──
-      // Table is only empty if ALL orders are 'completed' or 'cancelled'
+      // Table is only occupied if there are orders that are BOTH
+      // in an active kitchen stage AND not yet paid. A paid order
+      // still in 'preparing' should NOT block table cleanup — the
+      // kitchen is working on it but the billing is settled.
       final hasActiveOrders = remainingOrdersQuery.docs.any((doc) {
-        final os = getOrderStatus(doc.data());
-        return os != PosOrderLifecycle.stageCompleted &&
-            os != PosOrderLifecycle.stageCancelled;
+        final data = doc.data();
+        final os = getOrderStatus(data);
+        final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
+        // Completed or cancelled are always non-blocking
+        if (os == PosOrderLifecycle.stageCompleted ||
+            os == PosOrderLifecycle.stageCancelled) {
+          return false;
+        }
+        // Paid orders don't block table cleanup
+        if (isPaid) return false;
+        return true;
       });
 
       if (!hasActiveOrders) {
@@ -2058,7 +2071,29 @@ class PosService extends ChangeNotifier {
           'Tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
           'Tables.$tableId.currentOrderId': FieldValue.delete(),
           'Tables.$tableId.occupiedAt': FieldValue.delete(),
+          'Tables.$tableId.qrSessionActive': false,
+          'Tables.$tableId.qrSessionId': FieldValue.delete(),
         });
+        
+        try {
+          final sessions = await FirebaseFirestore.instance
+              .collection('qr_sessions')
+              .where('restaurantId', isEqualTo: primaryBranchId)
+              .where('tableId', isEqualTo: tableId)
+              .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
+              .get();
+          if (sessions.docs.isNotEmpty) {
+            final batch = FirebaseFirestore.instance.batch();
+            for (var doc in sessions.docs) {
+              batch.update(doc.reference, {
+                'status': 'closed',
+                'closedAt': FieldValue.serverTimestamp(),
+              });
+            }
+            await batch.commit();
+          }
+        } catch (_) {}
+
         debugPrint('🧹 POS: Table $tableId marked dirty (needs bussing)');
       }
     } catch (e) {

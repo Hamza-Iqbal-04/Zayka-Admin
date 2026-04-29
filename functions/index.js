@@ -1,5 +1,5 @@
 const { onDocumentUpdated, onDocumentCreated } = require("firebase-functions/v2/firestore");
-const { onRequest } = require("firebase-functions/v2/https");
+const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler"); // <--- V2 Scheduler
 const { setGlobalOptions } = require("firebase-functions/v2"); // <--- Import Global Options
 const { getFirestore, FieldValue, GeoPoint } = require("firebase-admin/firestore");
@@ -3012,7 +3012,7 @@ exports.notifyCustomerPickupReady = onDocumentUpdated(
 // They use Firebase callable functions (onCall) for automatic auth + CORS.
 // =============================================================================
 
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+// QR functions moved to v2 https
 const crypto = require("crypto");
 
 // QR signing secret — in production, use Firebase Functions config/secrets
@@ -3035,7 +3035,7 @@ function verifyQrToken(payload, signature) {
  * Input: { branchId, tableId, tableName }
  * Output: { tokenId, qrUrl, qrDataUrl }
  */
-exports.generateQrToken = onCall({ region: GCP_LOCATION }, async (request) => {
+exports.generateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     // Auth check — must be staff
     if (!request.auth) {
         throw new HttpsError('unauthenticated', 'Authentication required');
@@ -3108,7 +3108,7 @@ exports.generateQrToken = onCall({ region: GCP_LOCATION }, async (request) => {
  * Input: { token, tableId, branchId, rotationKey, deviceId }
  * Output: { sessionId, session, menu, branchInfo }
  */
-exports.validateQrScan = onCall({ region: GCP_LOCATION }, async (request) => {
+exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
     const { token, tableId, branchId, rotationKey, deviceId } = request.data;
 
     if (!token || !tableId || !branchId) {
@@ -3202,7 +3202,7 @@ exports.validateQrScan = onCall({ region: GCP_LOCATION }, async (request) => {
             logger.log(`[QR] Created new session ${sessionId} for table ${tableId}`);
         }
 
-        // Step 4: Fetch menu for this branch
+        // Step 4: Fetch menu for this branch + branch reservations
         const [menuItemsSnap, categoriesSnap, branchSnap] = await Promise.all([
             db.collection('menu_items')
                 .where('branchIds', 'array-contains', branchId)
@@ -3219,17 +3219,91 @@ exports.validateQrScan = onCall({ region: GCP_LOCATION }, async (request) => {
             throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
         }
 
-        // Filter items that are out-of-stock for this specific branch
-        const menuItems = menuItemsSnap.docs
-            .map(doc => ({ id: doc.id, ...doc.data() }))
-            .map(item => {
-                const outOfStockBranches = item.outOfStockBranches || [];
-                const reservedOutOfStock = item.reservedOutOfStockBranches || [];
-                const isOutOfStock =
-                    outOfStockBranches.includes(branchId) ||
-                    reservedOutOfStock.includes(branchId);
-                return { ...item, isOutOfStock };
+        // Bulk order reservations from branch doc
+        const bulkReservations = branchData.bulkIngredientReservations || {};
+
+        // Build ingredient stock cache for real-time availability checking
+        // Collect all recipe IDs from menu items, then fetch recipes + ingredients
+        const recipeIds = new Set();
+        const rawMenuItems = menuItemsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        for (const item of rawMenuItems) {
+            if (item.recipeId) recipeIds.add(item.recipeId);
+        }
+
+        // Batch-fetch recipes (max 30 per batch for Firestore limits)
+        const recipeMap = {};
+        const recipeIdArr = [...recipeIds];
+        for (let i = 0; i < recipeIdArr.length; i += 30) {
+            const batch = recipeIdArr.slice(i, i + 30);
+            const snaps = await Promise.all(
+                batch.map(id => db.collection('recipes').doc(id).get())
+            );
+            snaps.forEach(snap => {
+                if (snap.exists) recipeMap[snap.id] = snap.data();
             });
+        }
+
+        // Collect all ingredient IDs from recipes
+        const ingredientIds = new Set();
+        for (const recipe of Object.values(recipeMap)) {
+            if (!recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
+            for (const ri of recipe.ingredients) {
+                if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
+            }
+        }
+
+        // Batch-fetch ingredients
+        const ingredientMap = {};
+        const ingIdArr = [...ingredientIds];
+        for (let i = 0; i < ingIdArr.length; i += 30) {
+            const batch = ingIdArr.slice(i, i + 30);
+            const snaps = await Promise.all(
+                batch.map(id => db.collection('ingredients').doc(id).get())
+            );
+            snaps.forEach(snap => {
+                if (snap.exists) ingredientMap[snap.id] = snap.data();
+            });
+        }
+
+        // Check each menu item for ingredient-level OOS (accounting for reservations)
+        const menuItems = rawMenuItems.map(item => {
+            const outOfStockBranches = item.outOfStockBranches || [];
+            const reservedOutOfStock = item.reservedOutOfStockBranches || [];
+            let isOutOfStock =
+                outOfStockBranches.includes(branchId) ||
+                reservedOutOfStock.includes(branchId);
+
+            // Ingredient-level check if recipe exists and not already flagged
+            if (!isOutOfStock && item.recipeId && recipeMap[item.recipeId]) {
+                const recipe = recipeMap[item.recipeId];
+                if (recipe.ingredients && Array.isArray(recipe.ingredients)) {
+                    for (const ri of recipe.ingredients) {
+                        if (!ri.ingredientId || !ri.quantity) continue;
+                        const ing = ingredientMap[ri.ingredientId];
+                        if (!ing) continue;
+
+                        // Calculate on-hand stock for this branch
+                        const branchStocks = ing.branchStocks || {};
+                        const branchStock = branchStocks[branchId] || {};
+                        const onHand = branchStock.quantity || 0;
+
+                        // Reserved quantity from bulk orders
+                        const reserved = bulkReservations[ri.ingredientId] || 0;
+
+                        // Available = on-hand - reserved
+                        const available = Math.max(0, onHand - reserved);
+
+                        // If available is 0 or less, this item is OOS
+                        if (available <= 0) {
+                            isOutOfStock = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return { ...item, isOutOfStock };
+        });
 
         const categories = categoriesSnap.docs.map(doc => ({
             id: doc.id,
@@ -3260,7 +3334,7 @@ exports.validateQrScan = onCall({ region: GCP_LOCATION }, async (request) => {
  * Input: { sessionId, orderNotes }
  * Output: { orderId, orderNumber }
  */
-exports.submitQrOrder = onCall({ region: GCP_LOCATION, maxInstances: 20 }, async (request) => {
+exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, async (request) => {
     const { sessionId, orderNotes } = request.data;
 
     if (!sessionId) {
@@ -3294,6 +3368,12 @@ exports.submitQrOrder = onCall({ region: GCP_LOCATION, maxInstances: 20 }, async
             );
             const menuMap = {};
             menuSnaps.forEach(snap => { if (snap.exists) menuMap[snap.id] = snap.data(); });
+
+            // Fetch branch doc for bulk reservations
+            const branchRef = db.collection('Branch').doc(session.restaurantId);
+            const branchSnap = await transaction.get(branchRef);
+            const branchData = branchSnap.exists ? branchSnap.data() : {};
+            const bulkReservations = branchData.bulkIngredientReservations || {};
 
             const validatedNewItems = [];
             for (const cartItem of cart.items) {
@@ -3335,23 +3415,31 @@ exports.submitQrOrder = onCall({ region: GCP_LOCATION, maxInstances: 20 }, async
             const newSubtotal = validatedNewItems.reduce((sum, i) => sum + i.total, 0);
             const newTotal = Math.round(newSubtotal * 100) / 100;
 
-            // 3. Check if there is an existing appendable order for this session
-            //    (status: pending or preparing — not yet served/completed/cancelled)
-            const orderIds = session.orderIds || [];
+            // 3. Check if there is an existing appendable order for this session or table
+            //    POS-style: append to ANY unpaid, non-cancelled/completed order
+            //    This ensures addon items go to the same order even after served/prepared
             let appendableOrderId = null;
             let appendableOrderData = null;
 
-            if (orderIds.length > 0) {
-                const lastOrderId = orderIds[orderIds.length - 1];
-                const lastOrderSnap = await transaction.get(db.collection('Orders').doc(lastOrderId));
-                if (lastOrderSnap.exists) {
-                    const lastOrder = lastOrderSnap.data();
-                    const appendableStatuses = [STATUS.PENDING, 'accepted', 'preparing'];
-                    if (appendableStatuses.includes(lastOrder.status) &&
-                        lastOrder.paymentStatus !== 'paid') {
-                        appendableOrderId = lastOrderId;
-                        appendableOrderData = lastOrder;
-                    }
+            // Try the table's currentOrderId first (POS might have created it)
+            const tableData = (branchData.Tables || branchData.tables || {})[session.tableId];
+            const currentOrderId = tableData ? tableData.currentOrderId : null;
+
+            // Collect all potential order IDs to check (currentOrderId + any from session)
+            const potentialOrderIds = new Set(session.orderIds || []);
+            if (currentOrderId) potentialOrderIds.add(currentOrderId);
+
+            // Check potential orders (newest first if checking session array)
+            const orderIdsArr = [...potentialOrderIds].reverse();
+            for (const oid of orderIdsArr) {
+                const snap = await transaction.get(db.collection('Orders').doc(oid));
+                if (!snap.exists) continue;
+                const orderData = snap.data();
+                const nonAppendable = ['cancelled', 'completed'];
+                if (!nonAppendable.includes(orderData.status) && orderData.paymentStatus !== 'paid') {
+                    appendableOrderId = oid;
+                    appendableOrderData = orderData;
+                    break;
                 }
             }
 
@@ -3374,14 +3462,29 @@ exports.submitQrOrder = onCall({ region: GCP_LOCATION, maxInstances: 20 }, async
                 const existingNotes = appendableOrderData.notes || '';
                 const combinedNotes = [existingNotes, additionalNotes].filter(Boolean).join(' | ');
 
-                transaction.update(db.collection('Orders').doc(appendableOrderId), {
+                // If the order was served/prepared, reset to pending so KDS picks up new items
+                const wasServedOrPrepared = ['served', 'prepared'].includes(appendableOrderData.status);
+                const newStatus = wasServedOrPrepared ? STATUS.PENDING : appendableOrderData.status;
+
+                const updatePayload = {
                     items: mergedItems,
                     totalAmount: newTotalAmount,
                     subtotal: newTotalAmount,
                     notes: combinedNotes,
                     hasAddons: true,
+                    hasActiveAddOns: true,
+                    addOnRound: (appendableOrderData.addOnRound || 0) + 1,
+                    previousItemCount: (appendableOrderData.items || []).length,
+                    status: newStatus,
                     lastUpdatedAt: FieldValue.serverTimestamp(),
-                });
+                };
+
+                if (wasServedOrPrepared) {
+                    updatePayload.orderStatus = STATUS.PENDING;
+                    updatePayload.kitchenDecisionStatus = FieldValue.delete();
+                }
+
+                transaction.update(db.collection('Orders').doc(appendableOrderId), updatePayload);
 
                 orderId = appendableOrderId;
                 orderNumber = appendableOrderData.orderNumber;
@@ -3392,6 +3495,7 @@ exports.submitQrOrder = onCall({ region: GCP_LOCATION, maxInstances: 20 }, async
                     totalSpent: FieldValue.increment(newTotal),
                     cart: { items: [], version: (cart.version || 0) + 1, updatedAt: FieldValue.serverTimestamp() },
                     lastActivityAt: FieldValue.serverTimestamp(),
+                    orderIds: FieldValue.arrayUnion(appendableOrderId),
                 });
 
                 logger.log(`[QR] Appended ${validatedNewItems.length} items to order ${appendableOrderId}`);
@@ -3459,59 +3563,83 @@ exports.submitQrOrder = onCall({ region: GCP_LOCATION, maxInstances: 20 }, async
  * createServiceRequest — Customer calls waiter or requests bill.
  * Input: { sessionId, type, message }
  */
-exports.createServiceRequest = onCall({ region: GCP_LOCATION }, async (request) => {
-    const { sessionId, type, message } = request.data;
-    const validTypes = ['call_waiter', 'request_bill', 'report_issue'];
+exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request) => {
+    try {
+        const { sessionId, type, message } = request.data;
+        const validTypes = ['call_waiter', 'request_bill', 'report_issue'];
 
-    if (!sessionId || !type || !validTypes.includes(type)) {
-        throw new HttpsError('invalid-argument', 'Invalid request parameters');
+        if (!sessionId || !type || !validTypes.includes(type)) {
+            throw new HttpsError('invalid-argument', 'Invalid request parameters');
+        }
+
+        // Rate limit: max 3 requests per minute per session+type
+        // Optimized: Fetch by sessionId only to avoid requiring a composite index for (sessionId + type)
+        const oneMinuteAgo = Date.now() - 60000;
+        const recentRequests = await db.collection('qr_service_requests')
+            .where('sessionId', '==', sessionId)
+            .get();
+
+        let recentCount = 0;
+        recentRequests.forEach(doc => {
+            const d = doc.data();
+            if (d.type === type && (d.createdAtMs || 0) > oneMinuteAgo) {
+                recentCount++;
+            }
+        });
+
+        if (recentCount >= 3) {
+            logger.warn(`[QR] Rate limit hit for session ${sessionId}, type ${type}`);
+            throw new HttpsError('resource-exhausted', 'Please wait before making another request');
+        }
+
+        const sessionSnap = await db.collection('qr_sessions').doc(sessionId).get();
+        if (!sessionSnap.exists) {
+            throw new HttpsError('not-found', 'Session not found');
+        }
+        const session = sessionSnap.data();
+
+        const requestData = {
+            sessionId,
+            restaurantId: session.restaurantId,
+            tableId: session.tableId,
+            tableName: session.tableName,
+            type,
+            message: (message || '').substring(0, 300),
+            status: 'pending',
+            createdAt: FieldValue.serverTimestamp(),
+            createdAtMs: Date.now(), // numeric epoch for range queries without composite index
+            acknowledgedAt: null,
+            acknowledgedBy: null,
+        };
+
+        const ref = await db.collection('qr_service_requests').add(requestData);
+
+        // When requesting bill, update session status to 'waiting_payment'
+        // so POS can see the table is ready for payment
+        if (type === 'request_bill') {
+            await db.collection('qr_sessions').doc(sessionId).update({
+                status: 'waiting_payment',
+                billRequestedAt: FieldValue.serverTimestamp(),
+                lastActivityAt: FieldValue.serverTimestamp(),
+            });
+            logger.log(`[QR] Session ${sessionId} set to waiting_payment`);
+        }
+
+        logger.log(`[QR] Service request ${type} created for table ${session.tableId}`);
+
+        return { requestId: ref.id };
+    } catch (err) {
+        logger.error('[QR] Fatal error in createServiceRequest:', err);
+        if (err instanceof HttpsError) throw err;
+        throw new HttpsError('internal', err.message || 'Unknown internal error');
     }
-
-    // Rate limit: max 3 requests per minute per session+type
-    // Use a simple count-based check against a subcollection timestamp field
-    // (avoids need for composite index — stores epoch ms as a number)
-    const oneMinuteAgo = Date.now() - 60000;
-    const recentRequests = await db.collection('qr_service_requests')
-        .where('sessionId', '==', sessionId)
-        .where('type', '==', type)
-        .where('createdAtMs', '>', oneMinuteAgo)
-        .get();
-
-    if (recentRequests.size >= 3) {
-        throw new HttpsError('resource-exhausted', 'Please wait before making another request');
-    }
-
-    const sessionSnap = await db.collection('qr_sessions').doc(sessionId).get();
-    if (!sessionSnap.exists) {
-        throw new HttpsError('not-found', 'Session not found');
-    }
-    const session = sessionSnap.data();
-
-    const requestData = {
-        sessionId,
-        restaurantId: session.restaurantId,
-        tableId: session.tableId,
-        tableName: session.tableName,
-        type,
-        message: (message || '').substring(0, 300),
-        status: 'pending',
-        createdAt: FieldValue.serverTimestamp(),
-        createdAtMs: Date.now(), // numeric epoch for range queries without composite index
-        acknowledgedAt: null,
-        acknowledgedBy: null,
-    };
-
-    const ref = await db.collection('qr_service_requests').add(requestData);
-    logger.log(`[QR] Service request ${type} created for table ${session.tableId}`);
-
-    return { requestId: ref.id };
 });
 
 /**
  * closeQrSession — Called by POS when payment is complete.
  * Input: { sessionId }
  */
-exports.closeQrSession = onCall({ region: GCP_LOCATION }, async (request) => {
+exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
     // Allow both authenticated staff (POS) AND anonymous customers (payment detection)
     // Validate by checking the session exists and isn't already closed
     const { sessionId } = request.data;
@@ -3555,7 +3683,7 @@ exports.closeQrSession = onCall({ region: GCP_LOCATION }, async (request) => {
  * rotateQrToken — Invalidate old QR and generate new one.
  * Input: { branchId, tableId }
  */
-exports.rotateQrToken = onCall({ region: GCP_LOCATION }, async (request) => {
+exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     if (!request.auth) {
         throw new HttpsError('unauthenticated', 'Authentication required');
     }

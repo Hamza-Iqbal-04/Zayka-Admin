@@ -10,6 +10,9 @@ import '../../services/staff/staff_service.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import 'full_attendance_page.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/ScreenActionService.dart';
 
 class StaffManagementScreenLarge extends StatefulWidget {
   const StaffManagementScreenLarge({super.key});
@@ -95,66 +98,82 @@ class _StaffManagementScreenLargeState
     _updateStreams(
         filterBranchIds, branchFilter.selectedBranchId, staffService);
 
+    final searchService = context.watch<GlobalSearchService>();
+    final actionService = context.watch<ScreenActionService>();
+    final currentSearchQuery = searchService.query;
+
+    // Handle AppBar actions
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (actionService.pendingAction == ScreenAction.addStaff) {
+        actionService.clearAction();
+        _showAddStaffDialog(context, staffService, userScope);
+      }
+    });
+
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildHeaderSection(
-                textTheme, primaryColor, staffService, userScope, context),
-            const SizedBox(height: 32),
-            _MetricBentoGrid(
-              primaryColor: primaryColor,
-              activeStaffStream: _activeStaffStream!,
-              totalStaffStream: _totalStaffStream!,
-              clockedInTodayStream: _clockedInTodayStream!,
-              shiftsTodayStream: _shiftsTodayStream!,
-            ),
-            const SizedBox(height: 32),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  flex: 8,
-                  child: Column(
+      body: Column(
+        children: [
+          // ── Scrollable body ──────────────────────────────────────
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _MetricBentoGrid(
+                    primaryColor: primaryColor,
+                    activeStaffStream: _activeStaffStream!,
+                    totalStaffStream: _totalStaffStream!,
+                    clockedInTodayStream: _clockedInTodayStream!,
+                    shiftsTodayStream: _shiftsTodayStream!,
+                  ),
+                  const SizedBox(height: 32),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _StaffDirectoryTable(
-                        userScope: userScope,
-                        branchFilter: branchFilter,
-                        searchQuery: _searchQuery,
-                        primaryColor: primaryColor,
-                        staffService: staffService,
-                        staffStream: _staffStream!,
-                        driversStream: _driversStream!,
-                        attendanceStream: _attendanceStream!,
-                        activeDriverStream: _activeDriverStream!,
-                        totalDriverStream: _totalDriverStream!,
-                        onSearchChanged: (q) =>
-                            setState(() => _searchQuery = q),
+                      Expanded(
+                        flex: 8,
+                        child: Column(
+                          children: [
+                            _StaffDirectoryTable(
+                              userScope: userScope,
+                              branchFilter: branchFilter,
+                              searchQuery: currentSearchQuery,
+                              primaryColor: primaryColor,
+                              staffService: staffService,
+                              staffStream: _staffStream!,
+                              driversStream: _driversStream!,
+                              attendanceStream: _attendanceStream!,
+                              activeDriverStream: _activeDriverStream!,
+                              totalDriverStream: _totalDriverStream!,
+                              onSearchChanged: (q) =>
+                                  setState(() => _searchQuery = q),
+                            ),
+                            const SizedBox(height: 32),
+                            _ShiftSchedulingSection(
+                                primaryColor: primaryColor,
+                                staffService: staffService,
+                                shiftsStream: _shiftsStream!,
+                                userEmail: userScope.userEmail),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 32),
-                      _ShiftSchedulingSection(
+                      const SizedBox(width: 32),
+                      Expanded(
+                        flex: 4,
+                        child: _AttendanceSidebar(
                           primaryColor: primaryColor,
-                          staffService: staffService,
-                          shiftsStream: _shiftsStream!,
-                          userEmail: userScope.userEmail),
+                          attendanceStream: _attendanceStream!,
+                        ),
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 32),
-                Expanded(
-                  flex: 4,
-                  child: _AttendanceSidebar(
-                    primaryColor: primaryColor,
-                    attendanceStream: _attendanceStream!,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

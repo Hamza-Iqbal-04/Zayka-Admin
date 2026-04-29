@@ -25,66 +25,30 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        elevation: 0,
-        backgroundColor: Theme.of(context).cardColor,
-        centerTitle: true,
-        title: Text(
-          'Table Management',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Theme.of(context).textTheme.bodyLarge?.color,
-            fontSize: 24,
-          ),
-        ),
-      ),
+      appBar: (ResponsiveHelper.isTablet(context) ||
+              ResponsiveHelper.isDesktop(context))
+          ? null
+          : AppBar(
+              elevation: 0,
+              backgroundColor: Theme.of(context).cardColor,
+              centerTitle: true,
+              title: Text(
+                'Table Management',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                  fontSize: 24,
+                ),
+              ),
+            ),
       // Constrain the entire body width for ultra-wide desktop monitors
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1200),
           child: Column(
             children: [
-              // Enhanced Search Section - Centered and max width applied
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 600),
-                  child: Container(
-                    margin: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.02),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                      border: Border.all(color: Theme.of(context).dividerColor),
-                    ),
-                    child: TextField(
-                      decoration: InputDecoration(
-                        hintText: 'Search branches...',
-                        prefixIcon: const Icon(Icons.search, color: Colors.deepPurple),
-                        suffixIcon: _searchQuery.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear, color: Colors.grey),
-                                onPressed: () => setState(() => _searchQuery = ''),
-                              )
-                            : null,
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 16,
-                        ),
-                      ),
-                      onChanged: (query) {
-                        setState(() => _searchQuery = query.toLowerCase().trim());
-                      },
-                    ),
-                  ),
-                ),
-              ),
+              _buildMasterFilterCard(context, userScope, branchFilter),
+              const SizedBox(height: 12),
 
               // Enhanced Branch List
               Expanded(
@@ -97,16 +61,79 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
     );
   }
 
+  Widget _buildMasterFilterCard(BuildContext context,
+      UserScopeService userScope, BranchFilterService branchFilter) {
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Search Bar
+          Expanded(
+            child: Container(
+              height: 46,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded,
+                      color: Theme.of(context).hintColor, size: 20),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      onChanged: (v) =>
+                          setState(() => _searchQuery = v.toLowerCase().trim()),
+                      decoration: InputDecoration(
+                        hintText: 'Search branches for table layout...',
+                        hintStyle: TextStyle(
+                            color: Theme.of(context).hintColor, fontSize: 14),
+                        border: InputBorder.none,
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  if (_searchQuery.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () => setState(() => _searchQuery = ''),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBranchList(BuildContext context, UserScopeService userScope,
       BranchFilterService branchFilter) {
     Stream<QuerySnapshot> branchStream;
 
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
 
     if (filterBranchIds.isNotEmpty) {
       branchStream = FirebaseFirestore.instance
           .collection('Branch')
-          .where(FieldPath.documentId, whereIn: filterBranchIds.take(10).toList())
+          .where(FieldPath.documentId,
+              whereIn: filterBranchIds.take(10).toList())
           .snapshots();
     } else {
       branchStream =
@@ -117,9 +144,10 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
       stream: branchStream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
+          return Center(
             child: CircularProgressIndicator(
-              valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+              valueColor:
+                  AlwaysStoppedAnimation(Theme.of(context).colorScheme.primary),
             ),
           );
         }
@@ -129,7 +157,8 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
         }
 
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return _buildEmptyState('No branches found.', 'Add a branch to get started.', Icons.business_outlined);
+          return _buildEmptyState('No branches found.',
+              'Add a branch to get started.', Icons.business_outlined);
         }
 
         final allBranches = snapshot.data!.docs;
@@ -139,13 +168,16 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
             ? allBranches
             : allBranches.where((doc) {
                 final branchData = doc.data() as Map<String, dynamic>;
-                final name = (branchData['name'] ?? '').toString().toLowerCase();
+                final name =
+                    (branchData['name'] ?? '').toString().toLowerCase();
                 final branchId = doc.id.toLowerCase();
-                return name.contains(_searchQuery) || branchId.contains(_searchQuery);
+                return name.contains(_searchQuery) ||
+                    branchId.contains(_searchQuery);
               }).toList();
 
         if (branches.isEmpty && _searchQuery.isNotEmpty) {
-          return _buildEmptyState('No matches found', 'Try a different search term.', Icons.search_off_rounded);
+          return _buildEmptyState('No matches found',
+              'Try a different search term.', Icons.search_off_rounded);
         }
 
         return ListView.builder(
@@ -178,7 +210,14 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
           const SizedBox(height: 16),
           Text(
             title,
-            style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.7), fontSize: 18, fontWeight: FontWeight.w500),
+            style: TextStyle(
+                color: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
+                    ?.color
+                    ?.withOpacity(0.7),
+                fontSize: 18,
+                fontWeight: FontWeight.w500),
           ),
           const SizedBox(height: 8),
           Text(
@@ -222,16 +261,18 @@ class _BranchTableCard extends StatelessWidget {
         data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
           tilePadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-          childrenPadding: const EdgeInsets.only(left: 20, right: 20, bottom: 20),
+          childrenPadding:
+              const EdgeInsets.only(left: 20, right: 20, bottom: 20),
           title: Row(
             children: [
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: const Icon(Icons.business_rounded, color: Colors.deepPurple, size: 26),
+                child: Icon(Icons.business_rounded,
+                    color: Theme.of(context).colorScheme.primary, size: 26),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -249,7 +290,8 @@ class _BranchTableCard extends StatelessWidget {
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        Icon(Icons.table_restaurant_rounded, size: 16, color: Colors.grey[600]),
+                        Icon(Icons.table_restaurant_rounded,
+                            size: 16, color: Colors.grey[600]),
                         const SizedBox(width: 4),
                         Text(
                           '${tables.length} tables',
@@ -270,12 +312,14 @@ class _BranchTableCard extends StatelessWidget {
           trailing: ElevatedButton.icon(
             icon: const Icon(Icons.add_rounded, size: 20),
             label: const Text("Add Table"),
-            onPressed: () => TableDialogHelper.showTableDialog(context, branchId: branchId, existingTableData: const {}, isEdit: false),
+            onPressed: () => TableDialogHelper.showTableDialog(context,
+                branchId: branchId, existingTableData: const {}, isEdit: false),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: Theme.of(context).colorScheme.primary,
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
             ),
           ),
           children: tables.isEmpty
@@ -284,11 +328,15 @@ class _BranchTableCard extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 30),
                     child: Column(
                       children: [
-                        Icon(Icons.table_restaurant_outlined, size: 48, color: Colors.grey[300]),
+                        Icon(Icons.table_restaurant_outlined,
+                            size: 48, color: Colors.grey[300]),
                         const SizedBox(height: 12),
                         Text(
                           'No tables in this branch',
-                          style: TextStyle(color: Colors.grey[600], fontSize: 16, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                              color: Colors.grey[600],
+                              fontSize: 16,
+                              fontWeight: FontWeight.w500),
                         ),
                       ],
                     ),
@@ -296,14 +344,17 @@ class _BranchTableCard extends StatelessWidget {
                 ]
               : [
                   // Responsive adaptiveness - Use Grid exclusively for Tablet/Desktop
-                  if (ResponsiveHelper.isTablet(context) || ResponsiveHelper.isDesktop(context))
+                  if (ResponsiveHelper.isTablet(context) ||
+                      ResponsiveHelper.isDesktop(context))
                     GridView.builder(
                       physics: const NeverScrollableScrollPhysics(),
                       shrinkWrap: true,
                       // Fluid column widths adapting beautifully to any screen width
-                      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 360, 
-                        mainAxisExtent: 145, // Fix: Increased to 145 to provide ample vertical space for metadata and actions
+                      gridDelegate:
+                          const SliverGridDelegateWithMaxCrossAxisExtent(
+                        maxCrossAxisExtent: 360,
+                        mainAxisExtent:
+                            145, // Fix: Increased to 145 to provide ample vertical space for metadata and actions
                         crossAxisSpacing: 16,
                         mainAxisSpacing: 16,
                       ),
@@ -339,7 +390,8 @@ class _BranchTableCard extends StatelessWidget {
 
 // Removed _showStandardTableDialog and sub-helpers since they are now in TableDialogHelper.dart
 
-Future<void> _confirmDeleteTable(BuildContext context, String branchId, String tableId, Map<String, dynamic> allTables) async {
+Future<void> _confirmDeleteTable(BuildContext context, String branchId,
+    String tableId, Map<String, dynamic> allTables) async {
   final confirm = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -348,22 +400,29 @@ Future<void> _confirmDeleteTable(BuildContext context, String branchId, String t
         children: [
           const Icon(Icons.warning_rounded, color: Colors.red, size: 28),
           const SizedBox(width: 12),
-          const Text('Confirm Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('Confirm Delete',
+              style: TextStyle(fontWeight: FontWeight.bold)),
         ],
       ),
-      content: const Text('Are you sure you want to delete this table? This action cannot be undone.'),
+      content: const Text(
+          'Are you sure you want to delete this table? This action cannot be undone.'),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: Text('Cancel', style: TextStyle(color: Colors.grey[600], fontWeight: FontWeight.w600)),
+          child: Text('Cancel',
+              style: TextStyle(
+                  color: Colors.grey[600], fontWeight: FontWeight.w600)),
         ),
         ElevatedButton(
           onPressed: () => Navigator.pop(context, true),
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.red,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           ),
-          child: const Text('Delete', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+          child: const Text('Delete',
+              style:
+                  TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
         ),
       ],
     ),
@@ -372,10 +431,15 @@ Future<void> _confirmDeleteTable(BuildContext context, String branchId, String t
   if (confirm == true) {
     final updatedTables = Map<String, dynamic>.from(allTables);
     updatedTables.remove(tableId);
-    await FirebaseFirestore.instance.collection('Branch').doc(branchId).update({'Tables': updatedTables});
+    await FirebaseFirestore.instance
+        .collection('Branch')
+        .doc(branchId)
+        .update({'Tables': updatedTables});
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Table deleted successfully'), backgroundColor: Colors.green),
+        const SnackBar(
+            content: Text('Table deleted successfully'),
+            backgroundColor: Colors.green),
       );
     }
   }
@@ -391,7 +455,11 @@ class _TableListItem extends StatelessWidget {
   final Map<String, dynamic> tableData;
   final Map<String, dynamic> allTables;
 
-  const _TableListItem({required this.branchId, required this.tableId, required this.tableData, required this.allTables});
+  const _TableListItem(
+      {required this.branchId,
+      required this.tableId,
+      required this.tableData,
+      required this.allTables});
 
   @override
   Widget build(BuildContext context) {
@@ -399,14 +467,16 @@ class _TableListItem extends StatelessWidget {
     final seats = tableData['seats'] ?? 0;
     final status = (tableData['status'] ?? 'available').toString();
     final shape = (tableData['shape'] ?? 'rectangle').toString();
-    
+
     // Updated signature with shape support
     final visual = _getTableVisualProperties(status, shape);
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey[50],
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.02)
+            : Colors.grey[50],
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Theme.of(context).dividerColor, width: 1),
       ),
@@ -417,7 +487,7 @@ class _TableListItem extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: visual.bgColor, 
+                color: visual.bgColor,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: visual.color.withValues(alpha: 0.2)),
               ),
@@ -429,11 +499,12 @@ class _TableListItem extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    name, 
-                    style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 16, color: Theme.of(context).textTheme.bodyLarge?.color), 
-                    overflow: TextOverflow.ellipsis
-                  ),
+                  Text(name,
+                      style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                          color: Theme.of(context).textTheme.bodyLarge?.color),
+                      overflow: TextOverflow.ellipsis),
                   const SizedBox(height: 4),
                   Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -443,21 +514,29 @@ class _TableListItem extends StatelessWidget {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.people_outline_rounded, size: 16, color: Colors.grey[600]),
+                          Icon(Icons.people_outline_rounded,
+                              size: 16, color: Colors.grey[600]),
                           const SizedBox(width: 4),
-                          Text('$seats seats', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 13, fontWeight: FontWeight.w500)),
+                          Text('$seats seats',
+                              style: GoogleFonts.inter(
+                                  color: Colors.grey[600],
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500)),
                         ],
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
                         decoration: BoxDecoration(
-                          color: visual.color.withValues(alpha: 0.1), 
+                          color: visual.color.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(6),
                         ),
-                        child: Text(
-                          status.toUpperCase(), 
-                          style: GoogleFonts.inter(color: visual.color, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5)
-                        ),
+                        child: Text(status.toUpperCase(),
+                            style: GoogleFonts.inter(
+                                color: visual.color,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5)),
                       ),
                     ],
                   ),
@@ -469,14 +548,21 @@ class _TableListItem extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.edit_rounded, color: Colors.blue, size: 20),
-                  onPressed: () => TableDialogHelper.showTableDialog(context, branchId: branchId, existingTableData: tableData, isEdit: true, existingTableId: tableId),
+                  icon: const Icon(Icons.edit_rounded,
+                      color: Colors.blue, size: 20),
+                  onPressed: () => TableDialogHelper.showTableDialog(context,
+                      branchId: branchId,
+                      existingTableData: tableData,
+                      isEdit: true,
+                      existingTableId: tableId),
                   constraints: const BoxConstraints(),
                   padding: const EdgeInsets.all(8),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.delete_rounded, color: Colors.red, size: 20),
-                  onPressed: () => _confirmDeleteTable(context, branchId, tableId, allTables),
+                  icon: const Icon(Icons.delete_rounded,
+                      color: Colors.red, size: 20),
+                  onPressed: () => _confirmDeleteTable(
+                      context, branchId, tableId, allTables),
                   constraints: const BoxConstraints(),
                   padding: const EdgeInsets.all(8),
                 ),
@@ -497,7 +583,11 @@ class _TableCardLarge extends StatelessWidget {
   final Map<String, dynamic> tableData;
   final Map<String, dynamic> allTables;
 
-  const _TableCardLarge({required this.branchId, required this.tableId, required this.tableData, required this.allTables});
+  const _TableCardLarge(
+      {required this.branchId,
+      required this.tableId,
+      required this.tableData,
+      required this.allTables});
 
   @override
   Widget build(BuildContext context) {
@@ -538,7 +628,8 @@ class _TableCardLarge extends StatelessWidget {
                   color: visual.bgColor,
                   shape: isRound ? BoxShape.circle : BoxShape.rectangle,
                   borderRadius: isRound ? null : BorderRadius.circular(16),
-                  border: Border.all(color: visual.color.withValues(alpha: 0.3), width: 2),
+                  border: Border.all(
+                      color: visual.color.withValues(alpha: 0.3), width: 2),
                 ),
                 child: Center(
                   child: Icon(visual.icon, color: visual.color, size: 30),
@@ -554,7 +645,10 @@ class _TableCardLarge extends StatelessWidget {
                   children: [
                     Text(
                       name,
-                      style: GoogleFonts.outfit(fontSize: 18, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyLarge?.color),
+                      style: GoogleFonts.outfit(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Theme.of(context).textTheme.bodyLarge?.color),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -562,11 +656,15 @@ class _TableCardLarge extends StatelessWidget {
                       const SizedBox(height: 2),
                       Row(
                         children: [
-                          Icon(Icons.location_on_outlined, size: 12, color: Colors.grey[500]),
+                          Icon(Icons.location_on_outlined,
+                              size: 12, color: Colors.grey[500]),
                           const SizedBox(width: 4),
                           Text(
                             zone,
-                            style: GoogleFonts.inter(fontSize: 12, color: Colors.grey[500], fontWeight: FontWeight.w500),
+                            style: GoogleFonts.inter(
+                                fontSize: 12,
+                                color: Colors.grey[500],
+                                fontWeight: FontWeight.w500),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -576,22 +674,31 @@ class _TableCardLarge extends StatelessWidget {
                     const Spacer(),
                     Row(
                       children: [
-                        Icon(Icons.people_outline_rounded, size: 14, color: Colors.grey[600]),
+                        Icon(Icons.people_outline_rounded,
+                            size: 14, color: Colors.grey[600]),
                         const SizedBox(width: 4),
                         Text(
                           '$seats Seats',
-                          style: GoogleFonts.inter(fontSize: 12, color: Colors.grey[700], fontWeight: FontWeight.w600),
+                          style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: Colors.grey[700],
+                              fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(width: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: visual.color.withValues(alpha: 0.1), 
+                            color: visual.color.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
                             status.toUpperCase(),
-                            style: GoogleFonts.inter(color: visual.color, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 0.5),
+                            style: GoogleFonts.inter(
+                                color: visual.color,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5),
                           ),
                         ),
                       ],
@@ -605,15 +712,22 @@ class _TableCardLarge extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.edit_document, color: Colors.blue, size: 20),
-                    onPressed: () => TableDialogHelper.showTableDialog(context, branchId: branchId, existingTableData: tableData, isEdit: true, existingTableId: tableId),
+                    icon: const Icon(Icons.edit_document,
+                        color: Colors.blue, size: 20),
+                    onPressed: () => TableDialogHelper.showTableDialog(context,
+                        branchId: branchId,
+                        existingTableData: tableData,
+                        isEdit: true,
+                        existingTableId: tableId),
                     tooltip: 'Edit Configuration',
                     constraints: const BoxConstraints(),
                     padding: const EdgeInsets.all(8),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.red, size: 22),
-                    onPressed: () => _confirmDeleteTable(context, branchId, tableId, allTables),
+                    icon: const Icon(Icons.delete_outline_rounded,
+                        color: Colors.red, size: 22),
+                    onPressed: () => _confirmDeleteTable(
+                        context, branchId, tableId, allTables),
                     tooltip: 'Remove Table',
                     constraints: const BoxConstraints(),
                     padding: const EdgeInsets.all(8),
@@ -660,14 +774,18 @@ _TableVisual _getTableVisualProperties(String status, String shape) {
 
   switch (s) {
     case 'available':
-      return _TableVisual(Colors.green, Colors.green.withValues(alpha: 0.1), shapeIcon);
+      return _TableVisual(
+          Colors.green, Colors.green.withOpacity(0.1), shapeIcon);
     case 'occupied':
-      return _TableVisual(Colors.orange, Colors.orange.withValues(alpha: 0.1), shapeIcon);
+      return _TableVisual(
+          Colors.orange, Colors.orange.withOpacity(0.1), shapeIcon);
     case 'reserved':
-      return _TableVisual(Colors.blue, Colors.blue.withValues(alpha: 0.1), Icons.bookmark_rounded);
+      return _TableVisual(
+          Colors.blue, Colors.blue.withOpacity(0.1), Icons.bookmark_rounded);
     case 'dirty':
-      return _TableVisual(Colors.brown, Colors.brown.withValues(alpha: 0.1), Icons.cleaning_services_rounded);
+      return _TableVisual(Colors.brown, Colors.brown.withOpacity(0.1),
+          Icons.cleaning_services_rounded);
     default:
-      return _TableVisual(Colors.grey, Colors.grey.withValues(alpha: 0.1), shapeIcon);
+      return _TableVisual(Colors.grey, Colors.grey.withOpacity(0.1), shapeIcon);
   }
 }

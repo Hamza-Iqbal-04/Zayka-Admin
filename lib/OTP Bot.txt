@@ -1,0 +1,122 @@
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const pino = require('pino');
+const qrcode = require('qrcode-terminal');
+const express = require('express');
+
+// --- CONFIGURATION ---
+const OTP_SECRET      = "zayka_secret_key_123";
+const PORT            = 3001;
+const RECONNECT_DELAY = 5000;   // ms before retry
+const MAX_RETRIES     = 10;     // give up after this many back-to-back failures
+
+const app = express();
+app.use(express.json());
+
+let globalSock   = null;
+let retryCount   = 0;
+
+// ──────────────────────────────────────────────
+//  Properly tear down an old socket so it can
+//  be garbage-collected
+// ──────────────────────────────────────────────
+function destroySocket(sock) {
+    if (!sock) return;
+    try { sock.ev.removeAllListeners(); } catch (_) {}
+    try { sock.ws?.close();             } catch (_) {}
+    try { sock.end?.();                 } catch (_) {}
+}
+
+// ──────────────────────────────────────────────
+//  Boot (or re-boot) the WhatsApp connection
+// ──────────────────────────────────────────────
+async function startOtpBot() {
+
+    // 1. Kill whatever was there before
+    destroySocket(globalSock);
+    globalSock = null;
+
+    // 2. Auth state (re-used from disk, no duplication)
+    const { state, saveCreds } = await useMultiFileAuthState('auth_otp_bot');
+
+    // 3. Create ONE new socket
+    const sock = makeWASocket({
+        logger: pino({ level: 'silent' }),
+        auth: state,
+        // keep-alive so Baileys doesn't silently lose the WS
+        keepAliveIntervalMs: 30_000,
+    });
+
+    // 4. Connection lifecycle
+    sock.ev.on('connection.update', (update) => {
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+            console.log('\n👇 SCAN THIS QR CODE WITH PHONE 2 👇\n');
+            qrcode.generate(qr, { small: true });
+        }
+
+        if (connection === 'open') {
+            console.log('✅ OTP Bot Online (Phone 2 is Ready!)');
+            globalSock = sock;
+            retryCount = 0;                       // reset on success
+        }
+
+        if (connection === 'close') {
+            globalSock = null;                     // mark unavailable immediately
+
+            const code = lastDisconnect?.error?.output?.statusCode;
+            console.log(`⚠️  Connection closed  (status ${code})`);
+
+            // Tear down THIS socket fully
+            destroySocket(sock);
+
+            if (code === DisconnectReason.loggedOut) {
+                console.log('🔴 Logged out — delete auth_otp_bot/ and restart.');
+                return;                            // don't reconnect
+            }
+
+            retryCount++;
+            if (retryCount > MAX_RETRIES) {
+                console.log(`🔴 Gave up after ${MAX_RETRIES} retries.`);
+                return;
+            }
+
+            console.log(`🔄 Reconnecting in ${RECONNECT_DELAY / 1000}s  (attempt ${retryCount}/${MAX_RETRIES})…`);
+            setTimeout(startOtpBot, RECONNECT_DELAY);
+        }
+    });
+
+    sock.ev.on('creds.update', saveCreds);
+}
+
+// ──────────────────────────────────────────────
+//  HTTP endpoint (unchanged logic)
+// ──────────────────────────────────────────────
+app.post('/send-otp', async (req, res) => {
+    try {
+        const { phone, otp, secret } = req.body;
+        if (secret !== OTP_SECRET)
+            return res.status(403).json({ error: "Invalid Secret" });
+        if (!phone || !otp)
+            return res.status(400).json({ error: "Missing phone or otp" });
+
+        if (!globalSock)
+            return res.status(503).json({ error: "Bot disconnected" });
+
+        const jid = phone.replace('+', '') + '@s.whatsapp.net';
+
+        await globalSock.sendMessage(jid, {
+            text: `🔒 *Zayka Verification*\n\nYour code is: *${otp}*\n\nDo not share this.`
+        });
+        console.log('✉️  OTP → ' + jid);
+        return res.json({ success: true });
+
+    } catch (err) {
+        console.error('OTP Error:', err);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ──────────────────────────────────────────────
+app.listen(PORT, () => console.log('🚀 OTP Server on port ' + PORT));
+startOtpBot();

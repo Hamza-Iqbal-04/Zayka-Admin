@@ -15,7 +15,7 @@ import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
 
 // ── Platform Filter ─────────────────────────────────────────────
-enum DeliveryPlatform { all, snoonu, talabat, keta, takeaway, dineIn }
+enum DeliveryPlatform { all, snoonu, talabat, keta, whatsapp, takeaway, dineIn }
 
 extension DeliveryPlatformExt on DeliveryPlatform {
   String get label {
@@ -28,6 +28,8 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return 'Talabat';
       case DeliveryPlatform.keta:
         return 'Keta';
+      case DeliveryPlatform.whatsapp:
+        return 'WhatsApp';
       case DeliveryPlatform.takeaway:
         return 'Takeaway';
       case DeliveryPlatform.dineIn:
@@ -45,6 +47,8 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return const Color(0xFFFF6F00);
       case DeliveryPlatform.keta:
         return Colors.blueAccent;
+      case DeliveryPlatform.whatsapp:
+        return const Color(0xFF25D366);
       case DeliveryPlatform.takeaway:
         return Colors.brown;
       case DeliveryPlatform.dineIn:
@@ -62,6 +66,8 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return Icons.moped;
       case DeliveryPlatform.keta:
         return Icons.shopping_bag;
+      case DeliveryPlatform.whatsapp:
+        return Icons.message;
       case DeliveryPlatform.takeaway:
         return Icons.takeout_dining;
       case DeliveryPlatform.dineIn:
@@ -410,6 +416,9 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
       case DeliveryPlatform.keta:
         query = query.where('source', isEqualTo: 'keta');
         break;
+      case DeliveryPlatform.whatsapp:
+        query = query.where('source', isEqualTo: 'whatsapp');
+        break;
       case DeliveryPlatform.takeaway:
         query = query.where('Order_type',
             isEqualTo: AppConstants.orderTypeTakeaway);
@@ -451,7 +460,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
     // Client-side filter for "All" view to include user's requested types
     if (_selectedPlatform == DeliveryPlatform.all) {
-      final isRequestedSource = ['snoonu', 'talabat', 'keta'].contains(source);
+      final isRequestedSource = ['snoonu', 'talabat', 'keta', 'whatsapp'].contains(source);
       final isRequestedType = [
         AppConstants.orderTypeDineIn,
         AppConstants.orderTypeTakeaway

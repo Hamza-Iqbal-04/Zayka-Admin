@@ -27,6 +27,9 @@ import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/ScreenActionService.dart';
 
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {
@@ -356,54 +359,43 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   @override
   Widget build(BuildContext context) {
-    final idx = _tabController.index;
-    final isCategoryTab = idx == 6;
-    final isMenuTab = idx == 7;
-    final isRecipeTab = idx == 8;
+    final searchService = context.watch<GlobalSearchService>();
+    final actionService = context.watch<ScreenActionService>();
+    final currentSearchQuery = searchService.query;
+
+    // Handle AppBar actions
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (actionService.pendingAction == ScreenAction.quickStockIn) {
+        actionService.clearAction();
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
+        );
+      }
+    });
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Column(
         children: [
-          // ─── Header ────────────────────────────────────────────────
-          _buildHeader(idx, isCategoryTab, isMenuTab, isRecipeTab),
-          // ─── Search (for Categories / Menu Items) ──────────────────
-          if (isCategoryTab || isMenuTab)
-            Container(
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-              padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
-              child: TextField(
-                controller: _searchController,
-                style:
-                    TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color, fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: isCategoryTab
-                      ? 'Search categories by name...'
-                      : 'Search menu items by name...',
-                  hintStyle: TextStyle(
-                      color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 14),
-                  prefixIcon: Icon(Icons.search_rounded,
-                      color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
-                  filled: true,
-                  fillColor: Theme.of(context).scaffoldBackgroundColor,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Theme.of(context).dividerColor),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Theme.of(context).dividerColor),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Color(0xFF4A148C)),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          // ─── Tab Bar ───
+          Container(
+            color: Theme.of(context).cardColor,
+            child: TabBar(
+              controller: _tabController,
+              isScrollable: false,
+              labelColor: const Color(0xFF4A148C),
+              unselectedLabelColor: Colors.grey,
+              indicatorColor: const Color(0xFF4A148C),
+              tabs: List.generate(
+                _tabLabels.length,
+                (i) => Tab(
+                  icon: Icon(_tabIcons[i], size: 20),
+                  text: _tabLabels[i],
                 ),
-                onChanged: (v) =>
-                    setState(() => _searchQuery = v.toLowerCase()),
               ),
             ),
+          ),
           // ─── Tab Content ───────────────────────────────────────────
           Expanded(
             child: TabBarView(
@@ -419,8 +411,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                 const StocktakeScreen(),
                 const WasteDashboardScreen(),
                 const ActualVsTheoreticalScreen(),
-                _CategoriesManagementTab(searchQuery: _searchQuery),
-                _MenuItemsManagementTab(searchQuery: _searchQuery),
+                _CategoriesManagementTab(searchQuery: currentSearchQuery),
+                _MenuItemsManagementTab(searchQuery: currentSearchQuery),
                 const RecipesScreen(),
                 const TrendingSuggestionsPanel(),
               ],
@@ -433,184 +425,138 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   Widget _buildHeader(
       int idx, bool isCategoryTab, bool isMenuTab, bool isRecipeTab) {
-    return Container(
-      padding: const EdgeInsets.only(left: 24, right: 24, top: 24, bottom: 16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        border: Border(
-          bottom: BorderSide(color: Theme.of(context).dividerColor, width: 1),
-        ),
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Title row
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Inventory Management',
-                        style: TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w900,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Track stock levels, manage waste, and monitor categories.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Export button
-                if (idx == 0 || idx == 3) ...[
-                  _headerButton(
-                    icon: Icons.qr_code_scanner,
-                    label: 'Quick Stock-In',
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  if (idx == 3) ...[
-                    _headerButton(
-                      icon: Icons.upload_file_rounded,
-                      label: 'Bulk Upload',
-                      onTap: () => _handleBulkUpload(context),
-                    ),
-                    const SizedBox(width: 10),
-                    _headerButton(
-                      icon: Icons.add_rounded,
-                      label: 'Add Ingredient',
-                      filled: true,
-                      onTap: () => _openAddIngredientForm(context),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  _headerButton(
-                    icon: Icons.download_rounded,
-                    label: 'Export',
-                    onTap: () => _handleInventoryExport(context),
-                  ),
-                  const SizedBox(width: 10),
-                ],
-                // Add button for Categories / Menu Items
-                if (isCategoryTab || isMenuTab)
-                  _headerButton(
-                    icon: Icons.add_rounded,
-                    label: isCategoryTab ? 'Add Category' : 'Add Item',
-                    filled: true,
-                    onTap: () {
-                      if (isCategoryTab) {
-                        showDialog(
-                          context: context,
-                          builder: (_) => const CategoryDialog(),
-                        );
-                      } else {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const DishEditScreenLarge(),
-                          ),
-                        );
-                      }
-                    },
-                  ),
-                // Note: Recipes tab has its own built-in FAB from RecipesScreen
-              ],
+    return AppScreenHeader(
+      title: 'Inventory Management',
+      subtitle: 'Track stock levels, manage waste, and monitor categories.',
+      actions: [
+        // Export button
+        if (idx == 0 || idx == 3) ...[
+          AppHeaderButton(
+            icon: Icons.qr_code_scanner,
+            label: 'Quick Stock-In',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
             ),
-            const SizedBox(height: 18),
-            // Tab pills (Filter Bar)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: List.generate(_tabLabels.length, (i) {
-                    final selected = _tabController.index == i;
-                    return Padding(
-                      padding: EdgeInsets.only(
-                          right: i == _tabLabels.length - 1 ? 0 : 12),
-                      child: InkWell(
-                        onTap: () => _tabController.animateTo(i),
-                        borderRadius: BorderRadius.circular(12),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 250),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? const Color(0xFF4A148C)
-                                : const Color(0xFF4A148C).withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: selected
-                                  ? const Color(0xFF4A148C)
-                                  : const Color(0xFF4A148C).withOpacity(0.2),
-                              width: 1.2,
-                            ),
-                            boxShadow: selected
-                                ? [
-                                    BoxShadow(
-                                      color: const Color(0xFF4A148C).withOpacity(0.2),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 4),
-                                    )
-                                  ]
-                                : [],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _tabIcons[i],
-                                size: 16,
-                                color: selected
-                                    ? Colors.white
-                                    : const Color(0xFF4A148C),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                _tabLabels[i],
-                                style: GoogleFonts.outfit(
-                                  fontSize: 13,
-                                  fontWeight: selected
-                                      ? FontWeight.w700
-                                      : FontWeight.w600,
-                                  color: selected
-                                      ? Colors.white
-                                      : const Color(0xFF4A148C),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                ),
-              ),
+          ),
+          if (idx == 3) ...[
+            AppHeaderButton(
+              icon: Icons.upload_file_rounded,
+              label: 'Bulk Upload',
+              onTap: () => _handleBulkUpload(context),
+            ),
+            AppHeaderButton(
+              icon: Icons.add_rounded,
+              label: 'Add Ingredient',
+              filled: true,
+              onTap: () => _openAddIngredientForm(context),
             ),
           ],
+          AppHeaderButton(
+            icon: Icons.download_rounded,
+            label: 'Export',
+            onTap: () => _handleInventoryExport(context),
+          ),
+        ],
+        // Add button for Categories / Menu Items
+        if (isCategoryTab || isMenuTab)
+          AppHeaderButton(
+            icon: Icons.add_rounded,
+            label: isCategoryTab ? 'Add Category' : 'Add Item',
+            filled: true,
+            onTap: () {
+              if (isCategoryTab) {
+                showDialog(
+                  context: context,
+                  builder: (_) => const CategoryDialog(),
+                );
+              } else {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const DishEditScreenLarge(),
+                  ),
+                );
+              }
+            },
+          ),
+      ],
+      bottomContent: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: List.generate(_tabLabels.length, (i) {
+              final selected = _tabController.index == i;
+              return Padding(
+                padding: EdgeInsets.only(
+                    right: i == _tabLabels.length - 1 ? 0 : 12),
+                child: InkWell(
+                  onTap: () => _tabController.animateTo(i),
+                  borderRadius: BorderRadius.circular(12),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.primary.withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: selected
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                        width: 1.2,
+                      ),
+                      boxShadow: selected
+                          ? [
+                              BoxShadow(
+                                color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                                blurRadius: 8,
+                                offset: const Offset(0, 4),
+                              )
+                            ]
+                          : [],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _tabIcons[i],
+                          size: 16,
+                          color: selected
+                              ? Colors.white
+                              : Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _tabLabels[i],
+                          style: GoogleFonts.outfit(
+                            fontSize: 13,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: selected
+                                ? Colors.white
+                                : Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
         ),
       ),
     );
   }
 
   Widget _headerButton({
+
     required IconData icon,
     required String label,
     required VoidCallback onTap,
@@ -784,32 +730,29 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                             child: _card(
                               title: 'Stock Movement Summary',
                               trailing: Icon(Icons.open_in_new, size: 14, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: Row(
-                                  children: [
-                                    _rangeChip('Today', 1),
-                                    const SizedBox(width: 8),
-                                    _rangeChip('7 Days', 7),
-                                    const SizedBox(width: 8),
-                                    _rangeChip('30 Days', 30),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 14),
-                              // Side-by-side count tiles
-                              Row(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Expanded(child: _countTile('Received', received, Colors.green)),
-                                  const SizedBox(width: 10),
-                                  Expanded(child: _countTile('Deducted', deducted, Colors.red)),
-                                  const SizedBox(width: 10),
-                                  Expanded(child: _countTile('Adjusted', adjusted, Colors.orange)),
-                                ],
-                              ),
+                                  Row(
+                                    children: [
+                                      Expanded(child: _rangeChip('Today', 1)),
+                                      const SizedBox(width: 8),
+                                      Expanded(child: _rangeChip('7 Days', 7)),
+                                      const SizedBox(width: 8),
+                                      Expanded(child: _rangeChip('30 Days', 30)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 14),
+                                  // Side-by-side count tiles
+                                  Row(
+                                    children: [
+                                      Expanded(child: _countTile('Received', received, Colors.green)),
+                                      const SizedBox(width: 10),
+                                      Expanded(child: _countTile('Deducted', deducted, Colors.red)),
+                                      const SizedBox(width: 10),
+                                      Expanded(child: _countTile('Adjusted', adjusted, Colors.orange)),
+                                    ],
+                                  ),
                               if (movements.isNotEmpty) ...[
                                 const SizedBox(height: 18),
                                 Divider(color: Theme.of(context).dividerColor, height: 1),
@@ -866,7 +809,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                                               ),
                                                               Text(
                                                                 '$type$sourceText',
-                                                                style: TextStyle(fontSize: 10, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
                                                               ),
                                             ],
                                           ),
@@ -885,7 +828,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                             if (dt != null)
                                               Text(
                                                 dt.toLocal().toString().split(' ').first,
-                                                style: TextStyle(fontSize: 10, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
                                               ),
                                           ],
                                         ),
@@ -1028,12 +971,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                 : Theme.of(context).dividerColor,
           ),
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? Theme.of(context).colorScheme.primary : Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
-            fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-            fontSize: 12,
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Theme.of(context).colorScheme.primary : Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+              fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+              fontSize: 12,
+            ),
           ),
         ),
       ),
@@ -1059,7 +1004,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           Text(
             label,
             textAlign: TextAlign.center,
-            style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 11),
+            style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 12),
           ),
         ],
       ),
@@ -1335,11 +1280,11 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                                     color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
                                                     borderRadius: BorderRadius.circular(6),
                                                   ),
-                                                  child: Text(type.toUpperCase(), style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.primary)),
+                                                  child: Text(type.toUpperCase(), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.primary)),
                                                 ),
                                                 if (displayRef != null) ...[
                                                   const SizedBox(width: 10),
-                                                  Text('REF: $displayRef', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                                  Text('REF: $displayRef', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
                                                 ],
                                               ],
                                             ),
@@ -1374,8 +1319,8 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                           ),
                                           if (dt != null) ...[
                                             const SizedBox(height: 6),
-                                            Text(dt.toLocal().toString().split(' ').first, style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
-                                            Text(dt.toLocal().toString().split(' ')[1].substring(0, 5), style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                            Text(dt.toLocal().toString().split(' ').first, style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                            Text(dt.toLocal().toString().split(' ')[1].substring(0, 5), style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
                                           ],
                                         ],
                                       ),
@@ -1395,7 +1340,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                             child: Column(
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
-                                                Text('Balance Shift', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                                Text('Balance Shift', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
                                                 const SizedBox(height: 6),
                                                 Row(
                                                   children: [
@@ -1417,7 +1362,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
                                                 if (notes.isNotEmpty) ...[
-                                                  Text('Notes', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                                  Text('Notes', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
                                                   const SizedBox(height: 4),
                                                   Text(notes, style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyLarge?.color)),
                                                 ],
@@ -1563,7 +1508,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                             flex: 3,
                             child: Text('CATEGORY NAME',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1571,7 +1516,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                             flex: 1,
                             child: Text('SORT',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1579,7 +1524,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                             flex: 1,
                             child: Text('BRANCHES',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1587,7 +1532,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                             flex: 1,
                             child: Text('STATUS',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1596,7 +1541,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                             child: Text('ACTIONS',
                                 textAlign: TextAlign.right,
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1888,7 +1833,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                             flex: 3,
                             child: Text('ITEM NAME',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1896,7 +1841,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                             flex: 2,
                             child: Text('CATEGORY',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1904,7 +1849,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                             flex: 1,
                             child: Text('PRICE',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1912,7 +1857,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                             flex: 1,
                             child: Text('STATUS',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -1921,7 +1866,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                             child: Text('ACTIONS',
                                 textAlign: TextAlign.right,
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
@@ -2028,7 +1973,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                                     const SizedBox(width: 2),
                                                     Text('Popular',
                                                         style: TextStyle(
-                                                            fontSize: 10,
+                                                            fontSize: 12,
                                                             fontWeight:
                                                                 FontWeight.w600,
                                                             color: Colors.amber
@@ -2092,7 +2037,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                           Text(
                                               CurrencyFormatter.format(price),
                                               style: TextStyle(
-                                                  fontSize: 11,
+                                                  fontSize: 12,
                                                   color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
                                                   decoration: TextDecoration
                                                       .lineThrough)),

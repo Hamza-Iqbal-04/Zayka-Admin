@@ -91,32 +91,87 @@ class BusinessPerformancePanel extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Business Performance (Today)', 
-              style: TextStyle(fontSize: isMobile ? 18 : 20, fontWeight: FontWeight.bold, color: textColor)),
-            const SizedBox(height: 16),
-            if (isMobile)
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                   _buildStatCard('Avg Order', 'QAR ${avgOrderValue.toStringAsFixed(1)}', Icons.receipt_long, Colors.blue),
-                   _buildStatCard('Cancel Rate', '${cancelRate.toStringAsFixed(1)}%', Icons.cancel_outlined, Colors.red),
-                   _buildStatCard('Peak Hour', '$peakHour:00', Icons.access_time, Colors.orange),
-                ].map((c) => SizedBox(width: (MediaQuery.of(context).size.width - 60) / 2, child: c)).toList(),
-              )
-            else
-              Row(
-                children: [
-                  Expanded(child: _buildStatCard('Avg Order Value', 'QAR ${avgOrderValue.toStringAsFixed(1)}', Icons.receipt_long, Colors.blue)),
-                  const SizedBox(width: 16),
-                  Expanded(child: _buildStatCard('Cancel Rate', '${cancelRate.toStringAsFixed(1)}%', Icons.cancel_outlined, Colors.red)),
-                  const SizedBox(width: 16),
-                  Expanded(child: _buildStatCard('Peak Hour', '$peakHour:00 ($maxOrders orders)', Icons.access_time, Colors.orange)),
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 16),
+              child: Text('Business Performance (Today)',
+                  style: TextStyle(
+                      fontSize: isMobile ? 18 : 20,
+                      fontWeight: FontWeight.bold,
+                      color: textColor)),
+            ),
+            Container(
+              padding: EdgeInsets.all(isMobile ? 16 : 24),
+              decoration: BoxDecoration(
+                color: surfaceColor,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withOpacity(0.08)
+                        : Colors.black.withOpacity(0.07)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.06),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
                 ],
               ),
-              
-            const SizedBox(height: 24),
-            _buildInventoryAndMarginPanel(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isMobile)
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        _buildStatCard(
+                            'Avg Order',
+                            'QAR ${avgOrderValue.toStringAsFixed(1)}',
+                            Icons.receipt_long,
+                            Colors.blue),
+                        _buildStatCard(
+                            'Cancel Rate',
+                            '${cancelRate.toStringAsFixed(1)}%',
+                            Icons.cancel_outlined,
+                            Colors.red),
+                        _buildStatCard('Peak Hour', '$peakHour:00',
+                            Icons.access_time, Colors.orange),
+                      ]
+                          .map((c) => SizedBox(
+                              width: (MediaQuery.of(context).size.width - 60) / 2,
+                              child: c))
+                          .toList(),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                            child: _buildStatCard(
+                                'Avg Order Value',
+                                'QAR ${avgOrderValue.toStringAsFixed(1)}',
+                                Icons.receipt_long,
+                                Colors.blue)),
+                        const SizedBox(width: 16),
+                        Expanded(
+                            child: _buildStatCard(
+                                'Cancel Rate',
+                                '${cancelRate.toStringAsFixed(1)}%',
+                                Icons.cancel_outlined,
+                                Colors.red)),
+                        const SizedBox(width: 16),
+                        Expanded(
+                            child: _buildStatCard(
+                                'Peak Hour',
+                                '$peakHour:00 ($maxOrders orders)',
+                                Icons.access_time,
+                                Colors.orange)),
+                      ],
+                    ),
+                  const SizedBox(height: 20),
+                  _buildInventoryAndMarginPanel(),
+                ],
+              ),
+            ),
           ],
         );
       },

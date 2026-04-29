@@ -560,38 +560,8 @@ class _RestaurantTimingScreenLargeState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Header
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'TIMING MANAGEMENT',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: Colors.deepPurple,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 2.0,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _branchData['name'] ?? 'Branch Schedule',
-                      style: textTheme.headlineMedium?.copyWith(
-                        color: theme.textTheme.bodyLarge?.color,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -1.0,
-                      ),
-                    ),
-                  ],
-                ),
-                _buildSyncStatus(context),
-              ],
-            ),
-            const SizedBox(height: 24),
-            // Template Selection
-            _buildTemplateRow(context, userScope, branchFilter),
+            _buildMasterHeaderCard(context, userScope, branchFilter),
+            const SizedBox(height: 32),
             const SizedBox(height: 32),
 
             // KPI Row
@@ -662,134 +632,211 @@ class _RestaurantTimingScreenLargeState
     );
   }
 
-  Widget _buildTemplateRow(BuildContext context, UserScopeService userScope,
+  Widget _buildMasterHeaderCard(BuildContext context, UserScopeService userScope,
       BranchFilterService branchFilter) {
     final activeTemplate = _branchData['activeTemplate'] ?? 'Standard Ops';
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final textTheme = theme.textTheme;
 
-    return Row(
-      children: [
-        Text(
-          'Active Template:',
-          style: textTheme.labelSmall
-              ?.copyWith(color: Colors.grey, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(width: 12),
-        StreamBuilder<List<TimingTemplate>>(
-            stream: _templateService.getTemplates(),
-            builder: (context, snapshot) {
-              final templates = snapshot.data ?? [];
-              return PopupMenuButton<TimingTemplate>(
-                onSelected: _applyTemplate,
-                offset: const Offset(0, 48),
-                itemBuilder: (context) =>
-                    templates.map((t) => _buildTemplateItem(t)).toList(),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).cardColor,
-                    borderRadius: BorderRadius.circular(12),
-                    border:
-                        Border.all(color: Colors.deepPurple.withOpacity(0.3)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.dashboard_customize,
-                          color: Colors.deepPurple, size: 16),
-                      const SizedBox(width: 8),
-                      Text(
-                        activeTemplate,
-                        style: textTheme.bodySmall?.copyWith(
-                            color: Colors.deepPurple,
-                            fontWeight: FontWeight.bold),
-                      ),
-                      const Icon(Icons.arrow_drop_down,
-                          color: Colors.deepPurple),
-                    ],
-                  ),
-                ),
-              );
-            }),
-        const SizedBox(width: 8),
-        IconButton(
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                  builder: (context) => const TimingTemplatesManagement()),
-            );
-          },
-          icon: const Icon(Icons.settings, color: Colors.grey, size: 20),
-          tooltip: 'Manage Templates',
-        ),
-        const Spacer(),
-        if (userScope.isSuperAdmin) ...[
-          _buildBranchSelector(userScope, branchFilter),
-          const SizedBox(width: 12),
-        ],
-        OutlinedButton.icon(
-          onPressed: () {
-            showDialog(
-                context: context,
-                builder: (_) => ChangeLogDialog(branchId: _currentBranchId));
-          },
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.deepPurple,
-            side: const BorderSide(color: Colors.deepPurple),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    return Container(
+      padding: const EdgeInsets.all(32),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: theme.dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
           ),
-          icon: const Icon(Icons.history, size: 18),
-          label: const Text('View Change Log',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-        ),
-      ],
+        ],
+      ),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'TIMING MANAGEMENT',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: Colors.deepPurple,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 2.0,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _branchData['name'] ?? 'Branch Schedule',
+                    style: textTheme.headlineMedium?.copyWith(
+                      color: theme.textTheme.bodyLarge?.color,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -1.0,
+                    ),
+                  ),
+                ],
+              ),
+              _buildSyncStatus(context),
+            ],
+          ),
+          const SizedBox(height: 24),
+          Divider(color: theme.dividerColor.withOpacity(0.1)),
+          const SizedBox(height: 24),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.deepPurple.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: const Icon(Icons.dashboard_customize,
+                    color: Colors.deepPurple, size: 24),
+              ),
+              const SizedBox(width: 20),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ACTIVE TIMING TEMPLATE',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: Colors.grey,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    activeTemplate,
+                    style: textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w900,
+                      color: Colors.deepPurple,
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              StreamBuilder<List<TimingTemplate>>(
+                stream: _templateService.getTemplates(),
+                builder: (context, snapshot) {
+                  final templates = snapshot.data ?? [];
+                  return PopupMenuButton<TimingTemplate>(
+                    onSelected: _applyTemplate,
+                    offset: const Offset(0, 48),
+                    itemBuilder: (context) =>
+                        templates.map((t) => _buildTemplateItem(t)).toList(),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.deepPurple,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Row(
+                        children: [
+                          Text(
+                            'Change Template',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13),
+                          ),
+                          SizedBox(width: 8),
+                          Icon(Icons.arrow_drop_down, color: Colors.white),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 12),
+              IconButton(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (context) =>
+                            const TimingTemplatesManagement()),
+                  );
+                },
+                icon: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey.shade300),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child:
+                      const Icon(Icons.settings, color: Colors.grey, size: 20),
+                ),
+                tooltip: 'Manage Templates',
+              ),
+              const SizedBox(width: 12),
+              if (userScope.isSuperAdmin) ...[
+                _buildBranchSelector(userScope, branchFilter),
+                const SizedBox(width: 12),
+              ],
+              OutlinedButton.icon(
+                onPressed: () {
+                  showDialog(
+                      context: context,
+                      builder: (_) =>
+                          ChangeLogDialog(branchId: _currentBranchId));
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.deepPurple,
+                  side: const BorderSide(color: Colors.deepPurple),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                icon: const Icon(Icons.history, size: 18),
+                label: const Text('View Log',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
   Widget _buildSyncStatus(BuildContext context) {
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.dividerColor),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: Colors.deepPurple.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(10),
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: Colors.deepPurple.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Icon(Icons.cloud_done, color: Colors.deepPurple, size: 20),
+        ),
+        const SizedBox(width: 16),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'DATA SYNC STATUS',
+              style: textTheme.labelSmall
+                  ?.copyWith(color: Colors.grey, fontWeight: FontWeight.bold),
             ),
-            child: const Icon(Icons.cloud_done,
-                color: Colors.deepPurple, size: 20),
-          ),
-          const SizedBox(width: 16),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Data Sync Status',
-                style: textTheme.labelSmall
-                    ?.copyWith(color: Colors.grey, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Synchronized Live',
-                style: textTheme.bodySmall?.copyWith(
-                    color: textTheme.bodyLarge?.color,
-                    fontWeight: FontWeight.w900),
-              ),
-            ],
-          ),
-        ],
-      ),
+            const SizedBox(height: 2),
+            Text(
+              'Synchronized Live',
+              style: textTheme.bodySmall?.copyWith(
+                  color: textTheme.bodyLarge?.color,
+                  fontWeight: FontWeight.w900),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

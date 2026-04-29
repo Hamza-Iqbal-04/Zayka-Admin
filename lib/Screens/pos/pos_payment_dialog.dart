@@ -26,12 +26,13 @@ class _BillShare {
   bool get isPaid => payment != null;
 
   _BillShare copyWith({
+    String? label,
     double? amount,
     PosPayment? payment,
     bool clearPayment = false,
   }) {
     return _BillShare(
-      label: label,
+      label: label ?? this.label,
       amount: amount ?? this.amount,
       payment: clearPayment ? null : (payment ?? this.payment),
     );
@@ -81,12 +82,48 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   int _guestCount = 2;
   List<_BillShare> _shares = const [];
   int _selectedShareIndex = 0;
+  List<TextEditingController> _guestNameControllers = [];
 
   @override
   void initState() {
     super.initState();
     _initializeSplitShares();
     _syncInputWithSelection();
+  }
+
+  @override
+  void dispose() {
+    for (final c in _guestNameControllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Gather all billable line items from cart + existing unpaid orders.
+  List<Map<String, dynamic>> get _allLineItems {
+    final items = <Map<String, dynamic>>[];
+    // Items from existing ongoing orders
+    for (final doc in widget.existingOrders) {
+      final data = doc.data() as Map<String, dynamic>;
+      final isPaid = data['isPaid'] == true || data['paymentStatus'] == 'paid';
+      if (isPaid) continue;
+      final rawItems = data['items'] ?? data['orderItems'] ?? [];
+      if (rawItems is Iterable) {
+        for (final item in rawItems) {
+          items.add(Map<String, dynamic>.from(item as Map));
+        }
+      }
+    }
+    // Items from current cart
+    final pos = context.read<PosService>();
+    for (final cartItem in pos.cartItems) {
+      items.add(cartItem.toOrderItemMap());
+    }
+    // Additional items (bulk order etc.)
+    if (widget.additionalItems != null) {
+      items.addAll(widget.additionalItems!);
+    }
+    return items;
   }
 
   bool get _isSplitBill => _paymentMode == _BillPaymentMode.splitBill;
@@ -288,6 +325,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  _buildDetailedInvoiceCard(),
+                  const SizedBox(height: 20),
                   if (widget.existingTableTotal > 0) ...[
                     _buildExistingOrderBreakdown(),
                     const SizedBox(height: 16),
@@ -306,7 +345,6 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   ],
                   if (!_isSplitBill || !_allSharesCollected) ...[
                     Text(
-                      // H2 FIX: Guard against RangeError when all shares are paid
                       _isSplitBill && _selectedUnpaidShareIndex >= 0
                           ? '${_shares[_selectedUnpaidShareIndex].label} Payment Method'
                           : 'Payment Method',
@@ -436,6 +474,130 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           icon: Icon(Icons.close, color: Colors.grey[400]),
         ),
       ],
+    );
+  }
+
+  Widget _buildDetailedInvoiceCard() {
+    final items = _allLineItems;
+    final pos = context.read<PosService>();
+    final discountAmount = pos.discountAmount;
+    final taxAmount = pos.taxAmount;
+
+    if (items.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark 
+            ? Colors.white.withOpacity(0.02) 
+            : Colors.grey[50],
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.receipt_long, size: 20, color: Colors.grey),
+              const SizedBox(width: 8),
+              Text(
+                'Order Summary',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.grey[800],
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${items.length} items',
+                style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+          ...items.map((item) {
+            final name = item['name']?.toString() ?? 'Item';
+            final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+            final total = (item['total'] as num?)?.toDouble() ?? 
+                         ((item['price'] as num?)?.toDouble() ?? 0) * qty;
+            
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${qty}x',
+                    style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.deepPurple),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      name,
+                      style: const TextStyle(fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  Text(
+                    '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
+                    style: TextStyle(fontWeight: FontWeight.w500, color: Colors.grey[800]),
+                  ),
+                ],
+              ),
+            );
+          }),
+          const SizedBox(height: 4),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+          
+          _buildInvoiceTotalRow('Subtotal', _calculatedSubtotal),
+          if (discountAmount > 0)
+            _buildInvoiceTotalRow('Discount', -discountAmount, color: Colors.green),
+          if (taxAmount > 0)
+            _buildInvoiceTotalRow('Tax', taxAmount),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Grand Total',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              Text(
+                '${AppConstants.currencySymbol}${_grandTotal.toStringAsFixed(2)}',
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold, 
+                  fontSize: 16,
+                  color: Colors.deepPurple,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInvoiceTotalRow(String label, double amount, {Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: TextStyle(color: Colors.grey[600], fontSize: 13)),
+          Text(
+            '${amount < 0 ? '-' : ''}${AppConstants.currencySymbol}${amount.abs().toStringAsFixed(2)}',
+            style: TextStyle(
+              fontWeight: FontWeight.w500,
+              color: color ?? Colors.grey[800],
+              fontSize: 13,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -699,7 +861,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       builder: (ctx) => MultiProvider(
         providers: [
           ChangeNotifierProvider.value(value: pos),
-          Provider.value(value: context.read<UserScopeService>()),
+          ChangeNotifierProvider.value(value: context.read<UserScopeService>()),
         ],
         child: ItemizedSplitBillDialog(
           orderItems: allItems,
@@ -709,14 +871,19 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           taxAmount: pos.taxAmount,
           branchIds: widget.branchIds,
           existingOrders: widget.existingOrders,
-          returnPaymentOnly: widget.returnPaymentOnly,
+          returnPaymentOnly: true, // Always return to show animation in parent
           onPaymentComplete: widget.onPaymentComplete,
         ),
       ),
     );
 
     if (result != null && mounted) {
-      Navigator.pop(context, result);
+      if (widget.returnPaymentOnly) {
+        Navigator.pop(context, result);
+      } else {
+        // Trigger the standard success animation and closing logic
+        _processPayment(externalPayment: result);
+      }
     }
   }
 
@@ -1010,13 +1177,37 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        share.label,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+                      // Editable Guest Name
+                      if (!share.isPaid)
+                        SizedBox(
+                          height: 32,
+                          child: TextField(
+                            controller: _guestNameControllers[index],
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 0, vertical: 4),
+                              border: InputBorder.none,
+                              hintText: 'Guest Name',
+                              hintStyle: TextStyle(color: Colors.grey[400]),
+                            ),
+                            onChanged: (val) {
+                              // We update the share label when the text changes
+                              _shares[index] = _shares[index].copyWith(label: val.isEmpty ? 'Guest ${index + 1}' : val);
+                            },
+                          ),
+                        )
+                      else
+                        Text(
+                          share.label,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
                       const SizedBox(height: 4),
                       Text(
                         paymentText,
@@ -1487,13 +1678,31 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   void _initializeSplitShares() {
     final amounts = _buildEqualShareAmounts(_grandTotal, _guestCount);
+    
+    // Preserve existing labels if possible
+    final oldLabels = _shares.map((s) => s.label).toList();
+    
     _shares = List<_BillShare>.generate(
       amounts.length,
       (index) => _BillShare(
-        label: 'Guest ${index + 1}',
+        label: index < oldLabels.length && oldLabels[index] != 'Guest ${index + 1}' 
+            ? oldLabels[index] 
+            : 'Guest ${index + 1}',
         amount: amounts[index],
       ),
     );
+    
+    // Dispose old controllers
+    for (final c in _guestNameControllers) {
+      c.dispose();
+    }
+    
+    // Create new controllers
+    _guestNameControllers = _shares.map((s) {
+      final text = s.label.startsWith('Guest ') ? '' : s.label;
+      return TextEditingController(text: text);
+    }).toList();
+    
     _selectedShareIndex = 0;
   }
 
@@ -1581,10 +1790,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return (value / to).ceil() * to.toDouble();
   }
 
-  Future<void> _processPayment() async {
+  Future<void> _processPayment({PosPayment? externalPayment}) async {
     if (_isProcessing) return;
 
-    if (_isSplitBill && !_allSharesCollected) {
+    if (externalPayment == null && _isSplitBill && !_allSharesCollected) {
       if (!_canCollectCurrentShare) return;
       _collectCurrentSharePayment();
       return;
@@ -1593,10 +1802,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     setState(() => _isProcessing = true);
 
     try {
-      final payment =
-          _isSplitBill ? _buildSplitSummaryPayment() : _buildSinglePayment();
-      final orderId =
-          await _submitPayment(payment);
+      final payment = externalPayment ??
+          (_isSplitBill ? _buildSplitSummaryPayment() : _buildSinglePayment());
+      final orderId = await _submitPayment(payment);
 
       if (mounted) {
         setState(() => _isSuccess = true);

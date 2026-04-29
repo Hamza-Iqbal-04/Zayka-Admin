@@ -361,75 +361,97 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Widget _buildZenithHeader(Color primaryColor) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text('ORDER HISTORY', 
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Theme.of(context).textTheme.bodyLarge?.color, letterSpacing: -1)),
-                const SizedBox(width: 16),
-                Container(height: 24, width: 1, color: Theme.of(context).dividerColor),
-                const SizedBox(width: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(color: Theme.of(context).colorScheme.primary.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
-                  child: Text('LIVE FEED', style: TextStyle(color: Theme.of(context).colorScheme.primary, fontSize: 10, fontWeight: FontWeight.bold)),
-                ),
-              ],
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          _buildSearchBox(primaryColor),
+          const Spacer(),
+          ElevatedButton.icon(
+            onPressed: () => _selectDateRange(context),
+            icon: Icon(
+              _startDate != null ? Icons.filter_alt : Icons.filter_alt_outlined,
+              size: 18,
             ),
-            const SizedBox(height: 4),
-            Text('Operational archive and transaction performance.', 
-              style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 13, fontWeight: FontWeight.w500)),
+            label: Text(_startDate != null ? 'Change Date' : 'Filter Date'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryColor.withOpacity(0.1),
+              foregroundColor: primaryColor,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              textStyle: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          if (_startDate != null) ...[
+            const SizedBox(width: 12),
+            ElevatedButton.icon(
+              onPressed: () {
+                setState(() {
+                  _startDate = null;
+                  _endDate = null;
+                });
+                _resetAndFetchOrders();
+              },
+              icon: const Icon(Icons.clear, size: 18),
+              label: const Text('Clear'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red.withOpacity(0.1),
+                foregroundColor: Colors.red,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                textStyle: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
           ],
-        ),
-        _buildSearchBox(primaryColor),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _buildSearchBox(Color primaryColor) {
-    return Container(
-      width: 320,
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _searchQuery.isNotEmpty ? Theme.of(context).colorScheme.primary : Theme.of(context).dividerColor),
-        boxShadow: _searchQuery.isNotEmpty ? [BoxShadow(color: Theme.of(context).colorScheme.primary.withOpacity(0.1), blurRadius: 8)] : null,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
-        children: [
-          Icon(Icons.search, size: 20, color: _searchQuery.isNotEmpty ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor),
-          const SizedBox(width: 12),
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Search by Order # or Customer...',
-                hintStyle: TextStyle(fontSize: 13, color: Theme.of(context).disabledColor),
-                prefixIcon: Icon(Icons.search, size: 20, color: Theme.of(context).colorScheme.primary),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 15),
-              ),
-              onChanged: (val) {
-                setState(() => _searchQuery = val);
-              },
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.search, size: 20, color: _searchQuery.isNotEmpty ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor),
+        const SizedBox(width: 12),
+        SizedBox(
+          width: 300,
+          child: TextField(
+            controller: _searchController,
+            decoration: InputDecoration(
+              hintText: 'Search orders...',
+              hintStyle: TextStyle(fontSize: 13, color: Theme.of(context).disabledColor),
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(vertical: 15),
             ),
+            onChanged: (val) {
+              setState(() => _searchQuery = val);
+            },
           ),
-          if (_searchQuery.isNotEmpty)
-            IconButton(
-              icon: Icon(Icons.close, size: 16, color: Theme.of(context).disabledColor),
-              onPressed: () {
-                _searchController.clear();
-                setState(() => _searchQuery = '');
-              },
-            ),
-        ],
-      ),
+        ),
+        if (_searchQuery.isNotEmpty)
+          IconButton(
+            icon: Icon(Icons.close, size: 16, color: Theme.of(context).disabledColor),
+            onPressed: () {
+              _searchController.clear();
+              setState(() => _searchQuery = '');
+            },
+          ),
+      ],
     );
   }
 

@@ -63,8 +63,6 @@ class _BranchManagementScreenLargeState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildHeader(textTheme, primaryColor),
-            const SizedBox(height: 40),
             _buildFilterBar(primaryColor),
             const SizedBox(height: 24),
             Consumer<UserScopeService>(
@@ -77,124 +75,10 @@ class _BranchManagementScreenLargeState
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () =>
-            showDialog(context: context, builder: (_) => const BranchDialog()),
-        label:
-            Text('New Branch', style: TextStyle(fontWeight: FontWeight.bold)),
-        icon: Icon(Icons.add_location),
-        backgroundColor: appPrimary,
-      ),
     );
   }
 
-  Widget _buildHeader(TextTheme textTheme, Color primaryColor) {
-    return Consumer<UserScopeService>(
-      builder: (context, userScope, _) {
-        final theme = Theme.of(context);
-        final isDark = theme.brightness == Brightness.dark;
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'BRANCH MANAGEMENT',
-                  style: textTheme.headlineLarge?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                    letterSpacing: -1,
-                    fontSize: 36,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Operational control of regional logistics hubs.',
-                  style: textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.color
-                          ?.withOpacity(0.6),
-                      fontWeight: FontWeight.w500),
-                ),
-              ],
-            ),
-            const SizedBox(width: 24),
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                reverse: true,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    StreamBuilder<int>(
-                      stream: _metricsService.getActiveBranchesCount(),
-                      builder: (context, snap) => _buildKPI(
-                          'Active Branches',
-                          (snap.data ?? 0).toString(),
-                          '+0%',
-                          primaryColor,
-                          Icons.store_mall_directory_outlined),
-                    ),
-                    const SizedBox(width: 12),
-                    StreamBuilder<double>(
-                      stream:
-                          _metricsService.getTodayVolume(userScope.branchIds),
-                      builder: (context, snap) => _buildKPI(
-                          'Today Volume',
-                          CurrencyFormatter.format((snap.data ?? 0)),
-                          'Live',
-                          primaryColor,
-                          Icons.bar_chart_rounded),
-                    ),
-                    const SizedBox(width: 12),
-                    StreamBuilder<String>(
-                      stream: _metricsService
-                          .getTodayAvgDeliveryTime(userScope.branchIds),
-                      builder: (context, snap) => _buildKPI(
-                          'Avg Delivery',
-                          snap.data ?? '--',
-                          'Static',
-                          appTertiary,
-                          Icons.timer_outlined),
-                    ),
-                    const SizedBox(width: 12),
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        ExportReportDialog.show(context, preSelectedSections: {
-                          'revenue_by_branch',
-                          'sales_summary',
-                        });
-                      },
-                      icon: Icon(Icons.download_rounded, size: 16),
-                      label: Text('Export Report',
-                          style: TextStyle(fontWeight: FontWeight.bold)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: isDark ? primaryColor : Colors.white,
-                        foregroundColor: isDark ? Colors.white : primaryColor,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 20, vertical: 20),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          side: BorderSide(
-                              color:
-                                  primaryColor.withOpacity(isDark ? 1 : 0.5)),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
+
 
   Widget _buildKPI(String label, String value, String change, Color accentColor,
       IconData icon) {
@@ -277,35 +161,44 @@ class _BranchManagementScreenLargeState
 
   Widget _buildFilterBar(Color primaryColor) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(24),
         border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.03),
+            blurRadius: 20,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Row(
         children: [
-          const SizedBox(width: 12),
-          Icon(Icons.search, color: appTextVariant, size: 20),
-          const SizedBox(width: 12),
+          Icon(Icons.search, color: appTextVariant.withOpacity(0.8), size: 22),
+          const SizedBox(width: 16),
           Expanded(
+            flex: 3,
             child: TextField(
               onChanged: (val) =>
                   setState(() => _searchQuery = val.toLowerCase()),
               style: TextStyle(
                   color: Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 14),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500),
               decoration: InputDecoration(
                 hintText: 'Filter by branch name, ID or city...',
-                hintStyle: TextStyle(color: appTextVariant.withOpacity(0.5)),
+                hintStyle: TextStyle(color: appTextVariant.withOpacity(0.4)),
                 border: InputBorder.none,
                 isDense: true,
               ),
             ),
           ),
+          const SizedBox(width: 32),
           _buildDropdown('Status: $_statusFilter', ['All', 'Open', 'Closed'],
               (val) => setState(() => _statusFilter = val!)),
-          const SizedBox(width: 12),
+          const SizedBox(width: 16),
           StreamBuilder<List<String>>(
             stream: _metricsService.getUniqueCities(),
             builder: (context, snap) {
@@ -314,7 +207,7 @@ class _BranchManagementScreenLargeState
                   (val) => setState(() => _cityFilter = val!));
             },
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 16),
           _buildActionButton('Advanced', Icons.filter_list, () {
             ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Advanced filters coming soon!')));
@@ -327,6 +220,7 @@ class _BranchManagementScreenLargeState
   Widget _buildDropdown(
       String label, List<String> items, ValueChanged<String?> onChanged) {
     return Container(
+      height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
@@ -363,15 +257,19 @@ class _BranchManagementScreenLargeState
   Widget _buildActionButton(String label, IconData icon, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        height: 46,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
           color: Theme.of(context).brightness == Brightness.dark
               ? Colors.white.withOpacity(0.05)
               : Colors.grey[100],
           borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Theme.of(context).dividerColor),
         ),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon,
                 size: 16, color: Theme.of(context).textTheme.bodyLarge?.color),

@@ -168,11 +168,9 @@ class DashboardScreenLarge extends StatelessWidget {
     final dashColors = _DashColors(isDark: isDark, primaryColor: primaryColor);
 
     return Scaffold(
-      backgroundColor: dashColors.background,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
-          // ─── Sticky Header ─────────────────────────────────────────
-          _buildHeader(context, userScope, branchFilter, dashColors),
           // ─── Scrollable Content ────────────────────────────────────
           Expanded(
             child: SingleChildScrollView(
@@ -214,121 +212,6 @@ class DashboardScreenLarge extends StatelessWidget {
     );
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // HEADER
-  // ═══════════════════════════════════════════════════════════════════════════
-  Widget _buildHeader(BuildContext context, UserScopeService userScope,
-      BranchFilterService branchFilter, _DashColors dashColors) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
-      decoration: BoxDecoration(
-        color: dashColors.surfaceDark,
-        border: Border(
-          bottom: BorderSide(color: dashColors.borderSubtle, width: 1),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(dashColors.isDark ? 0.3 : 0.06),
-            blurRadius: 12,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // Left: Title
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 4,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: dashColors.primary,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      'Dashboard Overview',
-                      style: TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w800,
-                        color: dashColors.textPrimary,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Padding(
-                  padding: const EdgeInsets.only(left: 16),
-                  child: Text(
-                    'Track orders, riders, and revenue in real-time.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: dashColors.textSecondary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          // Export button
-          _buildHeaderButton(
-            icon: Icons.download_rounded,
-            label: 'Export Report',
-            onTap: () => ExportReportDialog.show(context),
-            dashColors: dashColors,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeaderButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    required _DashColors dashColors,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: dashColors.surfaceElevated,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: dashColors.borderSubtle),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 16, color: dashColors.primary),
-              const SizedBox(width: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  color: dashColors.textPrimary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   Widget _buildBranchChip(
       BuildContext context,

@@ -97,7 +97,7 @@ class _SupplierQuickCard extends StatelessWidget {
                 width: 48,
                 height: 48,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF4A148C).withOpacity(0.1),
+                  color: theme.colorScheme.primary.withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 alignment: Alignment.center,
@@ -106,7 +106,7 @@ class _SupplierQuickCard extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: const Color(0xFF4A148C),
+                    color: theme.colorScheme.primary,
                   ),
                 ),
               ),
@@ -173,7 +173,7 @@ class _SupplierQuickCard extends StatelessWidget {
                   icon: Icons.add_circle_outline,
                   label: 'Order',
                   onTap: onCreatePO,
-                  color: const Color(0xFF4A148C),
+                  color: theme.colorScheme.primary,
                 ),
               ),
               const SizedBox(width: 8),

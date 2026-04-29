@@ -18,6 +18,7 @@ import '../../Widgets/OrderUIComponents.dart'; // ✅ Shared UI components
 import '../../utils/responsive_helper.dart'; // ✅ Responsive utility
 import '../large/OrdersScreenLarge.dart'; // ✅ Large Screen Implementation
 import '../../utils/currency_formatter.dart';
+import '../../services/core/GlobalSearchService.dart';
 
 // Service for handling cross-screen order selection/highlighting
 class OrderSelectionService {
@@ -537,6 +538,8 @@ class _OrdersScreenState extends State<OrdersScreen>
     // When "All Branches" is selected (null), getFilterBranchIds returns userScope.branchIds
     final effectiveFilterIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
+    final searchService = context.watch<GlobalSearchService>();
+    final currentSearchQuery = searchService.query;
 
     // ✅ IMPROVED: Add RefreshIndicator for pull-to-refresh
     return RefreshIndicator(
@@ -595,7 +598,23 @@ class _OrdersScreenState extends State<OrdersScreen>
             );
           }
 
-          final docs = snapshot.data ?? [];
+          var docs = snapshot.data ?? [];
+
+          // Apply global search filter if present
+          if (currentSearchQuery.isNotEmpty) {
+            docs = docs.where((doc) {
+              final d = doc.data();
+              final orderNum = (d['dailyOrderNumber'] ?? doc.id).toString().toLowerCase();
+              final customer = (d['customerName'] ?? '').toString().toLowerCase();
+              final phone = (d['customerPhone'] ?? '').toString().toLowerCase();
+              final table = (d['tableNumber'] ?? '').toString().toLowerCase();
+              
+              return orderNum.contains(currentSearchQuery) ||
+                     customer.contains(currentSearchQuery) ||
+                     phone.contains(currentSearchQuery) ||
+                     table.contains(currentSearchQuery);
+            }).toList();
+          }
 
           if (docs.isEmpty) {
             // ✅ IMPROVED: Wrap in ListView for pull-to-refresh to work on empty state
@@ -2265,6 +2284,8 @@ class _OrderCardState extends State<_OrderCard> {
                             data['customerPhone'] ?? 'N/A'),
                         _buildDetailRow(Icons.location_on, 'Address:',
                             '${data['deliveryAddress']?['street'] ?? ''}, ${data['deliveryAddress']?['city'] ?? ''}'),
+                        if (data['source'] != null && data['source'].toString().toLowerCase() != 'pos')
+                          _buildDetailRow(Icons.info_outline, 'Source:', data['source'].toString().toUpperCase()),
                         if (data['riderId']?.isNotEmpty == true)
                           _buildDetailRow(
                               Icons.delivery_dining, 'Rider:', data['riderId']),

@@ -159,18 +159,18 @@ class _FilterChip extends StatelessWidget {
       label: Text(label),
       selected: isActive,
       onSelected: (_) => onTap(),
-      selectedColor: Colors.deepPurple.withOpacity(0.1),
-      checkmarkColor: Colors.deepPurple,
+      selectedColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+      checkmarkColor: Theme.of(context).colorScheme.primary,
       labelStyle: TextStyle(
         color: isActive 
-          ? Colors.deepPurple 
+          ? Theme.of(context).colorScheme.primary 
           : (Theme.of(context).brightness == Brightness.dark ? Colors.white60 : Colors.grey.shade700),
         fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
         fontSize: 12,
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: isActive ? Colors.deepPurple : Colors.grey.shade300),
+        side: BorderSide(color: isActive ? Theme.of(context).colorScheme.primary : Colors.grey.shade300),
       ),
     );
   }

@@ -7,6 +7,7 @@ import '../../Widgets/BranchFilterSelector.dart';
 import '../../main.dart';
 import '../../services/staff/staff_service.dart';
 import '../../services/staff/attendance_config_service.dart';
+import '../../utils/responsive_helper.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STATUS DEFINITIONS
@@ -137,8 +138,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Header ──────────────────────────────────────────────────────
-          _buildHeader(context, primaryColor, userScope, isDark),
+          // ── Header (Hidden on Desktop because MainScreen has its own AppBar) ──
+          if (!ResponsiveHelper.isDesktop(context))
+            _buildHeader(context, primaryColor, userScope, isDark),
 
           // ── Pending Alert Banner ─────────────────────────────────────────
           _PendingBanner(

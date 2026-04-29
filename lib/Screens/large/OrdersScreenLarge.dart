@@ -1,6 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart';
@@ -19,8 +18,8 @@ import '../../services/pos/pos_models.dart';
 import '../../services/pos/pos_service.dart';
 import '../../utils/responsive_helper.dart';
 import '../../Widgets/ExportReportDialog.dart';
-
-// ── Theme Colors Removed: Now using Theme.of(context) ──
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
 
 class OrdersScreenLarge extends StatefulWidget {
   final String? initialOrderType;
@@ -70,11 +69,14 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final primary = Theme.of(context).colorScheme.primary;
+    final searchService = context.watch<GlobalSearchService>();
+    final currentSearchQuery = searchService.query;
+
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
-          _buildHeader(context, userScope, branchFilter),
           _buildOrderTypeTabs(),
           _buildStatusFilterBar(),
           Expanded(
@@ -87,7 +89,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                     controller: _tabController,
                     children: _orderTypeMap.values
                         .map(
-                            (t) => _buildOrderTable(t, userScope, branchFilter))
+                            (t) => _buildOrderTable(t, userScope, branchFilter, currentSearchQuery))
                         .toList(),
                   ),
                 ),
@@ -113,105 +115,20 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     );
   }
 
-  // ─── Header ───
-  Widget _buildHeader(
-      BuildContext ctx, UserScopeService us, BranchFilterService bf) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).cardColor,
-        border:
-            Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
-      ),
-      child: Row(
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text('Order Management',
-                  style: GoogleFonts.outfit(
-                      fontSize: 30,
-                      fontWeight: FontWeight.bold,
-                      color: const Color(0xFF4A148C))),
-              const SizedBox(height: 4),
-              Text('Monitor and manage real-time customer orders.',
-                  style: TextStyle(
-                      fontSize: 14,
-                      color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
-            ],
-          ),
-          const Spacer(),
-          // Search
-          SizedBox(
-            width: 320,
-            child: TextField(
-              controller: _searchController,
-              onChanged: (v) =>
-                  setState(() => _searchQuery = v.trim().toLowerCase()),
-              decoration: InputDecoration(
-                hintText: 'Search Order ID, Customer...',
-                prefixIcon:
-                    Icon(Icons.search, color: Theme.of(context).disabledColor),
-                filled: true,
-                fillColor: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white.withOpacity(0.05)
-                    : const Color(0xFFF1F5F9),
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide.none),
-                contentPadding:
-                    const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
-                isDense: true,
-              ),
-              style: const TextStyle(fontSize: 14),
-            ),
-          ),
-          const Spacer(),
-          _buildExportButton(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildExportButton() {
-    return ElevatedButton.icon(
-      onPressed: () {
-        ExportReportDialog.show(context, preSelectedSections: {
-          'order_details',
-          'sales_summary',
-        });
-      },
-      icon: const Icon(Icons.download_rounded, size: 18),
-      label: const Text('Export Report'),
-      style: ElevatedButton.styleFrom(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).cardColor,
-        foregroundColor: const Color(0xFF4A148C),
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: Theme.of(context).dividerColor),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
-      ),
-    );
-  }
+  // _buildHeader and _buildExportButton removed — replaced by AppScreenHeader in build()
 
   // ─── Order Type Tabs ───
   Widget _buildOrderTypeTabs() {
+    final primary = Theme.of(context).colorScheme.primary;
     return Container(
       color: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
+          ? const Color(0xFF101010)
           : Theme.of(context).cardColor,
       child: TabBar(
         controller: _tabController,
-        labelColor: const Color(0xFF4A148C),
+        labelColor: primary,
         unselectedLabelColor: Theme.of(context).unselectedWidgetColor,
-        indicatorColor: const Color(0xFF4A148C),
+        indicatorColor: primary,
         indicatorSize: TabBarIndicatorSize.label,
         labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
         tabs: _orderTypeMap.keys.map((t) => Tab(text: t)).toList(),
@@ -286,7 +203,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
   // ─── Order Table ───
   Widget _buildOrderTable(String orderType, UserScopeService userScope,
-      BranchFilterService branchFilter) {
+      BranchFilterService branchFilter, String currentSearchQuery) {
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
@@ -316,16 +233,16 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
         var orders = snapshot.data!;
         // Apply search filter
-        if (_searchQuery.isNotEmpty) {
+        if (currentSearchQuery.isNotEmpty) {
           orders = orders.where((o) {
             final d = o.data();
             final orderNum =
                 (d['dailyOrderNumber'] ?? o.id).toString().toLowerCase();
             final customer = (d['customerName'] ?? '').toString().toLowerCase();
             final phone = (d['customerPhone'] ?? '').toString().toLowerCase();
-            return orderNum.contains(_searchQuery) ||
-                customer.contains(_searchQuery) ||
-                phone.contains(_searchQuery);
+            return orderNum.contains(currentSearchQuery) ||
+                customer.contains(currentSearchQuery) ||
+                phone.contains(currentSearchQuery);
           }).toList();
         }
 
@@ -1103,6 +1020,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           _detailRow(Icons.location_on, 'Address', addressText),
         if (AppConstants.isTakeawayOrder(orderType) && carPlate.isNotEmpty)
           _detailRow(Icons.directions_car, 'Car Plate', carPlate),
+        if (data['source'] != null && data['source'].toString().toLowerCase() != 'pos')
+          _detailRow(Icons.info_outline, 'Source', data['source'].toString().toUpperCase()),
         if (data['riderId']?.toString().isNotEmpty == true)
           _detailRow(
               Icons.delivery_dining, 'Rider', data['riderId'].toString()),

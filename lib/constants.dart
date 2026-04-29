@@ -19,6 +19,7 @@ class AppConstants {
   static const String collectionWasteEntries = 'waste_entries';
   static const String collectionStockMovements = 'stock_movements';
   static const String collectionIngredientUsageHistory = 'ingredient_usage_history';
+  static const String collectionStocktakes = 'stocktakes';
   
   // --- Expense Management ---
   static const String collectionExpenses = 'expenses';
@@ -439,3 +440,4 @@ class OrderNumberHelper {
         dailyOrderNumber.toString().trim().isEmpty;
   }
 }
+

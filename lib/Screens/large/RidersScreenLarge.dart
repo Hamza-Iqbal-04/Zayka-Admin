@@ -1,4 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../../Widgets/Authorization.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -12,6 +14,9 @@ import '../management/BranchManagement.dart'; // MultiBranchSelector
 import '../../Widgets/ExportReportDialog.dart';
 import '../../constants.dart'; // OrderNumberHelper
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/ScreenActionService.dart';
 
 class RidersScreenLarge extends StatefulWidget {
   const RidersScreenLarge({super.key});
@@ -319,112 +324,40 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
     _updateStableStreams(filterBranchIds, userScope.branchIds);
 
+    final searchService = context.watch<GlobalSearchService>();
+    final actionService = context.watch<ScreenActionService>();
+    final currentSearchQuery = searchService.query;
+
+    // Handle AppBar actions
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (actionService.pendingAction == ScreenAction.addRider) {
+        actionService.clearAction();
+        _showDriverDialog(context, userScope);
+      }
+    });
+
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      body: Stack(
+      body: Column(
         children: [
-          SingleChildScrollView(
-            child: Column(
-              children: [
-                // ========== TOP APP BAR ==========
-
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: theme.cardColor,
-                    border: Border(
-                      bottom: BorderSide(color: theme.dividerColor),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      // Logo / Title
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: theme.primaryColor.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(Icons.delivery_dining,
-                                color: theme.primaryColor, size: 24),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            'Rider Management',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: theme.textTheme.bodyLarge?.color,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const Spacer(),
-                      ElevatedButton.icon(
-                        onPressed: () {
-                          ExportReportDialog.show(context,
-                              preSelectedSections: {'staff_summary'});
-                        },
-                        icon: const Icon(Icons.download_rounded),
-                        label: const Text('Export Report'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: theme.brightness == Brightness.dark
-                              ? theme.colorScheme.primary
-                              : Colors.white,
-                          foregroundColor: theme.brightness == Brightness.dark
-                              ? Colors.white
-                              : theme.primaryColor,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 20),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            side: BorderSide(
-                                color: theme.colorScheme.primary.withOpacity(
-                                    theme.brightness == Brightness.dark
-                                        ? 1
-                                        : 0.5)),
-                          ),
-                          elevation: 0,
+          // ========== SCROLLABLE CONTENT ==========
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Top metrics info
+                        Text(
+                          'Monitoring $_activeRiderCount active riders across delivery zones.',
+                          style: TextStyle(
+                              color: theme.textTheme.bodyMedium?.color
+                                  ?.withOpacity(0.6)),
                         ),
-                      ),
-                      const SizedBox(width: 16),
-                      // Add New Rider button
-                      ElevatedButton.icon(
-                        onPressed: () => _showDriverDialog(context, userScope),
-                        icon: const Icon(Icons.person_add),
-                        label: const Text('Add New Rider'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: theme.colorScheme.primary,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 20),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8)),
-                          elevation: 0,
-                          shadowColor: Colors.transparent,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // ========== MAIN CONTENT ==========
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Top metrics info
-                      Text(
-                        'Monitoring $_activeRiderCount active riders across delivery zones.',
-                        style: TextStyle(
-                            color: theme.textTheme.bodyMedium?.color
-                                ?.withOpacity(0.6)),
-                      ),
-
-                      const SizedBox(height: 24),
+                        const SizedBox(height: 24),
 
                       // Performance Metrics Row (real data)
                       _buildMetricsRow(theme.primaryColor),
@@ -444,7 +377,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                   ? const Center(
                                       child: CircularProgressIndicator())
                                   : _buildRiderList(
-                                      _directoryStream!, theme.primaryColor),
+                                      _directoryStream!, theme.primaryColor, currentSearchQuery),
                             ),
 
                             // MIDDLE COLUMN: Map + Active tracking
@@ -529,12 +462,19 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               ],
             ),
           ),
-          if (_isMapFullscreen)
-            Positioned.fill(
-              child: Container(
-                color: theme.scaffoldBackgroundColor,
-                child: _buildMapSection(theme, theme.primaryColor,
-                    isFullscreen: true),
+        ),
+        if (_isMapFullscreen)
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Container(
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                      child: _buildMapSection(Theme.of(context), Theme.of(context).primaryColor,
+                          isFullscreen: true),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],
@@ -608,7 +548,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   }
 
   Widget _buildRiderList(
-      Stream<QuerySnapshot<Map<String, dynamic>>> stream, Color primary) {
+      Stream<QuerySnapshot<Map<String, dynamic>>> stream, Color primary, String currentSearchQuery) {
     final theme = Theme.of(context);
     return Container(
       decoration: BoxDecoration(
@@ -668,30 +608,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                // Search field (moved here from app bar)
-                TextField(
-                  onChanged: (val) => setState(() => _searchQuery = val),
-                  style: TextStyle(color: theme.textTheme.bodyLarge?.color),
-                  decoration: InputDecoration(
-                    hintText: 'Search riders...',
-                    hintStyle: TextStyle(
-                        color: theme.textTheme.bodyMedium?.color
-                            ?.withOpacity(0.5)),
-                    prefixIcon: Icon(Icons.search,
-                        size: 18,
-                        color: theme.textTheme.bodyMedium?.color
-                            ?.withOpacity(0.5)),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide.none,
-                    ),
-                    filled: true,
-                    fillColor: theme.brightness == Brightness.dark
-                        ? Colors.white.withOpacity(0.05)
-                        : Colors.grey[100],
-                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                ),
               ],
             ),
           ),
@@ -715,8 +631,8 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 var docs = snapshot.data!.docs;
 
                 // Apply search filter
-                if (_searchQuery.isNotEmpty) {
-                  final q = _searchQuery.toLowerCase();
+                if (currentSearchQuery.isNotEmpty) {
+                  final q = currentSearchQuery.toLowerCase();
                   docs = docs.where((doc) {
                     final data = doc.data();
                     final name = (data['name'] as String? ?? '').toLowerCase();
@@ -1968,6 +1884,8 @@ class _DriverDialogState extends State<_DriverDialog> {
   late TextEditingController _licenseNumberCtrl;
   late TextEditingController _vehiclePlateNumberCtrl;
   late TextEditingController _vehicleTypeRoleCtrl;
+  late TextEditingController _passwordCtrl;
+  bool _obscurePassword = true;
 
   String _status = 'offline';
   bool _isAvailable = false;
@@ -2061,6 +1979,8 @@ class _DriverDialogState extends State<_DriverDialog> {
     if (_vehicleTypeRoleCtrl.text.isEmpty) _vehicleTypeRoleCtrl.text = vType;
     if (_vehiclePlateNumberCtrl.text.isEmpty)
       _vehiclePlateNumberCtrl.text = vNum;
+
+    _passwordCtrl = TextEditingController();
   }
 
   @override
@@ -2077,6 +1997,7 @@ class _DriverDialogState extends State<_DriverDialog> {
     _licenseNumberCtrl.dispose();
     _vehiclePlateNumberCtrl.dispose();
     _vehicleTypeRoleCtrl.dispose();
+    _passwordCtrl.dispose();
     super.dispose();
   }
 
@@ -2085,6 +2006,9 @@ class _DriverDialogState extends State<_DriverDialog> {
     if (_isLoading) return;
 
     setState(() => _isLoading = true);
+    bool authCreated = false;
+    final String email = _emailCtrl.text.trim();
+    final String password = _passwordCtrl.text.trim();
 
     if (!widget.userScope.isSuperAdmin) {
       _selectedBranchIds = widget.userScope.branchIds;
@@ -2106,7 +2030,7 @@ class _DriverDialogState extends State<_DriverDialog> {
 
       final driverData = {
         'name': _nameCtrl.text.trim(),
-        'email': _emailCtrl.text.trim(),
+        'email': email,
         'phone': _phoneCtrl.text.trim(),
         'profileImageUrl': _profileImgCtrl.text.trim(),
         'status': _status,
@@ -2151,10 +2075,15 @@ class _DriverDialogState extends State<_DriverDialog> {
         driverData['createdBy'] = _createdBy ?? currentUserEmail;
         await widget.driverDoc!.reference.update(driverData);
       } else {
-        // New driver
+        // ✅ ATOMIC STEP 1: Create Firebase Auth account
+        final authService = context.read<AuthService>();
+        await authService.createStaffAuth(email, password);
+        authCreated = true;
+
+        // ✅ ATOMIC STEP 2: Create Firestore record
         driverData['createdAt'] = now;
         driverData['createdBy'] = currentUserEmail;
-        final docId = _emailCtrl.text.trim();
+        final docId = email;
         if (docId.isEmpty) {
           throw Exception('Email is required to create a new driver.');
         }
@@ -2174,10 +2103,39 @@ class _DriverDialogState extends State<_DriverDialog> {
         );
       }
     } catch (e) {
+      // 🔄 ROLLBACK: If Firestore save fails after Auth succeeded, delete Auth account
+      if (authCreated && !_isEdit) {
+        debugPrint(
+            '⚠️ Firestore save failed, rolling back Auth account for $email');
+        try {
+          await context.read<AuthService>().deleteStaffAuth(email, password);
+        } catch (rollbackError) {
+          debugPrint('❌ Critical: Rollback failed: $rollbackError');
+        }
+      }
+
+      String errorMsg = e.toString();
+      if (e is FirebaseAuthException) {
+        switch (e.code) {
+          case 'email-already-in-use':
+            errorMsg = 'This email is already registered in Authentication.';
+            break;
+          case 'weak-password':
+            errorMsg = 'The password is too weak.';
+            break;
+          case 'invalid-email':
+            errorMsg = 'The email address is invalid.';
+            break;
+          case 'operation-not-allowed':
+            errorMsg = 'Email/Password sign-in is not enabled in Firebase.';
+            break;
+        }
+      }
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text('Error saving driver: $e'),
+              content: Text('Error: $errorMsg'),
               backgroundColor: Colors.red),
         );
       }
@@ -2299,6 +2257,30 @@ class _DriverDialogState extends State<_DriverDialog> {
                         validator: (v) =>
                             v!.isEmpty ? 'Email is required' : null,
                       ),
+                      if (!_isEdit) ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _passwordCtrl,
+                          obscureText: _obscurePassword,
+                          decoration: inputDecoration.copyWith(
+                            labelText: 'Password',
+                            prefixIcon: Icon(Icons.lock_outline, color: primary),
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscurePassword
+                                    ? Icons.visibility_off
+                                    : Icons.visibility,
+                                color: primary,
+                              ),
+                              onPressed: () => setState(
+                                  () => _obscurePassword = !_obscurePassword),
+                            ),
+                          ),
+                          validator: (v) => (v == null || v.length < 6)
+                              ? 'Password must be at least 6 characters'
+                              : null,
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       Row(
                         children: [

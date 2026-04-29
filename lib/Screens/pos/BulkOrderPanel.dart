@@ -14,6 +14,7 @@ import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/inventory/InventoryService.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 
@@ -87,6 +88,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _updateStream();
       _loadTables(branchId);
       _refreshMenuStream(branchId);
+      // Auto-release past-due bulk order reservations
+      _service.releaseExpiredReservations(branchId).then((count) {
+        if (count > 0 && mounted) {
+          _showSnack('Auto-released $count expired event reservation${count == 1 ? '' : 's'}.');
+        }
+      });
     }
   }
 
@@ -153,6 +160,10 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       final res = await _service.previewIngredientReservations(
         branchId: _activeBranchId!,
         lineItems: List.from(_lineItems),
+        eventDate: DateTime(
+          _eventDate.year, _eventDate.month, _eventDate.day,
+          _eventTime.hour, _eventTime.minute,
+        ),
       );
       if (mounted) setState(() => _previewReservations = res);
     } catch (e) {
@@ -224,16 +235,20 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               : userScope.userEmail,
         );
 
-        // 2. Confirm (locks ingredients)
+        // 2. Confirm (locks non-perishable ingredients, defers perishable)
         final reservations = await _service.confirmBulkOrder(
           branchId: _activeBranchId!,
           orderId: orderId,
           lineItems: List.from(_lineItems),
+          eventDate: eventDateTime,
         );
 
+        final immediate = reservations.where((r) => !r.isDeferred).length;
+        final deferred = reservations.where((r) => r.isDeferred).length;
         if (!mounted) return;
         _showSnack(
-          'Bulk order confirmed! ${reservations.length} ingredient${reservations.length == 1 ? '' : 's'} reserved.',
+          'Bulk order confirmed! $immediate ingredient${immediate == 1 ? '' : 's'} reserved'
+          '${deferred > 0 ? ', $deferred perishable deferred to procurement' : ''}.',
         );
       }
 
@@ -923,61 +938,117 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   }
 
   Widget _buildIngredientPreview(bool isDark) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.amber.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
+    final immediate = _previewReservations.where((r) => !r.isDeferred).toList();
+    final deferred = _previewReservations.where((r) => r.isDeferred).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Immediate reservations (locked now)
+        if (immediate.isNotEmpty)
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.05),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.lock_clock_rounded,
-                    size: 16, color: Colors.amber),
-                const SizedBox(width: 8),
-                Text(
-                  'Ingredient Reservations Preview',
-                  style: GoogleFonts.outfit(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                      color: Colors.amber[800]),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Row(children: [
+                    const Icon(Icons.lock_rounded, size: 16, color: Colors.amber),
+                    const SizedBox(width: 8),
+                    Text('Immediate Reservations (${immediate.length})',
+                        style: GoogleFonts.outfit(fontWeight: FontWeight.bold,
+                            fontSize: 13, color: Colors.amber[800])),
+                    const Spacer(),
+                    Text('Locked in stock now', style: GoogleFonts.inter(
+                        fontSize: 10, color: Colors.amber[600])),
+                  ]),
+                ),
+                const Divider(height: 1, color: Colors.amber),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Wrap(
+                    spacing: 8, runSpacing: 8,
+                    children: immediate.map((r) => Chip(
+                      avatar: Icon(Icons.inventory_2_outlined,
+                          size: 14, color: Colors.amber[700]),
+                      label: Text(
+                        '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
+                        style: GoogleFonts.inter(fontSize: 11,
+                            fontWeight: FontWeight.w600, color: Colors.amber[900]),
+                      ),
+                      backgroundColor: Colors.amber.withValues(alpha: 0.1),
+                      side: BorderSide(color: Colors.amber.withValues(alpha: 0.3)),
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                    )).toList(),
+                  ),
                 ),
               ],
             ),
           ),
-          const Divider(height: 1, color: Colors.amber),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: _previewReservations
-                  .map((r) => Chip(
-                        avatar: const Icon(Icons.inventory_2_outlined,
-                            size: 14, color: Colors.amber),
-                        label: Text(
-                          '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
-                          style: GoogleFonts.inter(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.amber[900]),
-                        ),
-                        backgroundColor: Colors.amber.withValues(alpha: 0.1),
-                        side: BorderSide(
-                            color: Colors.amber.withValues(alpha: 0.3)),
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                      ))
-                  .toList(),
+
+        // Deferred perishable reservations (procure later)
+        if (deferred.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.blue.withValues(alpha: 0.05),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Row(children: [
+                    const Icon(Icons.schedule_rounded, size: 16, color: Colors.blue),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(
+                      'Perishable — Procurement Schedule (${deferred.length})',
+                      style: GoogleFonts.outfit(fontWeight: FontWeight.bold,
+                          fontSize: 13, color: Colors.blue[800]),
+                    )),
+                  ]),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'These perishable ingredients will NOT be locked now to prevent spoilage. '
+                    'Procurement reminders will be shown before the event.',
+                    style: GoogleFonts.inter(fontSize: 11, color: Colors.blue[600], height: 1.4),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: Colors.blue),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Wrap(
+                    spacing: 8, runSpacing: 8,
+                    children: deferred.map((r) => Chip(
+                      avatar: const Icon(Icons.eco_rounded, size: 14, color: Colors.blue),
+                      label: Text(
+                        '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit} · ${r.procurementLabel}',
+                        style: GoogleFonts.inter(fontSize: 11,
+                            fontWeight: FontWeight.w600, color: Colors.blue[900]),
+                      ),
+                      backgroundColor: Colors.blue.withValues(alpha: 0.1),
+                      side: BorderSide(color: Colors.blue.withValues(alpha: 0.3)),
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                    )).toList(),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1844,12 +1915,32 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
 
     setState(() => _isBusy = true);
     try {
-      // Mark as fulfilled — a POS order can be linked if needed in the future
+      // Mark as fulfilled and atomically deduct ingredients from branch stock
       await widget.service.fulfillBulkOrder(
         branchId: widget.branchId,
         orderId: widget.order.id,
         posOrderId: '',
         ingredientReservations: widget.order.ingredientReservations,
+        onDeductStock: (txn) async {
+          final itemsMap = widget.order.lineItems.map((li) => {
+            'productId': li.menuItemId,
+            'menuItemId': li.menuItemId,
+            'itemId': li.menuItemId,
+            'quantity': li.quantity,
+          }).toList();
+
+          final userScope = Provider.of<UserScopeService>(context, listen: false);
+          final recordedBy = userScope.userIdentifier.isNotEmpty ? userScope.userIdentifier : 'system';
+
+          await InventoryService().deductItemsInTransaction(
+            transaction: txn,
+            items: itemsMap,
+            branchIds: [widget.branchId],
+            orderId: widget.order.id,
+            recordedBy: recordedBy,
+            reason: 'Bulk order fulfillment',
+          );
+        },
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(

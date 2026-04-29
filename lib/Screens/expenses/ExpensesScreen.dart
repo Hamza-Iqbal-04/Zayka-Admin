@@ -15,6 +15,7 @@ import '../../services/expenses/expense_export_service.dart';
 import '../../services/DashboardThemeService.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../utils/currency_formatter.dart';
+import '../../services/core/ScreenActionService.dart';
 
 enum ExpenseSortOption {
   dateAddedDesc,
@@ -133,6 +134,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
+    final actionService = context.watch<ScreenActionService>();
+
+    if (actionService.pendingAction == ScreenAction.newExpense) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        actionService.clearAction();
+        _showAddExpenseForm();
+      });
+    } else if (actionService.pendingAction == ScreenAction.setBudgets) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        actionService.clearAction();
+        _showBudgetConfigDialog();
+      });
+    }
 
     if (branchIds.isEmpty) {
       return const Scaffold(
@@ -309,32 +323,33 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 // 1. App Bar
-                // 1. Header
-                SliverToBoxAdapter(
-                  child: Container(
-                    padding: EdgeInsets.fromLTRB(isDesktop ? 24 : 16, 40, isDesktop ? 24 : 16, 24),
-                    decoration: BoxDecoration(
-                      color: theme.cardColor,
-                      border: Border(bottom: BorderSide(color: theme.dividerColor)),
+                // 1. Header (Hidden on Desktop because MainScreen has its own AppBar)
+                if (!isDesktop)
+                  SliverToBoxAdapter(
+                    child: Container(
+                      padding: EdgeInsets.fromLTRB(isDesktop ? 24 : 16, 40, isDesktop ? 24 : 16, 24),
+                      decoration: BoxDecoration(
+                        color: theme.cardColor,
+                        border: Border(bottom: BorderSide(color: theme.dividerColor)),
+                      ),
+                      child: isDesktop 
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _buildHeaderTitle(isDark),
+                              _buildHeaderActions(filteredList, _dateRange, branchFilter, branchIds, isDark, isDesktop),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildHeaderTitle(isDark),
+                              const SizedBox(height: 16),
+                              _buildHeaderActions(filteredList, _dateRange, branchFilter, branchIds, isDark, isDesktop),
+                            ],
+                          ),
                     ),
-                    child: isDesktop 
-                      ? Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            _buildHeaderTitle(isDark),
-                            _buildHeaderActions(filteredList, _dateRange, branchFilter, branchIds, isDark, isDesktop),
-                          ],
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildHeaderTitle(isDark),
-                            const SizedBox(height: 16),
-                            _buildHeaderActions(filteredList, _dateRange, branchFilter, branchIds, isDark, isDesktop),
-                          ],
-                        ),
                   ),
-                ),
 
                 // 2. Summary Cards
                 SliverToBoxAdapter(

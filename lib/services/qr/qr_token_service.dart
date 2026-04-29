@@ -123,7 +123,6 @@ class QrTokenService {
         .collection('qr_service_requests')
         .where('restaurantId', isEqualTo: branchId)
         .where('status', isEqualTo: 'pending')
-        .orderBy('createdAt', descending: true)
         .snapshots();
   }
 

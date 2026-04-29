@@ -54,6 +54,8 @@ class KDSConfig {
       case 'app':
       case 'website':
         return Colors.blue;
+      case 'whatsapp':
+        return const Color(0xFF25D366); // WhatsApp Green
       default:
         return Colors.blueGrey;
     }
@@ -73,6 +75,8 @@ class KDSConfig {
         return 'APP';
       case 'website':
         return 'WEB';
+      case 'whatsapp':
+        return 'WHATSAPP';
       default:
         return 'APP';
     }
@@ -88,6 +92,8 @@ class KDSConfig {
         return Icons.point_of_sale;
       case 'website':
         return Icons.language;
+      case 'whatsapp':
+        return Icons.message;
       default:
         return Icons.phone_android;
     }

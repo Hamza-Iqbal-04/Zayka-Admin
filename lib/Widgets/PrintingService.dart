@@ -581,6 +581,88 @@ class PrintingService {
 
                     pw.SizedBox(height: 10),
 
+                    // --- ITEMIZED SPLIT BREAKDOWN ---
+                    if (order['itemAssignments'] != null && (order['itemAssignments'] as Map).isNotEmpty)
+                      pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text("SPLIT BILL BREAKDOWN", style: fontBold.copyWith(fontSize: 10)),
+                          pw.Divider(thickness: 0.5, color: PdfColors.grey400),
+                          ...(order['itemAssignments'] as Map).entries.map((entry) {
+                            final personName = entry.key.toString();
+                            final itemsList = entry.value as List;
+                            
+                            double personTotal = 0;
+                            for (var i in itemsList) {
+                              personTotal += (i['amount'] as num?)?.toDouble() ?? 0;
+                            }
+                            
+                            return pw.Padding(
+                              padding: const pw.EdgeInsets.only(bottom: 6),
+                              child: pw.Column(
+                                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                                children: [
+                                  pw.Row(
+                                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      pw.Text(personName, style: fontBold),
+                                      pw.Text(personTotal.toStringAsFixed(2), style: fontBold),
+                                    ]
+                                  ),
+                                  pw.SizedBox(height: 2),
+                                  ...itemsList.map((itemData) {
+                                    final name = itemData['name'].toString();
+                                    final qty = itemData['qty'].toString();
+                                    final amt = (itemData['amount'] as num?)?.toDouble() ?? 0.0;
+                                    final bool isShared = itemData['shared'] == true;
+                                    final sharedBy = itemData['sharedBy']?.toString() ?? '';
+                                    
+                                    final displayName = isShared ? "$name (shared ÷$sharedBy)" : name;
+                                    
+                                    return pw.Row(
+                                      children: [
+                                        pw.SizedBox(width: 8),
+                                        pw.Expanded(child: pw.Text("${qty}x $displayName", style: fontReg.copyWith(fontSize: 8))),
+                                        pw.Text(amt.toStringAsFixed(2), style: fontReg.copyWith(fontSize: 8)),
+                                      ]
+                                    );
+                                  }).toList(),
+                                ]
+                              )
+                            );
+                          }).toList(),
+                          pw.Divider(thickness: 0.5, color: PdfColors.grey400),
+                          pw.SizedBox(height: 5),
+                        ]
+                      ),
+
+                    // --- PAYMENT SUMMARY (For Split Bills) ---
+                    if (order['payments'] != null && (order['payments'] as List).length > 1)
+                      pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text("PAYMENT SUMMARY", style: fontBold.copyWith(fontSize: 10)),
+                          pw.Divider(thickness: 0.5, color: PdfColors.grey400),
+                          ...(order['payments'] as List).map((p) {
+                            final method = p['method'].toString().toUpperCase();
+                            final label = p['label']?.toString() ?? '';
+                            final amount = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
+                            
+                            return pw.Padding(
+                              padding: const pw.EdgeInsets.symmetric(vertical: 1),
+                              child: pw.Row(
+                                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                                children: [
+                                  pw.Text(label.isNotEmpty ? "$label ($method)" : method, style: fontReg.copyWith(fontSize: 8)),
+                                  pw.Text(amount.toStringAsFixed(2), style: fontReg.copyWith(fontSize: 8)),
+                                ]
+                              )
+                            );
+                          }).toList(),
+                          pw.SizedBox(height: 10),
+                        ]
+                      ),
+
                     // --- TOTALS ---
                     pw.Row(
                         mainAxisAlignment: pw.MainAxisAlignment.end,

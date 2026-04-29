@@ -393,3 +393,34 @@ h1, h2, h3, h4 { font-family: 'Inter', sans-serif; letter-spacing: -0.03em; font
 @keyframes fadeInBlur { from { opacity: 0; backdrop-filter: blur(0px); -webkit-backdrop-filter: blur(0px); } to { opacity: 1; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); } }
 @keyframes paymentPop { from { transform: scale(0.9) translateY(10px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 @keyframes fadeOut { from { opacity: 1; } to { opacity: 0; } }
+
+/* ── Confirmation Dialog ─────────────────────────────────────────────────── */
+.confirm-dialog { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: flex-end; justify-content: center; }
+.confirm-overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.confirm-content { background: var(--bg-card); width: 100%; max-width: 600px; padding: 32px 24px 40px; border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); position: relative; text-align: center; animation: slideUpModal .3s cubic-bezier(0.16, 1, 0.3, 1); box-shadow: var(--shadow-float); border: 1px solid var(--border); }
+.confirm-icon { font-size: 40px; margin-bottom: 16px; }
+.confirm-title { font-size: 22px; font-weight: 700; margin-bottom: 8px; color: var(--text-main); }
+.confirm-message { font-size: 15px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 28px; max-width: 340px; margin-left: auto; margin-right: auto; }
+.confirm-actions { display: flex; gap: 12px; }
+.confirm-no { flex: 1; padding: 14px 20px; border-radius: var(--radius-sm); font-size: 15px; font-weight: 600; border: 1px solid var(--border); background: transparent; color: var(--text-main); cursor: pointer; transition: var(--transition); }
+.confirm-no:hover { border-color: var(--text-secondary); }
+.confirm-no:active { background: var(--bg-main); transform: scale(0.98); }
+.confirm-yes { flex: 1; padding: 14px 20px; border-radius: var(--radius-sm); font-size: 15px; font-weight: 600; border: 1px solid var(--primary); background: var(--primary); color: var(--bg-main); cursor: pointer; transition: var(--transition); box-shadow: var(--shadow-sm); }
+.confirm-yes:hover { transform: translateY(-1px); box-shadow: var(--shadow-md); }
+.confirm-yes:active { transform: scale(0.98); }
+
+/* ── Bill Requested Badge ─────────────────────────────────────────────────── */
+.bill-requested-badge { display: flex; align-items: center; gap: 12px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.2); color: var(--success); padding: 16px 20px; margin: 0 16px 16px; border-radius: var(--radius-md); font-size: 14px; font-weight: 500; animation: slideUp .4s cubic-bezier(0.16, 1, 0.3, 1); }
+.bill-requested-badge svg { flex-shrink: 0; color: var(--success); }
+
+/* ── Service Button States ────────────────────────────────────────────────── */
+.service-btn-cooldown { opacity: 0.55; cursor: not-allowed; }
+.service-btn-cooldown span { font-size: 12px; }
+.service-btn-active { border-color: var(--success) !important; background: rgba(16, 185, 129, 0.05) !important; }
+.service-btn-active .service-icon { color: var(--success); }
+.service-btn-active span { color: var(--success); }
+
+/* ── Loading Shimmer ──────────────────────────────────────────────────────── */
+.order-card.loading-card { min-height: 72px; position: relative; overflow: hidden; }
+.order-card.loading-card::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(128,128,128,0.06), transparent); animation: shimmer 1.5s infinite; }
+@keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }

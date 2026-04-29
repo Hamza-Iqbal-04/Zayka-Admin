@@ -71,8 +71,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           ),
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(
-                child: CircularProgressIndicator(color: Color(0xFF4A148C)),
+              return Center(
+                child: CircularProgressIndicator(
+                    color: Theme.of(context).colorScheme.primary),
               );
             }
             if (snapshot.hasError) {
@@ -276,8 +277,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           title: 'Total Ingredients',
           value: all.length.toString(),
           icon: Icons.inventory_2_outlined,
-          iconColor: const Color(0xFF4A148C),
-          bgColor: const Color(0xFF4A148C).withOpacity(0.1),
+          iconColor: Theme.of(context).colorScheme.primary,
+          bgColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
           subtitle: 'Active inventory',
         ),
         const SizedBox(width: 16),
@@ -373,14 +374,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         .bodyLarge
                         ?.color
                         ?.withOpacity(0.87),
-                    fontSize: 28,
+                    fontSize: 24,
                     fontWeight: FontWeight.bold),
                 overflow: TextOverflow.ellipsis),
             const SizedBox(height: 8),
             Text(subtitle,
                 style: TextStyle(
                     color: subtitleColor ?? Colors.grey.shade500,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600)),
           ],
         ),
@@ -392,8 +393,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF4A148C).withOpacity(0.04),
-        border: Border.all(color: const Color(0xFF4A148C).withOpacity(0.1)),
+        color: Theme.of(context).colorScheme.primary.withOpacity(0.04),
+        border: Border.all(
+            color: Theme.of(context).colorScheme.primary.withOpacity(0.1)),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
@@ -440,8 +442,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(8),
-                  borderSide:
-                      const BorderSide(color: Color(0xFF4A148C), width: 1.5),
+                  borderSide: BorderSide(
+                      color: Theme.of(context).colorScheme.primary,
+                      width: 1.5),
                 ),
               ),
             ),
@@ -455,7 +458,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           Text('FILTERS:',
               style: TextStyle(
                   color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 1.0)),
           const SizedBox(width: 12),
@@ -491,9 +494,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 label: const Text('Clear All',
                     style: TextStyle(
                         color: Colors.white,
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600)),
-                backgroundColor: const Color(0xFF4A148C),
+                backgroundColor: Theme.of(context).colorScheme.primary,
                 side: BorderSide.none,
                 onPressed: () => setState(() {
                   _search = '';
@@ -509,7 +512,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
                 color: !_isGridView
-                    ? const Color(0xFF4A148C).withOpacity(0.2)
+                    ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
                     : (Theme.of(context).brightness == Brightness.dark
                         ? Colors.white.withOpacity(0.02)
                         : Colors.white),
@@ -521,7 +524,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               child: Icon(Icons.view_list,
                   color: !_isGridView
-                      ? const Color(0xFF4A148C)
+                      ? Theme.of(context).colorScheme.primary
                       : (Theme.of(context).brightness == Brightness.dark
                           ? Colors.white.withOpacity(0.4)
                           : Colors.grey.shade400),
@@ -535,7 +538,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
                 color: _isGridView
-                    ? const Color(0xFF4A148C).withOpacity(0.2)
+                    ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
                     : (Theme.of(context).brightness == Brightness.dark
                         ? Colors.white.withOpacity(0.02)
                         : Colors.white),
@@ -547,7 +550,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               child: Icon(Icons.grid_view,
                   color: _isGridView
-                      ? const Color(0xFF4A148C)
+                      ? Theme.of(context).colorScheme.primary
                       : (Theme.of(context).brightness == Brightness.dark
                           ? Colors.white.withOpacity(0.4)
                           : Colors.grey.shade400),
@@ -631,7 +634,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    color: const Color(0xFF4A148C).withOpacity(0.05),
+                    color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
                     padding: const EdgeInsets.symmetric(
                         horizontal: 24, vertical: 16),
                     child: Row(
@@ -708,7 +711,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       'Reserved = locked for bulk/event orders',
                       style: TextStyle(
                           color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
-                          fontSize: 11),
+                          fontSize: 12),
                     ),
                   ],
                 ),
@@ -730,7 +733,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           text.toUpperCase(),
           style: TextStyle(
               color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.bold,
               letterSpacing: 0.5),
         ),
@@ -835,7 +838,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 Text('SKU: ${i.sku}',
                                     style: TextStyle(
                                         color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
-                                        fontSize: 11)),
+                                        fontSize: 12)),
                                 Container(
                                     width: 4,
                                     height: 4,
@@ -849,7 +852,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 Text('BC: ${i.barcode}',
                                     style: TextStyle(
                                         color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
-                                        fontSize: 11)),
+                                        fontSize: 12)),
                             ],
                           ),
                           // Per-branch chips when "All Branches" is selected
@@ -879,7 +882,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         IngredientModel.categoryLabel(i.category).toUpperCase(),
                         style: TextStyle(
                             color: catColor,
-                            fontSize: 10,
+                            fontSize: 12,
                             fontWeight: FontWeight.bold)),
                   ),
                 ),
@@ -960,7 +963,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 '${reserved.toStringAsFixed(2)} ${i.unit}',
                                 style: TextStyle(
                                     color: Colors.orange.shade800,
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.bold),
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -999,13 +1002,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         Text('OUT OF STOCK',
                             style: TextStyle(
                                 color: Colors.red.shade700,
-                                fontSize: 9,
+                                fontSize: 12,
                                 fontWeight: FontWeight.bold))
                       else if (isLow)
                         Text('LOW STOCK',
                             style: TextStyle(
                                 color: Colors.orange.shade700,
-                                fontSize: 9,
+                                fontSize: 12,
                                 fontWeight: FontWeight.bold)),
                     ],
                   );
@@ -1035,7 +1038,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     const SizedBox(height: 2),
                     Text('Per ${i.unit}',
                         style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 10)),
+                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 12)),
                   ],
                 ),
               ),
@@ -1052,7 +1055,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         child: Text('-',
                             style: TextStyle(
                                 color: Colors.grey.shade400,
-                                fontSize: 10,
+                                fontSize: 12,
                                 fontWeight: FontWeight.bold)))
                     : Wrap(
                         spacing: 4,
@@ -1072,7 +1075,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                           .toUpperCase(),
                                       style: TextStyle(
                                           color: Colors.blue.shade800,
-                                          fontSize: 9,
+                                          fontSize: 12,
                                           fontWeight: FontWeight.bold)),
                                 ))
                             .toList(),
@@ -1098,7 +1101,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     Text(statusStr.toUpperCase(),
                         style: TextStyle(
                             color: expiryColor.withOpacity(0.8),
-                            fontSize: 9,
+                            fontSize: 12,
                             fontWeight: FontWeight.bold)),
                   ],
                 ),
@@ -1121,7 +1124,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                             icon: const Icon(Icons.add_shopping_cart, size: 12),
                             label: const Text('Restock',
                                 style: TextStyle(
-                                    fontSize: 11, fontWeight: FontWeight.bold)),
+                                    fontSize: 12, fontWeight: FontWeight.bold)),
                             style: ElevatedButton.styleFrom(
                               backgroundColor:
                                   i.isOutOfStockForBranches(branchIds)
@@ -1417,7 +1420,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         IngredientModel.categoryLabel(i.category).toUpperCase(),
                         style: TextStyle(
                             color: catColor,
-                            fontSize: 10,
+                            fontSize: 12,
                             fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1793,7 +1796,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             child: Text(
               '$shortName: ${stock.toStringAsFixed(1)}',
               style: TextStyle(
-                  fontSize: 9,
+                  fontSize: 12,
                   fontWeight: FontWeight.bold,
                   color: chipColor.withOpacity(0.9)),
             ),
@@ -1860,7 +1863,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                               Text(
                                 'Available: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
                                 style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     color: Colors.orange.shade800,
                                     fontWeight: FontWeight.w600),
                               ),
@@ -1916,7 +1919,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                             : r.name)
                                     .join(', '),
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   color: Colors.red.shade700,
                                   height: 1.3,
                                 ),
@@ -1969,7 +1972,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       ),
       child: Text(
         text,
-        style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w700),
+        style: TextStyle(fontSize: 12, color: fg, fontWeight: FontWeight.w700),
       ),
     );
   }

@@ -190,7 +190,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                   child: DropdownButton<String>(
                     value: _categoryFilter,
                     isDense: true,
-                    style: TextStyle(fontSize: 12, color: theme.textTheme.bodyMedium?.color),
+                    style: TextStyle(fontSize: 14, color: theme.textTheme.bodyMedium?.color),
                     items: [
                       const DropdownMenuItem(value: 'all', child: Text('All Categories')),
                       ...categories.map((c) => DropdownMenuItem(
@@ -233,11 +233,11 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
           // Search
           TextField(
             controller: _searchController,
-            style: TextStyle(fontSize: 13, color: theme.textTheme.bodyLarge?.color),
+            style: TextStyle(fontSize: 14, color: theme.textTheme.bodyLarge?.color),
             decoration: InputDecoration(
               hintText: 'Search ingredients across the network...',
-              hintStyle: TextStyle(fontSize: 13, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
-              prefixIcon: Icon(Icons.search, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+              hintStyle: TextStyle(fontSize: 14, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+              prefixIcon: Icon(Icons.search, size: 20, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
               filled: true,
               fillColor: isDark ? Colors.white.withOpacity(0.05) : theme.scaffoldBackgroundColor,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
@@ -270,10 +270,10 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 13, color: selected ? color : theme.textTheme.bodySmall?.color),
-            const SizedBox(width: 4),
+            Icon(icon, size: 14, color: selected ? color : theme.textTheme.bodySmall?.color),
+            const SizedBox(width: 6),
             Text(label, style: TextStyle(
-              fontSize: 11, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              fontSize: 13, fontWeight: selected ? FontWeight.bold : FontWeight.w500,
               color: selected ? color : theme.textTheme.bodySmall?.color,
             )),
           ],
@@ -327,11 +327,11 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(item.ingredientName, style: TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.w600,
+                          fontSize: 14, fontWeight: FontWeight.w600,
                           color: theme.textTheme.bodyLarge?.color,
                         ), overflow: TextOverflow.ellipsis),
                         Text('${IngredientModel.categoryLabel(item.category)} · ${item.unit}',
-                          style: TextStyle(fontSize: 10, color: theme.textTheme.bodySmall?.color), overflow: TextOverflow.ellipsis),
+                          style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color), overflow: TextOverflow.ellipsis),
                       ],
                     ),
                   ),
@@ -348,7 +348,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                             return Container(
                               width: 60,
                               alignment: Alignment.center,
-                              child: Text('—', style: TextStyle(fontSize: 11, color: theme.textTheme.bodySmall?.color)),
+                              child: Text('—', style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color)),
                             );
                           }
                           return Container(
@@ -357,7 +357,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                             child: Column(
                               children: [
                                 Text(branchNames[bid]?.split(' ').first ?? bid.split('_').first,
-                                  style: TextStyle(fontSize: 8, fontWeight: FontWeight.w600,
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
                                       color: theme.textTheme.bodySmall?.color?.withOpacity(0.6)),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -371,7 +371,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                                   child: Text(
                                     breakdown.onHand.toStringAsFixed(breakdown.onHand == breakdown.onHand.roundToDouble() ? 0 : 1),
                                     style: TextStyle(
-                                      fontSize: 11, fontWeight: FontWeight.w700,
+                                      fontSize: 12, fontWeight: FontWeight.bold,
                                       color: _statusColor(breakdown.status),
                                     ),
                                   ),
@@ -390,11 +390,11 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text('Total', style: TextStyle(fontSize: 8, color: theme.textTheme.bodySmall?.color)),
+                        Text('Total', style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color)),
                         Text(item.totalAvailable.toStringAsFixed(1),
                           style: TextStyle(
-                            fontSize: 13, 
-                            fontWeight: FontWeight.w800, 
+                            fontSize: 16, 
+                            fontWeight: FontWeight.bold, 
                             color: item.totalAvailable < 0 ? Colors.red : primary,
                           )),
                       ],
@@ -409,7 +409,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(item.worstStatus.label,
-                      style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800,
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold,
                           color: _statusColor(item.worstStatus), letterSpacing: 0.3)),
                   ),
                 ],
@@ -445,12 +445,12 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(item.ingredientName, style: TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.w800,
+                        fontSize: 20, fontWeight: FontWeight.bold,
                         color: theme.textTheme.bodyLarge?.color,
                       )),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       Text('${IngredientModel.categoryLabel(item.category)} · ${item.unit} · ${AppConstants.currencySymbol}${item.costPerUnit.toStringAsFixed(2)}/unit',
-                        style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color)),
+                        style: TextStyle(fontSize: 14, color: theme.textTheme.bodySmall?.color)),
                     ],
                   ),
                 ),
@@ -482,7 +482,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                   child: ElevatedButton.icon(
                     onPressed: () => _showRequestStockDialog(context, item, branchNames),
                     icon: const Icon(Icons.swap_horiz, size: 16),
-                    label: const Text('REQUEST STOCK', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                    label: const Text('REQUEST STOCK', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.indigo,
                       foregroundColor: Colors.white,
@@ -497,7 +497,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                   child: ElevatedButton.icon(
                     onPressed: () => _showPurchaseDialog(context, item),
                     icon: const Icon(Icons.shopping_cart_outlined, size: 16),
-                    label: const Text('PURCHASE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                    label: const Text('PURCHASE', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: primary,
                       foregroundColor: Colors.white,
@@ -517,7 +517,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
               padding: const EdgeInsets.all(16),
               children: [
                 Text('PER-BRANCH BREAKDOWN', style: TextStyle(
-                  fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1,
+                  fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 1,
                   color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
                 )),
                 const SizedBox(height: 12),
@@ -546,7 +546,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(b.branchName, style: TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w700,
+                                fontSize: 14, fontWeight: FontWeight.bold,
                                 color: theme.textTheme.bodyLarge?.color,
                               )),
                             ),
@@ -557,7 +557,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(b.status.label, style: TextStyle(
-                                fontSize: 9, fontWeight: FontWeight.w700,
+                                fontSize: 12, fontWeight: FontWeight.bold,
                                 color: _statusColor(b.status),
                               )),
                             ),
@@ -608,10 +608,11 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
         child: Column(
           children: [
             Text(value.toStringAsFixed(1), style: TextStyle(
-              fontSize: 16, fontWeight: FontWeight.w800, color: color,
+              fontSize: 18, fontWeight: FontWeight.bold, color: color,
             )),
+            const SizedBox(height: 4),
             Text(label, style: TextStyle(
-              fontSize: 9, fontWeight: FontWeight.w600,
+              fontSize: 12, fontWeight: FontWeight.w600,
               color: theme.textTheme.bodySmall?.color,
             )),
           ],
@@ -624,7 +625,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
     final ratio = max > 0 ? (value / max).clamp(0.0, 1.0) : 0.0;
     return Row(
       children: [
-        SizedBox(width: 65, child: Text(label, style: TextStyle(fontSize: 10, color: theme.textTheme.bodySmall?.color))),
+        SizedBox(width: 65, child: Text(label, style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color))),
         Expanded(
           child: Container(
             height: 6,
@@ -647,7 +648,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
         const SizedBox(width: 8),
         SizedBox(width: 40, child: Text(
           value.toStringAsFixed(value == value.roundToDouble() ? 0 : 1),
-          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color),
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color),
           textAlign: TextAlign.right,
         )),
       ],
@@ -664,9 +665,9 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('$label: ', style: TextStyle(fontSize: 10, color: theme.textTheme.bodySmall?.color)),
+          Text('$label: ', style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color)),
           Text(value.toStringAsFixed(value == value.roundToDouble() ? 0 : 1),
-            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color)),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color)),
         ],
       ),
     );
@@ -764,7 +765,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                 const Icon(Icons.notification_important, size: 16, color: Colors.orange),
                 const SizedBox(width: 8),
                 Text('$totalTasks PENDING TASKS', style: const TextStyle(
-                  fontSize: 11, fontWeight: FontWeight.w800, color: Colors.orange,
+                  fontSize: 12, fontWeight: FontWeight.bold, color: Colors.orange,
                 )),
               ],
             ),
@@ -878,7 +879,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('REQUESTING FOR: ${widget.ingredient.ingredientName}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: Colors.blue)),
+              Text('REQUESTING FOR: ${widget.ingredient.ingredientName}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.blue)),
               const SizedBox(height: 20),
               
               // Destination (Requester)
@@ -1024,7 +1025,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
   }
 
   Widget _buildLabel(ThemeData theme, String text) {
-    return Text(text, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: theme.textTheme.bodySmall?.color, letterSpacing: 1));
+    return Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color, letterSpacing: 1));
   }
 
   InputDecoration _inputDecoration({String? hint}) {
@@ -1192,7 +1193,7 @@ class _PendingTransfersDialog extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Text(title, style: TextStyle(
-        fontSize: 10, fontWeight: FontWeight.w900, color: theme.textTheme.bodySmall?.color, letterSpacing: 1,
+        fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color, letterSpacing: 1,
       )),
     );
   }
@@ -1246,7 +1247,7 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
                   children: [
                     Text(t['transferNumber'] ?? 'N/A', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                     const SizedBox(height: 4),
-                    Text('${t['sourceBranchName']} ➔ ${t['destinationBranchName']}', style: TextStyle(fontSize: 11, color: theme.textTheme.bodySmall?.color)),
+                    Text('${t['sourceBranchName']} ➔ ${t['destinationBranchName']}', style: TextStyle(fontSize: 13, color: theme.textTheme.bodySmall?.color)),
                   ],
                 ),
               ),

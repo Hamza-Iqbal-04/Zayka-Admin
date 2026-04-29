@@ -18,6 +18,9 @@ import '../../services/SinglePurchaseOrderPdfService.dart';
 import 'components/purchase_order_table.dart';
 import 'components/supplier_quick_grid.dart';
 import 'components/purchase_order_filters.dart';
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/ScreenActionService.dart';
 
 class PurchaseOrdersScreen extends StatefulWidget {
   const PurchaseOrdersScreen({super.key});
@@ -86,8 +89,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     });
   }
 
-  List<PurchaseOrder> _applyOrderFilters(List<PurchaseOrder> orders) {
-    final search = _searchQuery.trim().toLowerCase();
+  List<PurchaseOrder> _applyOrderFilters(List<PurchaseOrder> orders, String query) {
+    final search = query.trim().toLowerCase();
     return orders.where((order) {
       if (order.status == 'deleted') return false;
       
@@ -118,6 +121,17 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     final theme = Theme.of(context);
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final searchService = context.watch<GlobalSearchService>();
+    final actionService = context.watch<ScreenActionService>();
+    final currentSearchQuery = searchService.query;
+
+    // Handle AppBar actions
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (actionService.pendingAction == ScreenAction.newPurchaseOrder) {
+        actionService.clearAction();
+        _openPurchaseDrawer();
+      }
+    });
 
     return Scaffold(
       key: _scaffoldKey,
@@ -136,7 +150,6 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       ),
       body: Column(
         children: [
-          _buildHeader(branchIds, theme),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.all(24),
@@ -149,7 +162,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                 const SizedBox(height: 40),
                 _buildSectionHeader('Purchase Order History', trail: _buildHistoryActions(theme)),
                 const SizedBox(height: 16),
-                _buildOrdersTable(branchIds),
+                _buildOrdersTable(branchIds, currentSearchQuery),
               ],
             ),
           ),
@@ -184,8 +197,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           label: const Text('Export'),
           style: ElevatedButton.styleFrom(
             backgroundColor: theme.cardColor,
-            foregroundColor: const Color(0xFF4A148C),
-            side: const BorderSide(color: Color(0xFF4A148C), width: 1),
+            foregroundColor: Theme.of(context).colorScheme.primary,
+            side: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1),
             elevation: 0,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -196,48 +209,18 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   }
 
   Widget _buildHeader(List<String> branchIds, ThemeData theme) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        border: Border(bottom: BorderSide(color: theme.dividerColor)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Purchase Management', 
-                style: GoogleFonts.outfit(
-                  fontSize: 30, 
-                  fontWeight: FontWeight.bold, 
-                  color: theme.brightness == Brightness.dark ? Colors.white : const Color(0xFF4A148C)
-                )),
-              const SizedBox(height: 4),
-              Text('Track inventory orders and manage supplier relationships.', 
-                style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6))),
-            ],
-          ),
-          Row(
-            children: [
-              _SearchField(onChanged: (val) => setState(() => _searchQuery = val)),
-              const SizedBox(width: 16),
-              ElevatedButton.icon(
-                onPressed: () => _openPurchaseDrawer(),
-                icon: const Icon(Icons.add),
-                label: const Text('New Order'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF4A148C),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+    return AppScreenHeader(
+      title: 'Purchase Management',
+      subtitle: 'Track inventory orders and manage supplier relationships.',
+      actions: [
+        _SearchField(onChanged: (val) => setState(() => _searchQuery = val)),
+        AppHeaderButton(
+          icon: Icons.add,
+          label: 'New Order',
+          filled: true,
+          onTap: () => _openPurchaseDrawer(),
+        ),
+      ],
     );
   }
 
@@ -258,14 +241,14 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     );
   }
 
-  Widget _buildOrdersTable(List<String> branchIds) {
+  Widget _buildOrdersTable(List<String> branchIds, String currentSearchQuery) {
     if (branchIds.isEmpty) return _buildNoBranchState('Please select a branch to view orders.');
     return StreamBuilder<List<PurchaseOrder>>(
       stream: _service.streamPurchaseOrders(branchIds),
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         _latestPurchaseOrders = snapshot.data!;
-        final filtered = _applyOrderFilters(_latestPurchaseOrders);
+        final filtered = _applyOrderFilters(_latestPurchaseOrders, currentSearchQuery);
         return PurchaseOrderTable(
           orders: filtered,
           onEdit: (o) => _openPurchaseDrawer(editingPo: o),
@@ -321,7 +304,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   }
 
   Future<void> _openExportOptionsDialog() async {
-    final filtered = _applyOrderFilters(_latestPurchaseOrders);
+    final query = context.read<GlobalSearchService>().query;
+    final filtered = _applyOrderFilters(_latestPurchaseOrders, query);
     if (filtered.isEmpty) return _showSnackBar('Nothing to export.', backgroundColor: Colors.orange);
     
     final format = await showDialog<String>(
@@ -347,8 +331,8 @@ class _ViewAllButton extends StatelessWidget {
     final theme = Theme.of(context);
     return TextButton.icon(
       onPressed: onTap,
-      label: Text('View All', style: const TextStyle(color: Color(0xFF4A148C), fontWeight: FontWeight.bold)),
-      icon: const Icon(Icons.arrow_forward, size: 16, color: Color(0xFF4A148C)),
+      label: Text('View All', style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.bold)),
+      icon: Icon(Icons.arrow_forward, size: 16, color: theme.colorScheme.primary),
     );
   }
 }

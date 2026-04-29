@@ -71,17 +71,17 @@ class PurchaseOrderTable extends StatelessWidget {
           dividerColor: theme.dividerColor,
         ),
         child: DataTable(
-          headingRowColor: WidgetStateProperty.all(theme.brightness == Brightness.dark ? const Color(0xFF4A148C).withOpacity(0.05) : Colors.grey.shade50),
+          headingRowColor: WidgetStateProperty.all(theme.brightness == Brightness.dark ? theme.colorScheme.primary.withOpacity(0.05) : Colors.grey.shade50),
           dataRowHeight: 70,
           horizontalMargin: 24,
           columnSpacing: 24,
           columns: [
-            DataColumn(label: Text('PO NUMBER', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
-            DataColumn(label: Text('DATE', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
-            DataColumn(label: Text('SUPPLIER', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
-            DataColumn(label: Text('STATUS', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
-            DataColumn(label: Text('AMOUNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
-            DataColumn(label: Text('ACTIONS', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4A148C)))),
+            DataColumn(label: Text('PO NUMBER', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
+            DataColumn(label: Text('DATE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
+            DataColumn(label: Text('SUPPLIER', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
+            DataColumn(label: Text('STATUS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
+            DataColumn(label: Text('AMOUNT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
+            DataColumn(label: Text('ACTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
           ],
           rows: orders.map((order) => _buildDataRow(order, theme)).toList(),
         ),
@@ -99,7 +99,7 @@ class PurchaseOrderTable extends StatelessWidget {
             children: [
               Text(
                 order.poNumber,
-                style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4A148C)),
+                style: TextStyle(fontWeight: FontWeight.bold, color: theme.colorScheme.primary),
               ),
               if (order.notes.isNotEmpty)
                 Text(

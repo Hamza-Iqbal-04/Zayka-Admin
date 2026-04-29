@@ -18,6 +18,7 @@ import 'staff_management_screen_large.dart';
 import '../management/TableManagement.dart';
 import 'BranchManagementScreenLarge.dart';
 import '../settings/ThemeSettingsScreen.dart'; // ✅ Added
+import '../../Widgets/ExportReportDialog.dart';
 
 
 class _SidebarColors {
@@ -66,11 +67,11 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             Expanded(
               child: Container(
                 color: Theme.of(context).scaffoldBackgroundColor,
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
                 child: Column(
                   children: [
                     _buildContentHeader(effectiveSelectedSection),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 12),
                     Expanded(
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(28),
@@ -189,6 +190,29 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     }
   }
 
+  String _sectionTag(String section) {
+    switch (section) {
+      case 'timings':
+        return '';
+      case 'history':
+        return ''; // User requested removal
+      case 'staff':
+        return '';
+      case 'branches':
+        return '';
+      case 'analytics':
+        return '';
+      case 'promotions':
+        return '';
+      case 'tables':
+        return '';
+      case 'app_theme':
+        return '';
+      default:
+        return 'SYSTEM';
+    }
+  }
+
   Widget _buildContentHeader(String selectedSection) {
     return Container(
       width: double.infinity,
@@ -202,7 +226,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         boxShadow: [
           BoxShadow(
             color:
-                Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.03),
+                Theme.of(context).colorScheme.onSurface.withOpacity(0.03),
             blurRadius: 18,
             offset: const Offset(0, 10),
           ),
@@ -219,26 +243,27 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .primary
-                        .withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    _sectionTitle(selectedSection).toUpperCase(),
-                    style: const TextStyle(
-                      color: Colors.deepPurple,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 11,
-                      letterSpacing: 1.0,
+                if (_sectionTag(selectedSection).isNotEmpty)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      _sectionTag(selectedSection),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                        letterSpacing: 1.0,
+                      ),
                     ),
                   ),
-                ),
                 const SizedBox(height: 12),
                 Text(
                   _sectionTitle(selectedSection),
@@ -260,22 +285,96 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
               ],
             ),
           ),
-          OutlinedButton.icon(
-            onPressed: _handleBackToHome,
-            icon: const Icon(Icons.arrow_back_rounded, size: 18),
-            label: const Text('Back to Home'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.deepPurple,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-              side: BorderSide(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .primary
-                      .withValues(alpha: 0.2)),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selectedSection == 'branches' || selectedSection == 'analytics' || selectedSection == 'promotions') ...[
+                OutlinedButton.icon(
+                  onPressed: () {
+                    ExportReportDialog.show(context, preSelectedSections: {
+                      if (selectedSection == 'branches') ...{
+                        'revenue_by_branch',
+                        'sales_summary',
+                      },
+                      if (selectedSection == 'analytics') ...{
+                        'sales_summary',
+                        'revenue_by_source',
+                        'item_wise_sales',
+                      },
+                      if (selectedSection == 'promotions') ...{
+                        'promotions_performance',
+                        'sales_summary',
+                      }
+                    });
+                  },
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('Export', style: TextStyle(fontWeight: FontWeight.bold)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.primary,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                    side: BorderSide(
+                        color: Theme.of(context).colorScheme.primary.withOpacity(0.2)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                if (selectedSection == 'branches')
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      showDialog(context: context, builder: (_) => const BranchDialog());
+                    },
+                    icon: const Icon(Icons.add_location, size: 16),
+                    label: const Text('New Branch', style: TextStyle(fontWeight: FontWeight.bold)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      elevation: 0,
+                    ),
+                  ),
+                if (selectedSection == 'promotions')
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      // Trigger the launch campaign through the static global key
+                      PromotionsScreenLargeState.globalKey.currentState?.launchCampaign();
+                    },
+                    icon: const Icon(Icons.rocket_launch_rounded, size: 16),
+                    label: const Text('Launch Campaign', style: TextStyle(fontWeight: FontWeight.bold)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      elevation: 0,
+                    ),
+                  ),
+                const SizedBox(width: 16),
+                Container(
+                  width: 1,
+                  height: 32,
+                  color: Theme.of(context).dividerColor,
+                ),
+                const SizedBox(width: 16),
+              ],
+              OutlinedButton.icon(
+                onPressed: _handleBackToHome,
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: const Text('Back to Home'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.primary,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                      side: BorderSide(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.2)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),
@@ -509,11 +608,14 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     gradient: LinearGradient(
                       colors: isDark
                           ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
-                          : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
+                          : [
+                              Theme.of(context).colorScheme.primary.withOpacity(0.5),
+                              Theme.of(context).colorScheme.primary
+                            ],
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.deepPurple.withOpacity(0.3),
+                        color: Theme.of(context).colorScheme.primary.withOpacity(0.3),
                         blurRadius: 8,
                         offset: const Offset(0, 2),
                       ),
@@ -566,7 +668,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       gradient: LinearGradient(
                         colors: isDark
                             ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
-                            : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
+                            : [
+                                Theme.of(context).colorScheme.primary.withOpacity(0.5),
+                                Theme.of(context).colorScheme.primary
+                              ],
                       ),
                     ),
                     child: ClipRRect(
@@ -584,7 +689,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
                   icon: Icon(
                     _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
-                    color: isDark ? const Color(0xFFA1A1A1) : Colors.deepPurple,
+                    color: isDark ? const Color(0xFFA1A1A1) : Theme.of(context).colorScheme.primary,
                     size: 22,
                   ),
                   tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
@@ -608,7 +713,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     Color? iconColor,
     Widget? trailing,
   }) {
-    final Color activeColor = isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple;
+    final Color activeColor = Theme.of(context).colorScheme.primary;
     final Color inactiveColor = isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
     final Color effectiveIconColor = iconColor ?? (isSelected ? activeColor : inactiveColor);
 
@@ -628,9 +733,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             decoration: BoxDecoration(
               gradient: isSelected
                   ? LinearGradient(
-                      colors: isDark
-                          ? [const Color(0xFFD7BAFF).withOpacity(0.1), Colors.transparent]
-                          : [Colors.deepPurple.withOpacity(0.08), Colors.transparent],
+                      colors: [
+                        Theme.of(context).colorScheme.primary.withOpacity(isDark ? 0.12 : 0.08),
+                        Colors.transparent
+                      ],
                       begin: Alignment.centerLeft,
                       end: Alignment.centerRight,
                     )
@@ -694,7 +800,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         onChanged: (value) {
           context.read<DashboardThemeService>().toggleDarkMode();
         },
-        activeColor: isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
+        activeColor: Theme.of(context).colorScheme.primary,
       ),
       onTap: () {
         context.read<DashboardThemeService>().toggleDarkMode();
@@ -744,10 +850,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     radius: 16,
                     backgroundColor: isDark
                         ? const Color(0xFF4A148C).withOpacity(0.2)
-                        : Colors.deepPurple.withOpacity(0.1),
+                        : Theme.of(context).colorScheme.primary.withOpacity(0.1),
                     child: Icon(
                       Icons.person,
-                      color: isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
+                      color: isDark ? const Color(0xFFD7BAFF) : Theme.of(context).colorScheme.primary,
                       size: 18,
                     ),
                   ),
@@ -986,3 +1092,4 @@ class _NotificationSettingItem extends StatelessWidget {
     );
   }
 }
+

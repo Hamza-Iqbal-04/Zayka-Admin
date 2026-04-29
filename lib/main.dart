@@ -39,6 +39,8 @@ import 'services/expenses/expense_service.dart'; // ✅ Added
 import 'services/inventory/CKAlertService.dart'; // ✅ CK Alerts
 import 'services/staff/attendance_config_service.dart'; // ✅ Attendance Config
 import 'services/staff/attendance_auto_absent_service.dart'; // ✅ Auto-Absent Timer
+import 'services/core/GlobalSearchService.dart';
+import 'services/core/ScreenActionService.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -267,6 +269,12 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<AttendanceAutoAbsentService>(
           create: (_) => AttendanceAutoAbsentService(),
+        ),
+        ChangeNotifierProvider<GlobalSearchService>(
+          create: (_) => GlobalSearchService(),
+        ),
+        ChangeNotifierProvider<ScreenActionService>(
+          create: (_) => ScreenActionService(),
         ),
       ],
       builder: (context, child) {

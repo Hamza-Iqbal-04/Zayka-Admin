@@ -10,6 +10,7 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
+import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 
@@ -399,6 +400,7 @@ class TableOrdersDialog extends StatelessWidget {
               payableOrders,
               outstandingTotal,
               allServedAndPaid,
+              outstandingTotal <= 0.001, // allPaid
             ),
           ],
         );
@@ -413,6 +415,7 @@ class TableOrdersDialog extends StatelessWidget {
     List<DocumentSnapshot> payableOrders,
     double outstandingTotal,
     bool allServedAndPaid,
+    bool allPaid,
   ) {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -498,9 +501,42 @@ class TableOrdersDialog extends StatelessWidget {
           SizedBox(
             height: 46,
             child: ElevatedButton.icon(
-              onPressed: !allServedAndPaid
+              onPressed: !allPaid
                   ? null
                   : () async {
+                      if (!allServedAndPaid) {
+                        final confirm = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Orders Not Served'),
+                            content: const Text(
+                              'Some orders on this table are not yet marked as SERVED by the kitchen.\n\n'
+                              'Since the bill is fully paid, do you want to force complete the orders and clear the table?',
+                            ),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(backgroundColor: Colors.deepPurple, foregroundColor: Colors.white),
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text('Force Complete'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirm != true) return;
+                        
+                        // Force complete the orders first
+                        final batch = FirebaseFirestore.instance.batch();
+                        for (final doc in orders) {
+                          batch.update(doc.reference, {
+                            'status': AppConstants.statusPaid,
+                            'orderStatus': PosOrderLifecycle.stageCompleted,
+                            'completedAt': FieldValue.serverTimestamp(),
+                          });
+                        }
+                        await batch.commit();
+                      }
+
                       final pos = context.read<PosService>();
 
                       // This method handles the dual-check internally
@@ -541,8 +577,8 @@ class TableOrdersDialog extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Cannot Complete Order'),
         content: const Text(
-          'A table can only be freed when ALL orders are both SERVED and PAID.\n\n'
-          'Please ensure kitchen has served all items and payment is collected.',
+          'A table can only be freed when ALL orders are PAID.\n\n'
+          'Please ensure payment is collected.',
         ),
         actions: [
           TextButton(

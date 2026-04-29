@@ -231,16 +231,16 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                         }
                       });
                     },
-                    selectedColor: Colors.deepPurple.shade50,
-                    checkmarkColor: Colors.deepPurple,
+                    selectedColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                    checkmarkColor: Theme.of(context).colorScheme.primary,
                     labelStyle: TextStyle(
-                      color: isSelected ? Colors.deepPurple : Colors.grey.shade700,
+                      color: isSelected ? Theme.of(context).colorScheme.primary : Colors.grey.shade700,
                       fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
                       fontSize: 13,
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(color: isSelected ? Colors.deepPurple : Colors.grey.shade300),
+                      side: BorderSide(color: isSelected ? Theme.of(context).colorScheme.primary : Colors.grey.shade300),
                     ),
                   );
                 }).toList().cast<Widget>(),
@@ -283,7 +283,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                 subtitle: Text(_isActive ? 'Supplier is active' : 'Supplier is inactive'),
                 value: _isActive,
                 onChanged: (val) => setState(() => _isActive = val),
-                activeColor: Colors.deepPurple,
+                activeColor: Theme.of(context).colorScheme.primary,
               ),
               const SizedBox(height: 32),
               SizedBox(
@@ -292,7 +292,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                 child: ElevatedButton(
                   onPressed: _isSaving ? null : _save,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.deepPurple,
+                    backgroundColor: Theme.of(context).colorScheme.primary,
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     elevation: 0,
@@ -361,7 +361,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
               onSelected: (selected) {
                 if (selected) setState(() => _paymentTerms = t);
               },
-              selectedColor: Colors.deepPurple.withOpacity(0.2),
+              selectedColor: Theme.of(context).colorScheme.primary.withOpacity(0.2),
               labelStyle: TextStyle(
                 color: isSelected
                     ? Theme.of(context).primaryColor
@@ -402,10 +402,10 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                 onDeleted: () {
                   setState(() => _selectedIngredientIds.remove(id));
                 },
-                backgroundColor: Colors.deepPurple.shade50,
-                labelStyle: const TextStyle(
-                    color: Colors.deepPurple, fontSize: 13, fontWeight: FontWeight.bold),
-                deleteIconColor: Colors.deepPurple,
+                backgroundColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                labelStyle: TextStyle(
+                    color: Theme.of(context).colorScheme.primary, fontSize: 13, fontWeight: FontWeight.bold),
+                deleteIconColor: Theme.of(context).colorScheme.primary,
               );
             }).toList(),
           ),

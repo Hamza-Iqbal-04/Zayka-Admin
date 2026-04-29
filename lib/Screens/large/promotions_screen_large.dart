@@ -11,15 +11,19 @@ import '../promotions/CouponsScreen.dart'; // For CouponAddEditScreen
 import '../../constants.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/AppScreenHeader.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
   const PromotionsScreenLarge({super.key});
 
   @override
-  State<PromotionsScreenLarge> createState() => _PromotionsScreenLargeState();
+  State<PromotionsScreenLarge> createState() => PromotionsScreenLargeState();
 }
 
-class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
+class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
+  // Static key for global access from SettingsScreenLarge
+  static final GlobalKey<PromotionsScreenLargeState> globalKey = GlobalKey<PromotionsScreenLargeState>();
+
   String _selectedCategory = 'combos'; // combos, sales, coupons
   String _selectedFilter = 'Active'; // Active, Scheduled, Archived
   String? _selectedPromoId;
@@ -40,6 +44,9 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   final TextEditingController _priorityController = TextEditingController();
   final TextEditingController _targetTypeController = TextEditingController();
   final TextEditingController _imageUrlController = TextEditingController();
+
+  int _inventoryLimit = 5;
+  int? _lastInventoryLimit;
 
   bool _isSaving = false;
   final Set<String> _processingExpirations = {};
@@ -182,14 +189,17 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
     final bool categoryChanged = _lastInventoryCategory != _selectedCategory;
     final bool filterChanged = _lastInventoryFilter != _selectedFilter;
+    final bool limitChanged = _lastInventoryLimit != _inventoryLimit;
 
-    if (branchIdsChanged || categoryChanged || filterChanged) {
+    if (branchIdsChanged || categoryChanged || filterChanged || limitChanged) {
       String collection = 'combos';
       if (_selectedCategory == 'sales') collection = 'promoSales';
       if (_selectedCategory == 'coupons')
         collection = AppConstants.collectionCoupons;
 
-      Query query = FirebaseFirestore.instance.collection(collection);
+      Query query = FirebaseFirestore.instance
+          .collection(collection)
+          .limit(_inventoryLimit);
 
       if (filterBranchIds.isNotEmpty) {
         // Industry Grade: All promotion types now use branchIds array
@@ -204,8 +214,11 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       _lastInventoryBranchIds = List.from(filterBranchIds);
       _lastInventoryCategory = _selectedCategory;
       _lastInventoryFilter = _selectedFilter;
+      _lastInventoryLimit = _inventoryLimit;
     }
   }
+
+  void launchCampaign() => _launchCampaign();
 
   void _launchCampaign() {
     if (_selectedCategory == 'combos') {
@@ -264,10 +277,13 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     _updateInventoryStream(filterBranchIds);
 
     return Scaffold(
+      key: PromotionsScreenLargeState.globalKey,
       backgroundColor: appBackground,
       body: Column(
-        children: [
-          _buildHeader(textTheme),
+          children: [
+            _buildMasterFilterCard(appPrimary, userScope, branchFilter),
+            // ── Body ────────────────────────────────────────────
+          // ── Body ────────────────────────────────────────────
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -276,7 +292,7 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   flex: 3,
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 32, vertical: 40),
+                        horizontal: 32, vertical: 32),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -289,6 +305,96 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 ),
                 _buildEditorSidebar(textTheme, userScope, filterBranchIds),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMasterFilterCard(Color primaryColor, UserScopeService userScope, BranchFilterService branchFilter) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Status Pills
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white.withOpacity(0.05)
+                  : Colors.grey[50],
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Theme.of(context).dividerColor),
+            ),
+            child: Row(
+              children: ['Active', 'Scheduled', 'Archived'].map((f) {
+                final selected = _selectedFilter == f;
+                return GestureDetector(
+                  onTap: () => setState(() => _selectedFilter = f),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: selected ? primaryColor : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      f,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: selected ? Colors.white : Theme.of(context).hintColor,
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(width: 16),
+          // Branch Selector
+          const BranchFilterSelector(),
+          const SizedBox(width: 16),
+          Container(width: 1, height: 32, color: Theme.of(context).dividerColor),
+          const SizedBox(width: 16),
+          // Search Bar
+          Expanded(
+            child: SizedBox(
+              height: 46,
+              child: Row(
+                children: [
+                  const SizedBox(width: 8),
+                  Icon(Icons.search_rounded, color: Theme.of(context).hintColor, size: 22),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      onChanged: (v) => setState(() {}),
+                      style: const TextStyle(fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText: 'Search campaigns...',
+                        hintStyle: TextStyle(color: Theme.of(context).hintColor, fontSize: 14),
+                        border: InputBorder.none,
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -429,146 +535,6 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           },
         );
       },
-    );
-  }
-
-  Widget _buildHeader(TextTheme textTheme) {
-    return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 32),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        border:
-            Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
-      ),
-      child: Row(
-        children: [
-          _buildHeaderTab('Active'),
-          const SizedBox(width: 24),
-          _buildHeaderTab('Scheduled'),
-          const SizedBox(width: 24),
-          _buildHeaderTab('Archived'),
-          const Spacer(),
-          _buildSearchBar(),
-          const BranchFilterSelector(),
-          const SizedBox(width: 16),
-          _buildExportBtn(),
-          const SizedBox(width: 16),
-          _buildLaunchBtn(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildExportBtn() {
-    return ElevatedButton.icon(
-      onPressed: () {
-        ExportReportDialog.show(context, preSelectedSections: {
-          'promotions_performance',
-          'sales_summary',
-        });
-      },
-      icon: Icon(Icons.download_rounded, size: 16),
-      label:
-          Text('Export Report', style: TextStyle(fontWeight: FontWeight.bold)),
-      style: ElevatedButton.styleFrom(
-        backgroundColor: appPrimary,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: Theme.of(context).dividerColor),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderTab(String label) {
-    bool isSelected = _selectedFilter == label;
-    return InkWell(
-      onTap: () => setState(() => _selectedFilter = label),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        decoration: BoxDecoration(
-          border: isSelected
-              ? Border(bottom: BorderSide(color: appPrimary, width: 2))
-              : null,
-        ),
-        child: Text(
-          label.toUpperCase(),
-          style: TextStyle(
-            color: isSelected ? appPrimary : appTextVariant,
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 1.2,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSearchBar() {
-    return Container(
-      width: 280,
-      height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Theme.of(context).inputDecorationTheme.fillColor
-            : Colors.grey[100],
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.search,
-              color: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.color
-                      ?.withOpacity(0.6) ??
-                  Colors.grey,
-              size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              onChanged: (v) => setState(() {}),
-              style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 13),
-              decoration: InputDecoration(
-                hintText: 'Search campaigns...',
-                hintStyle: TextStyle(
-                    color: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.color
-                            ?.withOpacity(0.6) ??
-                        Colors.grey,
-                    fontSize: 13),
-                border: InputBorder.none,
-                isDense: true,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLaunchBtn() {
-    return ElevatedButton(
-      onPressed: _launchCampaign,
-      style: ElevatedButton.styleFrom(
-        backgroundColor: appPrimary,
-        foregroundColor: Colors.white,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        elevation: 0,
-      ),
-      child: Text('Launch Campaign',
-          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
     );
   }
 
@@ -1317,7 +1283,9 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     final isDark = theme.brightness == Brightness.dark;
     return InkWell(
       onTap: () {
-        // Implement load more logic if needed
+        setState(() {
+          _inventoryLimit += 5;
+        });
       },
       child: Container(
         width: double.infinity,
@@ -1487,30 +1455,75 @@ class _PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       List<String> filterBranchIds) {
     if (_selectedPromoId == null) {
       return Container(
-        width: 380,
+        width: 420,
+        margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
         decoration: BoxDecoration(
-          color: appSurface,
-          border: Border(left: BorderSide(color: appBorder)),
+          color: Theme.of(context).cardColor,
+          borderRadius: BorderRadius.circular(32),
+          border: Border.all(color: appBorder),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.04),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
         child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.edit_note_outlined, size: 64, color: appTextVariant),
-              const SizedBox(height: 16),
-              Text('Select a campaign to edit',
-                  style: TextStyle(color: appTextVariant, fontSize: 14)),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.all(48),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: appPrimary.withOpacity(0.05),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(Icons.edit_note_rounded, size: 64, color: appPrimary),
+                ),
+                const SizedBox(height: 32),
+                Text(
+                  'Select a campaign to edit',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: appText,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Choose a promotion from the list to modify its details, pricing, and branch assignments.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: appTextVariant,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
 
     return Container(
-      width: 380,
+      width: 420,
+      margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
       decoration: BoxDecoration(
-        color: appSurface,
-        border: Border(left: BorderSide(color: appBorder)),
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(32),
+        border: Border.all(color: appBorder),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: Column(
         children: [

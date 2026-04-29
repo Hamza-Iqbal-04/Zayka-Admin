@@ -247,7 +247,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   Text(
                     '${_range!.start.toLocal().toString().split(' ').first}\n${_range!.end.toLocal().toString().split(' ').first}',
                     textAlign: TextAlign.right,
-                    style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.bold, fontSize: 10),
+                    style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.bold, fontSize: 12),
                   ),
                 ],
               ],
@@ -301,7 +301,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                     const SizedBox(height: 2),
                                     Text(
                                       dt?.toLocal().toString().split('.').first ?? '-',
-                                      style: TextStyle(fontSize: 11, color: _WColors.textMuted(context)),
+                                      style: TextStyle(fontSize: 12, color: _WColors.textMuted(context)),
                                     ),
                                   ],
                                 ),
@@ -351,12 +351,12 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                         child: SfCartesianChart(
                           plotAreaBorderWidth: 0,
                           primaryXAxis: CategoryAxis(
-                            labelStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 10),
+                            labelStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 12),
                             majorGridLines: const MajorGridLines(width: 0),
                             axisLine: AxisLine(color: _WColors.border(context)),
                           ),
                           primaryYAxis: NumericAxis(
-                            labelStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 10),
+                            labelStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 12),
                             majorGridLines: MajorGridLines(
                               color: _WColors.border(context).withOpacity(0.5),
                               dashArray: const [4, 4],
@@ -393,7 +393,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               legend: Legend(
                                 isVisible: true,
                                 position: LegendPosition.bottom,
-                                textStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 11),
+                                textStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 12),
                               ),
                               series: <CircularSeries>[
                                 DoughnutSeries<_ReasonPoint, String>(
@@ -404,7 +404,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                   pointColorMapper: (p, i) => _reasonColor(i),
                                   dataLabelSettings: DataLabelSettings(
                                     isVisible: true,
-                                    textStyle: const TextStyle(color: Colors.white, fontSize: 10),
+                                    textStyle: const TextStyle(color: Colors.white, fontSize: 12),
                                     labelPosition: ChartDataLabelPosition.outside,
                                     connectorLineSettings: ConnectorLineSettings(
                                       color: _WColors.border(context),
@@ -610,7 +610,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
               child: Text(
                 mode[0].toUpperCase() + mode.substring(1),
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12,
                   color: sel ? Colors.white : _WColors.primary(context),
                   fontWeight: sel ? FontWeight.bold : FontWeight.w500,
                 ),
@@ -652,7 +652,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       ),
       child: Text(
         reason,
-        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: color),
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: color),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -733,7 +733,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
             style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 20),
           ),
           const SizedBox(height: 4),
-          Text(subtitle, style: TextStyle(color: _WColors.textMuted(context), fontSize: 11)),
+          Text(subtitle, style: TextStyle(color: _WColors.textMuted(context), fontSize: 12)),
         ],
       ),
     );

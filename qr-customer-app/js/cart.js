@@ -1,4 +1,5 @@
 // js/cart.js — Cart state, UI rendering, Firestore sync
+// Robust: force-sync, offline handling, visibility sync
 
 // Debounce helper (reused by menu search too)
 function debounce(fn, ms) {
@@ -127,9 +128,16 @@ function syncCart() {
     debouncedSyncCart();
 }
 
-// Internal — debounced Firestore write
+// Internal — debounced Firestore write (also callable directly for force-sync)
 async function _doSyncCart() {
     if (!window.AppState.session?.id) return;
+
+    // Don't try to sync if offline — Firestore offline persistence will handle it
+    // but we log it for debugging
+    if (!navigator.onLine) {
+        console.warn('[Cart] Offline — sync will happen when reconnected');
+    }
+
     try {
         await db.collection('qr_sessions').doc(window.AppState.session.id).update({
             'cart.items':     window.AppState.cart,
@@ -138,6 +146,11 @@ async function _doSyncCart() {
         });
     } catch (err) {
         console.error('Failed to sync cart to Firestore:', err);
-        // Non-fatal — cart is still in memory
+
+        // If the session was deleted or closed, inform the user
+        if (err.code === 'not-found' || err.code === 'permission-denied') {
+            showToast('Session expired. Please refresh the page.', 'error');
+        }
+        // Otherwise non-fatal — cart is still in memory and will sync on next attempt
     }
 }

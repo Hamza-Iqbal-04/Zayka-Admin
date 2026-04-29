@@ -99,7 +99,12 @@ class PosOrderLifecycle {
 
     switch (orderType) {
       case AppConstants.orderTypeDineIn:
-        return stage == AppConstants.statusServed;
+        // Finalize if served (normal flow) OR if the order was never started
+        // by the kitchen (pending). This handles QR orders paid before
+        // kitchen processes them — they should complete immediately.
+        // Orders in 'preparing' or 'prepared' stay active until served.
+        return stage == AppConstants.statusServed ||
+               stage == AppConstants.statusPending;
       case AppConstants.orderTypeTakeaway:
       case AppConstants.orderTypePickup:
         return stage == AppConstants.statusPrepared;

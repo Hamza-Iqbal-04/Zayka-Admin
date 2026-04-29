@@ -13,6 +13,8 @@ import '../../constants.dart';
 import '../../main.dart';
 import '../../services/DashboardThemeService.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Date Preset Enum
@@ -99,6 +101,8 @@ class _ManualAssignmentScreenLargeState
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = Provider.of<BranchFilterService>(context);
+    final searchService = context.watch<GlobalSearchService>();
+    final currentSearchQuery = searchService.query;
     final theme = Theme.of(context);
     final primaryColor = theme.primaryColor;
     final themeService = context.watch<DashboardThemeService>();
@@ -116,7 +120,7 @@ class _ManualAssignmentScreenLargeState
     final query = _buildOrdersQuery(userScope, branchFilter);
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: query.snapshots(),
         builder: (context, snapshot) {
@@ -148,7 +152,7 @@ class _ManualAssignmentScreenLargeState
           }
 
           final allDocs = snapshot.data!.docs;
-          final filteredDocs = _applyFilters(allDocs, branchFilter);
+          final filteredDocs = _applyFilters(allDocs, branchFilter, currentSearchQuery);
           _syncSelectedOrder(filteredDocs);
 
           final selectedDoc = _selectionDismissed && _selectedOrderId == null
@@ -166,13 +170,8 @@ class _ManualAssignmentScreenLargeState
 
           return Column(
             children: [
-              // ═══════ TOP APP BAR ═══════
-              _buildAppBar(
-                theme,
-                primary,
-                branchFilter,
-                userScope,
-              ),
+              // ── Sticky header ────────────────────────────────────
+              // Header removed (now handled by global AppBar in MainScreen)
 
               // ═══════ MAIN CONTENT ═══════
               Expanded(
@@ -181,13 +180,6 @@ class _ManualAssignmentScreenLargeState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Subtitle
-                      Text(
-                        'Dispatch pending delivery orders to available riders.',
-                        style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
-                      ),
-                      const SizedBox(height: 20),
-
                       // ═══════ METRICS ROW ═══════
                       _buildMetricsRow(
                         primary: primary,
@@ -396,29 +388,7 @@ class _ManualAssignmentScreenLargeState
         runSpacing: 12,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          // Search
-          SizedBox(
-            width: 260,
-            child: TextField(
-              onChanged: (v) => setState(() => _searchQuery = v),
-              style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
-              decoration: InputDecoration(
-                hintText: 'Search order, customer, phone...',
-                hintStyle: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
-                prefixIcon: Icon(Icons.search, size: 18, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide.none,
-                ),
-                filled: true,
-                fillColor: Theme.of(context).brightness == Brightness.dark 
-                    ? Colors.white.withOpacity(0.05) 
-                    : Colors.grey[100],
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              ),
-            ),
-          ),
+          // Local search removed in favor of global search bar in the AppBar
 
           // Date chips
           _DateChip(
@@ -629,12 +599,13 @@ class _ManualAssignmentScreenLargeState
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _applyFilters(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
     BranchFilterService branchFilter,
+    String currentSearchQuery,
   ) {
     return docs.where((doc) {
       final data = doc.data();
       final ts = (data['timestamp'] as Timestamp?)?.toDate();
       if (!_matchesDateRange(ts)) return false;
-      if (!_matchesSearch(data, doc.id, branchFilter)) return false;
+      if (!_matchesSearch(data, doc.id, branchFilter, currentSearchQuery)) return false;
       return true;
     }).toList()
       ..sort((a, b) {
@@ -650,8 +621,9 @@ class _ManualAssignmentScreenLargeState
     Map<String, dynamic> data,
     String orderId,
     BranchFilterService branchFilter,
+    String currentSearchQuery,
   ) {
-    final q = _searchQuery.trim().toLowerCase();
+    final q = currentSearchQuery.trim().toLowerCase();
     if (q.isEmpty) return true;
 
     final branchIds =
@@ -940,8 +912,8 @@ class _MetricCard extends StatelessWidget {
                 child: LinearProgressIndicator(
                   minHeight: 5,
                   value: progress.clamp(0.0, 1.0),
-                  backgroundColor: isDark 
-                      ? Colors.white.withOpacity(0.08) 
+                  backgroundColor: isDark
+                      ? Colors.white.withOpacity(0.08)
                       : Colors.grey[200]!.withOpacity(0.2),
                   valueColor: AlwaysStoppedAnimation<Color>(statusColor),
                 ),
@@ -988,10 +960,10 @@ class _DateChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: selected 
-                ? Colors.white 
-                : (Theme.of(context).brightness == Brightness.dark 
-                    ? Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7) 
+            color: selected
+                ? Colors.white
+                : (Theme.of(context).brightness == Brightness.dark
+                    ? Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7)
                     : primary),
             fontWeight: FontWeight.bold,
             fontSize: 12,

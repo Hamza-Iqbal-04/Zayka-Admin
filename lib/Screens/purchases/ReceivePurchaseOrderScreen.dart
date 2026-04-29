@@ -94,7 +94,7 @@ class _ReceivePurchaseOrderScreenState
         labelStyle: GoogleFonts.inter(
             color: Colors.grey.shade600, fontSize: 13, fontWeight: FontWeight.w400),
         prefixIcon: icon != null
-            ? Icon(icon, color: Colors.deepPurple.shade300, size: 18)
+            ? Icon(icon, color: Theme.of(context).colorScheme.primary.withOpacity(0.5), size: 18)
             : null,
         filled: true,
         fillColor: Colors.white,
@@ -109,7 +109,7 @@ class _ReceivePurchaseOrderScreenState
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5),
+          borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -312,11 +312,11 @@ class _ReceivePurchaseOrderScreenState
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.shade50,
+                  color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.description_outlined,
-                    color: Colors.deepPurple, size: 24),
+                child: Icon(Icons.description_outlined,
+                    color: Theme.of(context).colorScheme.primary, size: 24),
               ),
               const SizedBox(width: 16),
               Column(
@@ -526,7 +526,7 @@ class _ReceivePurchaseOrderScreenState
                 size: 20,
               ),
             ),
-            activeColor: Colors.deepPurple,
+            activeColor: Theme.of(context).colorScheme.primary,
           ),
           const Divider(height: 1, indent: 16, endIndent: 16),
           ListTile(
@@ -535,11 +535,11 @@ class _ReceivePurchaseOrderScreenState
             leading: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.shade50,
+                color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: const Icon(Icons.calendar_today,
-                  color: Colors.deepPurple, size: 20),
+              child: Icon(Icons.calendar_today,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
             ),
             title: Text('Received date',
                 style: GoogleFonts.inter(
@@ -586,7 +586,7 @@ class _ReceivePurchaseOrderScreenState
           child: ElevatedButton(
             onPressed: _isSaving ? null : _confirmReceive,
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: Theme.of(context).colorScheme.primary,
               foregroundColor: Colors.white,
               elevation: 0,
               shape: RoundedRectangleBorder(

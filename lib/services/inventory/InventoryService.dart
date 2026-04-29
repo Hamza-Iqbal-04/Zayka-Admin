@@ -273,39 +273,188 @@ class InventoryService {
     );
   }
 
-  Future<int> applyStocktake({
+  Future<String> applyStocktake({
     required List<String> branchIds,
     required String recordedBy,
-    required Map<IngredientModel, double> actualCounts,
+    required Map<String, double> actualCounts, // ingredientId -> count
     Map<String, String>? reasons,
     Map<String, String>? notes,
   }) async {
-    int updated = 0;
-    for (final entry in actualCounts.entries) {
-      final ingredient = entry.key;
-      final actual = entry.value;
+    final String targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+    final String stocktakeId = _db.collection(AppConstants.collectionStocktakes).doc().id;
+
+    await _db.runTransaction((transaction) async {
+      // 1. Collect all DocumentSnapshots FIRST (Reads)
+      final List<DocumentSnapshot<Map<String, dynamic>>> snapshots = [];
+      final List<String> validIds = [];
       
-      final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
-      final delta = actual - ingredient.getStock(targetBranch);
-      if (delta == 0) continue;
+      for (final ingredientId in actualCounts.keys) {
+        final snap = await transaction.get(_ingredientsCol.doc(ingredientId));
+        if (snap.exists) {
+          snapshots.add(snap);
+          validIds.add(ingredientId);
+        }
+      }
 
-      final reason = reasons?[ingredient.id] ?? 'Stocktake adjustment';
-      final note = notes?[ingredient.id];
-      final mergedReason = (note?.trim().isNotEmpty ?? false)
-          ? '$reason | ${note!.trim()}'
-          : reason;
+      // 2. Perform calculations and prepare data
+      final List<Map<String, dynamic>> itemsList = [];
+      double totalVarianceValue = 0.0;
+      bool needsApproval = false;
 
-      await _ingredientService.adjustStock(
-        ingredientId: ingredient.id,
-        branchIds: branchIds,
-        delta: delta,
-        movementType: 'stocktake',
-        recordedBy: recordedBy,
-        reason: mergedReason,
-      );
-      updated++;
-    }
-    return updated;
+      final List<Map<String, dynamic>> updates = [];
+      final List<Map<String, dynamic>> movements = [];
+
+      for (int i = 0; i < snapshots.length; i++) {
+        final snap = snapshots[i];
+        final ingredientId = validIds[i];
+        final actual = actualCounts[ingredientId]!;
+        final ingData = snap.data()!;
+
+        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+        final delta = actual - current;
+        final costPerUnit = (ingData['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+        final varianceValue = (delta * costPerUnit).abs();
+        final variancePct = current > 0 ? (delta / current).abs() : (actual > 0 ? 1.0 : 0.0);
+
+        if (variancePct > 0.05 || varianceValue > 50.0) {
+          needsApproval = true;
+        }
+
+        totalVarianceValue += delta * costPerUnit;
+
+        if (delta != 0) {
+          updates.add({
+            'ref': snap.reference,
+            'data': {
+              'branchStocks.$targetBranch': actual,
+              'updatedAt': FieldValue.serverTimestamp(),
+            }
+          });
+
+          final reason = reasons?[ingredientId] ?? 'Stocktake adjustment';
+          final note = notes?[ingredientId];
+          final mergedReason = (note?.trim().isNotEmpty ?? false)
+              ? '$reason | ${note!.trim()}'
+              : reason;
+
+          movements.add({
+            'branchIds': branchIds,
+            'ingredientId': ingredientId,
+            'ingredientName': ingData['name'],
+            'movementType': 'stocktake',
+            'quantity': delta,
+            'balanceBefore': current,
+            'balanceAfter': actual,
+            'referenceId': stocktakeId,
+            'reason': mergedReason,
+            'recordedBy': recordedBy,
+          });
+        }
+
+        itemsList.add({
+          'ingredientId': ingredientId,
+          'ingredientName': ingData['name'],
+          'systemStock': current,
+          'actualCount': actual,
+          'variance': delta,
+          'varianceValue': varianceValue,
+          'reason': reasons?[ingredientId],
+          'note': notes?[ingredientId],
+        });
+      }
+
+      // 3. Perform all WRITES at the end
+      if (!needsApproval) {
+        for (final update in updates) {
+          transaction.update(update['ref'] as DocumentReference, update['data'] as Map<String, dynamic>);
+        }
+
+        for (final mov in movements) {
+          final movRef = _movementsCol.doc();
+          transaction.set(movRef, {
+            ...mov,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      final stRef = _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
+      transaction.set(stRef, {
+        'branchIds': branchIds,
+        'recordedBy': recordedBy,
+        'status': needsApproval ? 'pending_approval' : 'completed',
+        'items': itemsList,
+        'createdAt': FieldValue.serverTimestamp(),
+        'totalVarianceValue': totalVarianceValue,
+        'needsApproval': needsApproval,
+      });
+    });
+
+    return stocktakeId;
+  }
+
+  /// Approves a pending stocktake and applies the inventory changes.
+  Future<void> approveStocktake(String stocktakeId, String approvedBy) async {
+    final stRef = _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
+
+    await _db.runTransaction((transaction) async {
+      final stSnap = await transaction.get(stRef);
+      if (!stSnap.exists || stSnap.data()?['status'] != 'pending_approval') {
+        throw Exception('Stocktake not found or not pending approval');
+      }
+
+      final data = stSnap.data()!;
+      final List<dynamic> items = data['items'] as List? ?? [];
+      final List<String> branchIds = List<String>.from(data['branchIds'] ?? []);
+      final String targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+
+      for (final item in items) {
+        final ingredientId = item['ingredientId'] as String;
+        final delta = (item['variance'] as num?)?.toDouble() ?? 0.0;
+        final actual = (item['actualCount'] as num?)?.toDouble() ?? 0.0;
+        final current = (item['systemStock'] as num?)?.toDouble() ?? 0.0;
+
+        if (delta != 0) {
+          final ingRef = _ingredientsCol.doc(ingredientId);
+          transaction.update(ingRef, {
+            'branchStocks.$targetBranch': actual,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+
+          final movRef = _movementsCol.doc();
+          transaction.set(movRef, {
+            'branchIds': branchIds,
+            'ingredientId': ingredientId,
+            'ingredientName': item['ingredientName'],
+            'movementType': 'stocktake',
+            'quantity': delta,
+            'balanceBefore': current,
+            'balanceAfter': actual,
+            'referenceId': stocktakeId,
+            'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
+            'recordedBy': approvedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      transaction.update(stRef, {
+        'status': 'completed',
+        'approvedBy': approvedBy,
+        'approvedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Rejects a pending stocktake without applying changes.
+  Future<void> rejectStocktake(String stocktakeId, String rejectedBy, String reason) async {
+    await _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId).update({
+      'status': 'rejected',
+      'rejectedBy': rejectedBy,
+      'rejectionReason': reason,
+      'rejectedAt': FieldValue.serverTimestamp(),
+    });
   }
 
   static double? convertQuantity(double qty, String fromUnit, String toUnit) {

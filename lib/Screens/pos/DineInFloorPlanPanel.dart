@@ -6,6 +6,8 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../services/qr/qr_token_service.dart';
+import '../../services/pos/pos_order_lifecycle.dart';
 import 'TableOrdersDialog.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../management/TableManagement.dart';
@@ -387,6 +389,11 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                         tableName, currentBranchId);
                                   }
                                 },
+                                onLongPress: (tableId, tableName) {
+                                  if (!_isEditMode) {
+                                    _showForceClearDialog(context, tableId, tableName, currentBranchId);
+                                  }
+                                },
                               );
                             },
                           ),
@@ -593,7 +600,16 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    final docs = snapshot.data?.docs ?? [];
+                    final docs = snapshot.data?.docs.toList() ?? [];
+                    docs.sort((a, b) {
+                      final ta = (a.data() as Map)['createdAt'] as Timestamp?;
+                      final tb = (b.data() as Map)['createdAt'] as Timestamp?;
+                      if (ta == null && tb == null) return 0;
+                      if (ta == null) return 1;
+                      if (tb == null) return -1;
+                      return tb.compareTo(ta); // Descending
+                    });
+
                     if (docs.isEmpty) {
                       return const Padding(
                         padding: EdgeInsets.symmetric(vertical: 40),
@@ -698,6 +714,119 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
       ),
     );
   }
+
+  void _showForceClearDialog(BuildContext context, String tableId, String tableName, String branchId) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: Colors.red),
+            const SizedBox(width: 8),
+            Text('Force Clear Table $tableName?'),
+          ],
+        ),
+        content: const Text(
+            'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. '
+            'Only use this if the table is stuck after payment. Proceed?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                // First, resolve any stuck orders for this table
+                final activeOrders = await FirebaseFirestore.instance
+                    .collection(AppConstants.collectionOrders)
+                    .where('branchIds', arrayContains: branchId)
+                    .where('tableId', isEqualTo: tableId)
+                    .where('Order_type', isEqualTo: 'dine_in')
+                    .where('status', whereIn: [
+                  AppConstants.statusPending,
+                  AppConstants.statusPreparing,
+                  AppConstants.statusPrepared,
+                  AppConstants.statusServed,
+                ]).get();
+
+                final batch = FirebaseFirestore.instance.batch();
+                for (var doc in activeOrders.docs) {
+                  final data = doc.data();
+                  final isPaid = data['isPaid'] == true ||
+                      data['paymentStatus'] == PosOrderLifecycle.paymentPaid;
+                  
+                  // If paid, consider it completed (ghost after payment), else cancelled.
+                  if (isPaid) {
+                    batch.update(doc.reference, {
+                      'status': AppConstants.statusPaid,
+                      'orderStatus': PosOrderLifecycle.stageCompleted,
+                      'completedAt': FieldValue.serverTimestamp(),
+                      'forceClearedAt': FieldValue.serverTimestamp(),
+                    });
+                  } else {
+                    batch.update(doc.reference, {
+                      'status': AppConstants.statusCancelled,
+                      'orderStatus': PosOrderLifecycle.stageCancelled,
+                      'cancelledAt': FieldValue.serverTimestamp(),
+                      'cancellationReason': 'Table forcefully cleared',
+                      'forceClearedAt': FieldValue.serverTimestamp(),
+                    });
+                  }
+                }
+
+                // Update the table in the Branch document
+                final branchRef = FirebaseFirestore.instance.collection('Branch').doc(branchId);
+                batch.update(branchRef, {
+                  'Tables.$tableId.status': 'available',
+                  'Tables.$tableId.currentOrderId': FieldValue.delete(),
+                  'Tables.$tableId.qrSessionActive': false,
+                  'Tables.$tableId.qrSessionId': FieldValue.delete(),
+                  'Tables.$tableId.occupiedAt': FieldValue.delete(),
+                  'Tables.$tableId.dirtyAt': FieldValue.delete(),
+                });
+                
+                // If there are any active qr_sessions, close them
+                final sessions = await FirebaseFirestore.instance
+                    .collection('qr_sessions')
+                    .where('restaurantId', isEqualTo: branchId)
+                    .where('tableId', isEqualTo: tableId)
+                    .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
+                    .get();
+                for (var doc in sessions.docs) {
+                  batch.update(doc.reference, {
+                    'status': 'closed',
+                    'closedAt': FieldValue.serverTimestamp(),
+                    'forceCleared': true,
+                  });
+                }
+
+                await batch.commit();
+
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Table $tableName forcefully cleared.')),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Error clearing table: $e')),
+                  );
+                }
+              }
+            },
+            child: const Text('Force Clear'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _FullScreenFloorPlanTable extends StatelessWidget {
@@ -708,6 +837,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final String branchId;
   final void Function(String tableId, String tableName) onSelect;
   final void Function(String tableId, String tableName) onOccupiedTap;
+  final void Function(String tableId, String tableName)? onLongPress;
 
   const _FullScreenFloorPlanTable({
     required this.tableId,
@@ -717,6 +847,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.branchId,
     required this.onSelect,
     required this.onOccupiedTap,
+    this.onLongPress,
   });
 
   @override
@@ -885,6 +1016,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               onOccupiedTap(tableId, tableName);
             }
           },
+          onLongPress: onLongPress != null ? () => onLongPress!(tableId, tableName) : null,
           borderRadius: BorderRadius.circular(isRound ? 200 : 20),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 250),

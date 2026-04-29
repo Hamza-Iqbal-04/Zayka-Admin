@@ -15,6 +15,7 @@ import '../../constants.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../services/staff/staff_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/AppScreenHeader.dart';
 
 class AnalyticsScreenLarge extends StatefulWidget {
   const AnalyticsScreenLarge({super.key});
@@ -155,28 +156,62 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             );
           }
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          return Scaffold(
+            backgroundColor: appBackground,
+            body: Column(
               children: [
-                _buildHeader(
-                    textTheme, primaryColor, userScope, branchFilter, context),
-                const SizedBox(height: 32),
-                _buildFilterRow(primaryColor),
-                const SizedBox(height: 40),
-                _buildKPIGrid(allOrders, primaryColor),
-                const SizedBox(height: 32),
-                _buildBentoMain(allOrders, primaryColor),
-                const SizedBox(height: 32),
-                _buildLeaderboardsRow(allOrders, primaryColor),
-                const SizedBox(height: 32),
-                _buildLiveTransactionTable(allOrders, primaryColor),
-                const SizedBox(height: 32),
-                _buildPayrollExpensesReport(primaryColor, effectiveBranchIds),
-                const SizedBox(height: 32),
-                _buildAttendanceAnalytics(primaryColor, effectiveBranchIds),
-                const SizedBox(height: 48),
+                _buildMasterFilterCard(primaryColor, userScope, branchFilter),
+                // ── Scrollable body ────────────────────────────────
+                Expanded(
+                  child: allOrders.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.analytics_outlined,
+                                  size: 80,
+                                  color: appTextVariant.withOpacity(0.2)),
+                              const SizedBox(height: 24),
+                              Text(
+                                'No Data Available',
+                                style: textTheme.headlineSmall?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                    color: appTextVariant),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Try adjusting your date range or filters.',
+                                style: textTheme.bodyMedium?.copyWith(
+                                    color: appTextVariant.withOpacity(0.7)),
+                              ),
+                            ],
+                          ),
+                        )
+                      : SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 32, vertical: 32),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 12),
+                              _buildKPIGrid(allOrders, primaryColor),
+                              const SizedBox(height: 32),
+                              _buildBentoMain(allOrders, primaryColor),
+                              const SizedBox(height: 32),
+                              _buildLeaderboardsRow(allOrders, primaryColor),
+                              const SizedBox(height: 32),
+                              _buildLiveTransactionTable(allOrders, primaryColor),
+                              const SizedBox(height: 32),
+                              _buildPayrollExpensesReport(
+                                  primaryColor, effectiveBranchIds),
+                              const SizedBox(height: 32),
+                              _buildAttendanceAnalytics(
+                                  primaryColor, effectiveBranchIds),
+                              const SizedBox(height: 48),
+                            ],
+                          ),
+                        ),
+                ),
               ],
             ),
           );
@@ -185,146 +220,84 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-  Widget _buildHeader(
-      TextTheme textTheme,
-      Color primaryColor,
-      UserScopeService userScope,
-      BranchFilterService branchFilter,
-      BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        if (Navigator.canPop(context))
-          Padding(
-            padding: const EdgeInsets.only(right: 20),
-            child: IconButton(
-              icon: Icon(Icons.arrow_back_rounded,
-                  color: theme.textTheme.headlineLarge?.color, size: 28),
-              onPressed: () => Navigator.pop(context),
-              tooltip: 'Back',
-              style: IconButton.styleFrom(
-                backgroundColor: theme.cardColor,
-                padding: const EdgeInsets.all(12),
-                side: BorderSide(color: theme.dividerColor),
+  Widget _buildMasterFilterCard(Color primaryColor, UserScopeService userScope, BranchFilterService branchFilter) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  if (userScope.branchIds.length > 1 || userScope.isSuperAdmin) ...[
+                    _buildDropdown(
+                      label: 'Branch',
+                      value: branchFilter.selectedBranchId ?? 'All',
+                      items: [
+                        const DropdownMenuItem(value: 'All', child: Text('All Branches')),
+                        ...branchFilter.branchNames.entries.map((e) =>
+                            DropdownMenuItem(value: e.key, child: Text(e.value))),
+                      ],
+                      onChanged: (val) {
+                        branchFilter.selectBranch(val == 'All' ? null : val);
+                      },
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  _buildDropdown(
+                    label: 'Type',
+                    value: _orderTypeFilter,
+                    items: ['All', 'Delivery', 'Takeaway', 'Dine-in']
+                        .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+                        .toList(),
+                    onChanged: (val) => setState(() => _orderTypeFilter = val!),
+                  ),
+                  const SizedBox(width: 12),
+                  _buildDropdown(
+                    label: 'Status',
+                    value: _statusFilter,
+                    items: [
+                      'All',
+                      'Pending',
+                      'Preparing',
+                      'Ready',
+                      'Completed',
+                      'Cancelled'
+                    ].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                    onChanged: (val) => setState(() => _statusFilter = val!),
+                  ),
+                  const SizedBox(width: 16),
+                  Container(width: 1, height: 32, color: Theme.of(context).dividerColor),
+                  const SizedBox(width: 16),
+                  _buildPresetButton('Last 24h', _isLast24h(), primaryColor),
+                  _buildPresetButton('Last 7 Days', _isLast7Days(), primaryColor),
+                  _buildPresetButton('Last 30 Days', _isLast30Days(), primaryColor),
+                  const SizedBox(width: 8),
+                  _buildCustomRangeButton(primaryColor),
+                ],
               ),
             ),
           ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'ANALYTICS HUB',
-                style: textTheme.headlineLarge?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  color: theme.textTheme.headlineLarge?.color,
-                  letterSpacing: -1,
-                  fontSize: 36,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Real-time performance monitoring across all channels',
-                style: textTheme.bodyMedium?.copyWith(
-                    color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
-                    fontWeight: FontWeight.w500),
-              ),
-            ],
-          ),
-        ),
-        Row(
-          children: [
-            _buildExportButton(primaryColor),
-            const SizedBox(width: 16),
-            _buildDateRangePresets(primaryColor),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildExportButton(Color primaryColor) {
-    return ElevatedButton.icon(
-      onPressed: () {
-        ExportReportDialog.show(context, preSelectedSections: {
-          'sales_summary',
-          'revenue_by_source',
-          'revenue_by_branch',
-          'item_wise_sales',
-        });
-      },
-      icon: Icon(Icons.download_rounded, size: 18),
-      label: Text('Export Report'),
-      style: ElevatedButton.styleFrom(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? primaryColor
-            : Colors.white,
-        foregroundColor: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white
-            : primaryColor,
-        elevation: 0,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        side: BorderSide(
-            color: primaryColor.withOpacity(
-                Theme.of(context).brightness == Brightness.dark ? 1 : 0.5)),
+        ],
       ),
     );
   }
 
-  Widget _buildFilterRow(Color primaryColor) {
-    return Row(
-      children: [
-        // Branch Selector (if Super Admin or multi-branch)
-        Consumer2<UserScopeService, BranchFilterService>(
-          builder: (context, userScope, branchFilter, _) {
-            if (userScope.branchIds.length <= 1 && !userScope.isSuperAdmin)
-              return const SizedBox.shrink();
 
-            return _buildDropdown(
-              label: 'Branch Selection',
-              value: branchFilter.selectedBranchId ?? 'All',
-              items: [
-                const DropdownMenuItem(
-                    value: 'All', child: Text('All Branches')),
-                ...branchFilter.branchNames.entries.map((e) =>
-                    DropdownMenuItem(value: e.key, child: Text(e.value))),
-              ],
-              onChanged: (val) {
-                branchFilter.selectBranch(val == 'All' ? null : val);
-              },
-            );
-          },
-        ),
-        const SizedBox(width: 16),
-        _buildDropdown(
-          label: 'Order Type',
-          value: _orderTypeFilter,
-          items: ['All', 'Delivery', 'Takeaway', 'Dine-in']
-              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-              .toList(),
-          onChanged: (val) => setState(() => _orderTypeFilter = val!),
-        ),
-        const SizedBox(width: 16),
-        _buildDropdown(
-          label: 'Status',
-          value: _statusFilter,
-          items: [
-            'All',
-            'Pending',
-            'Preparing',
-            'Ready',
-            'Completed',
-            'Cancelled'
-          ].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-          onChanged: (val) => setState(() => _statusFilter = val!),
-        ),
-      ],
-    );
-  }
 
   Widget _buildDropdown(
       {required String label,
@@ -332,12 +305,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       required List<DropdownMenuItem<String>> items,
       required void Function(String?) onChanged}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      height: 46,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
             ? Colors.white.withOpacity(0.05)
             : Colors.grey[50],
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
       child: Row(
@@ -348,41 +322,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
                   color: Theme.of(context).hintColor)),
-          DropdownButton<String>(
-            value: value,
-            underline: const SizedBox(),
-            items: items,
-            onChanged: onChanged,
-            style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                color: Theme.of(context).textTheme.bodyLarge?.color),
-            icon: Icon(Icons.expand_more, size: 16),
+          DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: value,
+              items: items,
+              onChanged: onChanged,
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: Theme.of(context).textTheme.bodyLarge?.color),
+              icon: Icon(Icons.expand_more, size: 16),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDateRangePresets(Color primaryColor) {
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: Row(
-        children: [
-          _buildPresetButton('Last 24h', _isLast24h(), primaryColor),
-          _buildPresetButton('Last 7 Days', _isLast7Days(), primaryColor),
-          _buildPresetButton('Last 30 Days', _isLast30Days(), primaryColor),
-          const SizedBox(width: 8),
-          _buildCustomRangeButton(primaryColor),
-        ],
-      ),
-    );
-  }
+
 
   bool _isLast24h() {
     final now = DateTime.now();
@@ -845,7 +802,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   Widget _buildChannelDistributionSection(
       List<QueryDocumentSnapshot> orders, Color primaryColor) {
-    int delivery = 0, takeaway = 0, dinein = 0, qrtable = 0;
+    int delivery = 0, takeaway = 0, dinein = 0, qrtable = 0, whatsapp = 0;
     for (var doc in orders) {
       final data = doc.data() as Map<String, dynamic>;
       final type =
@@ -861,6 +818,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         takeaway++;
       } else if (type == AppConstants.orderTypeDineIn) {
         dinein++;
+      } else if (source == 'whatsapp') {
+        whatsapp++;
       }
     }
     int total = orders.length;
@@ -889,6 +848,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         'value': total > 0 ? (qrtable / total * 100).toDouble() : 0.0,
         'color': Colors.cyan,
         'raw': qrtable
+      },
+      {
+        'label': 'WhatsApp',
+        'value': total > 0 ? (whatsapp / total * 100).toDouble() : 0.0,
+        'color': const Color(0xFF25D366),
+        'raw': whatsapp
       },
     ];
 

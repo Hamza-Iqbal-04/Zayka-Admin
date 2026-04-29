@@ -12,6 +12,9 @@ import '../../services/ingredients/IngredientService.dart';
 import 'supplier_import_format_dialog.dart';
 import 'components/supplier_card.dart';
 import 'components/supplier_form_sheet.dart';
+import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/ScreenActionService.dart';
 
 class SuppliersScreen extends StatefulWidget {
   const SuppliersScreen({
@@ -154,11 +157,25 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     if (_filter == 'active') streamIsActive = true;
     if (_filter == 'inactive') streamIsActive = false;
 
+    final searchService = context.watch<GlobalSearchService>();
+    final actionService = context.watch<ScreenActionService>();
+    final currentSearchQuery = searchService.query;
+
+    // Handle AppBar actions
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (actionService.pendingAction == ScreenAction.importSuppliers) {
+        actionService.clearAction();
+        _handleSupplierImport(branchIds);
+      } else if (actionService.pendingAction == ScreenAction.addSupplier) {
+        actionService.clearAction();
+        _openSupplierForm(branchIds);
+      }
+    });
+
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       body: Column(
         children: [
-          _buildHeader(branchIds, theme),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(32.0),
@@ -188,10 +205,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                               }
 
                               var suppliers = snapshot.data ?? [];
-                              if (_searchQuery.isNotEmpty) {
+                              if (currentSearchQuery.isNotEmpty) {
                                 suppliers = suppliers.where((s) {
                                   final searchIn = '${s.companyName} ${s.contactPerson} ${s.email} ${s.phone}'.toLowerCase();
-                                  return searchIn.contains(_searchQuery);
+                                  return searchIn.contains(currentSearchQuery);
                                 }).toList();
                               }
 
@@ -219,61 +236,23 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   Widget _buildHeader(List<String> branchIds, ThemeData theme) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        border: Border(bottom: BorderSide(color: theme.dividerColor)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Supplier Management', 
-                style: GoogleFonts.outfit(
-                  fontSize: 30, 
-                  fontWeight: FontWeight.bold, 
-                  color: theme.brightness == Brightness.dark ? Colors.white : const Color(0xFF4A148C)
-                )),
-              const SizedBox(height: 4),
-              Text('Manage relationships, contacts, and purchase history.', 
-                style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6))),
-            ],
-          ),
-          Row(
-            children: [
-              _buildSearchBar(theme),
-              const SizedBox(width: 16),
-              OutlinedButton.icon(
-                onPressed: () => _handleSupplierImport(branchIds),
-                icon: const Icon(Icons.upload_file_outlined, size: 18),
-                label: const Text('Import'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF4A148C),
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-                  side: BorderSide(color: theme.dividerColor),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                onPressed: () => _openSupplierForm(branchIds),
-                icon: const Icon(Icons.add, size: 20),
-                label: const Text('Add New Supplier', style: TextStyle(fontWeight: FontWeight.bold)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF4A148C),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  elevation: 0,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+    return AppScreenHeader(
+      title: 'Supplier Management',
+      subtitle: 'Manage relationships, contacts, and purchase history.',
+      actions: [
+        _buildSearchBar(theme),
+        AppHeaderButton(
+          icon: Icons.upload_file_outlined,
+          label: 'Import',
+          onTap: () => _handleSupplierImport(branchIds),
+        ),
+        AppHeaderButton(
+          icon: Icons.add,
+          label: 'Add New Supplier',
+          filled: true,
+          onTap: () => _openSupplierForm(branchIds),
+        ),
+      ],
     );
   }
 
@@ -327,13 +306,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF4A148C).withOpacity(0.1) : Colors.transparent,
+          color: isSelected ? theme.colorScheme.primary.withOpacity(0.1) : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
           label,
           style: TextStyle(
-          color: isSelected ? const Color(0xFF4A148C) : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+          color: isSelected ? theme.colorScheme.primary : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
             fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
             fontSize: 14,
           ),
@@ -363,7 +342,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       label: Text(label),
       selected: selected,
       onSelected: (_) => setState(() => _categoryFilter = label),
-      selectedColor: const Color(0xFF4A148C),
+      selectedColor: theme.colorScheme.primary,
       backgroundColor: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : const Color(0xFFF1F5F9),
       labelStyle: TextStyle(
         color: selected ? Colors.white : theme.textTheme.bodyMedium?.color?.withOpacity(0.8),
@@ -427,7 +406,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: Color(0xFF4A148C)),
+              borderSide: BorderSide(color: theme.colorScheme.primary),
             ),
           ),
           onChanged: (val) {

@@ -2142,8 +2142,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       ),
       child: TabBar(
         controller: _tabController,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
+        isScrollable: false,
         indicator: BoxDecoration(
           borderRadius: BorderRadius.circular(25),
           color: Colors.white,
@@ -2419,14 +2418,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              _buildDatePresetChip('Last 24h', const Duration(hours: 24)),
+              Expanded(child: _buildDatePresetChip('Last 24h', const Duration(hours: 24))),
               const SizedBox(width: 8),
-              _buildDatePresetChip('Last 7 Days', const Duration(days: 7)),
+              Expanded(child: _buildDatePresetChip('Last 7 Days', const Duration(days: 7))),
               const SizedBox(width: 8),
-              _buildDatePresetChip('Last 15 Days', const Duration(days: 15)),
+              Expanded(child: _buildDatePresetChip('Last 15 Days', const Duration(days: 15))),
               const SizedBox(width: 8),
-              _buildDatePresetChip('Last 30 Days', const Duration(days: 30)),
+              Expanded(child: _buildDatePresetChip('Last 30 Days', const Duration(days: 30))),
             ],
           ),
         ),
@@ -4178,6 +4178,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 'pickup': 0,
                 'dine_in': 0,
                 'qr_table': 0,
+                'whatsapp': 0,
               };
               int totalOrders = 0;
 
@@ -4202,6 +4203,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   normalizedKey = 'pickup';
                 } else if (cleanedRaw == 'dine_in') {
                   normalizedKey = 'dine_in';
+                } else if (orderSource == 'whatsapp') {
+                  normalizedKey = 'whatsapp';
                 } else {
                   normalizedKey = 'unknown';
                 }
@@ -4359,6 +4362,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         return Colors.green.shade600;
       case 'qr_table':
         return Colors.cyan.shade600;
+      case 'whatsapp':
+        return const Color(0xFF25D366);
       default:
         return Colors.grey.shade400;
     }
@@ -4378,6 +4383,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         return 'Dine In';
       case 'qr_table':
         return 'QR Table';
+      case 'whatsapp':
+        return 'WhatsApp';
       default:
         return 'Other';
     }

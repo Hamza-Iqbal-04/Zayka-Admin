@@ -54,13 +54,21 @@ class BulkOrderService {
 
   /// Resolve ingredient reservations for a list of line items.
   /// Looks up each menu item → recipe → ingredients and accumulates totals.
-  /// Returns both the reservations list and a flat map {ingredientId: totalQty}.
+  /// Classifies perishable ingredients: if shelf life < days-to-event, the
+  /// reservation is deferred (not locked) and a procurement schedule is created.
   Future<_BomResult> _computeIngredientBom(
     List<BulkOrderLineItem> lineItems,
-    String branchId,
-  ) async {
-    // accum[ingredientId] = {name, qty, unit}
+    String branchId, {
+    DateTime? eventDate,
+    List<BulkIngredientReservation>? oldReservations,
+  }) async {
     final Map<String, _IngAccum> accum = {};
+    final int daysUntilEvent = eventDate != null
+        ? DateTime(eventDate.year, eventDate.month, eventDate.day)
+            .difference(DateTime(
+                DateTime.now().year, DateTime.now().month, DateTime.now().day))
+            .inDays
+        : 0;
 
     for (final item in lineItems) {
       if (item.menuItemId.isEmpty || item.quantity <= 0) continue;
@@ -115,7 +123,7 @@ class BulkOrderService {
         final String ingName =
             (line['ingredientName'] ?? '').toString().trim();
 
-        // Fetch ingredient to get canonical unit
+        // Fetch ingredient to get canonical unit + perishable info
         final ingSnap = await _db
             .collection(_ingredientsCollection)
             .doc(ingId)
@@ -123,6 +131,8 @@ class BulkOrderService {
         final ingData = ingSnap.data() ?? {};
         final String canonicalUnit =
             (ingData['unit'] ?? recipeUnit).toString().trim();
+        final bool isPerishable = ingData['isPerishable'] as bool? ?? false;
+        final int? shelfLifeDays = (ingData['shelfLifeDays'] as num?)?.toInt();
 
         // Convert to canonical unit if necessary
         double convertedQty = recipeQty * item.quantity;
@@ -131,11 +141,7 @@ class BulkOrderService {
             recipeUnit != canonicalUnit) {
           final conv = IngredientService.convertUnit(
               convertedQty, recipeUnit, canonicalUnit);
-          if (conv == null) {
-            // Cannot convert — carry original
-          } else {
-            convertedQty = conv;
-          }
+          if (conv != null) convertedQty = conv;
         }
 
         final resolvedName =
@@ -148,27 +154,78 @@ class BulkOrderService {
             name: resolvedName,
             qty: convertedQty,
             unit: canonicalUnit,
+            isPerishable: isPerishable,
+            shelfLifeDays: shelfLifeDays,
           );
         }
       }
     }
 
-    final reservations = accum.entries
-        .map((e) => BulkIngredientReservation(
-              ingredientId: e.key,
-              ingredientName: e.value.name,
-              totalQty: double.parse(e.value.qty.toStringAsFixed(4)),
-              unit: e.value.unit,
-            ))
-        .toList()
-      ..sort((a, b) => a.ingredientName.compareTo(b.ingredientName));
+    // Classify each ingredient as immediate or deferred
+    final reservations = <BulkIngredientReservation>[];
+    final procurement = <BulkProcurementItem>[];
+    final Map<String, double> immediateFlatMap = {};
 
-    // Flat map for Branch-level summary
-    final Map<String, double> flatMap = {
-      for (final r in reservations) r.ingredientId: r.totalQty,
-    };
+    for (final e in accum.entries) {
+      final ing = e.value;
+      final qty = double.parse(ing.qty.toStringAsFixed(4));
+      final wasImmediate = oldReservations != null &&
+          oldReservations.any((r) => r.ingredientId == e.key && !r.isDeferred);
 
-    return _BomResult(reservations: reservations, flatMap: flatMap);
+      final shouldDefer = !wasImmediate &&
+          ing.isPerishable &&
+          ing.shelfLifeDays != null &&
+          ing.shelfLifeDays! > 0 &&
+          daysUntilEvent > ing.shelfLifeDays!;
+
+      DateTime? procureByDate;
+      if (shouldDefer && eventDate != null) {
+        // Procure 1 day before the shelf-life cutoff for safety
+        procureByDate = eventDate.subtract(
+          Duration(days: (ing.shelfLifeDays! - 1).clamp(0, 365)),
+        );
+        // Ensure procureByDate is not in the past
+        final today = DateTime.now();
+        if (procureByDate.isBefore(today)) {
+          procureByDate = today;
+        }
+      }
+
+      reservations.add(BulkIngredientReservation(
+        ingredientId: e.key,
+        ingredientName: ing.name,
+        totalQty: qty,
+        unit: ing.unit,
+        isPerishable: ing.isPerishable,
+        isDeferred: shouldDefer,
+        procureByDate: procureByDate,
+        shelfLifeDays: ing.shelfLifeDays,
+      ));
+
+      if (shouldDefer) {
+        // Deferred: add to procurement schedule, NOT to branch lock
+        procurement.add(BulkProcurementItem(
+          ingredientId: e.key,
+          ingredientName: ing.name,
+          totalQty: qty,
+          unit: ing.unit,
+          procureByDate: procureByDate!,
+          shelfLifeDays: ing.shelfLifeDays!,
+        ));
+      } else {
+        // Immediate: lock in branch
+        immediateFlatMap[e.key] = qty;
+      }
+    }
+
+    reservations.sort((a, b) => a.ingredientName.compareTo(b.ingredientName));
+    procurement.sort((a, b) => a.procureByDate.compareTo(b.procureByDate));
+
+    return _BomResult(
+      reservations: reservations,
+      flatMap: immediateFlatMap,
+      procurement: procurement,
+    );
   }
 
   // ── Create Bulk Order (Draft) ────────────────────────────────────────────────
@@ -218,30 +275,36 @@ class BulkOrderService {
   // ── Confirm Bulk Order (Locks Ingredient Stock) ──────────────────────────────
 
   /// Confirms a bulk order and reserves ingredient quantities on the Branch doc.
-  /// Uses a batched write for atomicity across the order + branch reservation map.
+  /// Perishable ingredients with shelf life shorter than days-to-event are
+  /// deferred to a procurement schedule instead of being locked immediately.
   Future<List<BulkIngredientReservation>> confirmBulkOrder({
     required String branchId,
     required String orderId,
     required List<BulkOrderLineItem> lineItems,
+    required DateTime eventDate,
   }) async {
-    final bomResult = await _computeIngredientBom(lineItems, branchId);
+    final bomResult = await _computeIngredientBom(
+      lineItems, branchId, eventDate: eventDate,
+    );
     final reservations = bomResult.reservations;
-    final flatMap = bomResult.flatMap;
+    final flatMap = bomResult.flatMap; // Only immediate (non-deferred) items
+    final procurement = bomResult.procurement;
 
     final batch = _db.batch();
     final orderRef = _bulkOrdersRef(branchId).doc(orderId);
 
-    // Update order: status = confirmed, attach ingredient reservations
+    // Update order: status = confirmed, attach ingredient reservations + procurement
     batch.update(orderRef, {
       'status': BulkOrderStatus.confirmed.firestoreValue,
       'confirmedAt': FieldValue.serverTimestamp(),
       'ingredientReservations':
           reservations.map((e) => e.toMap()).toList(),
+      'procurementSchedule':
+          procurement.map((e) => e.toMap()).toList(),
     });
 
-    // Merge reserved quantities into Branch.bulkIngredientReservations map
-    // Each key is ingredientId, value is total needed for all confirmed bulk orders.
-    // We use FieldValue.increment to ensure concurrent orders accumulate correctly.
+    // Merge ONLY immediate reserved quantities into Branch.bulkIngredientReservations
+    // Deferred (perishable far-event) items are NOT locked — they go to procurement schedule
     final branchRef = _branchRef(branchId);
     for (final entry in flatMap.entries) {
       batch.update(branchRef, {
@@ -261,12 +324,15 @@ class BulkOrderService {
     required String orderId,
     required List<BulkIngredientReservation> ingredientReservations,
   }) async {
-    // Use a transaction to ensure reservation counters never go negative
+    // Only release immediate (non-deferred) reservations — deferred items
+    // were never locked in branch stock.
+    final immediateReservations =
+        ingredientReservations.where((r) => !r.isDeferred).toList();
+
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
       final branchRef = _branchRef(branchId);
 
-      // Read current branch doc inside transaction for atomic update
       final branchSnap = await txn.get(branchRef);
       final branchData = branchSnap.data() ?? {};
       final rawRes = branchData['bulkIngredientReservations'];
@@ -274,9 +340,8 @@ class BulkOrderService {
           ? rawRes.cast<String, dynamic>().map((k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0))
           : <String, double>{};
 
-      // Build updated map clamping each value to 0
       final updates = <String, dynamic>{};
-      for (final res in ingredientReservations) {
+      for (final res in immediateReservations) {
         if (res.totalQty <= 0) continue;
         final current = currentRes[res.ingredientId] ?? 0.0;
         final newValue = (current - res.totalQty).clamp(0.0, double.infinity);
@@ -304,8 +369,11 @@ class BulkOrderService {
     required String orderId,
     required String posOrderId,
     required List<BulkIngredientReservation> ingredientReservations,
+    Future<void> Function(Transaction txn)? onDeductStock,
   }) async {
-    // Use a transaction to ensure reservation counters never go negative
+    final immediateReservations =
+        ingredientReservations.where((r) => !r.isDeferred).toList();
+
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
       final branchRef = _branchRef(branchId);
@@ -318,11 +386,17 @@ class BulkOrderService {
           : <String, double>{};
 
       final updates = <String, dynamic>{};
-      for (final res in ingredientReservations) {
+      for (final res in immediateReservations) {
         if (res.totalQty <= 0) continue;
         final current = currentRes[res.ingredientId] ?? 0.0;
         final newValue = (current - res.totalQty).clamp(0.0, double.infinity);
         updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
+      }
+
+      // Execute external reads/writes from onDeductStock BEFORE local writes
+      // Firestore requires all reads to be done before any writes in a transaction
+      if (onDeductStock != null) {
+        await onDeductStock(txn);
       }
 
       txn.update(orderRef, {
@@ -361,13 +435,20 @@ class BulkOrderService {
     // Pre-compute new BOM outside the transaction (needs async Firestore reads)
     List<BulkIngredientReservation> newReservations = [];
     Map<String, double> newFlatMap = {};
+    List<BulkProcurementItem> newProcurement = [];
     if (isConfirmed) {
-      final bomResult = await _computeIngredientBom(lineItems, branchId);
+      final bomResult = await _computeIngredientBom(
+        lineItems, branchId, eventDate: eventDate, oldReservations: oldReservations,
+      );
       newReservations = bomResult.reservations;
-      newFlatMap = bomResult.flatMap;
+      newFlatMap = bomResult.flatMap; // Only immediate
+      newProcurement = bomResult.procurement;
     }
 
-    // Atomically: release old reservations (clamped) + apply new ones
+    // Only old IMMEDIATE reservations need to be released from branch
+    final oldImmediate = oldReservations.where((r) => !r.isDeferred).toList();
+
+    // Atomically: release old immediate reservations + apply new immediate ones
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
       final branchRef = _branchRef(branchId);
@@ -381,15 +462,15 @@ class BulkOrderService {
             ? rawRes.cast<String, dynamic>().map((k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0))
             : <String, double>{};
 
-        // Decrement old reservations first (clamped to 0)
-        for (final res in oldReservations) {
+        // Decrement old immediate reservations first (clamped to 0)
+        for (final res in oldImmediate) {
           if (res.totalQty <= 0) continue;
           final current = currentRes[res.ingredientId] ?? 0.0;
           reservationUpdates['bulkIngredientReservations.${res.ingredientId}'] =
               (current - res.totalQty).clamp(0.0, double.infinity);
         }
 
-        // Apply new reservations on top of already-computed values
+        // Apply new immediate reservations on top
         for (final entry in newFlatMap.entries) {
           final afterRelease = (reservationUpdates[
                   'bulkIngredientReservations.${entry.key}'] as double?) ??
@@ -412,6 +493,7 @@ class BulkOrderService {
         'totalAmount': totalAmount,
         'advanceDeposit': advanceDeposit,
         'ingredientReservations': newReservations.map((e) => e.toMap()).toList(),
+        'procurementSchedule': newProcurement.map((e) => e.toMap()).toList(),
       });
 
       if (reservationUpdates.isNotEmpty) {
@@ -477,9 +559,132 @@ class BulkOrderService {
   Future<List<BulkIngredientReservation>> previewIngredientReservations({
     required String branchId,
     required List<BulkOrderLineItem> lineItems,
+    DateTime? eventDate,
   }) async {
-    final result = await _computeIngredientBom(lineItems, branchId);
+    final result = await _computeIngredientBom(
+      lineItems, branchId, eventDate: eventDate,
+    );
     return result.reservations;
+  }
+
+  // ── Auto-Release Past-Due Reservations ──────────────────────────────────────
+
+  /// Finds confirmed bulk orders where eventDate < yesterday and auto-cancels
+  /// them, releasing their ingredient reservations. Returns count released.
+  Future<int> releaseExpiredReservations(String branchId) async {
+    final now = DateTime.now();
+    final yesterday = DateTime(now.year, now.month, now.day)
+        .subtract(const Duration(days: 1));
+
+    try {
+      final snap = await _bulkOrdersRef(branchId)
+          .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
+          .get();
+
+      int released = 0;
+      for (final doc in snap.docs) {
+        final order = BulkOrder.fromFirestore(doc);
+        final eventDay = DateTime(
+          order.eventDate.year, order.eventDate.month, order.eventDate.day,
+        );
+        if (eventDay.isBefore(yesterday)) {
+          await cancelBulkOrder(
+            branchId: branchId,
+            orderId: order.id,
+            ingredientReservations: order.ingredientReservations,
+          );
+          released++;
+          debugPrint('BulkOrderService: Auto-released expired order ${order.id} '
+              '(${order.eventName}, event: ${order.eventDateDisplay})');
+        }
+      }
+      return released;
+    } catch (e) {
+      debugPrint('BulkOrderService: releaseExpiredReservations error: $e');
+      return 0;
+    }
+  }
+
+  // ── Mark Procurement Item as Procured ────────────────────────────────────────
+
+  /// Marks a deferred perishable ingredient as procured and locks its
+  /// reservation in branch stock.
+  Future<void> markProcured({
+    required String branchId,
+    required String orderId,
+    required String ingredientId,
+    required String procuredBy,
+  }) async {
+    await _db.runTransaction((txn) async {
+      final orderRef = _bulkOrdersRef(branchId).doc(orderId);
+      final branchRef = _branchRef(branchId);
+
+      final orderSnap = await txn.get(orderRef);
+      if (!orderSnap.exists) return;
+
+      final order = BulkOrder.fromFirestore(orderSnap);
+
+      // Find the procurement item
+      final procIdx = order.procurementSchedule
+          .indexWhere((p) => p.ingredientId == ingredientId && !p.isProcured);
+      if (procIdx < 0) return;
+
+      final procItem = order.procurementSchedule[procIdx];
+
+      // Update procurement schedule
+      final updatedSchedule = order.procurementSchedule.map((p) {
+        if (p.ingredientId == ingredientId && !p.isProcured) {
+          return BulkProcurementItem(
+            ingredientId: p.ingredientId,
+            ingredientName: p.ingredientName,
+            totalQty: p.totalQty,
+            unit: p.unit,
+            procureByDate: p.procureByDate,
+            shelfLifeDays: p.shelfLifeDays,
+            isProcured: true,
+            procuredAt: DateTime.now(),
+            procuredBy: procuredBy,
+          );
+        }
+        return p;
+      }).toList();
+
+      // Update reservation to mark as no longer deferred
+      final updatedReservations = order.ingredientReservations.map((r) {
+        if (r.ingredientId == ingredientId && r.isDeferred) {
+          return BulkIngredientReservation(
+            ingredientId: r.ingredientId,
+            ingredientName: r.ingredientName,
+            totalQty: r.totalQty,
+            unit: r.unit,
+            isPerishable: r.isPerishable,
+            isDeferred: false, // No longer deferred — now locked
+            procureByDate: r.procureByDate,
+            shelfLifeDays: r.shelfLifeDays,
+          );
+        }
+        return r;
+      }).toList();
+
+      txn.update(orderRef, {
+        'procurementSchedule':
+            updatedSchedule.map((e) => e.toMap()).toList(),
+        'ingredientReservations':
+            updatedReservations.map((e) => e.toMap()).toList(),
+      });
+
+      // Lock this ingredient's reservation in branch stock
+      final branchSnap = await txn.get(branchRef);
+      final branchData = branchSnap.data() ?? {};
+      final rawRes = branchData['bulkIngredientReservations'];
+      final currentVal = (rawRes is Map)
+          ? ((rawRes[ingredientId] as num?)?.toDouble() ?? 0.0)
+          : 0.0;
+      txn.update(branchRef, {
+        'bulkIngredientReservations.$ingredientId':
+            currentVal + procItem.totalQty,
+      });
+    });
   }
 }
 
@@ -489,11 +694,24 @@ class _IngAccum {
   String name;
   double qty;
   String unit;
-  _IngAccum({required this.name, required this.qty, required this.unit});
+  bool isPerishable;
+  int? shelfLifeDays;
+  _IngAccum({
+    required this.name,
+    required this.qty,
+    required this.unit,
+    this.isPerishable = false,
+    this.shelfLifeDays,
+  });
 }
 
 class _BomResult {
   final List<BulkIngredientReservation> reservations;
-  final Map<String, double> flatMap;
-  const _BomResult({required this.reservations, required this.flatMap});
+  final Map<String, double> flatMap; // Only immediate (non-deferred) items
+  final List<BulkProcurementItem> procurement;
+  const _BomResult({
+    required this.reservations,
+    required this.flatMap,
+    this.procurement = const [],
+  });
 }

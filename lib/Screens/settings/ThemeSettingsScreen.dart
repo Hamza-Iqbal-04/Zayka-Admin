@@ -94,144 +94,204 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
     final primaryColor = themeService.primaryColor;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24.0),
+      padding: const EdgeInsets.fromLTRB(32, 0, 32, 32),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildInfoTitle('App Brand Color', primaryColor),
-          const SizedBox(height: 16),
-          Text(
-            'The brand color drives all interactive elements, toggles, buttons, and system highlights. Select from standard Material presets or provide a custom hex code.',
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(32),
+            decoration: BoxDecoration(
+              color: Theme.of(context).cardColor,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: Theme.of(context).dividerColor),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.04),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 32),
-          
-          Text(
-            'Currently Active Color',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  color: primaryColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Theme.of(context).dividerColor),
-                  boxShadow: [
-                    BoxShadow(
-                      color: primaryColor.withOpacity(0.3),
-                      blurRadius: 8,
-                      offset: const Offset(0, 4),
-                    )
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildInfoTitle('App Brand Color', primaryColor),
+                const SizedBox(height: 16),
+                Text(
+                  'The brand color drives all interactive elements, toggles, buttons, and system highlights. Select from standard Material presets or provide a custom hex code.',
+                  style: TextStyle(
+                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7),
+                  ),
+                ),
+                const SizedBox(height: 40),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Left Section: Active Color Display
+                    Expanded(
+                      flex: 2,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Currently Active Color',
+                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.1,
+                              color: Theme.of(context).hintColor,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Container(
+                                width: 80,
+                                height: 80,
+                                decoration: BoxDecoration(
+                                  color: primaryColor,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: Colors.white, width: 4),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: primaryColor.withOpacity(0.3),
+                                      blurRadius: 12,
+                                      offset: const Offset(0, 6),
+                                    )
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 20),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '#${primaryColor.value.toRadixString(16).padLeft(8, '0').toUpperCase().substring(2)}',
+                                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 24, letterSpacing: -0.5),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'System Primary Brand',
+                                    style: TextStyle(
+                                      color: Theme.of(context).hintColor,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 48),
+                    // Right Section: Hex Input
+                    Expanded(
+                      flex: 3,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Custom Hex Code',
+                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.1,
+                              color: Theme.of(context).hintColor,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _hexController,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                  decoration: InputDecoration(
+                                    labelText: 'Hex Code',
+                                    hintText: 'e.g. 4A148C',
+                                    prefixText: '# ',
+                                    filled: true,
+                                    fillColor: Theme.of(context).brightness == Brightness.dark 
+                                        ? Colors.white.withOpacity(0.05) 
+                                        : Colors.grey[50],
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                                    ),
+                                  ),
+                                  onSubmitted: (_) => _applyHexColor(),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              ElevatedButton(
+                                onPressed: _applyHexColor,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: primaryColor,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  elevation: 0,
+                                ),
+                                child: const Text('Apply', style: TextStyle(fontWeight: FontWeight.bold)),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'HEX: #${primaryColor.value.toRadixString(16).padLeft(8, '0').toUpperCase()}',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                const SizedBox(height: 48),
+                const Divider(),
+                const SizedBox(height: 40),
+                Text(
+                  'Material Color Presets',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.1,
+                    color: Theme.of(context).hintColor,
                   ),
-                  Text(
-                    'Applied globally',
-                    style: TextStyle(
-                      color: Theme.of(context).textTheme.bodySmall?.color,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 48),
-
-          Text(
-            'Material Presets',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: _presetColors.map((color) {
-              final isSelected = primaryColor.value == color.value;
-              return GestureDetector(
-                onTap: () {
-                  themeService.setPrimaryColor(color);
-                  _hexController.text =
-                      color.value.toRadixString(16).padLeft(8, '0').toUpperCase();
-                },
-                child: Container(
-                  width: 50,
-                  height: 50,
-                  decoration: BoxDecoration(
-                    color: color,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: isSelected ? Colors.white : Colors.transparent,
-                      width: 2,
-                    ),
-                    boxShadow: [
-                      if (isSelected)
-                        BoxShadow(
-                          color: color.withOpacity(0.6),
-                          blurRadius: 10,
-                          spreadRadius: 2,
+                ),
+                const SizedBox(height: 24),
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 16,
+                  children: _presetColors.map((color) {
+                    final isSelected = primaryColor.value == color.value;
+                    return GestureDetector(
+                      onTap: () {
+                        themeService.setPrimaryColor(color);
+                        _hexController.text =
+                            color.value.toRadixString(16).padLeft(8, '0').toUpperCase().substring(2);
+                      },
+                      child: Container(
+                        width: 54,
+                        height: 54,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: isSelected ? Colors.white : Theme.of(context).dividerColor,
+                            width: isSelected ? 4 : 1,
+                          ),
+                          boxShadow: [
+                            if (isSelected)
+                              BoxShadow(
+                                color: color.withOpacity(0.5),
+                                blurRadius: 12,
+                                spreadRadius: 2,
+                              ),
+                          ],
                         ),
-                    ],
-                  ),
-                  child: isSelected 
-                      ? const Icon(Icons.check, color: Colors.white) 
-                      : null,
+                        child: isSelected 
+                            ? const Icon(Icons.check, color: Colors.white, size: 24) 
+                            : null,
+                      ),
+                    );
+                  }).toList(),
                 ),
-              );
-            }).toList(),
-          ),
-
-          const SizedBox(height: 48),
-
-          Text(
-            'Custom Hex Code',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
+              ],
             ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              SizedBox(
-                width: 200,
-                child: TextField(
-                  controller: _hexController,
-                  decoration: const InputDecoration(
-                    labelText: 'Hex Code',
-                    hintText: 'e.g. FF4A148C',
-                    prefixText: '# ',
-                  ),
-                  onSubmitted: (_) => _applyHexColor(),
-                ),
-              ),
-              const SizedBox(width: 16),
-              ElevatedButton.icon(
-                onPressed: _applyHexColor,
-                icon: const Icon(Icons.color_lens),
-                label: const Text('Apply Custom Color'),
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-                ),
-              ),
-            ],
           ),
         ],
       ),

@@ -119,7 +119,7 @@ class AIInsightsService extends ChangeNotifier {
     isAnomalyLoading = true;
     isFromCache = false;
     isThrottled = false;
-    notifyListeners();
+    Future.microtask(() => notifyListeners());
 
     final today = DateTime.now().toIso8601String().split('T')[0];
     final cacheKeyBase = normalizedBranchIds.join(',');
@@ -134,7 +134,7 @@ class AIInsightsService extends ChangeNotifier {
         briefingLastUpdated ??= DateTime.now();
         isBriefingLoading = false;
         isAnomalyLoading = false;
-        notifyListeners();
+        Future.microtask(() => notifyListeners());
         return;
       }
     }
@@ -196,7 +196,7 @@ Rules:
       briefingLastUpdated = DateTime.now();
       isBriefingLoading = false;
       isAnomalyLoading = false;
-      notifyListeners();
+      Future.microtask(() => notifyListeners());
     }
   }
 
@@ -276,7 +276,7 @@ Rules:
             .toList();
         reorderLastUpdated = (cachedEntry['expiry'] as DateTime).subtract(AICacheService.reorderTtl);
         isReorderLoading = false;
-        notifyListeners();
+        Future.microtask(() => notifyListeners());
         return reorderPredictions;
       }
     }
@@ -284,7 +284,7 @@ Rules:
     _forceRefreshReorder = false; // Reset flag after use
 
     isReorderLoading = true;
-    notifyListeners();
+    Future.microtask(() => notifyListeners());
 
     try {
       final cacheKey = branchIds.join(',');
@@ -297,7 +297,7 @@ Rules:
         await cacheService.clearReorder(cacheKey);
         reorderPredictions = [];
         isReorderLoading = false;
-        notifyListeners();
+        Future.microtask(() => notifyListeners());
         return [];
       }
 
@@ -388,7 +388,7 @@ Rules:
     } finally {
       reorderLastUpdated = DateTime.now();
       isReorderLoading = false;
-      notifyListeners();
+      Future.microtask(() => notifyListeners());
     }
   }
 
