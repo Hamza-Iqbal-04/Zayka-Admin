@@ -9,6 +9,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/ScreenActionService.dart';
 import '../../utils/responsive_helper.dart';
+import '../../services/core/GlobalSearchService.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CENTRAL KITCHEN DASHBOARD
@@ -56,6 +57,8 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
         branchFilter.getFilterBranchIds(userScope.branchIds);
     final isDesktop = ResponsiveHelper.isDesktop(context);
     final actionService = context.watch<ScreenActionService>();
+    final searchService = context.watch<GlobalSearchService>();
+    final currentSearchQuery = searchService.query;
 
     if (actionService.pendingAction == ScreenAction.newTransfer) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -180,23 +183,27 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
                   ckService: _ckService,
                   isSuperAdmin: userScope.isSuperAdmin,
                   userEmail: userScope.userEmail,
+                  searchQuery: currentSearchQuery,
                 ),
                 _PendingApprovalTab(
                   branchIds: filterBranchIds,
                   ckService: _ckService,
                   userEmail: userScope.userEmail,
                   isSuperAdmin: userScope.isSuperAdmin,
+                  searchQuery: currentSearchQuery,
                 ),
                 _IncomingTab(
                   branchIds: filterBranchIds,
                   ckService: _ckService,
                   userEmail: userScope.userEmail,
                   isSuperAdmin: userScope.isSuperAdmin,
+                  searchQuery: currentSearchQuery,
                 ),
                 _HistoryTab(
                   branchIds: filterBranchIds,
                   ckService: _ckService,
                   isSuperAdmin: userScope.isSuperAdmin,
+                  searchQuery: currentSearchQuery,
                 ),
               ],
             ),
@@ -354,12 +361,14 @@ class _AllTransfersTab extends StatelessWidget {
   final CentralKitchenService ckService;
   final bool isSuperAdmin;
   final String userEmail;
+  final String searchQuery;
 
   const _AllTransfersTab({
     required this.branchIds,
     required this.ckService,
     required this.isSuperAdmin,
     required this.userEmail,
+    required this.searchQuery,
   });
 
   @override
@@ -382,6 +391,7 @@ class _AllTransfersTab extends StatelessWidget {
           transfers: transfers,
           ckService: ckService,
           userEmail: userEmail,
+          searchQuery: searchQuery,
         );
       },
     );
@@ -395,14 +405,16 @@ class _AllTransfersTab extends StatelessWidget {
 class _PendingApprovalTab extends StatelessWidget {
   final List<String> branchIds;
   final CentralKitchenService ckService;
-  final String userEmail;
   final bool isSuperAdmin;
+  final String userEmail;
+  final String searchQuery;
 
   const _PendingApprovalTab({
     required this.branchIds,
     required this.ckService,
     required this.userEmail,
     required this.isSuperAdmin,
+    required this.searchQuery,
   });
 
   @override
@@ -432,6 +444,7 @@ class _PendingApprovalTab extends StatelessWidget {
           ckService: ckService,
           userEmail: userEmail,
           showApproveActions: true,
+          searchQuery: searchQuery,
         );
       },
     );
@@ -447,12 +460,14 @@ class _IncomingTab extends StatelessWidget {
   final CentralKitchenService ckService;
   final String userEmail;
   final bool isSuperAdmin;
+  final String searchQuery;
 
   const _IncomingTab({
     required this.branchIds,
     required this.ckService,
     required this.userEmail,
     required this.isSuperAdmin,
+    required this.searchQuery,
   });
 
   @override
@@ -481,6 +496,7 @@ class _IncomingTab extends StatelessWidget {
           ckService: ckService,
           userEmail: userEmail,
           showReceiveActions: true,
+          searchQuery: searchQuery,
         );
       },
     );
@@ -495,11 +511,13 @@ class _HistoryTab extends StatelessWidget {
   final List<String> branchIds;
   final CentralKitchenService ckService;
   final bool isSuperAdmin;
+  final String searchQuery;
 
   const _HistoryTab({
     required this.branchIds,
     required this.ckService,
     required this.isSuperAdmin,
+    required this.searchQuery,
   });
 
   @override
@@ -526,7 +544,8 @@ class _HistoryTab extends StatelessWidget {
         return _TransferListView(
           transfers: transfers,
           ckService: ckService,
-          userEmail: '',
+          userEmail: '', // Not needed for history
+          searchQuery: searchQuery,
         );
       },
     );
@@ -542,6 +561,7 @@ class _TransferListView extends StatelessWidget {
   final String userEmail;
   final bool showApproveActions;
   final bool showReceiveActions;
+  final String searchQuery;
 
   const _TransferListView({
     required this.transfers,
@@ -549,19 +569,32 @@ class _TransferListView extends StatelessWidget {
     required this.userEmail,
     this.showApproveActions = false,
     this.showReceiveActions = false,
+    this.searchQuery = '',
   });
 
   @override
   Widget build(BuildContext context) {
+    final filteredTransfers = transfers.where((t) {
+      if (searchQuery.isEmpty) return true;
+      final q = searchQuery.toLowerCase();
+      final transferNumber =
+          (t['transferNumber'] ?? '').toString().toLowerCase();
+      final sourceName = (t['sourceBranchName'] ?? '').toString().toLowerCase();
+      final destName = (t['destBranchName'] ?? '').toString().toLowerCase();
+      return transferNumber.contains(q) ||
+          sourceName.contains(q) ||
+          destName.contains(q);
+    }).toList();
+
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
 
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 8),
-      itemCount: transfers.length,
+      itemCount: filteredTransfers.length,
       itemBuilder: (context, index) {
-        final t = transfers[index];
+        final t = filteredTransfers[index];
         final status = t['status'] as String? ?? '';
         final items = List<Map<String, dynamic>>.from(
             (t['items'] as List?)?.map((e) => Map<String, dynamic>.from(e as Map)) ?? []);

@@ -16,6 +16,7 @@ import '../../services/DashboardThemeService.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/ScreenActionService.dart';
+import '../../services/core/GlobalSearchService.dart';
 
 enum ExpenseSortOption {
   dateAddedDesc,
@@ -135,6 +136,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
     final actionService = context.watch<ScreenActionService>();
+    final searchService = context.watch<GlobalSearchService>();
+    final currentSearchQuery = searchService.query;
 
     if (actionService.pendingAction == ScreenAction.newExpense) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -159,6 +162,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       _currentBranchIds = List.from(branchIds);
       _expensesStream = expenseService.getExpensesStream(_currentBranchIds);
     }
+
+    // Removed duplicate definitions
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -287,9 +292,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                }
              }
 
-             if (_searchQuery.isNotEmpty) {
-               if (!e.title.toLowerCase().contains(_searchQuery) &&
-                   !(e.vendorName?.toLowerCase().contains(_searchQuery) ?? false)) {
+             if (currentSearchQuery.isNotEmpty) {
+               if (!e.title.toLowerCase().contains(currentSearchQuery) &&
+                   !(e.vendorName?.toLowerCase().contains(currentSearchQuery) ?? false)) {
                  return false;
                }
              }

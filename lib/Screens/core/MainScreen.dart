@@ -1084,10 +1084,10 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAppBarSearch({required String hint, required BuildContext context}) {
+  Widget _buildAppBarSearch({required String hint, required BuildContext context, double width = 300}) {
     final searchService = context.watch<GlobalSearchService>();
     return Container(
-      width: 300,
+      width: width,
       margin: const EdgeInsets.only(right: 16),
       child: TextField(
         onChanged: (v) => searchService.updateQuery(v.trim().toLowerCase()),
@@ -1143,20 +1143,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'Purchases':
         return []; // Moved to main actions in _buildAppBar
       case 'Suppliers':
-        return [
-          buildSearch(hint: 'Search Suppliers...'),
-          buildButton(
-            icon: Icons.upload_file_rounded,
-            label: 'Import',
-            onTap: () => actionService.triggerAction(ScreenAction.importSuppliers),
-          ),
-          buildButton(
-            icon: Icons.add,
-            label: 'Add Supplier',
-            filled: true,
-            onTap: () => actionService.triggerAction(ScreenAction.addSupplier),
-          ),
-        ];
+        return []; // Moved to main actions in _buildAppBar
       case 'Staff Management':
         return [
           buildButton(
@@ -1167,18 +1154,9 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ];
       case 'Riders':
-        return [
-          buildButton(
-            icon: Icons.person_add,
-            label: 'Add Rider',
-            filled: true,
-            onTap: () => actionService.triggerAction(ScreenAction.addRider),
-          ),
-        ];
+        return []; // Moved to main actions in _buildAppBar
       case 'Assignments':
-        return [
-          buildSearch(hint: 'Search order, customer, phone...'),
-        ];
+        return []; // Moved to main actions in _buildAppBar
       case 'Attendance':
         return [
           buildButton(
@@ -1188,28 +1166,9 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ];
       case 'Expenses':
-        return [
-          buildButton(
-            icon: Icons.add,
-            label: 'New Expense',
-            filled: true,
-            onTap: () => actionService.triggerAction(ScreenAction.newExpense),
-          ),
-          buildButton(
-            icon: Icons.settings,
-            label: 'Budgets',
-            onTap: () => actionService.triggerAction(ScreenAction.setBudgets),
-          ),
-        ];
+        return []; // Moved to main actions in _buildAppBar
       case 'Central Kitchen':
-        return [
-          buildButton(
-            icon: Icons.add,
-            label: 'New Transfer',
-            filled: true,
-            onTap: () => actionService.triggerAction(ScreenAction.newTransfer),
-          ),
-        ];
+        return []; // Moved to main actions in _buildAppBar
       default:
         return [];
     }
@@ -1263,7 +1222,12 @@ class _HomeScreenState extends State<HomeScreen> {
         if (appBarTitle == 'Dashboard' ||
             appBarTitle == 'Inventory' ||
             appBarTitle == 'Orders' ||
-            appBarTitle == 'Purchases') ...[
+            appBarTitle == 'Purchases' ||
+            appBarTitle == 'Riders' ||
+            appBarTitle == 'Assignments' ||
+            appBarTitle == 'Suppliers' ||
+            appBarTitle == 'Expenses' ||
+            appBarTitle == 'Central Kitchen') ...[
           if (appBarTitle == 'Dashboard')
             TextButton.icon(
               onPressed: () => ExportReportDialog.show(context),
@@ -1349,6 +1313,80 @@ class _HomeScreenState extends State<HomeScreen> {
               filled: true,
               onTap: () =>
                   actionService.triggerAction(ScreenAction.newPurchaseOrder),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+          ],
+          if (appBarTitle == 'Riders') ...[
+            if (!isMobile)
+              _buildAppBarSearch(hint: 'Search rider name...', context: context),
+            _buildAppBarButton(
+              icon: Icons.person_add,
+              label: 'Add Rider',
+              filled: true,
+              onTap: () => actionService.triggerAction(ScreenAction.addRider),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+          ],
+          if (appBarTitle == 'Assignments') ...[
+            if (!isMobile)
+              _buildAppBarSearch(
+                  hint: 'Search order, customer, phone...', context: context),
+          ],
+          if (appBarTitle == 'Suppliers') ...[
+            if (!isMobile)
+              _buildAppBarSearch(
+                  hint: 'Search Suppliers...',
+                  width: 200,
+                  context: context),
+            _buildAppBarButton(
+              icon: Icons.upload_file_rounded,
+              label: 'Import',
+              onTap: () =>
+                  actionService.triggerAction(ScreenAction.importSuppliers),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+            _buildAppBarButton(
+              icon: Icons.add,
+              label: 'Add Supplier',
+              filled: true,
+              onTap: () =>
+                  actionService.triggerAction(ScreenAction.addSupplier),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+          ],
+          if (appBarTitle == 'Expenses') ...[
+            if (!isMobile)
+              _buildAppBarSearch(hint: 'Search expenses...', context: context),
+            _buildAppBarButton(
+              icon: Icons.settings,
+              label: 'Budgets',
+              onTap: () => actionService.triggerAction(ScreenAction.setBudgets),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+            _buildAppBarButton(
+              icon: Icons.add,
+              label: 'New Expense',
+              filled: true,
+              onTap: () => actionService.triggerAction(ScreenAction.newExpense),
+              primary: Theme.of(context).colorScheme.primary,
+              context: context,
+            ),
+          ],
+          if (appBarTitle == 'Central Kitchen') ...[
+            if (!isMobile)
+              _buildAppBarSearch(
+                  hint: 'Search transfers...', context: context),
+            _buildAppBarButton(
+              icon: Icons.add,
+              label: 'New Transfer',
+              filled: true,
+              onTap: () =>
+                  actionService.triggerAction(ScreenAction.newTransfer),
               primary: Theme.of(context).colorScheme.primary,
               context: context,
             ),
