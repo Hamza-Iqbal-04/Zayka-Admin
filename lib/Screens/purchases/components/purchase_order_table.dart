@@ -22,13 +22,24 @@ class PurchaseOrderTable extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     if (orders.isEmpty) {
       return Container(
         padding: const EdgeInsets.all(48),
         decoration: BoxDecoration(
-          color: theme.cardColor,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: theme.dividerColor),
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: [
+            BoxShadow(
+              color: isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05),
+              blurRadius: 24,
+              spreadRadius: -4,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
         child: Column(
           children: [
@@ -54,16 +65,17 @@ class PurchaseOrderTable extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.dividerColor),
-        boxShadow: theme.brightness == Brightness.light ? [
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.03),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05),
+            blurRadius: 24,
+            spreadRadius: -4,
+            offset: const Offset(0, 8),
           ),
-        ] : [],
+        ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Theme(

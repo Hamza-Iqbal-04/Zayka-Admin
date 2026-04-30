@@ -205,7 +205,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'system');
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           // ── Header bar ──────────────────────────────────────
@@ -611,20 +611,22 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   // ══════════════════════════════════════════════════════════════
 
   Widget _buildValueAndContextCard() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.red.shade100),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: isDark ? glassBorder : Colors.red.withOpacity(0.15), width: 1),
         boxShadow: [
           BoxShadow(
-            color: Colors.red.withOpacity(0.04),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
           ),
         ],
       ),
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -845,31 +847,38 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required Widget child,
     Widget? trailing,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final primary = Theme.of(context).colorScheme.primary;
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Theme.of(context).dividerColor!),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, color: Colors.deepPurple, size: 22),
+              Icon(icon, color: primary, size: 22),
               const SizedBox(width: 10),
               Text(title,
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.bold)),
+                  style: TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold,
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      letterSpacing: -0.3)),
               if (trailing != null) ...[const Spacer(), trailing],
             ],
           ),
@@ -890,6 +899,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     String? Function(String?)? validator,
     ValueChanged<String>? onChanged,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return TextFormField(
       controller: controller,
       maxLines: maxLines,
@@ -901,19 +911,23 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         prefixText: prefixText,
         helperText: helperText,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: BorderSide(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(
+            color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          ),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: BorderSide(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(
+            color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          ),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 2),
         ),
         filled: true,
-        fillColor: Colors.white,
+        fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
       ),
     );
   }

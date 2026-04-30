@@ -73,12 +73,35 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    // ✅ Premium Layout Box Config
+    final Color cardBg =
+        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? const Color(0xFF4A148C).withOpacity(0.15)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor:
+          Colors.transparent, // ✅ Let MainScreen canvas show through
       body: Column(
         children: [
-          _buildOrderTypeTabs(),
-          _buildStatusFilterBar(),
+          const SizedBox(height: 24),
+          _buildOrderTypeTabs(primary, isDark),
+          const SizedBox(height: 8),
+          _buildStatusFilterBar(primary, isDark),
           Expanded(
             child: Row(
               children: [
@@ -88,8 +111,15 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                   child: TabBarView(
                     controller: _tabController,
                     children: _orderTypeMap.values
-                        .map(
-                            (t) => _buildOrderTable(t, userScope, branchFilter, currentSearchQuery))
+                        .map((t) => _buildOrderTable(
+                            t,
+                            userScope,
+                            branchFilter,
+                            currentSearchQuery,
+                            cardBg,
+                            glassBorder,
+                            premiumShadow,
+                            isDark))
                         .toList(),
                   ),
                 ),
@@ -105,6 +135,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                         _selectedOrderDoc = null;
                         _selectedOrderId = null;
                       }),
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                      isDark: isDark,
                     ),
                   ),
               ],
@@ -115,29 +149,38 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     );
   }
 
-  // _buildHeader and _buildExportButton removed — replaced by AppScreenHeader in build()
-
-  // ─── Order Type Tabs ───
-  Widget _buildOrderTypeTabs() {
-    final primary = Theme.of(context).colorScheme.primary;
+  // ─── Order Type Tabs (Premium Pill Style) ───
+  Widget _buildOrderTypeTabs(Color primary, bool isDark) {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF101010)
-          : Theme.of(context).cardColor,
+      margin: const EdgeInsets.symmetric(horizontal: 24),
+      decoration: BoxDecoration(
+        color:
+            isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
+      ),
       child: TabBar(
         controller: _tabController,
-        labelColor: primary,
-        unselectedLabelColor: Theme.of(context).unselectedWidgetColor,
-        indicatorColor: primary,
-        indicatorSize: TabBarIndicatorSize.label,
-        labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-        tabs: _orderTypeMap.keys.map((t) => Tab(text: t)).toList(),
+        indicator: BoxDecoration(
+          color: primary,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        labelColor: Colors.white,
+        unselectedLabelColor: isDark ? Colors.white70 : Colors.grey.shade700,
+        labelStyle: const TextStyle(
+            fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 0.5),
+        unselectedLabelStyle: const TextStyle(
+            fontSize: 13, fontWeight: FontWeight.w600, letterSpacing: 0.5),
+        indicatorSize: TabBarIndicatorSize.tab,
+        dividerColor: Colors.transparent,
+        padding: const EdgeInsets.all(4),
+        tabs:
+            _orderTypeMap.keys.map((t) => Tab(text: t.toUpperCase())).toList(),
       ),
     );
   }
 
   // ─── Status Filter Bar ───
-  Widget _buildStatusFilterBar() {
+  Widget _buildStatusFilterBar(Color primary, bool isDark) {
     final statuses = [
       ('All', 'all', Icons.apps),
       ('Pending', AppConstants.statusPending, Icons.schedule),
@@ -158,19 +201,17 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       ('Paid', AppConstants.statusPaid, Icons.payments),
       ('Cancelled', AppConstants.statusCancelled, Icons.cancel),
     ];
+
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).cardColor,
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 24),
         child: Row(
           children: statuses.map((s) {
             final isSelected = _statusFilter == s.$2;
-            const primary = Color(0xFF4A148C);
             final color = s.$2 == 'all' ? primary : StatusUtils.getColor(s.$2);
+
             return Padding(
               padding: const EdgeInsets.only(right: 8),
               child: FilterChip(
@@ -179,8 +220,8 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                     size: 14, color: isSelected ? Colors.white : color),
                 label: Text(s.$1),
                 selected: isSelected,
-                selectedColor: primary,
-                backgroundColor: color.withOpacity(0.15),
+                selectedColor: color,
+                backgroundColor: color.withOpacity(0.08),
                 labelStyle: TextStyle(
                   color: isSelected ? Colors.white : color,
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
@@ -202,10 +243,19 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   }
 
   // ─── Order Table ───
-  Widget _buildOrderTable(String orderType, UserScopeService userScope,
-      BranchFilterService branchFilter, String currentSearchQuery) {
+  Widget _buildOrderTable(
+      String orderType,
+      UserScopeService userScope,
+      BranchFilterService branchFilter,
+      String currentSearchQuery,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      bool isDark) {
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
+    final primary = Theme.of(context).colorScheme.primary;
+
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
       stream: OrderService().getOrdersStreamMerged(
           orderType: orderType,
@@ -214,8 +264,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
           filterBranchIds: filterBranchIds),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-              child: CircularProgressIndicator(color: Color(0xFF4A148C)));
+          return Center(child: CircularProgressIndicator(color: primary));
         }
         if (!snapshot.hasData || snapshot.data!.isEmpty) {
           return Center(
@@ -247,25 +296,26 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
         }
 
         return Container(
-          margin: const EdgeInsets.all(16),
+          margin: EdgeInsets.fromLTRB(
+              24, 16, _selectedOrderDoc != null ? 16 : 24, 24),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).cardColor,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Theme.of(context).dividerColor),
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24), // ✅ Premium Floating Card
+            border: Border.all(color: glassBorder),
+            boxShadow: premiumShadow,
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
               // Table header
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 decoration: BoxDecoration(
-                  color:
-                      const Color(0xFF4A148C).withOpacity(0.04),
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(12)),
+                  color: isDark
+                      ? primary.withOpacity(0.05)
+                      : const Color(0xFFF9FAFB),
+                  border: Border(bottom: BorderSide(color: glassBorder)),
                 ),
                 child: const Row(
                   children: [
@@ -279,18 +329,19 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                   ],
                 ),
               ),
-              const Divider(height: 1),
               // Table body
               Expanded(
                 child: ListView.separated(
+                  padding: const EdgeInsets.all(8),
                   itemCount: orders.length,
-                  separatorBuilder: (_, __) =>
-                      Divider(height: 1, color: Theme.of(context).dividerColor),
+                  separatorBuilder: (_, __) => Divider(
+                      height: 1, color: glassBorder, indent: 12, endIndent: 12),
                   itemBuilder: (context, index) {
                     final order = orders[index];
                     final data = order.data();
                     final isSelected = _selectedOrderId == order.id;
-                    return _buildOrderRow(order, data, isSelected, orderType);
+                    return _buildOrderRow(
+                        order, data, isSelected, orderType, primary, isDark);
                   },
                 ),
               ),
@@ -301,8 +352,13 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     );
   }
 
-  Widget _buildOrderRow(QueryDocumentSnapshot<Map<String, dynamic>> order,
-      Map<String, dynamic> data, bool isSelected, String orderType) {
+  Widget _buildOrderRow(
+      QueryDocumentSnapshot<Map<String, dynamic>> order,
+      Map<String, dynamic> data,
+      bool isSelected,
+      String orderType,
+      Color primary,
+      bool isDark) {
     final status = data['status'] ?? 'pending';
     final statusColor = StatusUtils.getColor(status);
     final orderNum =
@@ -322,122 +378,140 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
             (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
         .join(' ');
 
-    return InkWell(
-      onTap: () => setState(() {
-        _selectedOrderId = order.id;
-        _selectedOrderDoc = order;
-      }),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? const Color(0xFF4A148C).withOpacity(0.05)
-              : null,
-          border: isSelected
-              ? const Border(
-                  left: BorderSide(
-                      color: Color(0xFF4A148C), width: 3))
-              : null,
-        ),
-        child: Row(
-          children: [
-            Expanded(
-                flex: 2,
-                child: Text('#$orderNum',
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: isSelected
-                            ? const Color(0xFF4A148C)
-                            : Theme.of(context).textTheme.bodyLarge?.color,
-                        fontSize: 13))),
-            Expanded(
-              flex: 3,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                      AppConstants.isDineInOrder(orderType) &&
-                              tableNumber.isNotEmpty
-                          ? 'Table $tableNumber'
-                          : customerName,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: InkWell(
+        onTap: () => setState(() {
+          _selectedOrderId = order.id;
+          _selectedOrderDoc = order;
+        }),
+        borderRadius: BorderRadius.circular(16),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+              color: isSelected
+                  ? primary.withOpacity(isDark ? 0.15 : 0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(
+                  16), // ✅ Soft rounded highlight instead of hard border
+              border: Border.all(
+                color:
+                    isSelected ? primary.withOpacity(0.5) : Colors.transparent,
+              )),
+          child: Row(
+            children: [
+              Expanded(
+                  flex: 2,
+                  child: Text('#$orderNum',
                       style: TextStyle(
-                          fontWeight: FontWeight.w500,
-                          fontSize: 13,
-                          color: Theme.of(context).textTheme.bodyLarge?.color),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                  if (customerPhone.isNotEmpty)
-                    Text(customerPhone,
+                          fontWeight: FontWeight.w800,
+                          color: isSelected
+                              ? primary
+                              : Theme.of(context).textTheme.bodyLarge?.color,
+                          fontSize: 14))),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        AppConstants.isDineInOrder(orderType) &&
+                                tableNumber.isNotEmpty
+                            ? 'Table $tableNumber'
+                            : customerName,
                         style: TextStyle(
-                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
                             color:
-                                Theme.of(context).textTheme.bodySmall?.color)),
-                ],
-              ),
-            ),
-            Expanded(
-              flex: 2,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color:
-                      const Color(0xFF4A148C).withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(4),
+                                Theme.of(context).textTheme.bodyLarge?.color),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    if (customerPhone.isNotEmpty)
+                      Text(customerPhone,
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.color)),
+                  ],
                 ),
-                child: Text(displayOrderType,
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFF4A148C)),
-                    textAlign: TextAlign.center),
               ),
-            ),
-            Expanded(
+              Expanded(
                 flex: 2,
-                child: Text(
-                    '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFF4A148C),
-                        fontSize: 13))),
-            Expanded(
-              flex: 2,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: statusColor.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                          shape: BoxShape.circle, color: statusColor)),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                        StatusUtils.getDisplayText(status,
-                            orderType: orderType),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: primary.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(displayOrderType,
                         style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            color: statusColor),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
+                            color: primary),
+                        textAlign: TextAlign.center),
                   ),
-                ]),
+                ),
               ),
-            ),
-            Expanded(
+              Expanded(
+                  flex: 2,
+                  child: Text(
+                      '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: primary,
+                          fontSize: 14))),
+              Expanded(
                 flex: 2,
-                child: Text(timeStr,
-                    style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).textTheme.bodySmall?.color))),
-            Icon(Icons.chevron_right,
-                size: 20, color: Theme.of(context).disabledColor),
-          ],
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: statusColor.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle, color: statusColor)),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                            StatusUtils.getDisplayText(status,
+                                orderType: orderType),
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: statusColor),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                      ),
+                    ]),
+                  ),
+                ),
+              ),
+              Expanded(
+                  flex: 2,
+                  child: Text(timeStr,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).textTheme.bodySmall?.color,
+                          fontWeight: FontWeight.w500))),
+              Icon(Icons.chevron_right,
+                  size: 20,
+                  color:
+                      isSelected ? primary : Theme.of(context).disabledColor),
+            ],
+          ),
         ),
       ),
     );
@@ -451,10 +525,10 @@ class _ColHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(text,
       style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.bold,
-          color: const Color(0xFF4A148C).withOpacity(0.6),
-          letterSpacing: 1));
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: Theme.of(context).colorScheme.primary.withOpacity(0.6),
+          letterSpacing: 0.5));
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -464,11 +538,21 @@ class _OrderDetailPanel extends StatefulWidget {
   final DocumentSnapshot order;
   final UserScopeService userScope;
   final VoidCallback onClose;
-  const _OrderDetailPanel(
-      {super.key,
-      required this.order,
-      required this.userScope,
-      required this.onClose});
+  final Color cardBg;
+  final Color glassBorder;
+  final List<BoxShadow> premiumShadow;
+  final bool isDark;
+
+  const _OrderDetailPanel({
+    super.key,
+    required this.order,
+    required this.userScope,
+    required this.onClose,
+    required this.cardBg,
+    required this.glassBorder,
+    required this.premiumShadow,
+    required this.isDark,
+  });
   @override
   State<_OrderDetailPanel> createState() => _OrderDetailPanelState();
 }
@@ -513,15 +597,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => PosPaymentDialog(
-        totalAmount: 0, // Since we are not adding new items
+        totalAmount: 0,
         existingTableTotal: totalAmount,
         existingOrders: [order],
         branchIds: branchIds,
         returnPaymentOnly: true,
-        onPaymentComplete: (orderId) {
-          // Note: returnPaymentOnly: true makes the dialog pop with PoSPayment return value
-          // so this callback is not strictly required for the logic but required by constructor.
-        },
+        onPaymentComplete: (orderId) {},
       ),
     );
 
@@ -741,29 +822,23 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             status != AppConstants.statusRiderAssigned;
 
         return Container(
+          margin: const EdgeInsets.only(
+              right: 24, bottom: 24, top: 16), // ✅ Floating margin
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).cardColor,
-            border:
-                Border(left: BorderSide(color: Theme.of(context).dividerColor)),
-            boxShadow: [
-              BoxShadow(
-                  color:
-                      Theme.of(context).colorScheme.onSurface.withOpacity(0.05),
-                  blurRadius: 10,
-                  offset: const Offset(-2, 0))
-            ],
+            color: widget.cardBg,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: widget.glassBorder),
+            boxShadow: widget.premiumShadow,
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
               // ── Panel Header ──
               Container(
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
-                    border: Border(
-                        bottom:
-                            BorderSide(color: Theme.of(context).dividerColor))),
+                    border:
+                        Border(bottom: BorderSide(color: widget.glassBorder))),
                 child: Column(
                   children: [
                     Row(
@@ -818,7 +893,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                                     .bodySmall
                                     ?.color)),
                     ]),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 16),
                     // Print KOT + Receipt buttons
                     Row(children: [
                       Expanded(
@@ -837,13 +912,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                                     .colorScheme
                                     .primary
                                     .withOpacity(0.3)),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8)),
+                                borderRadius: BorderRadius.circular(10)),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () =>
@@ -855,11 +930,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                           style: OutlinedButton.styleFrom(
                             foregroundColor:
                                 Theme.of(context).textTheme.bodyLarge?.color,
-                            side: BorderSide(
-                                color: Theme.of(context).dividerColor),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            side: BorderSide(color: widget.glassBorder),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8)),
+                                borderRadius: BorderRadius.circular(10)),
                           ),
                         ),
                       ),
@@ -878,14 +952,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                       _buildRefundSection(data),
                       // Customer Info
                       _sectionTitle('Customer Details'),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       _buildCustomerInfo(data, orderType),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 24),
                       // ── Auto-Assignment Tracker (prominent body placement) ──
                       if (isAutoAssigning &&
                           !ResponsiveHelper.isMobile(context))
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 20),
+                          padding: const EdgeInsets.only(bottom: 24),
                           child: AutoAssignmentTracker(
                             orderId: widget.order.id,
                             compact: false,
@@ -894,25 +968,25 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                         ),
                       // Items
                       _sectionTitle('Itemized Order'),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       ...items.map((item) => _buildItemRow(item)),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 24),
                       // Special Instructions
                       if (specialInstructions.isNotEmpty) ...[
                         Container(
-                          padding: const EdgeInsets.all(12),
+                          padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: Colors.orange.withOpacity(0.05),
                             border: Border.all(
                                 color: Colors.orange.withOpacity(0.2)),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(16),
                           ),
                           child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(Icons.info_outline,
-                                    color: Colors.orange, size: 18),
-                                const SizedBox(width: 8),
+                                const Icon(Icons.info_outline,
+                                    color: Colors.orange, size: 20),
+                                const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
                                       crossAxisAlignment:
@@ -920,34 +994,48 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                                       children: [
                                         const Text('INSTRUCTIONS',
                                             style: TextStyle(
-                                                fontSize: 10,
+                                                fontSize: 11,
                                                 fontWeight: FontWeight.bold,
-                                                color: Colors.orange)),
-                                        const SizedBox(height: 4),
+                                                color: Colors.orange,
+                                                letterSpacing: 0.5)),
+                                        const SizedBox(height: 6),
                                         Text('"$specialInstructions"',
                                             style: TextStyle(
-                                                fontSize: 12,
+                                                fontSize: 13,
                                                 color: Theme.of(context)
                                                     .textTheme
                                                     .bodyMedium
                                                     ?.color
-                                                    ?.withOpacity(0.6),
+                                                    ?.withOpacity(0.8),
                                                 fontStyle: FontStyle.italic)),
                                       ]),
                                 ),
                               ]),
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 24),
                       ],
                       // Payment Summary
                       _sectionTitle('Payment Summary'),
-                      const SizedBox(height: 10),
-                      _summaryRow('Subtotal', subtotal),
-                      if (deliveryFee > 0)
-                        _summaryRow('Delivery Fee', deliveryFee),
-                      Divider(
-                          height: 20, color: Theme.of(context).dividerColor),
-                      _summaryRow('Total', total, isTotal: true),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: widget.isDark
+                              ? const Color(0xFF13111C)
+                              : const Color(0xFFF9FAFB),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: widget.glassBorder),
+                        ),
+                        child: Column(
+                          children: [
+                            _summaryRow('Subtotal', subtotal),
+                            if (deliveryFee > 0)
+                              _summaryRow('Delivery Fee', deliveryFee),
+                            Divider(height: 24, color: widget.glassBorder),
+                            _summaryRow('Total', total, isTotal: true),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -964,26 +1052,26 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
 
   Widget _sectionTitle(String t) => Text(t.toUpperCase(),
       style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.bold,
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
           color: Theme.of(context).colorScheme.primary.withOpacity(0.5),
-          letterSpacing: 1.5));
+          letterSpacing: 1.2));
 
   Widget _summaryRow(String label, double amount, {bool isTotal = false}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
         Text(label,
             style: TextStyle(
-                fontSize: isTotal ? 15 : 13,
-                fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
+                fontSize: isTotal ? 16 : 14,
+                fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
                 color: isTotal
                     ? Theme.of(context).textTheme.bodyLarge?.color
                     : Theme.of(context).textTheme.bodySmall?.color)),
         Text('${AppConstants.currencySymbol}${amount.toStringAsFixed(2)}',
             style: TextStyle(
-                fontSize: isTotal ? 15 : 13,
-                fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
+                fontSize: isTotal ? 16 : 14,
+                fontWeight: isTotal ? FontWeight.w900 : FontWeight.w600,
                 color: isTotal
                     ? Theme.of(context).colorScheme.primary
                     : Theme.of(context).textTheme.bodyLarge?.color)),
@@ -1005,11 +1093,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     }
 
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: widget.isDark
+            ? const Color(0xFF13111C)
+            : const Color(0xFFF9FAFB), // ✅ Clean inner box
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: widget.glassBorder),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _detailRow(Icons.person, 'Customer', name),
@@ -1020,8 +1110,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           _detailRow(Icons.location_on, 'Address', addressText),
         if (AppConstants.isTakeawayOrder(orderType) && carPlate.isNotEmpty)
           _detailRow(Icons.directions_car, 'Car Plate', carPlate),
-        if (data['source'] != null && data['source'].toString().toLowerCase() != 'pos')
-          _detailRow(Icons.info_outline, 'Source', data['source'].toString().toUpperCase()),
+        if (data['source'] != null &&
+            data['source'].toString().toLowerCase() != 'pos')
+          _detailRow(Icons.info_outline, 'Source',
+              data['source'].toString().toUpperCase()),
         if (data['riderId']?.toString().isNotEmpty == true)
           _detailRow(
               Icons.delivery_dining, 'Rider', data['riderId'].toString()),
@@ -1031,23 +1123,24 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
 
   Widget _detailRow(IconData icon, String label, String value) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(children: [
         Icon(icon,
             size: 16,
             color: Theme.of(context).colorScheme.primary.withOpacity(0.6)),
-        const SizedBox(width: 10),
+        const SizedBox(width: 12),
         SizedBox(
             width: 80,
             child: Text(label,
                 style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                     color: Theme.of(context).textTheme.bodySmall?.color))),
         Expanded(
             child: Text(value,
                 style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                     color: Theme.of(context).textTheme.bodyLarge?.color),
                 overflow: TextOverflow.ellipsis)),
       ]),
@@ -1071,71 +1164,75 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Container(
-            width: 40,
-            height: 40,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                borderRadius: BorderRadius.circular(8)),
+                color: widget.isDark
+                    ? Colors.white.withOpacity(0.05)
+                    : const Color(0xFFF9FAFB),
+                border: Border.all(color: widget.glassBorder),
+                borderRadius: BorderRadius.circular(12)),
             child: item['imageUrl'] != null
                 ? ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(12),
                     child: Image.network(item['imageUrl'],
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => const Icon(Icons.fastfood,
                             color: Colors.grey, size: 20)))
                 : const Icon(Icons.fastfood, color: Colors.grey, size: 20),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 14),
           Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
                 if (isCombo)
                   Container(
-                    margin: const EdgeInsets.only(right: 6),
+                    margin: const EdgeInsets.only(right: 8),
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                         color: Theme.of(context)
                             .colorScheme
                             .primary
                             .withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(4)),
+                        borderRadius: BorderRadius.circular(6)),
                     child: Text('COMBO',
                         style: TextStyle(
-                            fontSize: 8,
-                            fontWeight: FontWeight.bold,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
                             color: Theme.of(context).colorScheme.primary)),
                   ),
                 if (hasDiscount)
                   Container(
-                    margin: const EdgeInsets.only(right: 6),
+                    margin: const EdgeInsets.only(right: 8),
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                         color: Colors.green.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(4)),
+                        borderRadius: BorderRadius.circular(6)),
                     child: const Text('PROMO',
                         style: TextStyle(
-                            fontSize: 8,
-                            fontWeight: FontWeight.bold,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
                             color: Colors.green)),
                   ),
                 Flexible(
                     child: Text(name,
                         style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
                             color:
                                 Theme.of(context).textTheme.bodyLarge?.color))),
               ]),
+              const SizedBox(height: 2),
               Text('Qty: $qty',
                   style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       color: Theme.of(context).textTheme.bodySmall?.color)),
             ]),
           ),
@@ -1144,14 +1241,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
               Text(
                   '${AppConstants.currencySymbol}${(price * qty).toStringAsFixed(2)}',
                   style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       color: Theme.of(context).disabledColor,
                       decoration: TextDecoration.lineThrough)),
             Text(
                 '${AppConstants.currencySymbol}${(finalPrice * qty).toStringAsFixed(2)}',
                 style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
                     color: hasDiscount
                         ? Colors.green.shade700
                         : Theme.of(context).textTheme.bodyLarge?.color)),
@@ -1159,13 +1256,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         ]),
         if (subItems.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.only(left: 52, top: 4),
+            padding: const EdgeInsets.only(left: 58, top: 6),
             child: Column(
                 children: subItems.map((s) {
               final sName = s['name']?.toString() ?? 'Item';
               final sQty = (s['quantity'] as num? ?? 1).toInt();
               return Padding(
-                padding: const EdgeInsets.only(bottom: 2),
+                padding: const EdgeInsets.only(bottom: 4),
                 child: Row(children: [
                   Icon(Icons.subdirectory_arrow_right,
                       size: 14,
@@ -1173,10 +1270,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                           .colorScheme
                           .primary
                           .withOpacity(0.5)),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 8),
                   Text(sQty > 1 ? '$sName (x$sQty)' : sName,
                       style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: Theme.of(context).textTheme.bodySmall?.color)),
                 ]),
               );
@@ -1191,41 +1288,41 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     if (refund == null || refund['status'] != 'pending')
       return const SizedBox.shrink();
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
           color: Colors.red.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(color: Colors.red.withOpacity(0.2))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Icon(Icons.money_off, color: Colors.red.shade700, size: 18),
-          const SizedBox(width: 8),
+          Icon(Icons.money_off, color: Colors.red.shade700, size: 20),
+          const SizedBox(width: 10),
           Text('Refund Request',
               style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
                   color: Colors.red.shade900)),
         ]),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Text('Reason: ${refund['reason'] ?? 'No reason'}',
-            style: TextStyle(fontSize: 12, color: Colors.red.shade800)),
+            style: TextStyle(fontSize: 13, color: Colors.red.shade800)),
         if (refund['imageUrl'] != null &&
             refund['imageUrl'].toString().isNotEmpty) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           ClipRRect(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(12),
             child: Image.network(refund['imageUrl'],
-                height: 120,
+                height: 140,
                 width: double.infinity,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(
-                    height: 60,
+                    height: 80,
                     color: Theme.of(context).dividerColor,
                     child: const Icon(Icons.broken_image, color: Colors.grey))),
           ),
         ],
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         if (_isProcessingRefund)
           const Center(child: CircularProgressIndicator(strokeWidth: 2))
         else
@@ -1234,17 +1331,28 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
               child: OutlinedButton(
                 onPressed: () => _handleRefundAction(false, refund['imageUrl']),
                 style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.grey.shade700),
-                child: const Text('Reject', style: TextStyle(fontSize: 12)),
+                    foregroundColor: Colors.grey.shade700,
+                    side: BorderSide(color: Colors.grey.withOpacity(0.5)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10))),
+                child: const Text('Reject',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 12),
             Expanded(
               child: ElevatedButton(
                 onPressed: () => _handleRefundAction(true, refund['imageUrl']),
                 style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.red, foregroundColor: Colors.white),
-                child: const Text('Approve', style: TextStyle(fontSize: 12)),
+                    backgroundColor: Colors.red,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    elevation: 0),
+                child: const Text('Approve',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
               ),
             ),
           ]),
@@ -1272,25 +1380,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final needsManualAssignment = status == AppConstants.statusNeedsAssignment;
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.primary.withOpacity(0.03),
-        border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+        border: Border(top: BorderSide(color: widget.glassBorder)),
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
       ),
       child: Column(children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text('Total Payable',
-              style: TextStyle(
-                  fontSize: 13,
-                  color:
-                      Theme.of(context).colorScheme.primary.withOpacity(0.6))),
-          Text('${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
-              style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).textTheme.bodyLarge?.color)),
-        ]),
-        const SizedBox(height: 12),
         if (_isLoading)
           Center(
               child: Padding(
@@ -1409,10 +1505,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           SizedBox(
             width: double.infinity,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               decoration: BoxDecoration(
                 color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                     color: Theme.of(context)
                         .colorScheme
@@ -1478,11 +1574,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         child: OutlinedButton.icon(
           onPressed: _handleCancelPress,
           icon: const Icon(Icons.cancel, size: 16),
-          label: const Text('Cancel Order'),
+          label: const Text('Cancel Order',
+              style: TextStyle(fontWeight: FontWeight.bold)),
           style: OutlinedButton.styleFrom(
             foregroundColor: Colors.red,
-            side: const BorderSide(color: Colors.red),
-            padding: const EdgeInsets.symmetric(vertical: 12),
+            side: BorderSide(color: Colors.red.withOpacity(0.5)),
+            padding: const EdgeInsets.symmetric(vertical: 14),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
@@ -1490,7 +1587,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       ));
     }
 
-    return Wrap(spacing: 8, runSpacing: 8, children: buttons);
+    return Wrap(spacing: 12, runSpacing: 12, children: buttons);
   }
 
   Widget _actionBtn(
@@ -1500,13 +1597,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       child: ElevatedButton.icon(
         onPressed: onTap,
         icon: Icon(icon, size: 18),
-        label: Text(label),
+        label: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
         style: ElevatedButton.styleFrom(
           backgroundColor: color,
           foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 14),
+          padding: const EdgeInsets.symmetric(vertical: 16),
           shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           elevation: 0,
         ),
       ),
@@ -1594,7 +1691,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
           const SizedBox(height: 12),
           // ── Search ──
           TextField(
-            onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
+            onChanged: (v) =>
+                setState(() => _searchQuery = v.trim().toLowerCase()),
             decoration: InputDecoration(
               hintText: 'Search by name or phone...',
               prefixIcon: Icon(Icons.search, size: 18, color: theme.hintColor),
@@ -1643,8 +1741,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
               return _buildErrorState(snapshot.error.toString());
             }
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return Center(
-                  child: CircularProgressIndicator(color: primary));
+              return Center(child: CircularProgressIndicator(color: primary));
             }
             if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
               return _buildEmptyState('No riders found in the system.\n'
@@ -1658,12 +1755,9 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             if (_searchQuery.isNotEmpty) {
               riders = riders.where((doc) {
                 final d = doc.data() as Map<String, dynamic>;
-                final name =
-                    (d['name'] ?? '').toString().toLowerCase();
-                final phone =
-                    (d['phone'] ?? '').toString().toLowerCase();
-                final email =
-                    (d['email'] ?? '').toString().toLowerCase();
+                final name = (d['name'] ?? '').toString().toLowerCase();
+                final phone = (d['phone'] ?? '').toString().toLowerCase();
+                final email = (d['email'] ?? '').toString().toLowerCase();
                 return name.contains(_searchQuery) ||
                     phone.contains(_searchQuery) ||
                     email.contains(_searchQuery);
@@ -1694,8 +1788,9 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
               if (brA != brB) return brA ? -1 : 1;
 
               // Finally sort by name
-              return (dA['name'] ?? '').toString().compareTo(
-                  (dB['name'] ?? '').toString());
+              return (dA['name'] ?? '')
+                  .toString()
+                  .compareTo((dB['name'] ?? '').toString());
             });
 
             if (riders.isEmpty) {
@@ -1707,15 +1802,12 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             final allDocs = snapshot.data!.docs;
             final availableCount = allDocs
                 .where((d) =>
-                    _getRiderStatus(
-                        d.data() as Map<String, dynamic>) ==
+                    _getRiderStatus(d.data() as Map<String, dynamic>) ==
                     'available')
                 .length;
             final busyCount = allDocs
                 .where((d) =>
-                    _getRiderStatus(
-                        d.data() as Map<String, dynamic>) ==
-                    'busy')
+                    _getRiderStatus(d.data() as Map<String, dynamic>) == 'busy')
                 .length;
 
             return Column(children: [
@@ -1731,8 +1823,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                           color: theme.textTheme.bodySmall?.color)),
                   const Spacer(),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
                         color: Colors.green.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(8)),
@@ -1744,8 +1836,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                   ),
                   const SizedBox(width: 6),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
                         color: Colors.orange.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(8)),
@@ -1773,8 +1865,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                     final vehicleMap =
                         (d['vehicle'] as Map?)?.cast<String, dynamic>() ??
                             <String, dynamic>{};
-                    final vehicleType =
-                        vehicleMap['type']?.toString() ?? '';
+                    final vehicleType = vehicleMap['type']?.toString() ?? '';
                     final assignedOrder =
                         d['assignedOrderId']?.toString() ?? '';
                     final branchMatch = _isBranchMatch(d);
@@ -1857,8 +1948,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                               // Info
                               Expanded(
                                 child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Row(children: [
                                       Flexible(
@@ -1866,28 +1956,23 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                                             style: TextStyle(
                                                 fontWeight: FontWeight.w700,
                                                 fontSize: 13,
-                                                color: theme.textTheme
-                                                    .bodyLarge?.color),
-                                            overflow:
-                                                TextOverflow.ellipsis),
+                                                color: theme.textTheme.bodyLarge
+                                                    ?.color),
+                                            overflow: TextOverflow.ellipsis),
                                       ),
                                       if (branchMatch) ...[
                                         const SizedBox(width: 6),
                                         Container(
-                                          padding:
-                                              const EdgeInsets.symmetric(
-                                                  horizontal: 5,
-                                                  vertical: 1),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 5, vertical: 1),
                                           decoration: BoxDecoration(
-                                              color:
-                                                  primary.withOpacity(0.1),
+                                              color: primary.withOpacity(0.1),
                                               borderRadius:
                                                   BorderRadius.circular(4)),
                                           child: Text('BRANCH',
                                               style: TextStyle(
                                                   fontSize: 8,
-                                                  fontWeight:
-                                                      FontWeight.w800,
+                                                  fontWeight: FontWeight.w800,
                                                   color: primary)),
                                         ),
                                       ],
@@ -1897,41 +1982,39 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                                       if (phone.isNotEmpty) ...[
                                         Icon(Icons.phone,
                                             size: 11,
-                                            color: theme.textTheme
-                                                .bodySmall?.color),
+                                            color: theme
+                                                .textTheme.bodySmall?.color),
                                         const SizedBox(width: 3),
                                         Text(phone,
                                             style: TextStyle(
                                                 fontSize: 11,
-                                                color: theme.textTheme
-                                                    .bodySmall?.color)),
+                                                color: theme.textTheme.bodySmall
+                                                    ?.color)),
                                       ],
                                       if (vehicleType.isNotEmpty) ...[
                                         const SizedBox(width: 8),
                                         Icon(Icons.two_wheeler,
                                             size: 11,
-                                            color: theme.textTheme
-                                                .bodySmall?.color),
+                                            color: theme
+                                                .textTheme.bodySmall?.color),
                                         const SizedBox(width: 3),
                                         Text(vehicleType,
                                             style: TextStyle(
                                                 fontSize: 11,
-                                                color: theme.textTheme
-                                                    .bodySmall?.color)),
+                                                color: theme.textTheme.bodySmall
+                                                    ?.color)),
                                       ],
                                     ]),
                                     if (riderStatus == 'busy' &&
                                         assignedOrder.isNotEmpty)
                                       Padding(
-                                        padding:
-                                            const EdgeInsets.only(top: 2),
+                                        padding: const EdgeInsets.only(top: 2),
                                         child: Text(
                                             'On order: #${assignedOrder.length > 6 ? assignedOrder.substring(0, 6).toUpperCase() : assignedOrder}',
                                             style: TextStyle(
                                                 fontSize: 10,
                                                 color: Colors.orange,
-                                                fontWeight:
-                                                    FontWeight.w600)),
+                                                fontWeight: FontWeight.w600)),
                                       ),
                                   ],
                                 ),
@@ -1943,21 +2026,18 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                                     horizontal: 8, vertical: 4),
                                 decoration: BoxDecoration(
                                     color: statusColor.withOpacity(0.1),
-                                    borderRadius:
-                                        BorderRadius.circular(12)),
+                                    borderRadius: BorderRadius.circular(12)),
                                 child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(statusIcon,
-                                          size: 12,
-                                          color: statusColor),
+                                          size: 12, color: statusColor),
                                       const SizedBox(width: 4),
                                       Text(statusLabel,
                                           style: TextStyle(
                                               color: statusColor,
                                               fontSize: 10,
-                                              fontWeight:
-                                                  FontWeight.bold)),
+                                              fontWeight: FontWeight.bold)),
                                     ]),
                               ),
                             ]),
@@ -1974,9 +2054,10 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
       ),
       actions: [
         TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Cancel',
-                style: TextStyle(color: theme.textTheme.bodySmall?.color))),
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel',
+              style: TextStyle(color: theme.textTheme.bodySmall?.color)),
+        ),
       ],
     );
   }
@@ -1987,8 +2068,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
     final theme = Theme.of(context);
     return FilterChip(
       showCheckmark: false,
-      avatar: Icon(icon,
-          size: 14, color: isSelected ? Colors.white : color),
+      avatar: Icon(icon, size: 14, color: isSelected ? Colors.white : color),
       label: Text(label),
       selected: isSelected,
       selectedColor: color,
@@ -2001,8 +2081,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
       onSelected: (_) => setState(() => _statusFilter = value),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: BorderSide(
-            color: isSelected ? color : color.withOpacity(0.3)),
+        side: BorderSide(color: isSelected ? color : color.withOpacity(0.3)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -2096,7 +2175,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
     if (status == 'offline') {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Cannot assign an offline rider. They must come online first.'),
+          content: Text(
+              'Cannot assign an offline rider. They must come online first.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -2108,7 +2188,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
       showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(children: [
             Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 24),
             const SizedBox(width: 10),
@@ -2123,14 +2204,18 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
               '${assignedOrder.isNotEmpty ? ' (#${assignedOrder.length > 6 ? assignedOrder.substring(0, 6).toUpperCase() : assignedOrder})' : ''}.\n\n'
               'Reassigning will override their current assignment. '
               'Use this only if the other order is already completed or can wait.',
-              style: TextStyle(fontSize: 13, height: 1.5, color: Theme.of(ctx).textTheme.bodyMedium?.color),
+              style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: Theme.of(ctx).textTheme.bodyMedium?.color),
             ),
           ]),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: Text('Cancel',
-                  style: TextStyle(color: Theme.of(ctx).textTheme.bodySmall?.color)),
+                  style: TextStyle(
+                      color: Theme.of(ctx).textTheme.bodySmall?.color)),
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx, true),

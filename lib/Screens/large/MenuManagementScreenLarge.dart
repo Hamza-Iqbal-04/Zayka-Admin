@@ -31,8 +31,9 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Row(
         children: [
           // LEFT PANE: CATEGORIES
@@ -40,8 +41,10 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
             width: 350, // Fixed width for categories
             child: Container(
               decoration: BoxDecoration(
-                color: theme.cardColor,
-                border: Border(right: BorderSide(color: theme.dividerColor)),
+                color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+                border: Border(right: BorderSide(
+                  color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                )),
               ),
               child: Column(
                 children: [
@@ -103,17 +106,15 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
 
   Widget _buildCategoriesHeader() {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-          color: theme.cardColor,
-          border: Border(bottom: BorderSide(color: theme.dividerColor)),
-          boxShadow: [
-            BoxShadow(
-                color: Colors.black.withOpacity(0.02),
-                offset: const Offset(0, 2),
-                blurRadius: 4)
-          ]),
+        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        border: Border(bottom: BorderSide(
+          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        )),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -141,18 +142,16 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
 
   Widget _buildMenuItemsHeader() {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       decoration: BoxDecoration(
-          color: theme.cardColor,
-          border: Border(bottom: BorderSide(color: theme.dividerColor)),
-          boxShadow: [
-            BoxShadow(
-                color: Colors.black.withOpacity(0.02),
-                offset: const Offset(0, 2),
-                blurRadius: 4)
-          ]),
+        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        border: Border(bottom: BorderSide(
+          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        )),
+      ),
       child: Row(
         children: [
           Expanded(
@@ -162,11 +161,11 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
                 hintText: 'Search items...',
                 prefixIcon: Icon(Icons.search, color: theme.hintColor),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(16),
                   borderSide: BorderSide.none,
                 ),
                 filled: true,
-                fillColor: theme.inputDecorationTheme.fillColor,
+                fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               ),
               onChanged: (val) => setState(() => _searchQuery = val),
@@ -271,6 +270,7 @@ class _CategoriesList extends StatelessWidget {
             final data = doc.data() as Map<String, dynamic>;
             final isSelected = doc.id == selectedCategoryId;
             final theme = Theme.of(context);
+            final isDark = theme.brightness == Brightness.dark;
             final primary = theme.colorScheme.primary;
 
             // Simplified Card for List View
@@ -278,24 +278,30 @@ class _CategoriesList extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 8),
               child: InkWell(
                 onTap: () => onCategorySelected(doc.id),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 child: Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                      color: isSelected ? primary : theme.cardColor,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isSelected ? primary : theme.dividerColor,
-                        width: isSelected ? 2 : 1,
-                      ),
-                      boxShadow: isSelected
-                          ? []
-                          : [
-                              BoxShadow(
-                                  color: Colors.black.withOpacity(0.03),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 2))
-                            ]),
+                    color: isSelected
+                        ? primary
+                        : (isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isSelected
+                          ? primary
+                          : (isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+                      width: isSelected ? 2 : 1,
+                    ),
+                    boxShadow: isSelected
+                        ? []
+                        : [
+                            BoxShadow(
+                              color: isDark ? const Color(0xFF4A148C).withOpacity(0.08) : Colors.black.withOpacity(0.04),
+                              blurRadius: 12,
+                              spreadRadius: -2,
+                              offset: const Offset(0, 4),
+                            ),
+                          ]),
                   child: Row(
                     children: [
                       Container(

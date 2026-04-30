@@ -330,7 +330,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           _buildHeader(isDark),

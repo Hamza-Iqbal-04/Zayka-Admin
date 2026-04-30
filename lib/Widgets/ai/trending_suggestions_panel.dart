@@ -312,20 +312,22 @@ class _TrendingCard extends StatelessWidget {
             ? const Color(0xFFEF4444) // Red
             : const Color(0xFFF59E0B); // Amber
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark 
-            ? Colors.white.withOpacity(0.02) 
-            : Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        boxShadow: Theme.of(context).brightness == Brightness.dark ? [] : [
+        boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 15,
-            offset: const Offset(0, 8),
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: glassBorder),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),

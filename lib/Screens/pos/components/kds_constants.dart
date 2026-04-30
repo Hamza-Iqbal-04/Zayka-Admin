@@ -47,7 +47,9 @@ class KDSConfig {
         return const Color(0xFFE91E63); // Pink
       case 'talabat':
         return const Color(0xFFFF6F00); // Orange
-      case 'keta':
+      case 'rafeeq':
+        return const Color(0xFFE91E63); // Pink/Red
+      case 'keeta':
         return const Color(0xFF4CAF50); // Green
       case 'pos':
         return Colors.deepPurple;
@@ -67,8 +69,10 @@ class KDSConfig {
         return 'SNOONU';
       case 'talabat':
         return 'TALABAT';
-      case 'keta':
-        return 'KETA';
+      case 'rafeeq':
+        return 'RAFEEQ';
+      case 'keeta':
+        return 'KEETA';
       case 'pos':
         return 'POS';
       case 'app':
@@ -86,7 +90,8 @@ class KDSConfig {
     switch (source?.toLowerCase()) {
       case 'snoonu':
       case 'talabat':
-      case 'keta':
+      case 'rafeeq':
+      case 'keeta':
         return Icons.delivery_dining;
       case 'pos':
         return Icons.point_of_sale;

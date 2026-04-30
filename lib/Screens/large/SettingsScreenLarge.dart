@@ -50,6 +50,15 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     final userScope = context.watch<UserScopeService>();
     final authService = context.read<AuthService>();
     final allowedSections = _availableSections(userScope);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    // ✅ Define the premium card theme here so we can apply it to the main content wrapper
+    final Color cardBg =
+        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+
     final effectiveSelectedSection = allowedSections.contains(_selectedSection)
         ? _selectedSection
         : (allowedSections.isNotEmpty
@@ -59,32 +68,58 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     _ensureValidSelectedSection(allowedSections);
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor:
+          isDark ? const Color(0xFF13111C) : const Color(0xFFF3F4F6),
       body: SafeArea(
         child: Row(
           children: [
             _buildModernSettingsSidebar(context, userScope, authService),
             Expanded(
-              child: Container(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+              child: Padding(
+                padding: const EdgeInsets.only(
+                    top: 16, right: 16, bottom: 16, left: 0),
                 child: Column(
                   children: [
-                    _buildContentHeader(effectiveSelectedSection),
+                    _buildContentHeader(
+                        effectiveSelectedSection, isDark, cardBg, glassBorder),
                     SizedBox(
                         height:
-                            effectiveSelectedSection == 'app_theme' ? 0 : 8),
+                            effectiveSelectedSection == 'app_theme' ? 0 : 16),
                     Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(28),
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 180),
-                          child: KeyedSubtree(
-                            key: ValueKey(effectiveSelectedSection),
-                            child: _buildContent(
-                              userScope,
-                              allowedSections,
-                              effectiveSelectedSection,
+                      // ✅ Added the premium elevated container wrapper around the inner pages
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(color: glassBorder, width: 1),
+                          boxShadow: [
+                            BoxShadow(
+                              color: isDark
+                                  ? const Color(0xFF4A148C).withOpacity(0.15)
+                                  : Colors.black.withOpacity(0.06),
+                              blurRadius: 32,
+                              spreadRadius: -4,
+                              offset: const Offset(0, 12),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(24),
+                          // ✅ Theme override forces all inner pages to become transparent and inherit the premium card background
+                          child: Theme(
+                            data: Theme.of(context).copyWith(
+                              scaffoldBackgroundColor: Colors.transparent,
+                            ),
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 180),
+                              child: KeyedSubtree(
+                                key: ValueKey(effectiveSelectedSection),
+                                child: _buildContent(
+                                  userScope,
+                                  allowedSections,
+                                  effectiveSelectedSection,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -197,7 +232,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       case 'timings':
         return '';
       case 'history':
-        return ''; // User requested removal
+        return '';
       case 'staff':
         return '';
       case 'branches':
@@ -215,21 +250,24 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     }
   }
 
-  Widget _buildContentHeader(String selectedSection) {
+  Widget _buildContentHeader(
+      String selectedSection, bool isDark, Color cardBg, Color glassBorder) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).cardColor,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
+          // ✅ Deep premium shadow matching MainScreen
           BoxShadow(
-            color: Theme.of(context).colorScheme.onSurface.withOpacity(0.03),
-            blurRadius: 18,
-            offset: const Offset(0, 10),
+            color: isDark
+                ? const Color(0xFF4A148C).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -301,7 +339,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       prefixIcon: Icon(Icons.search,
                           color: Theme.of(context).disabledColor, size: 18),
                       filled: true,
-                      fillColor: Theme.of(context).brightness == Brightness.dark
+                      fillColor: isDark
                           ? Colors.white.withOpacity(0.05)
                           : const Color(0xFFF1F5F9),
                       border: OutlineInputBorder(
@@ -346,7 +384,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   }),
                 ),
                 const SizedBox(width: 10),
-                // Date filter button — calls into the embedded OrderHistoryScreen
+                // Date filter button
                 StatefulBuilder(builder: (ctx, localSetState) {
                   return OutlinedButton.icon(
                     onPressed: () {
@@ -433,7 +471,6 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 if (selectedSection == 'promotions')
                   ElevatedButton.icon(
                     onPressed: () {
-                      // Trigger the launch campaign through the static global key
                       PromotionsScreenLargeState.globalKey.currentState
                           ?.launchCampaign();
                     },
@@ -454,7 +491,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 Container(
                   width: 1,
                   height: 32,
-                  color: Theme.of(context).dividerColor,
+                  color: Theme.of(context)
+                      .dividerColor
+                      .withOpacity(isDark ? 0.3 : 0.1),
                 ),
                 const SizedBox(width: 16),
               ],
@@ -502,14 +541,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return const RestaurantTimingScreen();
       case 'history':
         return OrderHistoryScreen(key: OrderHistoryScreen.globalKey);
-      // Placeholder for StaffManagementScreen check
       case 'staff':
         return const StaffManagementScreenLarge();
       case 'branches':
         return const BranchManagementScreenLarge();
       case 'analytics':
         return const AnalyticsScreenLarge();
-
       case 'promotions':
         return const PromotionsScreenLarge();
       case 'tables':
@@ -530,12 +567,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
     final Color sidebarBg = isDark
-        ? const Color(0xFF1C1B1B).withOpacity(0.85)
-        : Theme.of(context).cardColor;
+        ? const Color(0xFF1D1B26).withOpacity(0.85) // Matches MainScreen
+        : Colors.white;
 
     final Color glassBorder = isDark
         ? const Color(0xFF4A4452).withOpacity(0.15)
-        : Theme.of(context).dividerColor.withOpacity(0.15);
+        : Colors.black.withOpacity(0.06);
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
@@ -545,14 +582,16 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       decoration: BoxDecoration(
         color: sidebarBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
+        border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
+          // ✅ Deep premium shadow matching MainScreen
           BoxShadow(
             color: isDark
-                ? const Color(0xFF4A148C).withOpacity(0.12)
-                : Colors.black.withOpacity(0.04),
-            blurRadius: 40,
-            offset: const Offset(0, 20),
+                ? const Color(0xFF4A148C).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -561,7 +600,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         child: Column(
           children: [
             _buildSettingsSidebarHeader(isDark),
-            const Divider(height: 1, color: Color(0xFF4A4452), thickness: 0.5),
+            Divider(
+                height: 1,
+                color: isDark
+                    ? const Color(0xFF4A4452)
+                    : Colors.black.withOpacity(0.06),
+                thickness: 1),
             Expanded(
               child: ListView(
                 padding: EdgeInsets.symmetric(
@@ -682,7 +726,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: Color(0xFF4A4452), thickness: 0.5),
+            Divider(
+                height: 1,
+                color: isDark
+                    ? const Color(0xFF4A4452)
+                    : Colors.black.withOpacity(0.06),
+                thickness: 1),
             _buildSettingsSidebarFooter(isDark, userScope, authService),
           ],
         ),
@@ -941,8 +990,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         ),
       );
     }
-    return const Divider(
-        height: 32, indent: 16, endIndent: 16, color: Color(0xFF4A4452));
+    return Divider(
+        height: 32,
+        indent: 16,
+        endIndent: 16,
+        color:
+            isDark ? const Color(0xFF4A4452) : Colors.black.withOpacity(0.06));
   }
 
   Widget _buildSettingsSidebarFooter(

@@ -173,7 +173,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     });
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           Expanded(
@@ -257,12 +257,15 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   Widget _buildSearchBar(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       width: 280,
       decoration: BoxDecoration(
-        color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: theme.dividerColor),
+        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        ),
       ),
       child: TextField(
         controller: _searchCtrl,
@@ -300,21 +303,37 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Widget _statusFilterButton(String label, String value, ThemeData theme) {
     final isSelected = _filter == value;
+    final isDark = theme.brightness == Brightness.dark;
     return InkWell(
       onTap: () => setState(() => _filter = value),
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: isSelected ? theme.colorScheme.primary.withOpacity(0.1) : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
+          color: isSelected
+              ? theme.colorScheme.primary.withOpacity(isDark ? 0.18 : 0.1)
+              : (isDark ? const Color(0xFF1D1B26).withOpacity(0.5) : Colors.white),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isSelected
+                ? theme.colorScheme.primary.withOpacity(0.4)
+                : (isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+          ),
+          boxShadow: isSelected ? [] : [
+            BoxShadow(
+              color: isDark ? Colors.black.withOpacity(0.2) : Colors.black.withOpacity(0.03),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
         ),
         child: Text(
           label,
           style: TextStyle(
-          color: isSelected ? theme.colorScheme.primary : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+            color: isSelected ? theme.colorScheme.primary : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
             fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-            fontSize: 14,
+            fontSize: 13,
           ),
         ),
       ),
@@ -383,7 +402,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             isDense: true,
             contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             filled: true,
-            fillColor: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.white,
+            fillColor: theme.brightness == Brightness.dark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
             prefixIcon: Icon(Icons.eco_outlined, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
             suffixIcon: _selectedIngredientFilter != null || textEditingController.text.isNotEmpty
                 ? IconButton(
@@ -397,16 +416,20 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                   )
                 : null,
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(color: theme.dividerColor),
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide.none,
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(color: theme.dividerColor),
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide(
+                color: theme.brightness == Brightness.dark
+                    ? const Color(0xFF4A4452).withOpacity(0.15)
+                    : Colors.black.withOpacity(0.06),
+              ),
             ),
             focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(color: theme.colorScheme.primary),
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide(color: theme.colorScheme.primary, width: 1.5),
             ),
           ),
           onChanged: (val) {

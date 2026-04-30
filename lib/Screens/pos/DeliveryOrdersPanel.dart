@@ -15,7 +15,7 @@ import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
 
 // ── Platform Filter ─────────────────────────────────────────────
-enum DeliveryPlatform { all, snoonu, talabat, keta, whatsapp, takeaway, dineIn }
+enum DeliveryPlatform { all, snoonu, talabat, rafeeq, keeta, whatsapp, takeaway, dineIn }
 
 extension DeliveryPlatformExt on DeliveryPlatform {
   String get label {
@@ -26,8 +26,10 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return 'Snoonu';
       case DeliveryPlatform.talabat:
         return 'Talabat';
-      case DeliveryPlatform.keta:
-        return 'Keta';
+      case DeliveryPlatform.rafeeq:
+        return 'Rafeeq';
+      case DeliveryPlatform.keeta:
+        return 'Keeta';
       case DeliveryPlatform.whatsapp:
         return 'WhatsApp';
       case DeliveryPlatform.takeaway:
@@ -45,7 +47,9 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return const Color(0xFF00C853);
       case DeliveryPlatform.talabat:
         return const Color(0xFFFF6F00);
-      case DeliveryPlatform.keta:
+      case DeliveryPlatform.rafeeq:
+        return const Color(0xFFE91E63);
+      case DeliveryPlatform.keeta:
         return Colors.blueAccent;
       case DeliveryPlatform.whatsapp:
         return const Color(0xFF25D366);
@@ -64,7 +68,9 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return Icons.electric_moped;
       case DeliveryPlatform.talabat:
         return Icons.moped;
-      case DeliveryPlatform.keta:
+      case DeliveryPlatform.rafeeq:
+        return Icons.delivery_dining_rounded;
+      case DeliveryPlatform.keeta:
         return Icons.shopping_bag;
       case DeliveryPlatform.whatsapp:
         return Icons.message;
@@ -117,32 +123,62 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        _buildPlatformTabs(),
-        Expanded(
-          child: Row(
-            children: [
-              // Left side: Orders list (40% width)
-              Expanded(
-                flex: 4,
-                child: Container(
-                  decoration: BoxDecoration(
-                    border:
-                        Border(right: BorderSide(color: Theme.of(context).dividerColor)),
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.all(24.0),
+      child: Column(
+        children: [
+          _buildPlatformTabs(),
+          const SizedBox(height: 24),
+          Expanded(
+            child: Row(
+              children: [
+                // Left side: Orders list (40% width)
+                Expanded(
+                  flex: 4,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: glassBorder, width: 1),
+                      boxShadow: premiumShadow,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: _buildOrdersList(),
                   ),
-                  child: _buildOrdersList(),
                 ),
-              ),
-              // Right side: Order Details (60% width)
-              Expanded(
-                flex: 6,
-                child: _buildOrderDetailView(),
-              ),
-            ],
+                const SizedBox(width: 24),
+                // Right side: Order Details (60% width)
+                Expanded(
+                  flex: 6,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: glassBorder, width: 1),
+                      boxShadow: premiumShadow,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: _buildOrderDetailView(),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -413,8 +449,11 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
       case DeliveryPlatform.talabat:
         query = query.where('source', isEqualTo: 'talabat');
         break;
-      case DeliveryPlatform.keta:
-        query = query.where('source', isEqualTo: 'keta');
+      case DeliveryPlatform.keeta:
+        query = query.where('source', isEqualTo: 'keeta');
+        break;
+      case DeliveryPlatform.rafeeq:
+        query = query.where('source', isEqualTo: 'rafeeq');
         break;
       case DeliveryPlatform.whatsapp:
         query = query.where('source', isEqualTo: 'whatsapp');
@@ -432,7 +471,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         // By default, if "All" is selected in this specific panel, we might want
         // to show all ACTIVE orders across these categories.
         // But the previous logic was specifically for delivery aggregators.
-        // User wants "all on going orders of snoonu, keta, talabat, takeaway and dine"
+        // User wants "all on going orders of snoonu, keeta, talabat, rafeeq, takeaway and dine"
         break;
     }
 
@@ -460,7 +499,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
     // Client-side filter for "All" view to include user's requested types
     if (_selectedPlatform == DeliveryPlatform.all) {
-      final isRequestedSource = ['snoonu', 'talabat', 'keta', 'whatsapp'].contains(source);
+      final isRequestedSource = ['snoonu', 'talabat', 'rafeeq', 'keeta', 'whatsapp'].contains(source);
       final isRequestedType = [
         AppConstants.orderTypeDineIn,
         AppConstants.orderTypeTakeaway
@@ -1145,7 +1184,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         !isPaid;
 
     // Aggregators usually don't have "LOAD ORDER" as they flow to KDS/Rider assignment
-    final isAggregator = ['snoonu', 'talabat', 'keta'].contains(source);
+    final isAggregator = ['snoonu', 'talabat', 'rafeeq', 'keeta'].contains(source);
     final showLoadOrder = isOngoing && !isAggregator;
 
     if (data['status'] == AppConstants.statusPending) {
@@ -1425,7 +1464,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
     } else if (source == 'talabat') {
       iconData = Icons.moped;
       color = const Color(0xFFFF6F00);
-    } else if (source == 'keta') {
+    } else if (source == 'keeta' || source == 'rafeeq') {
       iconData = Icons.shopping_bag;
       color = Colors.blueAccent;
     } else {

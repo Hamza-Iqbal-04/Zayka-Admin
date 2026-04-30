@@ -7,6 +7,9 @@
       "hosting": {
         "qore-app": [
           "qr-mddprod-2954f"
+        ],
+        "admin-panel": [
+          "mddprod-admin"
         ]
       }
     }

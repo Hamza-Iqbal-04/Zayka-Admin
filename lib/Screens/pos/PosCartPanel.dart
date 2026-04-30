@@ -44,7 +44,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
     return Stack(
       children: [
         Container(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+          color: Colors.transparent,
           child: Column(
             children: [
               // ── Order Type Selector ──

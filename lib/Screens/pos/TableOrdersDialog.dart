@@ -34,7 +34,15 @@ class TableOrdersDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF4A4452).withOpacity(0.15)
+              : Colors.black.withOpacity(0.06),
+        ),
+      ),
       child: Container(
         width: 580,
         constraints: const BoxConstraints(maxHeight: 640),
@@ -818,7 +826,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.grey.withValues(alpha: 0.12)),
             boxShadow: [

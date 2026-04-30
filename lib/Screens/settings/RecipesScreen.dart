@@ -42,7 +42,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           _buildHeader(context, userScope, branchIds),
@@ -90,8 +90,9 @@ class _RecipesScreenState extends State<RecipesScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white,
+      color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Column(
         children: [
@@ -100,12 +101,11 @@ class _RecipesScreenState extends State<RecipesScreen> {
             decoration: InputDecoration(
               hintText: 'Search recipes…',
               hintStyle: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.4)),
-              prefixIcon:
-                  Icon(Icons.search_rounded, color: Colors.deepPurple.shade300),
+              prefixIcon: Icon(Icons.search_rounded, color: Colors.deepPurple.shade300),
               filled: true,
-              fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+              fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
               border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
                   borderSide: BorderSide.none),
               contentPadding: const EdgeInsets.symmetric(vertical: 14),
             ),
@@ -318,18 +318,22 @@ class _RecipeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final r = recipe;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: glassBorder, width: 1),
       ),
       child: Material(
         color: Colors.transparent,

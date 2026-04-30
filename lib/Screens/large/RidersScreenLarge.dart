@@ -65,14 +65,8 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     if (_loggedFirestoreErrors.contains(cacheKey)) return;
     _loggedFirestoreErrors.add(cacheKey);
 
-    final urlMatch = RegExp(r'https?://\S+').firstMatch(message);
-    final indexUrl = urlMatch?.group(0);
-
     debugPrint('Firestore query failed for $queryName');
     debugPrint(message);
-    if (indexUrl != null) {
-      debugPrint('Create index link: $indexUrl');
-    }
   }
 
   void _updateStableStreams(
@@ -117,7 +111,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
       _directoryStream = query.snapshots();
 
-      // 2. Map Query (Always online or on_delivery + branch filter)
+      // 2. Map Query
       Query<Map<String, dynamic>> mapQuery = FirebaseFirestore.instance
           .collection('staff')
           .where('staffType', isEqualTo: 'driver')
@@ -134,7 +128,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
       _mapStream = mapQuery.snapshots();
 
-      // 3. Tracking Query (Always on_delivery + branch filter)
+      // 3. Tracking Query
       Query<Map<String, dynamic>> trackingQuery = FirebaseFirestore.instance
           .collection('staff')
           .where('staffType', isEqualTo: 'driver')
@@ -163,7 +157,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   @override
   void initState() {
     super.initState();
-    // Initial metrics fetch will happen in build/updateStableStreams
   }
 
   @override
@@ -176,13 +169,12 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   }
 
   void _fetchMetrics(List<String> branchIds) {
-    // Cancel existing subscriptions
     _activeRidersSub?.cancel();
     _todayOrdersSub?.cancel();
     _deliveredOrdersSub?.cancel();
     _incidentsSub?.cancel();
 
-    // 1. Active riders (online or on_delivery)
+    // 1. Active riders
     Query<Map<String, dynamic>> ridersQuery = FirebaseFirestore.instance
         .collection('staff')
         .where('staffType', isEqualTo: 'driver')
@@ -200,9 +192,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
     _activeRidersSub = ridersQuery.snapshots().listen((snapshot) {
       if (mounted) {
-        setState(() {
-          _activeRiderCount = snapshot.docs.length;
-        });
+        setState(() => _activeRiderCount = snapshot.docs.length);
       }
     });
 
@@ -229,13 +219,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
     _todayOrdersSub = ordersQuery.snapshots().listen((snapshot) {
       if (mounted) {
-        setState(() {
-          _totalOrdersToday = snapshot.docs.length;
-        });
+        setState(() => _totalOrdersToday = snapshot.docs.length);
       }
     });
 
-    // 3. Delivered orders for rating and delivery time
+    // 3. Delivered orders
     Query<Map<String, dynamic>> deliveredQuery = FirebaseFirestore.instance
         .collection('Orders')
         .where('status', isEqualTo: 'delivered');
@@ -258,8 +246,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
       for (var doc in snapshot.docs) {
         final data = doc.data();
-
-        // Rating — driverRating is canonical, fallback to riderRating
         final rawRating = data['driverRating'] ?? data['riderRating'];
         double? ratingVal;
         if (rawRating is num) {
@@ -272,7 +258,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
           ratedCount++;
         }
 
-        // Duration
         final duration = data['deliveryDuration'];
         if (duration is num) {
           totalDuration += duration.toDouble();
@@ -306,9 +291,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
     _incidentsSub = incidentsQuery.snapshots().listen((snapshot) {
       if (mounted) {
-        setState(() {
-          _activeIncidents = snapshot.docs.length;
-        });
+        setState(() => _activeIncidents = snapshot.docs.length);
       }
     });
   }
@@ -319,16 +302,35 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     final branchFilter = context.watch<BranchFilterService>();
     final theme = Theme.of(context);
 
+    // ✅ 1. THE FIX: Set scaffold background to transparent so MainScreen's white container shows through
+    final Color scaffoldBg = Colors.transparent;
+
+    // ✅ 2. PREMIUM BOX STYLES: Match MainScreen's floating circular containers
+    final bool isDark = theme.brightness == Brightness.dark;
+    final Color cardBg =
+        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? const Color(0xFF4A148C).withOpacity(0.15)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-
     _updateStableStreams(filterBranchIds, userScope.branchIds);
 
     final searchService = context.watch<GlobalSearchService>();
     final actionService = context.watch<ScreenActionService>();
     final currentSearchQuery = searchService.query;
 
-    // Handle AppBar actions
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (actionService.pendingAction == ScreenAction.addRider) {
         actionService.clearAction();
@@ -337,140 +339,175 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     });
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: scaffoldBg,
       body: Column(
         children: [
-          // ========== SCROLLABLE CONTENT ==========
           Expanded(
             child: SingleChildScrollView(
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(32),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        // Top metrics info
                         Text(
                           'Monitoring $_activeRiderCount active riders across delivery zones.',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                               color: theme.textTheme.bodyMedium?.color
-                                  ?.withOpacity(0.6)),
+                                  ?.withOpacity(0.6),
+                              fontSize: 16),
                         ),
                         const SizedBox(height: 24),
 
-                      // Performance Metrics Row (real data)
-                      _buildMetricsRow(theme.primaryColor),
-                      const SizedBox(height: 24),
+                        // Performance Metrics Row
+                        _buildMetricsRow(
+                            theme.primaryColor, isDark, cardBg, premiumShadow),
+                        const SizedBox(height: 32),
 
-                      // Three‑column grid
-                      SizedBox(
-                        height: 800, // Constrained height for full page scroll
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // LEFT COLUMN: Rider list
-                            Container(
-                              width: 320,
-                              margin: const EdgeInsets.only(right: 16),
-                              child: _directoryStream == null
-                                  ? const Center(
-                                      child: CircularProgressIndicator())
-                                  : _buildRiderList(
-                                      _directoryStream!, theme.primaryColor, currentSearchQuery),
-                            ),
-
-                            // MIDDLE COLUMN: Map + Active tracking
-                            Expanded(
-                              flex: 5,
-                              child: Column(
-                                children: [
-                                  Expanded(
-                                    flex: 3,
-                                    child: _isMapFullscreen
-                                        ? Container(
-                                            decoration: BoxDecoration(
-                                              color: theme.cardColor,
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                              border: Border.all(
-                                                  color: theme.dividerColor),
-                                            ),
-                                            child: Center(
-                                              child: Text('Map is Fullscreen',
-                                                  style: TextStyle(
-                                                      color: theme.textTheme
-                                                          .bodyMedium?.color
-                                                          ?.withOpacity(0.5),
-                                                      fontWeight:
-                                                          FontWeight.bold)),
-                                            ),
-                                          )
-                                        : _buildMapSection(
-                                            theme, theme.primaryColor),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Expanded(
-                                    flex: 2,
-                                    child: _buildActiveTracking(
-                                        theme, theme.primaryColor),
-                                  ),
-                                ],
+                        // Three‑column grid
+                        SizedBox(
+                          height: 800,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              // LEFT COLUMN: Rider list
+                              Container(
+                                width: 320,
+                                margin: const EdgeInsets.only(right: 20),
+                                child: _directoryStream == null
+                                    ? const Center(
+                                        child: CircularProgressIndicator())
+                                    : _buildRiderList(
+                                        _directoryStream!,
+                                        theme.primaryColor,
+                                        currentSearchQuery,
+                                        cardBg,
+                                        glassBorder,
+                                        premiumShadow,
+                                        isDark),
                               ),
-                            ),
-                            const SizedBox(width: 16),
 
-                            // RIGHT COLUMN: Rider details
-                            Expanded(
-                              flex: 3,
-                              child: _selectedDriverDoc != null
-                                  ? _DriverDetailPaneNew(
-                                      driverDoc: _selectedDriverDoc!,
-                                      userScope: userScope,
-                                      onClose: () => setState(() {
-                                        _selectedDriverId = null;
-                                        _selectedDriverDoc = null;
-                                      }),
-                                    )
-                                  : Center(
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          Icon(Icons.two_wheeler,
-                                              size: 64,
-                                              color: theme.dividerColor),
-                                          const SizedBox(height: 16),
-                                          Text(
-                                            'Select a rider to view details',
-                                            style: TextStyle(
-                                                color: theme
-                                                    .textTheme.bodyMedium?.color
-                                                    ?.withOpacity(0.5),
-                                                fontSize: 16),
-                                          ),
-                                        ],
-                                      ),
+                              // MIDDLE COLUMN: Map + Active tracking
+                              Expanded(
+                                flex: 5,
+                                child: Column(
+                                  children: [
+                                    Expanded(
+                                      flex: 3,
+                                      child: _isMapFullscreen
+                                          ? Container(
+                                              decoration: BoxDecoration(
+                                                color: cardBg,
+                                                borderRadius:
+                                                    BorderRadius.circular(24),
+                                                border: Border.all(
+                                                    color: glassBorder),
+                                                boxShadow: premiumShadow,
+                                              ),
+                                              child: Center(
+                                                child: Text('Map is Fullscreen',
+                                                    style: TextStyle(
+                                                        color: theme.textTheme
+                                                            .bodyMedium?.color
+                                                            ?.withOpacity(0.5),
+                                                        fontWeight:
+                                                            FontWeight.bold)),
+                                              ),
+                                            )
+                                          : _buildMapSection(
+                                              theme,
+                                              theme.primaryColor,
+                                              cardBg,
+                                              glassBorder,
+                                              premiumShadow),
                                     ),
-                            ),
-                          ],
+                                    const SizedBox(height: 20),
+                                    Expanded(
+                                      flex: 2,
+                                      child: _buildActiveTracking(
+                                          theme,
+                                          theme.primaryColor,
+                                          cardBg,
+                                          glassBorder,
+                                          premiumShadow,
+                                          isDark),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 20),
+
+                              // RIGHT COLUMN: Rider details
+                              Expanded(
+                                flex: 3,
+                                child: _selectedDriverDoc != null
+                                    ? _DriverDetailPaneNew(
+                                        driverDoc: _selectedDriverDoc!,
+                                        userScope: userScope,
+                                        onClose: () => setState(() {
+                                          _selectedDriverId = null;
+                                          _selectedDriverDoc = null;
+                                        }),
+                                        cardBg: cardBg,
+                                        glassBorder: glassBorder,
+                                        premiumShadow: premiumShadow,
+                                      )
+                                    : Container(
+                                        decoration: BoxDecoration(
+                                          color: cardBg,
+                                          borderRadius:
+                                              BorderRadius.circular(24),
+                                          border: Border.all(
+                                              color: glassBorder, width: 1),
+                                          boxShadow: premiumShadow,
+                                        ),
+                                        child: Center(
+                                          child: Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              Icon(Icons.two_wheeler,
+                                                  size: 64,
+                                                  color: theme.dividerColor),
+                                              const SizedBox(height: 16),
+                                              Text(
+                                                'Select a rider to view details',
+                                                style: TextStyle(
+                                                    color: theme.textTheme
+                                                        .bodyMedium?.color
+                                                        ?.withOpacity(0.5),
+                                                    fontSize: 16),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
-        if (_isMapFullscreen)
+          if (_isMapFullscreen)
             Expanded(
               child: Stack(
                 children: [
                   Positioned.fill(
                     child: Container(
                       color: Theme.of(context).scaffoldBackgroundColor,
-                      child: _buildMapSection(Theme.of(context), Theme.of(context).primaryColor,
+                      child: _buildMapSection(
+                          Theme.of(context),
+                          Theme.of(context).primaryColor,
+                          cardBg,
+                          glassBorder,
+                          premiumShadow,
                           isFullscreen: true),
                     ),
                   ),
@@ -482,84 +519,107 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     );
   }
 
-  Widget _buildMetricsRow(Color primary) {
-    final theme = Theme.of(context);
-    // Delivery time: lower is better. Target = 30 min. Progress = 1.0 means ≤ target.
+  Widget _buildMetricsRow(
+      Color primary, bool isDark, Color cardBg, List<BoxShadow> premiumShadow) {
     final deliveryTarget = 30.0;
     final deliveryProgress = _avgDeliveryTime > 0
         ? (1.0 - ((_avgDeliveryTime - deliveryTarget) / deliveryTarget))
             .clamp(0.0, 1.0)
         : 0.0;
 
-    // Daily orders: scale to a reasonable target (50 orders)
     final ordersTarget = 50;
     final ordersProgress = (_totalOrdersToday / ordersTarget).clamp(0.0, 1.0);
-
-    // Active incidents: invert — fewer = better. Scale to 10 max.
     final incidentProgress = (_activeIncidents / 10).clamp(0.0, 1.0);
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          _MetricCard(
-            title: 'Avg. Delivery Time',
-            value: '${_avgDeliveryTime.toStringAsFixed(1)} min',
-            change: _avgDeliveryTime <= deliveryTarget ? 'On Target' : 'Slow',
-            progress: deliveryProgress,
-            color: primary,
-            icon: Icons.timer_outlined,
+    return SizedBox(
+      width: double.infinity,
+      child: Center(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _MetricCard(
+                title: 'Avg. Delivery Time',
+                value: '${_avgDeliveryTime.toStringAsFixed(1)} min',
+                change:
+                    _avgDeliveryTime <= deliveryTarget ? 'On Target' : 'Slow',
+                progress: deliveryProgress,
+                color: primary,
+                icon: Icons.timer_outlined,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+              const SizedBox(width: 16),
+              _MetricCard(
+                title: 'Total Orders Today',
+                value: '$_totalOrdersToday',
+                change: 'Live',
+                progress: ordersProgress,
+                color: Colors.blueAccent,
+                icon: Icons.delivery_dining_outlined,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+              const SizedBox(width: 16),
+              _MetricCard(
+                title: 'Customer Rating',
+                value: _avgRating.toStringAsFixed(2),
+                change: _avgRating >= 4.0
+                    ? 'Good'
+                    : (_avgRating >= 3.0 ? 'Fair' : 'Low'),
+                progress: _avgRating / 5,
+                color: Colors.orangeAccent,
+                icon: Icons.stars_outlined,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+              const SizedBox(width: 16),
+              _MetricCard(
+                title: 'Active Incidents',
+                value: '$_activeIncidents',
+                change: _activeIncidents == 0
+                    ? 'None'
+                    : (_activeIncidents <= 2 ? 'Low' : 'High'),
+                progress: incidentProgress,
+                color: Colors.redAccent,
+                isIncident: true,
+                icon: Icons.report_problem_outlined,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+            ],
           ),
-          const SizedBox(width: 16),
-          _MetricCard(
-            title: 'Total Orders Today',
-            value: '$_totalOrdersToday',
-            change: 'Live',
-            progress: ordersProgress,
-            color: primary,
-            icon: Icons.delivery_dining_outlined,
-          ),
-          const SizedBox(width: 16),
-          _MetricCard(
-            title: 'Customer Rating',
-            value: _avgRating.toStringAsFixed(2),
-            change: _avgRating >= 4.0
-                ? 'Good'
-                : (_avgRating >= 3.0 ? 'Fair' : 'Low'),
-            progress: _avgRating / 5,
-            color: primary,
-            icon: Icons.stars_outlined,
-          ),
-          const SizedBox(width: 16),
-          _MetricCard(
-            title: 'Active Incidents',
-            value: '$_activeIncidents',
-            change: _activeIncidents == 0
-                ? 'None'
-                : (_activeIncidents <= 2 ? 'Low' : 'High'),
-            progress: incidentProgress,
-            color: primary,
-            isIncident: true,
-            icon: Icons.report_problem_outlined,
-          ),
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildRiderList(
-      Stream<QuerySnapshot<Map<String, dynamic>>> stream, Color primary, String currentSearchQuery) {
+      Stream<QuerySnapshot<Map<String, dynamic>>> stream,
+      Color primary,
+      String currentSearchQuery,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      bool isDark) {
     final theme = Theme.of(context);
     return Container(
       decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -568,7 +628,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
                         color: theme.textTheme.bodyLarge?.color)),
-                const SizedBox(height: 12),
+                const SizedBox(height: 16),
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
@@ -607,11 +667,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 4),
               ],
             ),
           ),
-          Divider(height: 1, color: theme.dividerColor),
+          Divider(height: 1, color: glassBorder),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: stream,
@@ -660,9 +720,9 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 }
 
                 return ListView.separated(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(16),
                   itemCount: docs.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
                   itemBuilder: (context, index) {
                     final doc = docs[index];
                     final isSelected = doc.id == _selectedDriverId;
@@ -671,7 +731,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                       isSelected: isSelected,
                       onTap: () {
                         setState(() {
-                          // Toggle: second tap on same rider deselects
                           if (doc.id == _selectedDriverId) {
                             _selectedDriverId = null;
                             _selectedDriverDoc = null;
@@ -688,6 +747,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                       },
                       primaryColor: primary,
                       theme: theme,
+                      isDark: isDark,
                     );
                   },
                 );
@@ -831,25 +891,28 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     );
   }
 
-  Widget _buildMapSection(ThemeData theme, Color primary,
+  Widget _buildMapSection(ThemeData theme, Color primary, Color cardBg,
+      Color glassBorder, List<BoxShadow> premiumShadow,
       {bool isFullscreen = false}) {
     return Container(
       key: _mapKey,
       decoration: BoxDecoration(
-        color: theme.cardColor,
+        color: cardBg,
         borderRadius:
-            isFullscreen ? BorderRadius.zero : BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+            isFullscreen ? BorderRadius.zero : BorderRadius.circular(24),
+        border: isFullscreen ? null : Border.all(color: glassBorder, width: 1),
+        boxShadow: isFullscreen ? [] : premiumShadow,
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(16),
             child: Row(
               children: [
                 Container(
-                  width: 8,
-                  height: 8,
+                  width: 10,
+                  height: 10,
                   decoration: const BoxDecoration(
                       color: Colors.green, shape: BoxShape.circle),
                 ),
@@ -858,6 +921,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                   'Live View',
                   style: TextStyle(
                       fontWeight: FontWeight.bold,
+                      fontSize: 16,
                       color: theme.textTheme.bodyLarge?.color),
                 ),
                 const Spacer(),
@@ -871,15 +935,16 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                         },
                   icon: Icon(
                       isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
-                      size: 16),
+                      size: 18),
                   label: Text(
-                      isFullscreen ? 'Exit Full Screen' : 'Full Screen Map'),
+                      isFullscreen ? 'Exit Full Screen' : 'Full Screen Map',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                   style: TextButton.styleFrom(foregroundColor: primary),
                 ),
               ],
             ),
           ),
-          Divider(height: 1, color: theme.dividerColor),
+          Divider(height: 1, color: glassBorder),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: _mapStream,
@@ -949,40 +1014,40 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
             ),
           ),
           Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: theme.cardColor,
-              borderRadius:
-                  const BorderRadius.vertical(bottom: Radius.circular(12)),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            decoration: const BoxDecoration(
+              color: Colors.transparent, // Let cardBg show through
             ),
             child: Row(
               children: [
                 Row(
                   children: [
                     Container(
-                        width: 12,
-                        height: 12,
+                        width: 10,
+                        height: 10,
                         decoration: BoxDecoration(
                             color: primary, shape: BoxShape.circle)),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 8),
                     Text('On Delivery',
                         style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                             color: theme.textTheme.bodyMedium?.color)),
                   ],
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 24),
                 Row(
                   children: [
                     Container(
-                        width: 12,
-                        height: 12,
+                        width: 10,
+                        height: 10,
                         decoration: const BoxDecoration(
                             color: Colors.green, shape: BoxShape.circle)),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 8),
                     Text('Available',
                         style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                             color: theme.textTheme.bodyMedium?.color)),
                   ],
                 ),
@@ -994,18 +1059,21 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     );
   }
 
-  Widget _buildActiveTracking(ThemeData theme, Color primary) {
+  Widget _buildActiveTracking(ThemeData theme, Color primary, Color cardBg,
+      Color glassBorder, List<BoxShadow> premiumShadow, bool isDark) {
     return Container(
       decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(20),
             child: Text(
               'Active Delivery Tracking',
               style: TextStyle(
@@ -1032,33 +1100,36 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                   );
                 }
                 return ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
                   itemCount: docs.length,
                   itemBuilder: (context, index) {
                     final doc = docs[index];
                     final data = doc.data();
-                    // You can fetch the assigned order to get distance/ETA
                     return Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(12),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(16),
+                      // Subtle contrast for inner boxes without breaking the clean look
                       decoration: BoxDecoration(
-                        color: theme.cardColor,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: theme.dividerColor),
+                        color: isDark
+                            ? const Color(0xFF13111C)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: glassBorder),
                       ),
                       child: Row(
                         children: [
                           CircleAvatar(
-                            radius: 16,
-                            backgroundColor: primary.withOpacity(0.1),
+                            radius: 20,
+                            backgroundColor:
+                                Colors.transparent, // ✅ Removed grey background
                             backgroundImage: data['profileImageUrl'] != null
                                 ? NetworkImage(data['profileImageUrl'])
                                 : null,
                             child: data['profileImageUrl'] == null
-                                ? Text(data['name']?[0] ?? '?')
+                                ? Icon(Icons.person, color: theme.dividerColor)
                                 : null,
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1069,14 +1140,16 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                   maxLines: 1,
                                   style: TextStyle(
                                       fontWeight: FontWeight.bold,
+                                      fontSize: 14,
                                       color: theme.textTheme.bodyLarge?.color),
                                 ),
+                                const SizedBox(height: 2),
                                 Text(
                                   'Order: ${data['assignedOrderId'] ?? 'N/A'}',
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
                                   style: TextStyle(
-                                      fontSize: 10,
+                                      fontSize: 12,
                                       color: theme.textTheme.bodyMedium?.color
                                           ?.withOpacity(0.5)),
                                 ),
@@ -1090,12 +1163,15 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                 '${(data['distanceToNext'] ?? '?')} km',
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold,
+                                    fontSize: 15,
                                     color: Colors.orange),
                               ),
                               Text(
                                 'ETA: ${(data['eta'] ?? '?')} min',
                                 style: TextStyle(
-                                    fontSize: 10, color: Colors.grey[600]),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.grey[600]),
                               ),
                             ],
                           ),
@@ -1284,7 +1360,6 @@ class _FilterChip extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final Color primary;
-
   final ThemeData theme;
 
   const _FilterChip({
@@ -1303,9 +1378,18 @@ class _FilterChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? primary : (theme.brightness == Brightness.dark ? theme.dividerColor.withOpacity(0.1) : const Color(0xFFF1F5F9)),
+          color: selected
+              ? primary
+              : (theme.brightness == Brightness.dark
+                  ? theme.dividerColor.withOpacity(0.1)
+                  : Colors.transparent),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: selected ? primary : (theme.brightness == Brightness.dark ? theme.dividerColor : theme.dividerColor.withOpacity(0.3))),
+          border: Border.all(
+              color: selected
+                  ? primary
+                  : (theme.brightness == Brightness.dark
+                      ? theme.dividerColor
+                      : theme.dividerColor.withOpacity(0.3))),
         ),
         child: Text(
           label,
@@ -1327,8 +1411,8 @@ class _DriverListTile extends StatelessWidget {
   final bool isSelected;
   final VoidCallback onTap;
   final Color primaryColor;
-
   final ThemeData theme;
+  final bool isDark;
 
   const _DriverListTile({
     required this.doc,
@@ -1336,6 +1420,7 @@ class _DriverListTile extends StatelessWidget {
     required this.onTap,
     required this.primaryColor,
     required this.theme,
+    required this.isDark,
   });
 
   @override
@@ -1369,16 +1454,20 @@ class _DriverListTile extends StatelessWidget {
 
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: isSelected ? primaryColor : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          color: isSelected
+              ? primaryColor.withOpacity(isDark ? 0.15 : 0.08)
+              : Colors.transparent, // ✅ Removed grey backgrounds completely
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
               color: isSelected
                   ? primaryColor
-                  : theme.dividerColor.withOpacity(0.3)),
+                  : (isDark
+                      ? const Color(0xFF4A4452).withOpacity(0.15)
+                      : Colors.black.withOpacity(0.04))),
         ),
         child: Row(
           children: [
@@ -1386,11 +1475,12 @@ class _DriverListTile extends StatelessWidget {
               children: [
                 CircleAvatar(
                   radius: 22,
+                  backgroundColor: Colors.transparent, // ✅ Clean
                   backgroundImage: data['profileImageUrl'] != null
                       ? NetworkImage(data['profileImageUrl'])
                       : null,
                   child: data['profileImageUrl'] == null
-                      ? const Icon(Icons.person)
+                      ? Icon(Icons.person, color: theme.dividerColor)
                       : null,
                 ),
                 Positioned(
@@ -1420,8 +1510,9 @@ class _DriverListTile extends StatelessWidget {
                     maxLines: 1,
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
+                      fontSize: 14,
                       color: isSelected
-                          ? Colors.white
+                          ? primaryColor
                           : theme.textTheme.bodyLarge?.color,
                     ),
                   ),
@@ -1431,21 +1522,28 @@ class _DriverListTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                     style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         color: isSelected
-                            ? Colors.white.withOpacity(0.9)
+                            ? primaryColor.withOpacity(0.8)
                             : theme.textTheme.bodyMedium?.color
                                 ?.withOpacity(0.6)),
                   ),
                 ],
               ),
             ),
-            Text(
-              statusLabel,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? Colors.white : statusColor,
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: statusColor.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                statusLabel,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: statusColor,
+                ),
               ),
             ),
           ],
@@ -1455,6 +1553,7 @@ class _DriverListTile extends StatelessWidget {
   }
 }
 
+// ✅ 3. THE FIX: Perfectly Clean Premium KPI Cards (No Gradients)
 class _MetricCard extends StatelessWidget {
   final String title;
   final String value;
@@ -1463,6 +1562,9 @@ class _MetricCard extends StatelessWidget {
   final Color color;
   final bool isIncident;
   final IconData? icon;
+  final Color cardBg;
+  final List<BoxShadow> premiumShadow;
+  final bool isDark;
 
   const _MetricCard({
     required this.title,
@@ -1472,95 +1574,108 @@ class _MetricCard extends StatelessWidget {
     required this.color,
     this.isIncident = false,
     this.icon,
+    required this.cardBg,
+    required this.premiumShadow,
+    required this.isDark,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final statusColor = isIncident ? Colors.red : color;
 
     return Container(
-      width: 220, // Fixed width for scrolling
-      padding: const EdgeInsets.all(16),
+      width: 220,
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+        color: cardBg, // ✅ Clean white floating background
+        borderRadius: BorderRadius.circular(24), // Matches all wrappers
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFF4A4452).withOpacity(0.15)
+              : statusColor.withOpacity(0.15), // ✅ Hint of color on the border
+          width: 1,
+        ),
+        boxShadow: premiumShadow, // ✅ Deep elevated shadow
       ),
-      child: Stack(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (icon != null)
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Icon(
-                icon,
-                color: statusColor.withOpacity(isDark ? 0.18 : 0.05),
-                size: 48,
-              ),
-            ),
-          Column(
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: theme.textTheme.bodyMedium?.color
-                            ?.withOpacity(isDark ? 0.8 : 0.5),
-                      ),
-                    ),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: theme.textTheme.bodyMedium?.color
+                        ?.withOpacity(isDark ? 0.8 : 0.5),
                   ),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      change,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: statusColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                  color: theme.textTheme.bodyLarge?.color,
                 ),
               ),
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(999),
-                child: LinearProgressIndicator(
-                  minHeight: 5,
-                  value: progress.clamp(0.0, 1.0),
-                  backgroundColor: isDark
-                      ? Colors.white.withOpacity(0.08)
-                      : Colors.grey[200]!.withOpacity(0.2),
-                  valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+              if (icon != null)
+                Icon(
+                  icon,
+                  color: statusColor.withOpacity(isDark
+                      ? 0.8
+                      : 0.6), // ✅ Subtle hint of color for the icon
+                  size: 20,
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w900,
+                    color: theme.textTheme.bodyLarge?.color,
+                    letterSpacing: -1.0,
+                  ),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  change.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                    letterSpacing: 0.5,
+                  ),
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 24),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              minHeight: 6,
+              value: progress.clamp(0.0, 1.0),
+              backgroundColor: isDark
+                  ? Colors.white.withOpacity(0.08)
+                  : Colors.grey[200]!.withOpacity(0.5),
+              valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+            ),
           ),
         ],
       ),
@@ -1573,11 +1688,17 @@ class _DriverDetailPaneNew extends StatefulWidget {
   final DocumentSnapshot driverDoc;
   final UserScopeService userScope;
   final VoidCallback onClose;
+  final Color cardBg;
+  final Color glassBorder;
+  final List<BoxShadow> premiumShadow;
 
   const _DriverDetailPaneNew({
     required this.driverDoc,
     required this.userScope,
     required this.onClose,
+    required this.cardBg,
+    required this.glassBorder,
+    required this.premiumShadow,
   });
 
   @override
@@ -1622,7 +1743,6 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
 
       for (final doc in snapshot.docs) {
         final data = doc.data();
-        // Rating — driverRating is canonical, fallback to riderRating
         final rawRating = data['driverRating'] ?? data['riderRating'];
         double? ratingVal;
 
@@ -1654,47 +1774,52 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
     final data = widget.driverDoc.data() as Map<String, dynamic>;
     final name = data['name'] ?? 'Unknown';
     final vehicle = data['vehicle'] ?? {};
+
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: widget.cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: widget.glassBorder, width: 1),
+        boxShadow: widget.premiumShadow,
       ),
+      clipBehavior: Clip.antiAlias,
       child: SingleChildScrollView(
         child: Column(
           children: [
             // Header with avatar and edit button
             Container(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(32),
               decoration: BoxDecoration(
-                color: theme.primaryColor.withOpacity(0.1),
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(12)),
+                color: theme.primaryColor.withOpacity(
+                    0.05), // ✅ Subtle hint of color for detail header
               ),
               child: Stack(
                 children: [
-                  Column(
-                    children: [
-                      CircleAvatar(
-                        radius: 48,
-                        backgroundColor: theme.scaffoldBackgroundColor,
-                        backgroundImage: data['profileImageUrl'] != null
-                            ? NetworkImage(data['profileImageUrl'])
-                            : null,
-                        child: data['profileImageUrl'] == null
-                            ? Icon(Icons.person,
-                                size: 48, color: theme.dividerColor)
-                            : null,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        name,
-                        style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: theme.textTheme.bodyLarge?.color),
-                      ),
-                    ],
+                  Center(
+                    child: Column(
+                      children: [
+                        CircleAvatar(
+                          radius: 54,
+                          backgroundColor:
+                              Colors.transparent, // ✅ Removed grey background
+                          backgroundImage: data['profileImageUrl'] != null
+                              ? NetworkImage(data['profileImageUrl'])
+                              : null,
+                          child: data['profileImageUrl'] == null
+                              ? Icon(Icons.person,
+                                  size: 48, color: theme.dividerColor)
+                              : null,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          name,
+                          style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              color: theme.textTheme.bodyLarge?.color),
+                        ),
+                      ],
+                    ),
                   ),
                   Positioned(
                     top: 0,
@@ -1718,7 +1843,7 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
             ),
             // Contact and vehicle info
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1728,7 +1853,7 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                       label:
                           '${vehicle['type'] ?? 'Unknown'} • ${vehicle['number'] ?? ''}'),
                   _DetailRow(icon: Icons.email, label: data['email'] ?? 'N/A'),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 24),
                   // Stats row
                   Row(
                     children: [
@@ -1738,7 +1863,7 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                           value: '${_realDeliveryCount ?? 0}',
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 16),
                       Expanded(
                         child: _StatBox(
                           label: 'Rating',
@@ -1749,7 +1874,7 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                     ],
                   ),
 
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 24),
                   // History button
                   SizedBox(
                     width: double.infinity,
@@ -1765,11 +1890,15 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                         );
                       },
                       icon: const Icon(Icons.history),
-                      label: const Text('View Full History'),
+                      label: const Text('View Full History',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: theme.primaryColor,
-                        side: BorderSide(color: theme.primaryColor),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        side: BorderSide(
+                            color: theme.primaryColor.withOpacity(0.5)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
                       ),
                     ),
                   ),
@@ -1792,21 +1921,23 @@ class _DetailRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
-          Icon(icon,
-              size: 18,
-              color: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.color
-                  ?.withOpacity(0.5)),
-          const SizedBox(width: 12),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Theme.of(context).dividerColor.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, size: 18, color: Theme.of(context).primaryColor),
+          ),
+          const SizedBox(width: 16),
           Expanded(
               child: Text(label,
                   style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
                       color: Theme.of(context).textTheme.bodyLarge?.color))),
         ],
       ),
@@ -1824,28 +1955,29 @@ class _StatBox extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(vertical: 16),
       decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: theme.dividerColor),
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.3)),
       ),
       child: Column(
         children: [
           Text(
             value,
             style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
+                fontSize: 22,
+                fontWeight: FontWeight.w900,
                 color: theme.textTheme.bodyLarge?.color),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           Text(
-            label,
+            label.toUpperCase(),
             style: TextStyle(
               fontSize: 10,
               color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.5,
             ),
           ),
         ],
@@ -2103,7 +2235,6 @@ class _DriverDialogState extends State<_DriverDialog> {
         );
       }
     } catch (e) {
-      // 🔄 ROLLBACK: If Firestore save fails after Auth succeeded, delete Auth account
       if (authCreated && !_isEdit) {
         debugPrint(
             '⚠️ Firestore save failed, rolling back Auth account for $email');
@@ -2135,8 +2266,7 @@ class _DriverDialogState extends State<_DriverDialog> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text('Error: $errorMsg'),
-              backgroundColor: Colors.red),
+              content: Text('Error: $errorMsg'), backgroundColor: Colors.red),
         );
       }
     } finally {
@@ -2264,7 +2394,8 @@ class _DriverDialogState extends State<_DriverDialog> {
                           obscureText: _obscurePassword,
                           decoration: inputDecoration.copyWith(
                             labelText: 'Password',
-                            prefixIcon: Icon(Icons.lock_outline, color: primary),
+                            prefixIcon:
+                                Icon(Icons.lock_outline, color: primary),
                             suffixIcon: IconButton(
                               icon: Icon(
                                 _obscurePassword
@@ -2885,7 +3016,8 @@ class _OrderHistoryCard extends StatelessWidget {
       if (entry is Map) {
         final st = entry['status'];
         final ts = entry['timestamp'] as Timestamp?;
-        if (st == 'dispatched' || st == 'picked_up' || st == 'pickedUp') pickedTs = ts;
+        if (st == 'dispatched' || st == 'picked_up' || st == 'pickedUp')
+          pickedTs = ts;
         if (st == 'delivered') deliveredTs = ts;
       }
     }
@@ -2894,7 +3026,7 @@ class _OrderHistoryCard extends StatelessWidget {
     pickedTs ??= timestampsMap['pickedUp'] as Timestamp?;
     pickedTs ??= timestampsMap['picked_up'] as Timestamp?;
     pickedTs ??= data['dispatchedTimestamp'] as Timestamp?;
-    
+
     deliveredTs ??= timestampsMap['delivered'] as Timestamp?;
     deliveredTs ??= data['deliveredTimestamp'] as Timestamp?;
 

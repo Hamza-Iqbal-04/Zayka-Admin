@@ -219,7 +219,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           _buildHeader(isDark),
@@ -529,19 +529,20 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     required String hint,
     required IconData icon,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return InputDecoration(
       hintText: hint,
       hintStyle: TextStyle(color: Colors.grey[400], fontSize: 14),
       prefixIcon: Icon(icon, size: 18, color: Colors.grey[500]),
       filled: true,
-      fillColor: Theme.of(context).scaffoldBackgroundColor,
+      fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: Colors.grey[200]!),
+        borderSide: BorderSide(color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: Theme.of(context).dividerColor),
+        borderSide: BorderSide(color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),

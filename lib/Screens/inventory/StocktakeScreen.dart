@@ -92,7 +92,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       child: SingleChildScrollView(
         primary: true,
         child: Container(
-          color: Theme.of(context).scaffoldBackgroundColor,
+          color: Colors.transparent,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -550,11 +550,14 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildHeaderAndControls(BranchFilterService branchFilter,
       UserScopeService userScope, List<String> branchIds) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.fromLTRB(32, 16, 32, 24),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
+        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        border: Border(bottom: BorderSide(
+          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        )),
       ),
       child: Column(
         children: [
@@ -775,17 +778,26 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   Widget _buildNoBranchState() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
+      color: Colors.transparent,
       alignment: Alignment.center,
       padding: const EdgeInsets.all(24),
       child: Container(
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Theme.of(context).dividerColor),
+          color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+            ),
+          ],
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,

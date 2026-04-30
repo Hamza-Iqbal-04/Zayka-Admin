@@ -31,6 +31,11 @@ class PosProductTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final innerBg = isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB);
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+
     return Tooltip(
       message: !isAvailable && unavailableReason != null
           ? unavailableReason!
@@ -45,22 +50,10 @@ class PosProductTile extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           decoration: BoxDecoration(
-            color: isAvailable
-                ? Theme.of(context).cardColor
-                : Theme.of(context).disabledColor.withOpacity(0.05),
+            color: isAvailable ? innerBg : innerBg.withOpacity(0.5),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isAvailable
-                  ? Theme.of(context).dividerColor.withOpacity(0.15)
-                  : Theme.of(context).dividerColor.withOpacity(0.3),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
+            border: Border.all(color: glassBorder),
+            // Removed shadows for inner grid items
           ),
           clipBehavior: Clip.antiAlias,
           child: Stack(

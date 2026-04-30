@@ -135,7 +135,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
 
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       endDrawer: Drawer(
         width: MediaQuery.of(context).size.width > 1200 ? 550 : 450,
         backgroundColor: theme.scaffoldBackgroundColor,
@@ -196,12 +196,12 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           icon: const Icon(Icons.file_download_outlined, size: 18),
           label: const Text('Export'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: theme.cardColor,
-            foregroundColor: Theme.of(context).colorScheme.primary,
-            side: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1),
+            backgroundColor: theme.brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+            foregroundColor: theme.colorScheme.primary,
+            side: BorderSide(color: theme.colorScheme.primary.withOpacity(0.4), width: 1),
             elevation: 0,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
         ),
       ],
@@ -343,24 +343,27 @@ class _SearchField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       width: 300,
-        decoration: BoxDecoration(
-          color: theme.brightness == Brightness.dark ? theme.cardColor : Colors.grey.shade100,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: theme.dividerColor.withOpacity(0.1)),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         ),
-        child: TextField(
-          onChanged: onChanged,
-          style: TextStyle(color: theme.textTheme.bodyLarge?.color),
-          decoration: InputDecoration(
-            hintText: 'Search orders, suppliers...',
-            hintStyle: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
-            prefixIcon: Icon(Icons.search, size: 20, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
-            border: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          ),
+      ),
+      child: TextField(
+        onChanged: onChanged,
+        style: TextStyle(color: theme.textTheme.bodyLarge?.color),
+        decoration: InputDecoration(
+          hintText: 'Search orders, suppliers...',
+          hintStyle: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+          prefixIcon: Icon(Icons.search, size: 20, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+          border: InputBorder.none,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         ),
+      ),
     );
   }
 }

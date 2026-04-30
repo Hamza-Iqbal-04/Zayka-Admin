@@ -48,20 +48,24 @@ class PremiumMenuItemCard extends StatelessWidget {
     final int variantCount = variants.length;
     final int tagCount = tags.entries.where((e) => e.value == true).length;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
+        border: Border.all(color: glassBorder, width: 1),
       ),
-      clipBehavior:
-          Clip.antiAlias, // Ensures clean rounded corners for the image
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -151,10 +155,10 @@ class PremiumMenuItemCard extends StatelessWidget {
                   // Title
                   Text(
                     name,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 16,
-                      color: Colors.black87,
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -232,14 +236,14 @@ class PremiumMenuItemCard extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: Colors.grey[100],
+                              color: isDark ? Colors.white.withOpacity(0.06) : Colors.grey[100],
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               '$variantCount Options',
                               style: TextStyle(
                                   fontSize: 11,
-                                  color: Colors.grey[700],
+                                  color: isDark ? Colors.white70 : Colors.grey[700],
                                   fontWeight: FontWeight.w500),
                             ),
                           ),

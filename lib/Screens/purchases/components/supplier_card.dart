@@ -76,30 +76,29 @@ class _SupplierCardState extends State<SupplierCard> {
     final s = widget.supplier;
     final theme = Theme.of(context);
 
+    final isDark = theme.brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
       decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(20),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: _isExpanded ? const Color(0xFF4A148C).withOpacity(0.5) : theme.dividerColor,
+          color: _isExpanded ? const Color(0xFF4A148C).withOpacity(0.5) : glassBorder,
           width: _isExpanded ? 1.5 : 1.0,
         ),
-        boxShadow: theme.brightness == Brightness.light ? [
-          if (_isExpanded)
-            BoxShadow(
-              color: const Color(0xFF4A148C).withOpacity(0.08),
-              blurRadius: 24,
-              offset: const Offset(0, 8),
-            )
-          else
-            BoxShadow(
-              color: Colors.black.withOpacity(0.03),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-        ] : [],
+        boxShadow: [
+          BoxShadow(
+            color: _isExpanded
+                ? const Color(0xFF4A148C).withOpacity(isDark ? 0.2 : 0.1)
+                : (isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05)),
+            blurRadius: _isExpanded ? 32 : 20,
+            spreadRadius: -4,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -193,9 +192,9 @@ class _SupplierCardState extends State<SupplierCard> {
               margin: const EdgeInsets.symmetric(horizontal: 20),
               constraints: const BoxConstraints(maxHeight: 300),
               decoration: BoxDecoration(
-                color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey.shade50,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: theme.dividerColor),
+                color: isDark ? const Color(0xFF13111C).withOpacity(0.6) : const Color(0xFFF9FAFB),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: glassBorder),
               ),
               child: SupplierPurchaseOrdersList(
                 supplierId: s.id,
@@ -305,13 +304,16 @@ class _SupplierCardState extends State<SupplierCard> {
   }
 
   Widget _buildMetricsSection(Supplier s, ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       margin: const EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
-        color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey.shade50.withOpacity(0.5),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor.withOpacity(0.5)),
+        color: isDark ? const Color(0xFF13111C).withOpacity(0.5) : const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        ),
       ),
       child: Row(
         children: [

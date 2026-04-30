@@ -375,7 +375,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     });
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           // ─── Tab Bar ───
@@ -891,22 +891,27 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
       {required IconData icon,
       required String label,
       required VoidCallback onTap}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primary = Theme.of(context).colorScheme.primary;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Theme.of(context).dividerColor),
+            color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 18, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
-              const SizedBox(width: 8),
+              Icon(icon, size: 18, color: primary),
+              const SizedBox(width: 10),
               Text(label,
                   style: TextStyle(
                       fontSize: 13,
@@ -920,14 +925,25 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
   }
 
   Widget _buildNoBranchState(String message) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Center(
       child: Container(
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Theme.of(context).dividerColor),
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: [
+            BoxShadow(
+              color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              blurRadius: 32,
+              spreadRadius: -4,
+              offset: const Offset(0, 12),
+            ),
+          ],
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -986,11 +1002,12 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
   }
 
   Widget _countTile(String label, int value, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(12),
+        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: color.withOpacity(0.2)),
       ),
       child: Column(
@@ -998,13 +1015,18 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           Text(
             value.toString(),
             style: TextStyle(
-                color: color, fontWeight: FontWeight.bold, fontSize: 20),
+                color: color, fontWeight: FontWeight.w900, fontSize: 28, letterSpacing: -1.0),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           Text(
             label,
             textAlign: TextAlign.center,
-            style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 12),
+            style: TextStyle(
+              color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.5,
+            ),
           ),
         ],
       ),
@@ -1077,39 +1099,56 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     bool isAlert = false,
     VoidCallback? onTap,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final premiumShadow = [
+      BoxShadow(
+        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      ),
+    ];
+    final statusColor = isAlert ? Colors.red : color;
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-      borderRadius: BorderRadius.circular(14),
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(24),
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(24),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(
-              color:
-                  isAlert ? Colors.red.withOpacity(0.4) : Theme.of(context).dividerColor,
+              color: isDark
+                  ? const Color(0xFF4A4452).withOpacity(0.15)
+                  : statusColor.withOpacity(0.15),
+              width: 1,
             ),
+            boxShadow: premiumShadow,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(8),
+                  color: color.withOpacity(0.10),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, color: color, size: 18),
+                child: Icon(icon, color: color, size: 20),
               ),
               const Spacer(),
               Text(
                 title,
                 style: TextStyle(
                   color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.5,
                 ),
               ),
               const SizedBox(height: 4),
@@ -1117,9 +1156,11 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                 value,
                 style: TextStyle(
                   color: isAlert ? Colors.red : Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -1.0,
                 ),
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
@@ -1134,13 +1175,26 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     Widget? trailing,
     bool fillContent = false,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Theme.of(context).dividerColor),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final premiumShadow = [
+      BoxShadow(
+        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
       ),
+    ];
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1151,7 +1205,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
               Text(
                 title,
                 style: TextStyle(
-                  fontSize: 16,
+                  fontSize: 18,
                   fontWeight: FontWeight.bold,
                   color: Theme.of(context).textTheme.bodyLarge?.color,
                   letterSpacing: -0.3,
@@ -1171,23 +1225,33 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     showDialog(
       context: context,
       builder: (context) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
         return Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Container(
             width: 700,
             constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.8),
             decoration: BoxDecoration(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              borderRadius: BorderRadius.circular(20),
+              color: cardBg,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: glassBorder),
+              boxShadow: [
+                BoxShadow(
+                  color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                  blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+                ),
+              ],
             ),
             child: Column(
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-                    border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
+                    color: cardBg,
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                    border: Border(bottom: BorderSide(color: glassBorder)),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1238,13 +1302,16 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                               }
                             }
 
+                            final isDarkRow = Theme.of(context).brightness == Brightness.dark;
                             return Container(
                               margin: const EdgeInsets.only(bottom: 12),
                               padding: const EdgeInsets.all(16),
                               decoration: BoxDecoration(
-                                color: Theme.of(context).scaffoldBackgroundColor,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: Theme.of(context).dividerColor),
+                                color: isDarkRow ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: isDarkRow ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                                ),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1483,13 +1550,22 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
             }
 
             // ─── Table layout ─────────────────────────────────────────
+            final isDarkCat = Theme.of(context).brightness == Brightness.dark;
+            final catCardBg = isDarkCat ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+            final catGlassBorder = isDarkCat ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
             return SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(24),
               child: Container(
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Theme.of(context).dividerColor),
+                  color: catCardBg,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: catGlassBorder, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: isDarkCat ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                      blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+                    ),
+                  ],
                 ),
                 child: Column(
                   children: [
@@ -1498,9 +1574,9 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 14),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Theme.of(context).cardColor,
+                        color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
                         borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(12)),
+                            top: Radius.circular(24)),
                       ),
                       child: Row(children: [
                         SizedBox(width: 52), // image col
@@ -1808,13 +1884,22 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
             }
 
             // ─── Table layout ─────────────────────────────────────────
+            final isDarkMenu = Theme.of(context).brightness == Brightness.dark;
+            final menuCardBg = isDarkMenu ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+            final menuGlassBorder = isDarkMenu ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
             return SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(24),
               child: Container(
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Theme.of(context).dividerColor),
+                  color: menuCardBg,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: menuGlassBorder, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: isDarkMenu ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                      blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+                    ),
+                  ],
                 ),
                 child: Column(
                   children: [
@@ -1823,9 +1908,9 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 14),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Theme.of(context).cardColor,
+                        color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
                         borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(12)),
+                            top: Radius.circular(24)),
                       ),
                       child: Row(children: [
                         SizedBox(width: 52), // image col

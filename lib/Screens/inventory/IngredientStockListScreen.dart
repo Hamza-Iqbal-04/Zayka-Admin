@@ -166,13 +166,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
-    return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32.0),
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(32.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -227,8 +225,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             ),
           ),
         ],
-      ),
-    );
+      );
   }
 
 
@@ -327,19 +324,26 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     required String subtitle,
     Color? subtitleColor,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final premiumShadow = [
+      BoxShadow(
+        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      ),
+    ];
     return Expanded(
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-            border: Border.all(color: Theme.of(context).dividerColor),
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: [
-              BoxShadow(
-                  color: Colors.black.withOpacity(0.02),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4))
-            ]),
+          color: cardBg,
+          border: Border.all(color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : iconColor.withOpacity(0.15), width: 1),
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: premiumShadow,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -349,33 +353,27 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 Expanded(
                   child: Text(title,
                       style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.color
-                              ?.withOpacity(0.6),
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600),
+                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.5),
                       overflow: TextOverflow.ellipsis),
                 ),
                 Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                      color: bgColor, borderRadius: BorderRadius.circular(10)),
-                  child: Icon(icon, color: iconColor, size: 22),
+                      color: bgColor, borderRadius: BorderRadius.circular(12)),
+                  child: Icon(icon, color: iconColor, size: 20),
                 ),
               ],
             ),
             const SizedBox(height: 16),
             Text(value,
                 style: TextStyle(
-                    color: Theme.of(context)
-                        .textTheme
-                        .bodyLarge
-                        ?.color
-                        ?.withOpacity(0.87),
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold),
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    fontSize: 30,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -1.0),
                 overflow: TextOverflow.ellipsis),
             const SizedBox(height: 8),
             Text(subtitle,
@@ -390,13 +388,23 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   }
 
   Widget _buildFiltersBarPC() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.primary.withOpacity(0.04),
-        border: Border.all(
-            color: Theme.of(context).colorScheme.primary.withOpacity(0.1)),
-        borderRadius: BorderRadius.circular(16),
+        color: cardBg,
+        border: Border.all(color: glassBorder, width: 1),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: [
+          BoxShadow(
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
+          ),
+        ],
       ),
       child: Row(
         children: [
@@ -427,24 +435,22 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       )
                     : null,
                 filled: true,
-                fillColor: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white.withOpacity(0.04)
-                    : Colors.white,
+                fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
                 contentPadding:
                     const EdgeInsets.symmetric(vertical: 0, horizontal: 12),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide.none,
                 ),
                 enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide.none,
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(16),
                   borderSide: BorderSide(
                       color: Theme.of(context).colorScheme.primary,
-                      width: 1.5),
+                      width: 2),
                 ),
               ),
             ),
@@ -569,13 +575,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     required String Function(String) labelFn,
     required void Function(String?) onChanged,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       height: 38,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        border: Border.all(color: Theme.of(context).dividerColor),
-        borderRadius: BorderRadius.circular(8),
+        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        border: Border.all(color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -609,19 +616,23 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).cardColor,
-          border: Border.all(color: Theme.of(context).dividerColor),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-                color: Colors.black.withOpacity(0.02),
-                blurRadius: 10,
-                offset: const Offset(0, 4))
-          ]),
+        color: cardBg,
+        border: Border.all(color: glassBorder, width: 1),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: [
+          BoxShadow(
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

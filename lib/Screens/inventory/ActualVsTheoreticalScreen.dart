@@ -82,8 +82,10 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           decoration: BoxDecoration(
-            color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
-            border: Border(bottom: BorderSide(color: theme.dividerColor)),
+            color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+            border: Border(bottom: BorderSide(
+              color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            )),
           ),
           child: Row(
             children: [
@@ -91,8 +93,11 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
-                  border: Border.all(color: theme.dividerColor),
-                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
@@ -170,10 +175,10 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         const SizedBox(height: 20),
         // Table header
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
-            color: isDark ? Colors.white.withOpacity(0.03) : const Color(0xFFF1F5F9),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+            color: primary.withOpacity(0.05),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: Row(
             children: [
@@ -234,24 +239,43 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   }
 
   Widget _summaryCard(String label, String value, IconData icon, Color color, ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: theme.cardColor,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: theme.dividerColor),
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: isDark ? glassBorder : color.withOpacity(0.15), width: 1),
+          boxShadow: [
+            BoxShadow(
+              color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+            ),
+          ],
         ),
         child: Row(children: [
           Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
-            child: Icon(icon, color: color, size: 18),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(12)),
+            child: Icon(icon, color: color, size: 20),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(value, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color)),
-            Text(label.toUpperCase(), style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color?.withOpacity(0.6), letterSpacing: 0.5)),
+            Text(value, style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w900,
+              letterSpacing: -1.0,
+              color: theme.textTheme.bodyLarge?.color,
+            )),
+            Text(label.toUpperCase(), style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: theme.textTheme.bodySmall?.color?.withOpacity(0.6),
+              letterSpacing: 0.5,
+            )),
           ]),
         ]),
       ),

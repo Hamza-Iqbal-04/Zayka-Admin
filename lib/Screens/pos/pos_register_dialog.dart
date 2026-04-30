@@ -66,8 +66,14 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+              side: BorderSide(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF4A4452).withOpacity(0.15)
+                    : Colors.black.withOpacity(0.06),
+              )),
           child: Container(
             width: 400,
             padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 32),
@@ -117,8 +123,14 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     return PopScope(
       canPop: true, // Allow dismissal to return to branch selection
       child: Dialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF4A4452).withOpacity(0.15)
+                  : Colors.black.withOpacity(0.06),
+            )),
         child: Container(
           width: 460,
           padding: const EdgeInsets.all(32),
@@ -288,13 +300,13 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                         fontWeight: FontWeight.w600,
                         color: Colors.grey[600]),
                     filled: true,
-                    fillColor: Colors.grey[50],
+                    fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.grey[300]!)),
+                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
                     enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.grey[300]!)),
+                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
                     focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: const BorderSide(
@@ -316,13 +328,13 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     labelText: 'Notes (optional)',
                     hintText: 'Any observations about the register...',
                     filled: true,
-                    fillColor: Colors.grey[50],
+                    fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.grey[300]!)),
+                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
                     enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.grey[300]!)),
+                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
                     focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: const BorderSide(
@@ -615,8 +627,14 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+              side: BorderSide(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF4A4452).withOpacity(0.15)
+                    : Colors.black.withOpacity(0.06),
+              )),
           child: Container(
             width: 400,
             padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 32),
@@ -679,8 +697,14 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final m = widget.metrics ?? RegisterSessionMetrics.empty();
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF4A4452).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06),
+          )),
       child: Container(
         width: 520,
         constraints: const BoxConstraints(maxHeight: 700),

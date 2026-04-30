@@ -219,9 +219,11 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   width: 170,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: _WColors.border(context)),
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                    ),
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: DropdownButtonHideUnderline(
@@ -702,35 +704,45 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required Color color,
     required IconData icon,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final premiumShadow = [
+      BoxShadow(
+        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+      ),
+    ];
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: _WColors.surface(context),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _WColors.border(context)),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: isDark ? glassBorder : color.withOpacity(0.15), width: 1),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, color: color, size: 16),
-              ),
-              const Spacer(),
-            ],
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: color, size: 20),
           ),
-          const SizedBox(height: 12),
-          Text(title, style: TextStyle(color: _WColors.textMuted(context), fontSize: 12, fontWeight: FontWeight.w500)),
+          const SizedBox(height: 16),
+          Text(title, style: TextStyle(
+            color: _WColors.textMuted(context),
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.5,
+          )),
           const SizedBox(height: 4),
           Text(
             value,
-            style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 20),
+            style: TextStyle(color: color, fontWeight: FontWeight.w900, fontSize: 28, letterSpacing: -1.0),
           ),
           const SizedBox(height: 4),
           Text(subtitle, style: TextStyle(color: _WColors.textMuted(context), fontSize: 12)),
@@ -744,12 +756,21 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required Widget child,
     Widget? trailing,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: _WColors.surface(context),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _WColors.border(context)),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -759,13 +780,13 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
               Expanded(
                 child: Text(
                   title,
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: _WColors.textMain(context)),
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: _WColors.textMain(context)),
                 ),
               ),
               if (trailing != null) trailing,
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           child,
         ],
       ),

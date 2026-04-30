@@ -51,8 +51,10 @@ class _PosScreenState extends State<PosScreen> {
   String? _kitchenCancellationBranchId;
 
   bool _isKitchenCancellationDialogOpen = false;
-  bool _isProductTapping = false; // Guard to prevent duplicate popups on fast taps
-  bool _isRegisterDialogOpen = false; // Guard to prevent duplicate register dialogs (open OR close)
+  bool _isProductTapping =
+      false; // Guard to prevent duplicate popups on fast taps
+  bool _isRegisterDialogOpen =
+      false; // Guard to prevent duplicate register dialogs (open OR close)
   bool _optedOutRegisterOpen = false; // User cancelled register opening
 
   // ── POS ↔ Delivery ↔ Dine In Toggle ──
@@ -61,6 +63,7 @@ class _PosScreenState extends State<PosScreen> {
   // ── Register Session ──
   final PosRegisterService _registerService = PosRegisterService();
   PosRegisterSession? _currentRegisterSession;
+
   /// True until the first register stream event fires — prevents the POS
   /// from briefly flashing before we know whether the register is open.
   bool _isRegisterLoading = true;
@@ -129,8 +132,7 @@ class _PosScreenState extends State<PosScreen> {
     _optedOutRegisterOpen = false;
     _currentRegisterSession = null;
 
-    _registerSubscription =
-        _registerService.streamOpenSession(branchId).listen(
+    _registerSubscription = _registerService.streamOpenSession(branchId).listen(
       (session) {
         if (!mounted) return;
         final wasOpen = _currentRegisterSession != null;
@@ -149,7 +151,9 @@ class _PosScreenState extends State<PosScreen> {
           return;
         }
         // Auto-show open register dialog when no session and user hasn't dismissed
-        if (session == null && !_isRegisterDialogOpen && !_optedOutRegisterOpen) {
+        if (session == null &&
+            !_isRegisterDialogOpen &&
+            !_optedOutRegisterOpen) {
           final userScope = context.read<UserScopeService>();
           if (userScope.branchIds.length == 1) {
             _showOpenRegisterDialog(context);
@@ -190,7 +194,7 @@ class _PosScreenState extends State<PosScreen> {
     _scheduleKitchenCancellationWatcher(watcherBranchId);
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       body: Column(
         children: [
           _buildPosHeader(context),
@@ -319,7 +323,8 @@ class _PosScreenState extends State<PosScreen> {
                   .update({
                 'isAcknowledged': true,
                 'acknowledgedAt': FieldValue.serverTimestamp(),
-              }).catchError((e) => debugPrint('⚠️ Failed to acknowledge order: $e'));
+              }).catchError(
+                      (e) => debugPrint('⚠️ Failed to acknowledge order: $e'));
 
               if (dialogContext.mounted) {
                 Navigator.of(dialogContext).pop();
@@ -399,8 +404,10 @@ class _PosScreenState extends State<PosScreen> {
           // Sort client-side to avoid complex composite index requirements
           final categories = List<QueryDocumentSnapshot>.from(rawCategories);
           categories.sort((a, b) {
-            final nameA = (a.data() as Map<String, dynamic>)['name']?.toString() ?? '';
-            final nameB = (b.data() as Map<String, dynamic>)['name']?.toString() ?? '';
+            final nameA =
+                (a.data() as Map<String, dynamic>)['name']?.toString() ?? '';
+            final nameB =
+                (b.data() as Map<String, dynamic>)['name']?.toString() ?? '';
             return nameA.toLowerCase().compareTo(nameB.toLowerCase());
           });
 
@@ -411,34 +418,76 @@ class _PosScreenState extends State<PosScreen> {
                       'Category'
           };
 
-          return Row(
-            key: const ValueKey('pos'),
-            children: [
-              // ── Left: Products Panel (65%) ──
-              Expanded(
-                flex: 65,
-                child: Row(
-                  children: [
-                    _buildCategorySidebar(context, categories, activeBranchId),
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                        child: _buildProductGrid(
-                            context, categoryMap, activeBranchId)),
-                  ],
+          final theme = Theme.of(context);
+          final isDark = theme.brightness == Brightness.dark;
+          final Color cardBg =
+              isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+          final Color glassBorder = isDark
+              ? const Color(0xFF4A4452).withOpacity(0.15)
+              : Colors.black.withOpacity(0.06);
+          final List<BoxShadow> premiumShadow = [
+            BoxShadow(
+              color: isDark
+                  ? const Color(0xFF4A148C).withOpacity(0.15)
+                  : Colors.black.withOpacity(0.06),
+              blurRadius: 32,
+              spreadRadius: -4,
+              offset: const Offset(0, 12),
+            )
+          ];
+
+          return Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Row(
+              key: const ValueKey('pos'),
+              children: [
+                // ── Left: Products Panel (65%) ──
+                Expanded(
+                  flex: 65,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: glassBorder, width: 1),
+                      boxShadow: premiumShadow,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildCategorySidebar(
+                            context, categories, activeBranchId),
+                        VerticalDivider(width: 1, color: glassBorder),
+                        Expanded(
+                            child: _buildProductGrid(
+                                context, categoryMap, activeBranchId)),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-              // ── Right: Cart Panel (35%) ──
-              const VerticalDivider(width: 1),
-              Expanded(
-                flex: 35,
-                child: PosCartPanel(
-                  onOrderSubmit: () => _submitOrder(context, activeBranchId),
-                  onPaymentTap: () =>
-                      _openPaymentDialog(context, activeBranchId),
-                  isSubmittingOrder: _isSubmittingOrder,
+                const SizedBox(width: 24),
+                // ── Right: Cart Panel (35%) ──
+                Expanded(
+                  flex: 35,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: glassBorder, width: 1),
+                      boxShadow: premiumShadow,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: PosCartPanel(
+                      onOrderSubmit: () =>
+                          _submitOrder(context, activeBranchId),
+                      onPaymentTap: () =>
+                          _openPaymentDialog(context, activeBranchId),
+                      isSubmittingOrder: _isSubmittingOrder,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           );
         });
   }
@@ -483,7 +532,9 @@ class _PosScreenState extends State<PosScreen> {
           width: 480,
           padding: const EdgeInsets.all(40),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.white.withOpacity(0.02)
+                : Theme.of(context).cardColor,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -589,7 +640,9 @@ class _PosScreenState extends State<PosScreen> {
           width: 480,
           padding: const EdgeInsets.all(40),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.white.withOpacity(0.02)
+                : Theme.of(context).cardColor,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -629,12 +682,14 @@ class _PosScreenState extends State<PosScreen> {
                 child: ElevatedButton.icon(
                   onPressed: () => _showOpenRegisterDialog(context),
                   icon: const Icon(Icons.lock_open),
-                  label: const Text('Open Register Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                  label: const Text('Open Register Now',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.deepPurple,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
@@ -649,13 +704,16 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildPosHeader(BuildContext context) {
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
     final isSpecificBranchSelected = filterBranchIds.length == 1;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.02)
+            : Theme.of(context).cardColor,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -743,7 +801,9 @@ class _PosScreenState extends State<PosScreen> {
                         )
                       : null,
                   filled: true,
-                  fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+                  fillColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.white.withOpacity(0.05)
+                      : Colors.grey[100],
                   contentPadding: const EdgeInsets.symmetric(vertical: 0),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -751,7 +811,8 @@ class _PosScreenState extends State<PosScreen> {
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                    borderSide:
+                        BorderSide(color: Theme.of(context).dividerColor),
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -776,7 +837,8 @@ class _PosScreenState extends State<PosScreen> {
                         setState(() => _viewMode = PosViewMode.pos);
                         final pos = context.read<PosService>();
                         pos.loadTableContext(
-                          tableId, tableName,
+                          tableId,
+                          tableName,
                           guestCount: partySize,
                           branchIds: [branchId],
                         );
@@ -793,7 +855,8 @@ class _PosScreenState extends State<PosScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.teal,
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10)),
                 elevation: 0,
@@ -816,19 +879,27 @@ class _PosScreenState extends State<PosScreen> {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
-        onTap: isOpen ? () => _showCloseRegisterDialog(context) : () => _showOpenRegisterDialog(context),
+        onTap: isOpen
+            ? () => _showCloseRegisterDialog(context)
+            : () => _showOpenRegisterDialog(context),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
-            color: isOpen ? Colors.green.withValues(alpha: 0.08) : Colors.red.withValues(alpha: 0.08),
+            color: isOpen
+                ? Colors.green.withValues(alpha: 0.08)
+                : Colors.red.withValues(alpha: 0.08),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: isOpen ? Colors.green.withValues(alpha: 0.3) : Colors.red.withValues(alpha: 0.3)),
+            border: Border.all(
+                color: isOpen
+                    ? Colors.green.withValues(alpha: 0.3)
+                    : Colors.red.withValues(alpha: 0.3)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 8, height: 8,
+                width: 8,
+                height: 8,
                 decoration: BoxDecoration(
                   color: isOpen ? Colors.green : Colors.red,
                   shape: BoxShape.circle,
@@ -877,7 +948,8 @@ class _PosScreenState extends State<PosScreen> {
       final branchName = branchFilter.branchNames[activeBranchId] ?? 'Branch';
       final result = await showDialog<dynamic>(
         context: context,
-        barrierDismissible: true, // Allow clicking outside to dismiss (opts out)
+        barrierDismissible:
+            true, // Allow clicking outside to dismiss (opts out)
         builder: (_) => PosRegisterOpeningDialog(
           branchId: activeBranchId,
           branchName: branchName,
@@ -910,7 +982,8 @@ class _PosScreenState extends State<PosScreen> {
     if (_isRegisterDialogOpen) return;
 
     // ✅ NEW: Prevent closing register from "All Branches" view
-    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: false);
     if (branchFilter.selectedBranchId == BranchFilterService.allBranchesValue) {
       if (mounted) {
         _showMenuItemBlockedDialog(
@@ -931,7 +1004,8 @@ class _PosScreenState extends State<PosScreen> {
     // ── Check if there are active ongoing orders that need completing ──
     List<String> activeOrderNumbers = [];
     try {
-      activeOrderNumbers = await _registerService.getActiveOrderIds(session.branchIds.first);
+      activeOrderNumbers =
+          await _registerService.getActiveOrderIds(session.branchIds.first);
     } catch (e) {
       debugPrint('Error checking ongoing orders: $e');
     }
@@ -954,7 +1028,8 @@ class _PosScreenState extends State<PosScreen> {
     loadingOverlay = OverlayEntry(
       builder: (_) => Container(
         color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.54),
-        child: const Center(child: CircularProgressIndicator(color: Colors.white)),
+        child:
+            const Center(child: CircularProgressIndicator(color: Colors.white)),
       ),
     );
     Overlay.of(context).insert(loadingOverlay);
@@ -963,8 +1038,10 @@ class _PosScreenState extends State<PosScreen> {
     RegisterSessionMetrics? metrics;
     try {
       final results = await Future.wait([
-        _registerService.getSessionSales(session.branchIds.first, session.openedAt),
-        _registerService.computeSessionMetrics(session.branchIds.first, session.openedAt),
+        _registerService.getSessionSales(
+            session.branchIds.first, session.openedAt),
+        _registerService.computeSessionMetrics(
+            session.branchIds.first, session.openedAt),
       ]);
       totalSales = results[0] as double;
       metrics = results[1] as RegisterSessionMetrics;
@@ -1146,8 +1223,9 @@ class _PosScreenState extends State<PosScreen> {
       List<QueryDocumentSnapshot> categories, String activeBranchId) {
     return Container(
       width: 130,
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+      color: Colors.transparent,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // "All" category
           _buildCategoryItem(
@@ -1197,8 +1275,9 @@ class _PosScreenState extends State<PosScreen> {
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
           decoration: BoxDecoration(
-            color:
-                isSelected ? color.withValues(alpha: 0.15) : color.withValues(alpha: 0.02),
+            color: isSelected
+                ? color.withValues(alpha: 0.15)
+                : color.withValues(alpha: 0.02),
             border: Border(
               left: BorderSide(
                 color: isSelected ? color : Colors.transparent,
@@ -1227,7 +1306,9 @@ class _PosScreenState extends State<PosScreen> {
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                  color: isSelected ? color.withValues(alpha: 0.9) : Colors.grey[800],
+                  color: isSelected
+                      ? color.withValues(alpha: 0.9)
+                      : Colors.grey[800],
                 ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -1272,293 +1353,312 @@ class _PosScreenState extends State<PosScreen> {
         final ingredientOutOfStockIds = ingredientStockIssues.keys.toSet();
 
         return StreamBuilder<QuerySnapshot>(
-      stream: _productStream,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
+          stream: _productStream,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
 
-        if (snapshot.hasError) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
-                const SizedBox(height: 12),
-                Text(
-                  'Failed to load products',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: Colors.grey[600],
-                    fontWeight: FontWeight.w500,
-                  ),
+            if (snapshot.hasError) {
+              return Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Failed to load products',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Colors.grey[600],
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _productStream = null;
+                        });
+                      },
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Retry'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                TextButton.icon(
-                  onPressed: () {
-                    setState(() {
-                      _productStream = null;
-                    });
-                  },
-                  icon: const Icon(Icons.refresh, size: 16),
-                  label: const Text('Retry'),
+              );
+            }
+
+            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+              return Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.restaurant_menu,
+                        size: 64, color: Colors.grey[300]),
+                    const SizedBox(height: 16),
+                    Text(
+                      'No products found',
+                      style: TextStyle(
+                        fontSize: 16,
+                        color: Colors.grey[400],
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          );
-        }
+              );
+            }
 
-        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.restaurant_menu, size: 64, color: Colors.grey[300]),
-                const SizedBox(height: 16),
-                Text(
-                  'No products found',
-                  style: TextStyle(
-                    fontSize: 16,
-                    color: Colors.grey[400],
-                    fontWeight: FontWeight.w500,
-                  ),
+            var docs = List<QueryDocumentSnapshot>.from(snapshot.data!.docs);
+
+            // Sort client-side consistently to avoid index-related query failures
+            docs.sort((a, b) {
+              final dataA = a.data() as Map<String, dynamic>;
+              final dataB = b.data() as Map<String, dynamic>;
+              final nameA = (dataA['name'] ?? '').toString().toLowerCase();
+              final nameB = (dataB['name'] ?? '').toString().toLowerCase();
+              return nameA.compareTo(nameB);
+            });
+
+            // Apply search filter client-side
+            if (_searchQuery.isNotEmpty) {
+              docs = docs.where((doc) {
+                final data = doc.data() as Map<String, dynamic>;
+                final name = (data['name'] ?? '').toString().toLowerCase();
+                return name.contains(_searchQuery);
+              }).toList();
+            }
+
+            if (docs.isEmpty) {
+              return Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.search_off, size: 64, color: Colors.grey[300]),
+                    const SizedBox(height: 16),
+                    Text(
+                      'No results for "$_searchQuery"',
+                      style: TextStyle(fontSize: 14, color: Colors.grey[400]),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          );
-        }
+              );
+            }
 
-        var docs = List<QueryDocumentSnapshot>.from(snapshot.data!.docs);
+            return GridView.builder(
+              padding: const EdgeInsets.all(16),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 14,
+                childAspectRatio: 1.6,
+              ),
+              itemCount: docs.length,
+              itemBuilder: (context, index) {
+                final doc = docs[index];
+                final data = doc.data() as Map<String, dynamic>;
+                final name = data['name']?.toString() ?? 'Item';
+                final price = (data['price'] ?? 0).toDouble();
+                final imageUrl = data['imageUrl']?.toString();
+                final isAvailable = data['isAvailable'] == true;
+                final outOfStockBranches =
+                    List<String>.from(data['outOfStockBranches'] ?? const []);
+                final isMarkedOutOfStock =
+                    outOfStockBranches.contains(activeBranchId);
+                // Check if any ingredient is out of stock for this branch
+                final isIngredientOutOfStock =
+                    ingredientOutOfStockIds.contains(doc.id);
 
-        // Sort client-side consistently to avoid index-related query failures
-        docs.sort((a, b) {
-          final dataA = a.data() as Map<String, dynamic>;
-          final dataB = b.data() as Map<String, dynamic>;
-          final nameA = (dataA['name'] ?? '').toString().toLowerCase();
-          final nameB = (dataB['name'] ?? '').toString().toLowerCase();
-          return nameA.compareTo(nameB);
-        });
+                final catId = data['categoryId']?.toString();
+                final catName =
+                    categoryMap[catId] ?? data['categoryName']?.toString();
+                final chinColor = _getCategoryColor(catName);
 
-        // Apply search filter client-side
-        if (_searchQuery.isNotEmpty) {
-          docs = docs.where((doc) {
-            final data = doc.data() as Map<String, dynamic>;
-            final name = (data['name'] ?? '').toString().toLowerCase();
-            return name.contains(_searchQuery);
-          }).toList();
-        }
+                final issues = ingredientStockIssues[doc.id] ?? [];
+                final reason =
+                    issues.map((e) => e.reason).whereType<String>().join('\n');
 
-        if (docs.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.search_off, size: 64, color: Colors.grey[300]),
-                const SizedBox(height: 16),
-                Text(
-                  'No results for "$_searchQuery"',
-                  style: TextStyle(fontSize: 14, color: Colors.grey[400]),
-                ),
-              ],
-            ),
-          );
-        }
+                return PosProductTile(
+                  name: name,
+                  price: price,
+                  imageUrl: imageUrl,
+                  isAvailable: isAvailable &&
+                      !isMarkedOutOfStock &&
+                      !isIngredientOutOfStock,
+                  disableTapWhenUnavailable: false,
+                  unavailableLabel:
+                      (isMarkedOutOfStock || isIngredientOutOfStock)
+                          ? 'Out of Stock'
+                          : 'Unavailable',
+                  unavailableReason: isMarkedOutOfStock
+                      ? 'Manually marked as Out of Stock for this branch'
+                      : reason,
+                  chinColor: chinColor,
+                  onLongPress: (isAvailable &&
+                          !isMarkedOutOfStock &&
+                          !isIngredientOutOfStock)
+                      ? () async {
+                          if (_isProductTapping) return;
+                          setState(() => _isProductTapping = true);
+                          try {
+                            final result = await showBulkOrderDialog(
+                              context,
+                              productId: doc.id,
+                              productName: name,
+                              price: price,
+                              imageUrl: imageUrl,
+                              categoryName: catName,
+                            );
+                            if (result == null || !mounted) return;
+                            final pos = this.context.read<PosService>();
+                            pos.addItem(PosCartItem(
+                              productId: doc.id,
+                              name: name,
+                              nameAr: (data['name_ar'] ?? data['nameAr'])
+                                  ?.toString(),
+                              price: price,
+                              imageUrl: imageUrl,
+                              categoryId: catId,
+                              categoryName: catName,
+                              quantity: result.quantity,
+                              notes: result.notes,
+                            ));
+                          } finally {
+                            if (mounted)
+                              setState(() => _isProductTapping = false);
+                          }
+                        }
+                      : null,
+                  onTap: () async {
+                    if (_isProductTapping) return;
+                    setState(() => _isProductTapping = true);
 
-        return GridView.builder(
-          padding: const EdgeInsets.all(16),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 4,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-            childAspectRatio: 1.6,
-          ),
-          itemCount: docs.length,
-          itemBuilder: (context, index) {
-            final doc = docs[index];
-            final data = doc.data() as Map<String, dynamic>;
-            final name = data['name']?.toString() ?? 'Item';
-            final price = (data['price'] ?? 0).toDouble();
-            final imageUrl = data['imageUrl']?.toString();
-            final isAvailable = data['isAvailable'] == true;
-            final outOfStockBranches =
-                List<String>.from(data['outOfStockBranches'] ?? const []);
-            final isMarkedOutOfStock =
-                outOfStockBranches.contains(activeBranchId);
-            // Check if any ingredient is out of stock for this branch
-            final isIngredientOutOfStock =
-                ingredientOutOfStockIds.contains(doc.id);
-
-            final catId = data['categoryId']?.toString();
-            final catName =
-                categoryMap[catId] ?? data['categoryName']?.toString();
-            final chinColor = _getCategoryColor(catName);
-
-            final issues = ingredientStockIssues[doc.id] ?? [];
-            final reason = issues.map((e) => e.reason).whereType<String>().join('\n');
-
-            return PosProductTile(
-              name: name,
-              price: price,
-              imageUrl: imageUrl,
-              isAvailable: isAvailable && !isMarkedOutOfStock && !isIngredientOutOfStock,
-              disableTapWhenUnavailable: false,
-              unavailableLabel:
-                  (isMarkedOutOfStock || isIngredientOutOfStock) ? 'Out of Stock' : 'Unavailable',
-              unavailableReason: isMarkedOutOfStock ? 'Manually marked as Out of Stock for this branch' : reason,
-              chinColor: chinColor,
-              onLongPress: (isAvailable && !isMarkedOutOfStock && !isIngredientOutOfStock)
-                  ? () async {
-                      if (_isProductTapping) return;
-                      setState(() => _isProductTapping = true);
-                      try {
-                        final result = await showBulkOrderDialog(
+                    try {
+                      if (!isAvailable) {
+                        await _showMenuItemBlockedDialog(
                           context,
-                          productId: doc.id,
-                          productName: name,
-                          price: price,
-                          imageUrl: imageUrl,
-                          categoryName: catName,
+                          title: 'Dish Unavailable',
+                          message:
+                              '"$name" is currently disabled in menu settings for this branch.',
                         );
-                        if (result == null || !mounted) return;
-                        final pos = this.context.read<PosService>();
-                        pos.addItem(PosCartItem(
-                          productId: doc.id,
-                          name: name,
-                          nameAr: (data['name_ar'] ?? data['nameAr'])?.toString(),
-                          price: price,
-                          imageUrl: imageUrl,
-                          categoryId: catId,
-                          categoryName: catName,
-                          quantity: result.quantity,
-                          notes: result.notes,
-                        ));
-                      } finally {
-                        if (mounted) setState(() => _isProductTapping = false);
+                        return;
                       }
-                    }
-                  : null,
-                onTap: () async {
-                  if (_isProductTapping) return;
-                  setState(() => _isProductTapping = true);
-                  
-                  try {
-                    if (!isAvailable) {
-                      await _showMenuItemBlockedDialog(
-                        context,
-                        title: 'Dish Unavailable',
-                        message:
-                            '"$name" is currently disabled in menu settings for this branch.',
-                      );
-                      return;
-                    }
 
-                    if (isMarkedOutOfStock) {
-                      await _showMenuItemBlockedDialog(
-                        context,
-                        title: 'Out of Stock',
-                        message:
-                            '"$name" is marked out of stock for this branch. Restock its ingredients or update the dish availability before adding it.',
-                      );
-                      return;
-                    }
+                      if (isMarkedOutOfStock) {
+                        await _showMenuItemBlockedDialog(
+                          context,
+                          title: 'Out of Stock',
+                          message:
+                              '"$name" is marked out of stock for this branch. Restock its ingredients or update the dish availability before adding it.',
+                        );
+                        return;
+                      }
 
-                    if (isIngredientOutOfStock) {
-                      await _showMenuItemBlockedDialog(
-                        context,
-                        title: 'Ingredient Out of Stock',
-                        message:
-                            '"$name" has one or more ingredients that are out of stock for this branch. Please restock the required ingredients before adding this dish.',
-                      );
-                      return;
-                    }
+                      if (isIngredientOutOfStock) {
+                        await _showMenuItemBlockedDialog(
+                          context,
+                          title: 'Ingredient Out of Stock',
+                          message:
+                              '"$name" has one or more ingredients that are out of stock for this branch. Please restock the required ingredients before adding this dish.',
+                        );
+                        return;
+                      }
 
-                    // ── Fast-path: instant recipe check (no Firestore round-trip) ──
-                    final recipeId = (data['recipeId'] ?? '').toString().trim();
-                    if (recipeId.isEmpty) {
-                      // No recipe linked — show warning instantly
-                      final proceed = await showDialog<bool>(
-                        context: this.context,
-                        builder: (dialogContext) => AlertDialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                          title: Row(children: [
-                            Icon(Icons.link_off, color: Colors.orange[700]),
-                            const SizedBox(width: 10),
-                            const Expanded(child: Text('Recipe Not Integrated')),
-                          ]),
-                          content: Text(
-                            '"$name" does not have a recipe linked. Inventory tracking will not work for this item. Do you want to add it anyway?',
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(dialogContext, false),
-                              child: const Text('Cancel'),
+                      // ── Fast-path: instant recipe check (no Firestore round-trip) ──
+                      final recipeId =
+                          (data['recipeId'] ?? '').toString().trim();
+                      if (recipeId.isEmpty) {
+                        // No recipe linked — show warning instantly
+                        final proceed = await showDialog<bool>(
+                          context: this.context,
+                          builder: (dialogContext) => AlertDialog(
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18)),
+                            title: Row(children: [
+                              Icon(Icons.link_off, color: Colors.orange[700]),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                  child: Text('Recipe Not Integrated')),
+                            ]),
+                            content: Text(
+                              '"$name" does not have a recipe linked. Inventory tracking will not work for this item. Do you want to add it anyway?',
                             ),
-                            ElevatedButton(
-                              onPressed: () => Navigator.pop(dialogContext, true),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.orange,
-                                foregroundColor: Colors.white,
+                            actions: [
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, false),
+                                child: const Text('Cancel'),
                               ),
-                              child: const Text('Add Anyway'),
-                            ),
-                          ],
-                        ),
-                      );
-                      if (proceed != true || !mounted) return;
-                    } else {
-                      // ── Recipe exists: run full stock assessment ──
-                      final assessment = await _stockAssessmentService.assessMenuItem(
-                        menuItemId: doc.id,
-                        menuItemName: name,
-                        explicitRecipeId: recipeId,
-                        branchId: activeBranchId,
-                      );
-                      if (!mounted) return;
+                              ElevatedButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, true),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.orange,
+                                  foregroundColor: Colors.white,
+                                ),
+                                child: const Text('Add Anyway'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (proceed != true || !mounted) return;
+                      } else {
+                        // ── Recipe exists: run full stock assessment ──
+                        final assessment =
+                            await _stockAssessmentService.assessMenuItem(
+                          menuItemId: doc.id,
+                          menuItemName: name,
+                          explicitRecipeId: recipeId,
+                          branchId: activeBranchId,
+                        );
+                        if (!mounted) return;
 
-                      final canProceed = await _confirmStockAssessmentForAdd(
-                        context: this.context,
-                        itemName: name,
-                        assessment: assessment,
-                      );
-                      if (!canProceed || !mounted) return;
+                        final canProceed = await _confirmStockAssessmentForAdd(
+                          context: this.context,
+                          itemName: name,
+                          assessment: assessment,
+                        );
+                        if (!canProceed || !mounted) return;
+                      }
+
+                      final pos = this.context.read<PosService>();
+                      final variants =
+                          data['variants'] as Map<String, dynamic>?;
+
+                      List<PosAddon> selectedAddons = [];
+                      if (variants != null && variants.isNotEmpty) {
+                        if (!mounted) return;
+                        final result = await showDialog<List<PosAddon>>(
+                          context: this.context,
+                          builder: (ctx) => VariantSelectionDialog(
+                            productName: name,
+                            variants: variants,
+                          ),
+                        );
+                        if (result == null) return; // User cancelled
+                        selectedAddons = result;
+                      }
+
+                      pos.addItem(PosCartItem(
+                        productId: doc.id,
+                        name: name,
+                        nameAr: (data['name_ar'] ?? data['nameAr'])?.toString(),
+                        price: price,
+                        imageUrl: imageUrl,
+                        categoryId: catId,
+                        categoryName: catName,
+                        addons: selectedAddons,
+                      ));
+                    } finally {
+                      if (mounted) setState(() => _isProductTapping = false);
                     }
-
-                    final pos = this.context.read<PosService>();
-                    final variants = data['variants'] as Map<String, dynamic>?;
-
-                    List<PosAddon> selectedAddons = [];
-                    if (variants != null && variants.isNotEmpty) {
-                      if (!mounted) return;
-                      final result = await showDialog<List<PosAddon>>(
-                        context: this.context,
-                        builder: (ctx) => VariantSelectionDialog(
-                          productName: name,
-                          variants: variants,
-                        ),
-                      );
-                      if (result == null) return; // User cancelled
-                      selectedAddons = result;
-                    }
-
-                    pos.addItem(PosCartItem(
-                      productId: doc.id,
-                      name: name,
-                      nameAr: (data['name_ar'] ?? data['nameAr'])?.toString(),
-                      price: price,
-                      imageUrl: imageUrl,
-                      categoryId: catId,
-                      categoryName: catName,
-                      addons: selectedAddons,
-                    ));
-                  } finally {
-                    if (mounted) setState(() => _isProductTapping = false);
-                  }
-                },
+                  },
+                );
+              },
             );
           },
         );
-      },
-    );
       },
     );
   }
@@ -1731,7 +1831,11 @@ class _PosScreenState extends State<PosScreen> {
                                   issue.ingredientName,
                                   style: TextStyle(
                                     fontWeight: FontWeight.w700,
-                                    color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyLarge
+                                        ?.color
+                                        ?.withOpacity(0.87),
                                   ),
                                 ),
                               ),

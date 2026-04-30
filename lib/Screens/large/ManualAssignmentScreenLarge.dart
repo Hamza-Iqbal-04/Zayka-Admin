@@ -105,11 +105,23 @@ class _ManualAssignmentScreenLargeState
     final currentSearchQuery = searchService.query;
     final theme = Theme.of(context);
     final primaryColor = theme.primaryColor;
-    final themeService = context.watch<DashboardThemeService>();
-    final isDark = themeService.isDarkMode;
-    final primary = theme.primaryColor;
-    final surfaceColor = isDark ? Colors.white.withOpacity(0.02) : theme.cardColor;
-    final fieldColor = isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100];
+    final bool isDark = theme.brightness == Brightness.dark;
+
+    final Color cardBg =
+        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? const Color(0xFF4A148C).withOpacity(0.15)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (userScope.branchIds.length > 1 && !branchFilter.isLoaded) {
@@ -139,7 +151,10 @@ class _ManualAssignmentScreenLargeState
                           fontWeight: FontWeight.w600)),
                   const SizedBox(height: 8),
                   Text('${snapshot.error}',
-                      style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 13)),
+                      style: TextStyle(
+                          color: theme.textTheme.bodyMedium?.color
+                              ?.withOpacity(0.5),
+                          fontSize: 13)),
                 ],
               ),
             );
@@ -147,12 +162,13 @@ class _ManualAssignmentScreenLargeState
 
           if (!snapshot.hasData) {
             return Center(
-              child: CircularProgressIndicator(color: primary),
+              child: CircularProgressIndicator(color: primaryColor),
             );
           }
 
           final allDocs = snapshot.data!.docs;
-          final filteredDocs = _applyFilters(allDocs, branchFilter, currentSearchQuery);
+          final filteredDocs =
+              _applyFilters(allDocs, branchFilter, currentSearchQuery);
           _syncSelectedOrder(filteredDocs);
 
           final selectedDoc = _selectionDismissed && _selectedOrderId == null
@@ -162,17 +178,13 @@ class _ManualAssignmentScreenLargeState
 
           final overdueCount = filteredDocs.where((doc) {
             final ts = (doc.data()['timestamp'] as Timestamp?)?.toDate();
-            return ts != null &&
-                DateTime.now().difference(ts).inMinutes >= 25;
+            return ts != null && DateTime.now().difference(ts).inMinutes >= 25;
           }).length;
 
           final avgWait = _calculateAvgWait(filteredDocs);
 
           return Column(
             children: [
-              // ── Sticky header ────────────────────────────────────
-              // Header removed (now handled by global AppBar in MainScreen)
-
               // ═══════ MAIN CONTENT ═══════
               Expanded(
                 child: SingleChildScrollView(
@@ -180,19 +192,29 @@ class _ManualAssignmentScreenLargeState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // ═══════ METRICS ROW ═══════
-                      _buildMetricsRow(
-                        primary: primary,
-                        pending: filteredDocs.length,
-                        overdue: overdueCount,
-                        avgWait: avgWait,
-                        branchLabel:
-                            _buildBranchLabel(userScope, branchFilter),
+                      // ═══════ FILTER BAR ═══════
+                      Center(
+                        child: _buildFilterBar(
+                          context,
+                          primaryColor,
+                          cardBg,
+                          glassBorder,
+                          premiumShadow,
+                        ),
                       ),
                       const SizedBox(height: 20),
 
-                      // ═══════ FILTER BAR ═══════
-                      _buildFilterBar(context, primary),
+                      // ═══════ METRICS ROW ═══════
+                      _buildMetricsRow(
+                        primary: primaryColor,
+                        pending: filteredDocs.length,
+                        overdue: overdueCount,
+                        avgWait: avgWait,
+                        branchLabel: _buildBranchLabel(userScope, branchFilter),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        premiumShadow: premiumShadow,
+                      ),
                       const SizedBox(height: 20),
 
                       // ═══════ TWO-PANEL LAYOUT ═══════
@@ -211,7 +233,10 @@ class _ManualAssignmentScreenLargeState
                                 filteredDocs,
                                 branchFilter,
                                 selectedDoc?.id,
-                                primary,
+                                primaryColor,
+                                cardBg,
+                                glassBorder,
+                                premiumShadow,
                               ),
                             ),
                             const SizedBox(width: 20),
@@ -225,8 +250,16 @@ class _ManualAssignmentScreenLargeState
                                       userScope: userScope,
                                       branchFilter: branchFilter,
                                       onClose: _clearSelection,
+                                      cardBg: cardBg,
+                                      glassBorder: glassBorder,
+                                      premiumShadow: premiumShadow,
                                     )
-                                  : _buildEmptyDetail(primary),
+                                  : _buildEmptyDetail(
+                                      primaryColor,
+                                      cardBg,
+                                      glassBorder,
+                                      premiumShadow,
+                                    ),
                             ),
                           ],
                         ),
@@ -242,74 +275,6 @@ class _ManualAssignmentScreenLargeState
     );
   }
 
-  // ── Top App Bar ──────────────────────────────────────────────────────────
-  Widget _buildAppBar(
-    ThemeData theme,
-    Color primary,
-    BranchFilterService branchFilter,
-    UserScopeService userScope,
-  ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        border: Border(
-          bottom: BorderSide(color: theme.dividerColor),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: primary.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(Icons.assignment_ind_rounded,
-                color: primary, size: 24),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            'Manual Assignment',
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: theme.textTheme.bodyLarge?.color,
-            ),
-          ),
-          const Spacer(),
-          // Branch scope pill
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: primary.withOpacity(0.08),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: primary.withOpacity(0.15)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.storefront_rounded, size: 16, color: primary),
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 200),
-                  child: Text(
-                    _buildBranchLabel(userScope, branchFilter),
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: primary,
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ── Metrics Row ──────────────────────────────────────────────────────────
   Widget _buildMetricsRow({
     required Color primary,
@@ -317,80 +282,100 @@ class _ManualAssignmentScreenLargeState
     required int overdue,
     required String avgWait,
     required String branchLabel,
+    required bool isDark,
+    required Color cardBg,
+    required List<BoxShadow> premiumShadow,
   }) {
-    // Pending: scale to a reasonable ceiling (20 orders max)
     final pendingProgress = (pending / 20).clamp(0.0, 1.0);
-
-    // Avg Wait: parse minutes from display string (e.g. "12 min", "5m", "0 min")
-    final waitMinutes = double.tryParse(
-            avgWait.replaceAll(RegExp(r'[^0-9.]'), '')) ??
-        0.0;
-    // Scale to 30 min target — higher = worse
+    final waitMinutes =
+        double.tryParse(avgWait.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
     final waitProgress = (waitMinutes / 30).clamp(0.0, 1.0);
     final isWaitHigh = waitMinutes > 15;
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          _MetricCard(
-            title: 'Pending Orders',
-            value: '$pending',
-            change: pending == 0 ? 'Clear' : 'Live',
-            progress: pendingProgress,
-            color: primary,
-            icon: Icons.assignment_outlined,
+    return SizedBox(
+      width: double.infinity,
+      child: Center(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _MetricCard(
+                title: 'Pending Orders',
+                value: '$pending',
+                change: pending == 0 ? 'Clear' : 'Live',
+                progress: pendingProgress,
+                color: primary,
+                icon: Icons.assignment_outlined,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+              const SizedBox(width: 16),
+              _MetricCard(
+                title: 'Overdue (25m+)',
+                value: '$overdue',
+                change: overdue > 0 ? 'Attention' : 'Stable',
+                progress: pending > 0 ? (overdue / pending).clamp(0.0, 1.0) : 0.0,
+                color: overdue > 0 ? Colors.red : primary,
+                isIncident: overdue > 0,
+                icon: Icons.access_time_filled_rounded,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+              const SizedBox(width: 16),
+              _MetricCard(
+                title: 'Avg. Wait Time',
+                value: avgWait,
+                change: isWaitHigh ? 'Slow' : 'Good',
+                progress: waitProgress,
+                color: isWaitHigh ? Colors.orange : primary,
+                icon: Icons.hourglass_empty_rounded,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+              const SizedBox(width: 16),
+              _MetricCard(
+                title: 'Branch Scope',
+                value: branchLabel,
+                change: 'Active',
+                progress: 1.0,
+                color: Colors.blueAccent,
+                icon: Icons.store_mall_directory_outlined,
+                cardBg: cardBg,
+                premiumShadow: premiumShadow,
+                isDark: isDark,
+              ),
+            ],
           ),
-          const SizedBox(width: 16),
-          _MetricCard(
-            title: 'Overdue (25m+)',
-            value: '$overdue',
-            change: overdue > 0 ? 'Attention' : 'Stable',
-            progress: pending > 0 ? (overdue / pending).clamp(0.0, 1.0) : 0.0,
-            color: overdue > 0 ? Colors.red : primary,
-            isIncident: overdue > 0,
-            icon: Icons.access_time_filled_rounded,
-          ),
-          const SizedBox(width: 16),
-          _MetricCard(
-            title: 'Avg. Wait Time',
-            value: avgWait,
-            change: isWaitHigh ? 'Slow' : 'Good',
-            progress: waitProgress,
-            color: isWaitHigh ? Colors.orange : primary,
-            icon: Icons.hourglass_empty_rounded,
-          ),
-          const SizedBox(width: 16),
-          _MetricCard(
-            title: 'Branch Scope',
-            value: branchLabel,
-            change: 'Active',
-            progress: 1.0,
-            color: primary,
-            icon: Icons.store_mall_directory_outlined,
-          ),
-        ],
+        ),
       ),
     );
   }
 
   // ── Filter Bar ───────────────────────────────────────────────────────────
-  Widget _buildFilterBar(BuildContext context, Color primary) {
+  Widget _buildFilterBar(
+    BuildContext context,
+    Color primary,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
       ),
       child: Wrap(
         spacing: 12,
         runSpacing: 12,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          // Local search removed in favor of global search bar in the AppBar
-
-          // Date chips
           _DateChip(
             label: 'Today',
             selected: _datePreset == _DatePreset.today,
@@ -421,8 +406,6 @@ class _ManualAssignmentScreenLargeState
             primary: primary,
             onTap: () => setState(() => _datePreset = _DatePreset.allTime),
           ),
-
-          // Custom range button
           OutlinedButton.icon(
             onPressed: _pickCustomRange,
             icon: const Icon(Icons.calendar_month_rounded, size: 16),
@@ -434,11 +417,10 @@ class _ManualAssignmentScreenLargeState
             ),
             style: OutlinedButton.styleFrom(
               foregroundColor: primary,
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              side: BorderSide(color: primary.withOpacity(0.2)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              side: BorderSide(color: primary.withOpacity(0.3)),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(12),
               ),
             ),
           ),
@@ -453,18 +435,22 @@ class _ManualAssignmentScreenLargeState
     BranchFilterService branchFilter,
     String? selectedOrderId,
     Color primary,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
   ) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Header
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(20),
             child: Row(
               children: [
                 Expanded(
@@ -483,7 +469,11 @@ class _ManualAssignmentScreenLargeState
                       Text(
                         '${docs.length} orders • ${_dateRangeLabel()}',
                         style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.5),
                           fontSize: 13,
                         ),
                       ),
@@ -509,9 +499,7 @@ class _ManualAssignmentScreenLargeState
               ],
             ),
           ),
-          Divider(height: 1, color: Theme.of(context).dividerColor),
-
-          // List
+          Divider(height: 1, color: glassBorder),
           Expanded(
             child: docs.isEmpty
                 ? Center(
@@ -524,7 +512,11 @@ class _ManualAssignmentScreenLargeState
                         Text(
                           'No pending assignments',
                           style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.5),
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyLarge
+                                ?.color
+                                ?.withOpacity(0.5),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -532,7 +524,11 @@ class _ManualAssignmentScreenLargeState
                         Text(
                           'Adjust filters to see more orders.',
                           style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.4),
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.4),
                             fontSize: 13,
                           ),
                         ),
@@ -540,15 +536,17 @@ class _ManualAssignmentScreenLargeState
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(16),
                     itemCount: docs.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    separatorBuilder: (_, __) => const SizedBox(height: 12),
                     itemBuilder: (context, index) {
                       final doc = docs[index];
                       return _OrderTile(
                         doc: doc,
                         isSelected: doc.id == selectedOrderId,
                         branchFilter: branchFilter,
+                        isDark: Theme.of(context).brightness == Brightness.dark,
+                        glassBorder: glassBorder,
                         onTap: () {
                           setState(() {
                             _selectedOrderId = doc.id;
@@ -565,27 +563,42 @@ class _ManualAssignmentScreenLargeState
   }
 
   // ── Empty Detail State ───────────────────────────────────────────────────
-  Widget _buildEmptyDetail(Color primary) {
+  Widget _buildEmptyDetail(Color primary, Color cardBg, Color glassBorder,
+      List<BoxShadow> premiumShadow) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
       ),
       child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.touch_app_rounded, size: 64, color: Theme.of(context).dividerColor),
+            Icon(Icons.touch_app_rounded,
+                size: 64, color: Theme.of(context).dividerColor),
             const SizedBox(height: 16),
             Text(
               'Select an order to view details',
-              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 16),
+              style: TextStyle(
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.5),
+                  fontSize: 16),
             ),
             const SizedBox(height: 8),
             Text(
               'Order info, customer details, and rider selection will appear here.',
-              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.3), fontSize: 13),
+              style: TextStyle(
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.3),
+                  fontSize: 13),
               textAlign: TextAlign.center,
             ),
           ],
@@ -605,7 +618,8 @@ class _ManualAssignmentScreenLargeState
       final data = doc.data();
       final ts = (data['timestamp'] as Timestamp?)?.toDate();
       if (!_matchesDateRange(ts)) return false;
-      if (!_matchesSearch(data, doc.id, branchFilter, currentSearchQuery)) return false;
+      if (!_matchesSearch(data, doc.id, branchFilter, currentSearchQuery))
+        return false;
       return true;
     }).toList()
       ..sort((a, b) {
@@ -628,8 +642,10 @@ class _ManualAssignmentScreenLargeState
 
     final branchIds =
         (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
-    final branchNames =
-        branchIds.map((id) => branchFilter.getBranchName(id)).join(' ').toLowerCase();
+    final branchNames = branchIds
+        .map((id) => branchFilter.getBranchName(id))
+        .join(' ')
+        .toLowerCase();
 
     final values = [
       orderId,
@@ -822,6 +838,9 @@ class _MetricCard extends StatelessWidget {
   final Color color;
   final bool isIncident;
   final IconData? icon;
+  final Color cardBg;
+  final List<BoxShadow> premiumShadow;
+  final bool isDark;
 
   const _MetricCard({
     required this.title,
@@ -831,94 +850,106 @@ class _MetricCard extends StatelessWidget {
     required this.color,
     this.isIncident = false,
     this.icon,
+    required this.cardBg,
+    required this.premiumShadow,
+    required this.isDark,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final statusColor = isIncident ? Colors.red : color;
 
     return Container(
-      width: 210,
-      padding: const EdgeInsets.all(16),
+      width: 220,
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFF4A4452).withOpacity(0.15)
+              : statusColor.withOpacity(0.15),
+          width: 1,
+        ),
+        boxShadow: premiumShadow,
       ),
-      child: Stack(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (icon != null)
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Icon(
-                icon,
-                color: statusColor.withOpacity(isDark ? 0.18 : 0.05),
-                size: 48,
-              ),
-            ),
-          Column(
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: theme.textTheme.bodyMedium?.color?.withOpacity(isDark ? 0.8 : 0.5),
-                      ),
-                    ),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: theme.textTheme.bodyMedium?.color
+                        ?.withOpacity(isDark ? 0.8 : 0.5),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      change,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: statusColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  height: 1.2,
-                  color: theme.textTheme.bodyLarge?.color,
                 ),
               ),
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(999),
-                child: LinearProgressIndicator(
-                  minHeight: 5,
-                  value: progress.clamp(0.0, 1.0),
-                  backgroundColor: isDark
-                      ? Colors.white.withOpacity(0.08)
-                      : Colors.grey[200]!.withOpacity(0.2),
-                  valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+              if (icon != null)
+                Icon(
+                  icon,
+                  color: statusColor.withOpacity(isDark ? 0.8 : 0.6),
+                  size: 20,
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w900,
+                    color: theme.textTheme.bodyLarge?.color,
+                    letterSpacing: -1.0,
+                  ),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  change.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                    letterSpacing: 0.5,
+                  ),
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 24),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              minHeight: 6,
+              value: progress.clamp(0.0, 1.0),
+              backgroundColor: isDark
+                  ? Colors.white.withOpacity(0.08)
+                  : Colors.grey[200]!.withOpacity(0.5),
+              valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+            ),
           ),
         ],
       ),
@@ -944,6 +975,7 @@ class _DateChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),
@@ -951,10 +983,14 @@ class _DateChip extends StatelessWidget {
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? primary : primary.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.05 : 0.08),
+          color: selected
+              ? primary
+              : primary.withOpacity(isDark ? 0.05 : 0.08),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: selected ? primary : Theme.of(context).dividerColor.withOpacity(0.5),
+            color: selected
+                ? primary
+                : Theme.of(context).dividerColor.withOpacity(0.5),
           ),
         ),
         child: Text(
@@ -962,8 +998,12 @@ class _DateChip extends StatelessWidget {
           style: TextStyle(
             color: selected
                 ? Colors.white
-                : (Theme.of(context).brightness == Brightness.dark
-                    ? Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7)
+                : (isDark
+                    ? Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.color
+                        ?.withOpacity(0.7)
                     : primary),
             fontWeight: FontWeight.bold,
             fontSize: 12,
@@ -982,12 +1022,16 @@ class _OrderTile extends StatelessWidget {
   final bool isSelected;
   final BranchFilterService branchFilter;
   final VoidCallback onTap;
+  final bool isDark;
+  final Color glassBorder;
 
   const _OrderTile({
     required this.doc,
     required this.isSelected,
     required this.branchFilter,
     required this.onTap,
+    required this.isDark,
+    required this.glassBorder,
   });
 
   @override
@@ -1010,26 +1054,23 @@ class _OrderTile extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(16),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: isSelected
-                ? primary.withOpacity(0.06)
-                : Theme.of(context).cardColor,
-            borderRadius: BorderRadius.circular(10),
+                ? primary.withOpacity(isDark ? 0.15 : 0.08)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: isSelected
-                  ? primary.withOpacity(0.3)
-                  : Theme.of(context).dividerColor,
+              color: isSelected ? primary : glassBorder,
               width: isSelected ? 1.5 : 1,
             ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Row 1: Order number + wait badge
               Row(
                 children: [
                   Expanded(
@@ -1054,9 +1095,7 @@ class _OrderTile extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      waitDuration == null
-                          ? '--'
-                          : _formatWait(waitDuration),
+                      waitDuration == null ? '--' : _formatWait(waitDuration),
                       style: TextStyle(
                         color: waitColor,
                         fontWeight: FontWeight.w700,
@@ -1067,21 +1106,21 @@ class _OrderTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 6),
-
-              // Row 2: Customer name
               Text(
                 customerName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.6),
                   fontWeight: FontWeight.w600,
                   fontSize: 13,
                 ),
               ),
               const SizedBox(height: 10),
-
-              // Row 3: Info pills
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
@@ -1102,24 +1141,22 @@ class _OrderTile extends StatelessWidget {
                   ),
                 ],
               ),
-
-              // Optional: manual note
               if (manualNote.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.12 : 0.06),
+                    color: Colors.orange.withOpacity(isDark ? 0.12 : 0.06),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.orange.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.25 : 0.12)),
+                    border: Border.all(color: Colors.orange.withOpacity(isDark ? 0.25 : 0.12)),
                   ),
                   child: Text(
                     manualNote,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.orange[300] : Colors.orange.shade900,
+                      color: isDark ? Colors.orange[300] : Colors.orange.shade900,
                       fontWeight: FontWeight.w500,
                       fontSize: 11,
                       height: 1.4,
@@ -1177,7 +1214,13 @@ class _Pill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 13, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+          Icon(icon,
+              size: 13,
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.color
+                  ?.withOpacity(0.5)),
           const SizedBox(width: 5),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 130),
@@ -1185,7 +1228,11 @@ class _Pill extends StatelessWidget {
               label,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7),
+                color: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.color
+                    ?.withOpacity(0.7),
                 fontWeight: FontWeight.w600,
                 fontSize: 11,
               ),
@@ -1206,6 +1253,9 @@ class _AssignmentDetailPane extends StatefulWidget {
   final UserScopeService userScope;
   final BranchFilterService branchFilter;
   final VoidCallback onClose;
+  final Color cardBg;
+  final Color glassBorder;
+  final List<BoxShadow> premiumShadow;
 
   const _AssignmentDetailPane({
     required this.orderId,
@@ -1213,6 +1263,9 @@ class _AssignmentDetailPane extends StatefulWidget {
     required this.userScope,
     required this.branchFilter,
     required this.onClose,
+    required this.cardBg,
+    required this.glassBorder,
+    required this.premiumShadow,
   });
 
   @override
@@ -1230,10 +1283,12 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
 
     return Container(
       decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+        color: widget.cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: widget.glassBorder, width: 1),
+        boxShadow: widget.premiumShadow,
       ),
+      clipBehavior: Clip.antiAlias,
       child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
         stream: FirebaseFirestore.instance
             .collection('Orders')
@@ -1295,7 +1350,6 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
 
           return Column(
             children: [
-              // ── Detail Header ──
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
                 child: Row(
@@ -1369,9 +1423,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                   ],
                 ),
               ),
-              Divider(height: 1, color: theme.dividerColor),
-
-              // ── Detail Body ──
+              Divider(height: 1, color: widget.glassBorder),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -1406,7 +1458,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                               ),
                             ),
                           ),
-                          const Divider(height: 1),
+                          Divider(height: 1, color: widget.glassBorder),
                           Expanded(
                             flex: 3,
                             child: Padding(
@@ -1451,7 +1503,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                             ),
                           ),
                         ),
-                        VerticalDivider(width: 1, color: theme.dividerColor),
+                        VerticalDivider(width: 1, color: widget.glassBorder),
                         SizedBox(
                           width: math.min(380, constraints.maxWidth * 0.36),
                           child: Padding(
@@ -1610,7 +1662,6 @@ class _OrderOverview extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Assignment Summary
         _Section(
           title: 'Assignment Summary',
           icon: Icons.assignment_late_outlined,
@@ -1659,7 +1710,8 @@ class _OrderOverview extends StatelessWidget {
                   ),
                   SizedBox(
                     width: tileWidth,
-                    child: _SummaryTile(label: 'Items', value: '${items.length}'),
+                    child:
+                        _SummaryTile(label: 'Items', value: '${items.length}'),
                   ),
                 ],
               );
@@ -1667,8 +1719,6 @@ class _OrderOverview extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 14),
-
-        // Customer Details
         _Section(
           title: 'Customer Details',
           icon: Icons.person_outline_rounded,
@@ -1692,8 +1742,6 @@ class _OrderOverview extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 14),
-
-        // Items & Notes
         _Section(
           title: 'Items & Notes',
           icon: Icons.receipt_long_outlined,
@@ -1702,14 +1750,18 @@ class _OrderOverview extends StatelessWidget {
             children: [
               if (items.isEmpty)
                 Text('No line items available.',
-                    style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)))
+                    style: TextStyle(
+                        color: theme.textTheme.bodyMedium?.color
+                            ?.withOpacity(0.5)))
               else
                 ...items.take(8).map((item) => _buildItemRow(context, item)),
               if (items.length > 8) ...[
                 const SizedBox(height: 10),
                 Text('+${items.length - 8} more items',
                     style: TextStyle(
-                        color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5), fontWeight: FontWeight.w600)),
+                        color: theme.textTheme.bodyMedium?.color
+                            ?.withOpacity(0.5),
+                        fontWeight: FontWeight.w600)),
               ],
               if (orderNotes.isNotEmpty) ...[
                 const SizedBox(height: 14),
@@ -1722,15 +1774,14 @@ class _OrderOverview extends StatelessWidget {
                   ),
                   child: Text(orderNotes,
                       style: TextStyle(
-                          color: theme.textTheme.bodyLarge?.color, height: 1.45)),
+                          color: theme.textTheme.bodyLarge?.color,
+                          height: 1.45)),
                 ),
               ],
             ],
           ),
         ),
         const SizedBox(height: 14),
-
-        // Billing
         _Section(
           title: 'Billing',
           icon: Icons.payments_outlined,
@@ -1748,8 +1799,6 @@ class _OrderOverview extends StatelessWidget {
             ],
           ),
         ),
-
-        // Manual assignment reason
         if (manualNote.isNotEmpty) ...[
           const SizedBox(height: 14),
           Container(
@@ -1769,8 +1818,8 @@ class _OrderOverview extends StatelessWidget {
                         fontWeight: FontWeight.w800)),
                 const SizedBox(height: 8),
                 Text(manualNote,
-                    style: TextStyle(
-                        color: Colors.orange.shade900, height: 1.45)),
+                    style:
+                        TextStyle(color: Colors.orange.shade900, height: 1.45)),
               ],
             ),
           ),
@@ -1799,8 +1848,8 @@ class _OrderOverview extends StatelessWidget {
             ),
             child: Center(
               child: Text('$qty',
-                  style: TextStyle(
-                      color: primary, fontWeight: FontWeight.w700)),
+                  style:
+                      TextStyle(color: primary, fontWeight: FontWeight.w700)),
             ),
           ),
           const SizedBox(width: 12),
@@ -1809,13 +1858,20 @@ class _OrderOverview extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(name,
-                    style: TextStyle(fontWeight: FontWeight.w700, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).textTheme.bodyLarge?.color)),
                 if (note.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(note,
                         style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 13)),
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.5),
+                            fontSize: 13)),
                   ),
               ],
             ),
@@ -1871,6 +1927,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
   @override
   Widget build(BuildContext context) {
     final primary = Theme.of(context).primaryColor;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     if (widget.branchId.isEmpty) {
       return _StateCard(
@@ -1892,25 +1949,36 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
       children: [
         Text(
           'Available Riders',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Theme.of(context).textTheme.bodyLarge?.color),
+          style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              color: Theme.of(context).textTheme.bodyLarge?.color),
         ),
         const SizedBox(height: 6),
         Text(
           'Riders from ${widget.branchLabel}',
-          style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 13),
+          style: TextStyle(
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.color
+                  ?.withOpacity(0.5),
+              fontSize: 13),
         ),
         const SizedBox(height: 14),
         TextField(
-          onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
+          onChanged: (v) =>
+              setState(() => _searchQuery = v.trim().toLowerCase()),
           decoration: InputDecoration(
             hintText: 'Search rider...',
-            prefixIcon: Icon(Icons.search, size: 18, color: Theme.of(context).hintColor),
+            prefixIcon:
+                Icon(Icons.search, size: 18, color: Theme.of(context).hintColor),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
               borderSide: BorderSide.none,
             ),
             filled: true,
-            fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+            fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           ),
@@ -1930,8 +1998,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
               }
 
               if (!snapshot.hasData) {
-                return Center(
-                    child: CircularProgressIndicator(color: primary));
+                return Center(child: CircularProgressIndicator(color: primary));
               }
 
               final docs = snapshot.data!.docs.where((doc) {
@@ -1971,8 +2038,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                   final name = (data['name'] ?? 'Unknown Rider').toString();
                   final phone = (data['phone'] ?? 'No phone').toString();
                   final rating =
-                      (data['rating'] ?? data['riderRating'] ?? '0')
-                          .toString();
+                      (data['rating'] ?? data['riderRating'] ?? '0').toString();
                   final totalDeliveries =
                       (data['totalDeliveries'] as num?)?.toInt() ?? 0;
                   final vehicleType =
@@ -1986,7 +2052,9 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                   return Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+                      color: isDark
+                          ? Colors.white.withOpacity(0.02)
+                          : Theme.of(context).cardColor,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Theme.of(context).dividerColor),
                     ),
@@ -1999,12 +2067,9 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                               children: [
                                 CircleAvatar(
                                   radius: 20,
-                                  backgroundColor:
-                                      primary.withOpacity(0.1),
-                                  child: Icon(
-                                      Icons.person_outline_rounded,
-                                      color: primary,
-                                      size: 20),
+                                  backgroundColor: primary.withOpacity(0.1),
+                                  child: Icon(Icons.person_outline_rounded,
+                                      color: primary, size: 20),
                                 ),
                                 Positioned(
                                   right: 0,
@@ -2020,7 +2085,8 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                               : Colors.grey,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                          color: Theme.of(context).cardColor, width: 2),
+                                          color: Theme.of(context).cardColor,
+                                          width: 2),
                                     ),
                                   ),
                                 ),
@@ -2029,8 +2095,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.start,
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(name,
                                       maxLines: 1,
@@ -2040,7 +2105,11 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                   const SizedBox(height: 2),
                                   Text(phone,
                                       style: TextStyle(
-                                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                                          color: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.color
+                                              ?.withOpacity(0.5),
                                           fontSize: 13)),
                                 ],
                               ),
@@ -2049,17 +2118,14 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 8, vertical: 4),
                               decoration: BoxDecoration(
-                                color: (isOnline
-                                        ? Colors.green
-                                        : Colors.grey)
+                                color: (isOnline ? Colors.green : Colors.grey)
                                     .withOpacity(0.08),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
                                 isOnline ? 'ONLINE' : 'OFFLINE',
                                 style: TextStyle(
-                                  color:
-                                      isOnline ? Colors.green : Colors.grey,
+                                  color: isOnline ? Colors.green : Colors.grey,
                                   fontWeight: FontWeight.w800,
                                   fontSize: 10,
                                 ),
@@ -2111,10 +2177,8 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                             style: ElevatedButton.styleFrom(
                               backgroundColor: primary,
                               foregroundColor: Colors.white,
-                              disabledBackgroundColor:
-                                  primary.withOpacity(0.5),
-                              padding: const EdgeInsets.symmetric(
-                                  vertical: 12),
+                              disabledBackgroundColor: primary.withOpacity(0.5),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
                               ),
@@ -2153,11 +2217,13 @@ class _Section extends StatelessWidget {
   Widget build(BuildContext context) {
     final primary = Theme.of(context).primaryColor;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : theme.cardColor,
+        color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: theme.dividerColor),
       ),
@@ -2199,10 +2265,12 @@ class _SummaryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final primary = Theme.of(context).primaryColor;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: primary.withOpacity(theme.brightness == Brightness.dark ? 0.08 : 0.04),
+        color: primary.withOpacity(isDark ? 0.08 : 0.04),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: theme.dividerColor.withOpacity(0.1)),
       ),
@@ -2253,7 +2321,9 @@ class _DetailRow extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+        Icon(icon,
+            size: 18,
+            color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
         const SizedBox(width: 12),
         ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 72, maxWidth: 110),
@@ -2269,7 +2339,10 @@ class _DetailRow extends StatelessWidget {
         Expanded(
           child: Text(
             value.isEmpty ? '-' : value,
-            style: TextStyle(fontWeight: FontWeight.w600, height: 1.45, color: theme.textTheme.bodyLarge?.color),
+            style: TextStyle(
+                fontWeight: FontWeight.w600,
+                height: 1.45,
+                color: theme.textTheme.bodyLarge?.color),
           ),
         ),
       ],
@@ -2298,7 +2371,9 @@ class _AmountRow extends StatelessWidget {
         Text(
           label,
           style: TextStyle(
-            color: emphasize ? theme.textTheme.bodyLarge?.color : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+            color: emphasize
+                ? theme.textTheme.bodyLarge?.color
+                : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
             fontWeight: emphasize ? FontWeight.w800 : FontWeight.w600,
           ),
         ),
@@ -2353,13 +2428,22 @@ class _StateCard extends StatelessWidget {
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyLarge
+                      ?.color
+                      ?.withOpacity(0.87)),
             ),
             const SizedBox(height: 8),
             Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+              style: TextStyle(
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.5)),
             ),
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 18),

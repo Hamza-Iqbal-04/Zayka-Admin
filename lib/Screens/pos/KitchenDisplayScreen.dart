@@ -1401,7 +1401,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                             ),
                           ),
                         ),
-                      // Source badge (Talabat / Keta / POS / etc)
+                      // Source badge (Talabat / Keeta / POS / etc)
                       if (source != null && source.isNotEmpty)
                         Container(
                           margin: const EdgeInsets.only(left: 4),
@@ -2086,8 +2086,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         return 'Delivery';
       case 'talabat':
         return 'Talabat';
-      case 'keta':
-        return 'Keta';
+      case 'rafeeq':
+        return 'Rafeeq';
+      case 'keeta':
+        return 'Keeta';
       case 'snoonu':
         return 'Snoonu';
       default:

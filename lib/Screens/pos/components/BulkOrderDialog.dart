@@ -128,7 +128,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark ? const Color(0xFF1A1A2E) : Colors.white;
+    final bgColor = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
     final surfaceColor =
         isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50]!;
 
@@ -489,14 +489,17 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14)),
-                        side: BorderSide(color: Colors.grey[300]!),
+                        side: BorderSide(
+                            color: isDark
+                                ? Colors.white.withOpacity(0.1)
+                                : Colors.grey[300]!),
                       ),
                       child: Text(
                         'Cancel',
                         style: GoogleFonts.outfit(
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
-                          color: Colors.grey[600],
+                          color: isDark ? Colors.white70 : Colors.grey[600],
                         ),
                       ),
                     ),

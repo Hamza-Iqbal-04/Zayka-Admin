@@ -158,11 +158,13 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
 
   Widget _buildFilterBar(ThemeData theme, bool isDark, Color primary,
       List<String> categories, int criticalCount, int lowCount, int belowParCount, UserScopeService userScope) {
+    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
-        border: Border(bottom: BorderSide(color: theme.dividerColor)),
+        color: cardBg,
+        border: Border(bottom: BorderSide(color: glassBorder)),
       ),
       child: Column(
         children: [
@@ -183,8 +185,9 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
-                  border: Border.all(color: theme.dividerColor),
-                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+                  borderRadius: BorderRadius.circular(16),
+                  color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
@@ -239,8 +242,8 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
               hintStyle: TextStyle(fontSize: 14, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
               prefixIcon: Icon(Icons.search, size: 20, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
               filled: true,
-              fillColor: isDark ? Colors.white.withOpacity(0.05) : theme.scaffoldBackgroundColor,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+              fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
               contentPadding: const EdgeInsets.symmetric(vertical: 10),
               isDense: true,
             ),
@@ -292,19 +295,25 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
         final isSelected = _selectedIngredientId == item.ingredientId;
 
         return Container(
-          margin: const EdgeInsets.only(bottom: 6),
+          margin: const EdgeInsets.only(bottom: 8),
           decoration: BoxDecoration(
             color: isSelected
                 ? primary.withOpacity(isDark ? 0.15 : 0.05)
-                : theme.cardColor,
-            borderRadius: BorderRadius.circular(10),
+                : (isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white),
+            borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isSelected ? primary : theme.dividerColor,
+              color: isSelected ? primary : (isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
               width: isSelected ? 1.5 : 1,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: isDark ? const Color(0xFF4A148C).withOpacity(0.08) : Colors.black.withOpacity(0.04),
+                blurRadius: 16, spreadRadius: -2, offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: InkWell(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(14),
             onTap: () => setState(() =>
                 _selectedIngredientId = isSelected ? null : item.ingredientId),
             child: Padding(
@@ -429,7 +438,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
     }
 
     return Container(
-      color: isDark ? Colors.white.withOpacity(0.01) : const Color(0xFFFAFBFC),
+      color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
       child: Column(
         children: [
           // Header
@@ -524,12 +533,20 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                 ...item.perBranch.entries.map((entry) {
                   final b = entry.value;
                   return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(14),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: theme.cardColor,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: theme.dividerColor),
+                      color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: isDark ? const Color(0xFF4A148C).withOpacity(0.10) : Colors.black.withOpacity(0.04),
+                          blurRadius: 16, spreadRadius: -2, offset: const Offset(0, 6),
+                        ),
+                      ],
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -597,23 +614,26 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
   }
 
   Widget _summaryTile(String label, double value, Color color, ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
     return Expanded(
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 4),
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
-          color: color.withOpacity(0.06),
-          borderRadius: BorderRadius.circular(8),
+          color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withOpacity(0.2)),
         ),
         child: Column(
           children: [
             Text(value.toStringAsFixed(1), style: TextStyle(
-              fontSize: 18, fontWeight: FontWeight.bold, color: color,
+              fontSize: 22, fontWeight: FontWeight.w900, color: color, letterSpacing: -0.5,
             )),
             const SizedBox(height: 4),
             Text(label, style: TextStyle(
-              fontSize: 12, fontWeight: FontWeight.w600,
+              fontSize: 11, fontWeight: FontWeight.w800,
               color: theme.textTheme.bodySmall?.color,
+              letterSpacing: 0.3,
             )),
           ],
         ),

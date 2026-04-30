@@ -50,8 +50,7 @@ class _SidebarColors {
   static const Color surfaceContainer = Color(0xFF201F1F);
   static const Color surfaceContainerLow = Color(0xFF1D1B26); // Tinted purple
   static const Color surfaceContainerHigh = Color(0xFF2A2A2A);
-  static const Color surfaceContainerLowest =
-      Color(0xFF13111C); // Tinted purple canvas
+  static const Color surfaceContainerLowest = Color(0xFF13111C); // Tinted purple canvas
   static const Color primary = Color(0xFFD7BAFF);
   static const Color onPrimary = Color(0xFF430585);
   static const Color onPrimaryContainer = Color(0xFFB889FF);
@@ -93,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
   double _fabY = -1;
   double _pointerOffsetDx = 0;
   double _pointerOffsetDy = 0;
-
+ 
   // ── NEW: State for expanded submenus ──
   final Set<String> _expandedMenuSections = {};
 
@@ -102,19 +101,14 @@ class _HomeScreenState extends State<HomeScreen> {
     AppTab.dashboard,
     AppTab.pos,
     AppTab.orders,
-    SidebarSection('Delivery', Icons.two_wheeler,
-        [AppTab.riders, AppTab.manualAssignment]),
-    SidebarSection('Kitchen', Icons.soup_kitchen,
-        [AppTab.kitchenDisplay, AppTab.centralKitchen]),
-    SidebarSection('Supply Chain', Icons.inventory_2,
-        [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
+    SidebarSection('Delivery', Icons.two_wheeler, [AppTab.riders, AppTab.manualAssignment]),
+    SidebarSection('Kitchen', Icons.soup_kitchen, [AppTab.kitchenDisplay, AppTab.centralKitchen]),
+    SidebarSection('Supply Chain', Icons.inventory_2, [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
     SidebarSection('Finance', Icons.account_balance_wallet, [AppTab.expenses]),
   ];
 
-  BranchFilterService get branchFilter =>
-      Provider.of<BranchFilterService>(context, listen: false);
-  UserScopeService get userScope =>
-      Provider.of<UserScopeService>(context, listen: false);
+  BranchFilterService get branchFilter => Provider.of<BranchFilterService>(context, listen: false);
+  UserScopeService get userScope => Provider.of<UserScopeService>(context, listen: false);
 
   void _onTabChange(int index) {
     setState(() {
@@ -159,15 +153,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Initialize CK alert listening whenever branch IDs or global filter changes
     final ckAlertService = context.read<CKAlertService>();
-    ckAlertService
-        .startListening(branchFilter.getFilterBranchIds(userScope.branchIds));
+    ckAlertService.startListening(branchFilter.getFilterBranchIds(userScope.branchIds));
 
     // Start auto-absent monitoring timer
     if (userScope.branchIds.isNotEmpty) {
       final configService = context.read<AttendanceConfigService>();
       final autoAbsentService = context.read<AttendanceAutoAbsentService>();
       final filteredIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-
+      
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           autoAbsentService.startMonitoring(
@@ -728,7 +721,8 @@ class _HomeScreenState extends State<HomeScreen> {
         alert: alert,
         onNavigate: () {
           context.read<CKAlertService>().dismissAlert(alert.id);
-          final ckIndex = _screens.indexWhere((s) => s is CentralKitchenScreen);
+          final ckIndex =
+              _screens.indexWhere((s) => s is CentralKitchenScreen);
           if (ckIndex >= 0) setState(() => _currentIndex = ckIndex);
         },
         onDismiss: () {
@@ -749,10 +743,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final bool isMobile = ResponsiveHelper.isMobile(context);
 
-    final String appBarTitle =
-        _navItems.isNotEmpty && _currentIndex < _navItems.length
-            ? _navItems[_currentIndex].label ?? 'Qore Admin'
-            : 'Qore Admin';
+    final String appBarTitle = _navItems.isNotEmpty && _currentIndex < _navItems.length
+        ? _navItems[_currentIndex].label ?? 'Qore Admin'
+        : 'Qore Admin';
     final pageActions = _getScreenActions(appBarTitle, context);
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
 
@@ -787,12 +780,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+
         _CKAlertBanner(onNavigateToCK: () {
           final ckIndex = _screens.indexWhere(
             (s) => s is CentralKitchenScreen,
           );
           if (ckIndex >= 0) setState(() => _currentIndex = ckIndex);
         }),
+
         Expanded(
           child: Center(
             child: _screens[_currentIndex],
@@ -804,14 +799,13 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!isMobile) {
       final Color cardBg = isDark
           ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
-          : Theme.of(context).cardColor;
+          : Colors.white; // Pure white in light mode for crisp contrast
       final Color glassBorder = isDark
           ? _SidebarColors.outlineVariant.withOpacity(0.15)
-          : Theme.of(context).dividerColor.withOpacity(0.15);
+          : Colors.black.withOpacity(0.06); // Soft, premium border instead of harsh lines
 
       return Scaffold(
-        backgroundColor:
-            isDark ? _SidebarColors.surfaceContainerLowest : Colors.grey[50],
+        backgroundColor: isDark ? _SidebarColors.surfaceContainerLowest : const Color(0xFFF3F4F6), // Slightly darker bg so white panels float
         body: Row(
           children: [
             _buildSidebar(context),
@@ -819,25 +813,23 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 children: [
                   Container(
-                    margin:
-                        const EdgeInsets.only(top: 16, right: 16, bottom: 8),
+                    margin: const EdgeInsets.only(top: 16, right: 16, bottom: 8),
                     height: hasBottomRow ? 140 : 80,
                     decoration: BoxDecoration(
                       color: cardBg,
                       borderRadius: BorderRadius.circular(24),
                       border: Border.all(
-                        color: isDark
-                            ? glassBorder
-                            : Colors.black.withOpacity(0.8),
-                        width: 0.5,
+                        color: glassBorder, // Removed the harsh black border
+                        width: 1,
                       ),
                       boxShadow: [
                         BoxShadow(
                           color: isDark
-                              ? const Color(0xFF4A148C).withOpacity(0.12)
-                              : Colors.black.withOpacity(0.04),
-                          blurRadius: 40,
-                          offset: const Offset(0, 20),
+                              ? const Color(0xFF4A148C).withOpacity(0.15)
+                              : Colors.black.withOpacity(0.06), // Deepened the shadow
+                          blurRadius: 32,
+                          spreadRadius: -4,
+                          offset: const Offset(0, 12),
                         ),
                       ],
                     ),
@@ -846,14 +838,15 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: PreferredSize(
                         preferredSize: Size.fromHeight(hasBottomRow ? 140 : 80),
                         child: _buildAppBar(
-                          appBarTitle,
-                          statusService,
+                          appBarTitle, 
+                          statusService, 
                           isMobile: false,
                           backgroundColor: Colors.transparent,
                         ),
                       ),
                     ),
                   ),
+
                   Expanded(
                     child: Container(
                       margin: const EdgeInsets.only(right: 16, bottom: 16),
@@ -861,18 +854,17 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: cardBg,
                         borderRadius: BorderRadius.circular(24),
                         border: Border.all(
-                          color: isDark
-                              ? glassBorder
-                              : Colors.black.withOpacity(0.8),
-                          width: 0.5,
+                          color: glassBorder, // Removed the harsh black border
+                          width: 1,
                         ),
                         boxShadow: [
                           BoxShadow(
                             color: isDark
-                                ? const Color(0xFF4A148C).withOpacity(0.12)
-                                : Colors.black.withOpacity(0.04),
-                            blurRadius: 40,
-                            offset: const Offset(0, 20),
+                                ? const Color(0xFF4A148C).withOpacity(0.15)
+                                : Colors.black.withOpacity(0.06), // Deepened the shadow
+                            blurRadius: 32,
+                            spreadRadius: -4,
+                            offset: const Offset(0, 12),
                           ),
                         ],
                       ),
@@ -904,7 +896,7 @@ class _HomeScreenState extends State<HomeScreen> {
               Expanded(child: mainBody),
             ],
           ),
-
+          
           // ── UPGRADED MOBILE UI: Floating Circular Capsule Dock ──
           Positioned(
             bottom: 24,
@@ -914,15 +906,12 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Container(
                 height: 70,
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
+                  color: isDark 
+                      ? _SidebarColors.surfaceContainerLow.withOpacity(0.85) 
                       : Colors.white.withOpacity(0.9),
-                  borderRadius:
-                      BorderRadius.circular(35), // Heavy circular pill shape
+                  borderRadius: BorderRadius.circular(35), // Heavy circular pill shape
                   border: Border.all(
-                    color: isDark
-                        ? Colors.white.withOpacity(0.1)
-                        : Colors.black.withOpacity(0.05),
+                    color: isDark ? Colors.white.withOpacity(0.1) : Colors.black.withOpacity(0.05),
                     width: 1,
                   ),
                   boxShadow: [
@@ -937,8 +926,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   borderRadius: BorderRadius.circular(35),
                   child: BackdropFilter(
                     filter: ColorFilter.mode(
-                        isDark ? Colors.black26 : Colors.white10,
-                        BlendMode.srcOver),
+                      isDark ? Colors.black26 : Colors.white10, BlendMode.srcOver
+                    ),
                     child: ListView.builder(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -946,10 +935,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       itemBuilder: (context, index) {
                         final item = _navItems[index];
                         final isSelected = _currentIndex == index;
-                        final activeColor = isDark
-                            ? const Color(0xFFD7BAFF)
-                            : Colors.deepPurple;
-
+                        final activeColor = isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple;
+                        
                         return GestureDetector(
                           onTap: () {
                             context.read<GlobalSearchService>().clearQuery();
@@ -957,13 +944,14 @@ class _HomeScreenState extends State<HomeScreen> {
                           },
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 250),
-                            margin: const EdgeInsets.symmetric(
-                                horizontal: 4, vertical: 8),
+                            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
                             padding: EdgeInsets.symmetric(
-                                horizontal: isSelected ? 20 : 16, vertical: 8),
+                                horizontal: isSelected ? 20 : 16, 
+                                vertical: 8
+                            ),
                             decoration: BoxDecoration(
-                              color: isSelected
-                                  ? activeColor.withOpacity(0.15)
+                              color: isSelected 
+                                  ? activeColor.withOpacity(0.15) 
                                   : Colors.transparent,
                               borderRadius: BorderRadius.circular(25),
                             ),
@@ -972,13 +960,10 @@ class _HomeScreenState extends State<HomeScreen> {
                               children: [
                                 IconTheme(
                                   data: IconThemeData(
-                                    color: isSelected
-                                        ? activeColor
-                                        : Colors.grey.shade500,
+                                    color: isSelected ? activeColor : Colors.grey.shade500,
                                     size: isSelected ? 24 : 22,
                                   ),
-                                  child:
-                                      isSelected ? item.activeIcon : item.icon,
+                                  child: isSelected ? item.activeIcon : item.icon,
                                 ),
                                 if (isSelected) ...[
                                   const SizedBox(height: 2),
@@ -1032,8 +1017,8 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.store,
-                  size: 16, color: Theme.of(context).colorScheme.primary),
+              Icon(Icons.store, size: 16,
+                  color: Theme.of(context).colorScheme.primary),
               const SizedBox(width: 6),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 120),
@@ -1101,12 +1086,11 @@ class _HomeScreenState extends State<HomeScreen> {
               )),
         ],
         onSelected: (value) {
-          final sService =
-              Provider.of<RestaurantStatusService>(context, listen: false);
+          final sService = Provider.of<RestaurantStatusService>(context, listen: false);
           branchFilter.selectBranch(value);
           if (value != BranchFilterService.allBranchesValue) {
-            sService.initialize(value,
-                restaurantName: branchFilter.getBranchName(value));
+            sService.initialize(value, 
+              restaurantName: branchFilter.getBranchName(value));
           }
         },
       ),
@@ -1180,10 +1164,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAppBarSearch(
-      {required String hint,
-      required BuildContext context,
-      double width = 300}) {
+  Widget _buildAppBarSearch({required String hint, required BuildContext context, double width = 300}) {
     final searchService = context.watch<GlobalSearchService>();
     return Container(
       width: width,
@@ -1244,8 +1225,7 @@ class _HomeScreenState extends State<HomeScreen> {
           buildButton(
             icon: Icons.download_rounded,
             label: 'Export Attendance',
-            onTap: () => ExportReportDialog.show(context,
-                preSelectedSections: {'attendance'}),
+            onTap: () => ExportReportDialog.show(context, preSelectedSections: {'attendance'}),
           ),
         ];
       default:
@@ -1254,7 +1234,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   PreferredSizeWidget _buildAppBar(
-      String appBarTitle, RestaurantStatusService statusService,
+      String appBarTitle,
+      RestaurantStatusService statusService,
       {bool isMobile = true, Color? backgroundColor}) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
@@ -1272,8 +1253,7 @@ class _HomeScreenState extends State<HomeScreen> {
       primary: isMobile,
       title: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment:
-            isMobile ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+        crossAxisAlignment: isMobile ? CrossAxisAlignment.center : CrossAxisAlignment.start,
         children: [
           Text(
             appBarTitle == 'Dashboard' ? 'Dashboard Overview' : appBarTitle,
@@ -1398,8 +1378,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
           if (appBarTitle == 'Riders') ...[
             if (!isMobile)
-              _buildAppBarSearch(
-                  hint: 'Search rider name...', context: context),
+              _buildAppBarSearch(hint: 'Search rider name...', context: context),
             _buildAppBarButton(
               icon: Icons.person_add,
               label: 'Add Rider',
@@ -1417,7 +1396,9 @@ class _HomeScreenState extends State<HomeScreen> {
           if (appBarTitle == 'Suppliers') ...[
             if (!isMobile)
               _buildAppBarSearch(
-                  hint: 'Search Suppliers...', width: 200, context: context),
+                  hint: 'Search Suppliers...',
+                  width: 200,
+                  context: context),
             _buildAppBarButton(
               icon: Icons.upload_file_rounded,
               label: 'Import',
@@ -1457,7 +1438,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
           if (appBarTitle == 'Central Kitchen') ...[
             if (!isMobile)
-              _buildAppBarSearch(hint: 'Search transfers...', context: context),
+              _buildAppBarSearch(
+                  hint: 'Search transfers...', context: context),
             _buildAppBarButton(
               icon: Icons.add,
               label: 'New Transfer',
@@ -1489,8 +1471,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               if (branchFilter.selectedBranchId == null)
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
                     color: Colors.deepPurple.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(12),
@@ -1587,11 +1568,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final Color sidebarBg = isDark
         ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
-        : Theme.of(context).cardColor;
+        : Colors.white; // Pure white for crisp contrast
 
     final Color glassBorder = isDark
         ? _SidebarColors.outlineVariant.withOpacity(0.15)
-        : Theme.of(context).dividerColor.withOpacity(0.15);
+        : Colors.black.withOpacity(0.06); // Soft premium border
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
@@ -1602,16 +1583,17 @@ class _HomeScreenState extends State<HomeScreen> {
         color: sidebarBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? glassBorder : Colors.black.withOpacity(0.8),
-          width: 0.5,
+          color: glassBorder, // Removed the harsh black border
+          width: 1,
         ),
         boxShadow: [
           BoxShadow(
             color: isDark
-                ? const Color(0xFF4A148C).withOpacity(0.12)
-                : Colors.black.withOpacity(0.04),
-            blurRadius: 40,
-            offset: const Offset(0, 20),
+                ? const Color(0xFF4A148C).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06), // Deepened the shadow
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -1619,15 +1601,13 @@ class _HomeScreenState extends State<HomeScreen> {
         borderRadius: BorderRadius.circular(24),
         child: BackdropFilter(
           filter: isDark
-              ? const ColorFilter.mode(Colors.black26, BlendMode.srcOver)
+              ? const ColorFilter.mode(Colors.black26, BlendMode.srcOver) 
               : const ColorFilter.mode(Colors.white10, BlendMode.srcOver),
           child: Column(
             children: [
               _buildModernSidebarHeader(isDark),
-              const Divider(
-                  height: 1,
-                  color: _SidebarColors.outlineVariant,
-                  thickness: 0.5),
+              const Divider(height: 1, color: _SidebarColors.outlineVariant, thickness: 0.5),
+
               Expanded(
                 child: ListView.builder(
                   padding: EdgeInsets.symmetric(
@@ -1637,21 +1617,19 @@ class _HomeScreenState extends State<HomeScreen> {
                   itemCount: _menuLayout.length,
                   itemBuilder: (context, index) {
                     final node = _menuLayout[index];
-
+                    
                     if (node is AppTab) {
                       final screenConfig = _allScreens[node];
                       if (screenConfig == null) return const SizedBox.shrink();
-
-                      if (!userScope.can(screenConfig.permissionKey))
-                        return const SizedBox.shrink();
-
+                      
+                      if (!userScope.can(screenConfig.permissionKey)) return const SizedBox.shrink();
+                      
                       final actualIndex = _screens.indexOf(screenConfig.screen);
                       if (actualIndex == -1) return const SizedBox.shrink();
 
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 4),
-                        child: _buildModernSidebarItem(screenConfig.navItem,
-                            _currentIndex == actualIndex, actualIndex, isDark),
+                        child: _buildModernSidebarItem(screenConfig.navItem, _currentIndex == actualIndex, actualIndex, isDark),
                       );
                     } else if (node is SidebarSection) {
                       return _buildExpandableSection(node, userScope, isDark);
@@ -1660,11 +1638,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
               ),
+
               _buildModernSettingsItem(isDark),
-              const Divider(
-                  height: 1,
-                  color: _SidebarColors.outlineVariant,
-                  thickness: 0.5),
+
+              const Divider(height: 1, color: _SidebarColors.outlineVariant, thickness: 0.5),
               _buildModernSidebarFooter(isDark, userScope, authService),
             ],
           ),
@@ -1699,10 +1676,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     gradient: LinearGradient(
                       colors: isDark
                           ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
-                          : [
-                              Colors.deepPurple.shade300,
-                              Colors.deepPurple.shade700
-                            ],
+                          : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
                     ),
                     boxShadow: [
                       BoxShadow(
@@ -1741,9 +1715,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 2,
-                          color: isDark
-                              ? const Color(0xFFA1A1A1)
-                              : Colors.grey.shade600,
+                          color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
                         ),
                       ),
                     ],
@@ -1760,10 +1732,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       gradient: LinearGradient(
                         colors: isDark
                             ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
-                            : [
-                                Colors.deepPurple.shade300,
-                                Colors.deepPurple.shade700
-                              ],
+                            : [Colors.deepPurple.shade300, Colors.deepPurple.shade700],
                       ),
                     ),
                     child: ClipRRect(
@@ -1778,8 +1747,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
               if (!_isSidebarCollapsed)
                 IconButton(
-                  onPressed: () => setState(
-                      () => _isSidebarCollapsed = !_isSidebarCollapsed),
+                  onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
                   icon: Icon(
                     _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
                     color: isDark ? const Color(0xFFA1A1A1) : Colors.deepPurple,
@@ -1787,8 +1755,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
                   padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 ),
             ],
           ),
@@ -1797,19 +1764,16 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildExpandableSection(
-      SidebarSection section, UserScopeService userScope, bool isDark) {
+  Widget _buildExpandableSection(SidebarSection section, UserScopeService userScope, bool isDark) {
     final permittedTabs = section.tabs.where((t) {
       final config = _allScreens[t];
-      return config != null &&
-          userScope.can(config.permissionKey) &&
-          _screens.contains(config.screen);
+      return config != null && userScope.can(config.permissionKey) && _screens.contains(config.screen);
     }).toList();
 
     if (permittedTabs.isEmpty) return const SizedBox.shrink();
 
     final isExpanded = _expandedMenuSections.contains(section.title);
-
+    
     bool hasActiveChild = false;
     for (var t in permittedTabs) {
       final config = _allScreens[t];
@@ -1819,8 +1783,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    final Color parentColor = hasActiveChild
-        ? (isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple)
+    final Color parentColor = hasActiveChild 
+        ? (isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple) 
         : (isDark ? Colors.white : Colors.black87);
 
     return Column(
@@ -1843,12 +1807,11 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
             child: Row(
-              mainAxisAlignment: _isSidebarCollapsed
-                  ? MainAxisAlignment.center
+              mainAxisAlignment: _isSidebarCollapsed 
+                  ? MainAxisAlignment.center 
                   : MainAxisAlignment.start,
               children: [
-                Icon(section.icon,
-                    size: 20, color: parentColor.withOpacity(0.8)),
+                Icon(section.icon, size: 20, color: parentColor.withOpacity(0.8)),
                 if (!_isSidebarCollapsed) ...[
                   const SizedBox(width: 12),
                   Expanded(
@@ -1863,9 +1826,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   Icon(
-                    isExpanded
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down,
+                    isExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
                     size: 16,
                     color: parentColor.withOpacity(0.5),
                   )
@@ -1874,35 +1835,36 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+        
         AnimatedSize(
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeInOut,
-          child: (!_isSidebarCollapsed && (isExpanded || hasActiveChild))
-              ? Column(
-                  children: permittedTabs.map((tab) {
-                    final config = _allScreens[tab]!;
-                    final actualIndex = _screens.indexOf(config.screen);
-                    return Padding(
-                      padding: const EdgeInsets.only(left: 12, bottom: 4),
-                      child: _buildModernSidebarItem(config.navItem,
-                          _currentIndex == actualIndex, actualIndex, isDark,
-                          isSubmenuItem: true),
-                    );
-                  }).toList(),
-                )
-              : const SizedBox.shrink(),
+          child: (!_isSidebarCollapsed && (isExpanded || hasActiveChild)) 
+            ? Column(
+                children: permittedTabs.map((tab) {
+                  final config = _allScreens[tab]!;
+                  final actualIndex = _screens.indexOf(config.screen);
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 12, bottom: 4),
+                    child: _buildModernSidebarItem(
+                      config.navItem, 
+                      _currentIndex == actualIndex, 
+                      actualIndex, 
+                      isDark,
+                      isSubmenuItem: true
+                    ),
+                  );
+                }).toList(),
+              )
+            : const SizedBox.shrink(),
         ),
       ],
     );
   }
 
-  Widget _buildModernSidebarItem(
-      BottomNavigationBarItem item, bool isSelected, int index, bool isDark,
-      {bool isSubmenuItem = false}) {
-    final Color activeColor =
-        isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple;
-    final Color inactiveColor =
-        isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+  Widget _buildModernSidebarItem(BottomNavigationBarItem item, bool isSelected, int index, bool isDark, {bool isSubmenuItem = false}) {
+    final Color activeColor = isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple;
+    final Color inactiveColor = isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
 
     return Material(
       color: Colors.transparent,
@@ -1911,7 +1873,7 @@ class _HomeScreenState extends State<HomeScreen> {
           context.read<GlobalSearchService>().clearQuery();
           setState(() => _currentIndex = index);
         },
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(16), 
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: EdgeInsets.symmetric(
@@ -1919,10 +1881,10 @@ class _HomeScreenState extends State<HomeScreen> {
             vertical: isSubmenuItem ? 10 : 12,
           ),
           decoration: BoxDecoration(
-            color: isSelected
-                ? activeColor.withOpacity(isDark ? 0.15 : 0.1)
+            color: isSelected 
+                ? activeColor.withOpacity(isDark ? 0.15 : 0.1) 
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(16), 
           ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -1958,8 +1920,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         item.label ?? '',
                         style: TextStyle(
                           color: isSelected ? activeColor : inactiveColor,
-                          fontWeight:
-                              isSelected ? FontWeight.w700 : FontWeight.w500,
+                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500, 
                           fontSize: isSubmenuItem ? 13 : 14,
                         ),
                         maxLines: 1,
@@ -1982,8 +1943,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return const SizedBox.shrink();
     }
 
-    final Color inactiveColor =
-        isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+    final Color inactiveColor = isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
 
     return Padding(
       padding: EdgeInsets.symmetric(
@@ -2040,8 +2000,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildModernSidebarFooter(
-      bool isDark, UserScopeService userScope, AuthService authService) {
+  Widget _buildModernSidebarFooter(bool isDark, UserScopeService userScope, AuthService authService) {
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: _isSidebarCollapsed ? 0 : 20,
@@ -2079,18 +2038,14 @@ class _HomeScreenState extends State<HomeScreen> {
                           Icon(
                             Icons.help_center,
                             size: _isSidebarCollapsed ? 24 : 20,
-                            color: isDark
-                                ? const Color(0xFFA1A1A1)
-                                : Colors.grey.shade600,
+                            color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
                           ),
                           if (!_isSidebarCollapsed) ...[
                             const SizedBox(width: 12),
                             Text(
                               'Help',
                               style: TextStyle(
-                                color: isDark
-                                    ? const Color(0xFFA1A1A1)
-                                    : Colors.grey.shade600,
+                                color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
                                 fontWeight: FontWeight.w500,
                                 fontSize: 14,
                               ),
@@ -2122,8 +2077,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         : Colors.deepPurple.withOpacity(0.1),
                     child: Icon(
                       Icons.person,
-                      color:
-                          isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
+                      color: isDark ? const Color(0xFFD7BAFF) : Colors.deepPurple,
                       size: 18,
                     ),
                   ),
@@ -2145,13 +2099,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            userScope.isSuperAdmin
-                                ? 'Super Admin'
-                                : 'Branch Admin',
+                            userScope.isSuperAdmin ? 'Super Admin' : 'Branch Admin',
                             style: TextStyle(
-                              color: isDark
-                                  ? const Color(0xFFA1A1A1)
-                                  : Colors.grey.shade600,
+                              color: isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600,
                               fontSize: 11,
                             ),
                           ),
@@ -2221,6 +2171,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
 }
 
 class _CKAlertBanner extends StatelessWidget {
@@ -2249,8 +2200,8 @@ class _CKAlertBanner extends StatelessWidget {
           ),
           boxShadow: [
             BoxShadow(
-              color: (isRequest ? Colors.deepPurple : Colors.blue)
-                  .withOpacity(0.4),
+              color:
+                  (isRequest ? Colors.deepPurple : Colors.blue).withOpacity(0.4),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -2302,7 +2253,8 @@ class _CKAlertBanner extends StatelessWidget {
             },
             style: TextButton.styleFrom(
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               backgroundColor: Colors.white.withOpacity(0.15),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8)),
@@ -2320,7 +2272,8 @@ class _CKAlertBanner extends StatelessWidget {
           if (ckAlerts.alertCount > 1)
             Container(
               margin: const EdgeInsets.only(left: 4),
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
                 color: Colors.white.withOpacity(0.25),
                 borderRadius: BorderRadius.circular(20),
@@ -2366,7 +2319,8 @@ class _CKTransferPopupDialog extends StatefulWidget {
   });
 
   @override
-  State<_CKTransferPopupDialog> createState() => _CKTransferPopupDialogState();
+  State<_CKTransferPopupDialog> createState() =>
+      _CKTransferPopupDialogState();
 }
 
 class _CKTransferPopupDialogState extends State<_CKTransferPopupDialog> {
@@ -2546,8 +2500,7 @@ class _CKTransferPopupDialogState extends State<_CKTransferPopupDialog> {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8)),
                       ),
-                      child: const Text('Dismiss',
-                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: const Text('Dismiss', style: TextStyle(fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ],
@@ -2660,10 +2613,8 @@ class BadgeCountProvider with ChangeNotifier {
   StreamSubscription<QuerySnapshot>? _subscription;
   String? _currentScopeKey;
 
-  void initializeStream(
-      UserScopeService userScope, BranchFilterService branchFilter) {
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
+  void initializeStream(UserScopeService userScope, BranchFilterService branchFilter) {
+    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final scopeKey = filterBranchIds.join(',');
 
     if (_currentScopeKey == scopeKey && _subscription != null) return;
@@ -2684,11 +2635,9 @@ class BadgeCountProvider with ChangeNotifier {
       }
     } else if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
       if (userScope.branchIds.length == 1) {
-        query =
-            query.where('branchIds', arrayContains: userScope.branchIds.first);
+        query = query.where('branchIds', arrayContains: userScope.branchIds.first);
       } else {
-        query = query.where('branchIds',
-            arrayContainsAny: userScope.branchIds.take(10).toList());
+        query = query.where('branchIds', arrayContainsAny: userScope.branchIds.take(10).toList());
       }
     }
 
@@ -2825,7 +2774,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
               ElevatedButton.icon(
                 onPressed: () {
                   Navigator.pop(dialogContext);
-                  Navigator.pop(context);
+                  Navigator.pop(context); 
                   Navigator.push(
                     context,
                     MaterialPageRoute(

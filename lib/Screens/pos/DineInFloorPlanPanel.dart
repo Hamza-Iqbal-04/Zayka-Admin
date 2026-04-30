@@ -34,6 +34,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     final branchId = _currentBranchId;
     return _floorPreferences[branchId] ?? 'All';
   }
+
   set _selectedFloor(String value) {
     final branchId = _currentBranchId;
     if (branchId.isNotEmpty) {
@@ -44,7 +45,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   String get _currentBranchId {
     try {
       final pos = Provider.of<PosService>(context, listen: false);
-      final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
+      final branchFilter =
+          Provider.of<BranchFilterService>(context, listen: false);
       final userScope = Provider.of<UserScopeService>(context, listen: false);
       return pos.activeBranchId ??
           (branchFilter.getFilterBranchIds(userScope.branchIds).isNotEmpty
@@ -75,339 +77,403 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
         ? [currentBranchId]
         : branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── Header ──
-          Row(
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg =
+        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? const Color(0xFF4A148C).withOpacity(0.15)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
+    return Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: glassBorder, width: 1),
+            boxShadow: premiumShadow,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.deepPurple.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Icon(Icons.table_bar,
-                    color: Colors.deepPurple, size: 28),
-              ),
-              const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              // ── Header ──
+              Row(
                 children: [
-                  const Text('Floor Plan',
-                      style:
-                          TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                  Text(
-                    _isEditMode
-                        ? 'Edit mode: Tap tables to modify or add new ones'
-                        : 'Select a table to manage orders',
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: _isEditMode ? Colors.orange[800] : Colors.grey),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.deepPurple.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(Icons.table_bar,
+                        color: Colors.deepPurple, size: 28),
                   ),
-                ],
-              ),
-              const Spacer(),
-              // ── Service Requests Button ──
-              StreamBuilder<QuerySnapshot>(
-                stream: QrTokenService().pendingServiceRequestsStream(_currentBranchId),
-                builder: (context, snapshot) {
-                  final pendingCount = snapshot.data?.docs.length ?? 0;
-                  return Stack(
-                    clipBehavior: Clip.none,
+                  const SizedBox(width: 16),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ElevatedButton.icon(
-                        onPressed: () => _showServiceRequestsDialog(context),
-                        icon: const Icon(Icons.notifications_active_rounded, size: 18),
-                        label: const Text('Requests'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: pendingCount > 0 ? Colors.red.withOpacity(0.1) : Colors.blue.withOpacity(0.1),
-                          foregroundColor: pendingCount > 0 ? Colors.red : Colors.blue,
-                          elevation: 0,
-                          side: BorderSide(color: pendingCount > 0 ? Colors.red : Colors.blue, width: 1),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      const Text('Floor Plan',
+                          style: TextStyle(
+                              fontSize: 24, fontWeight: FontWeight.bold)),
+                      Text(
+                        _isEditMode
+                            ? 'Edit mode: Tap tables to modify or add new ones'
+                            : 'Select a table to manage orders',
+                        style: TextStyle(
+                            fontSize: 14,
+                            color:
+                                _isEditMode ? Colors.orange[800] : Colors.grey),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  // ── Service Requests Button ──
+                  StreamBuilder<QuerySnapshot>(
+                    stream: QrTokenService()
+                        .pendingServiceRequestsStream(_currentBranchId),
+                    builder: (context, snapshot) {
+                      final pendingCount = snapshot.data?.docs.length ?? 0;
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          ElevatedButton.icon(
+                            onPressed: () =>
+                                _showServiceRequestsDialog(context),
+                            icon: const Icon(Icons.notifications_active_rounded,
+                                size: 18),
+                            label: const Text('Requests'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: pendingCount > 0
+                                  ? Colors.red.withOpacity(0.1)
+                                  : Colors.blue.withOpacity(0.1),
+                              foregroundColor:
+                                  pendingCount > 0 ? Colors.red : Colors.blue,
+                              elevation: 0,
+                              side: BorderSide(
+                                  color: pendingCount > 0
+                                      ? Colors.red
+                                      : Colors.blue,
+                                  width: 1),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                          if (pendingCount > 0)
+                            Positioned(
+                              right: -5,
+                              top: -5,
+                              child: Container(
+                                padding: const EdgeInsets.all(4),
+                                decoration: const BoxDecoration(
+                                    color: Colors.red, shape: BoxShape.circle),
+                                constraints: const BoxConstraints(
+                                    minWidth: 18, minHeight: 18),
+                                child: Text(
+                                  '$pendingCount',
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 12),
+                  // ── Reservations Button ──
+                  ElevatedButton.icon(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => TableReservationPanel(
+                          onSeatReservation: (tableId, tableName, partySize) {
+                            widget.onSwitchToPos();
+                            final pos = context.read<PosService>();
+                            pos.loadTableContext(
+                              tableId,
+                              tableName,
+                              guestCount: partySize,
+                              branchIds: [_currentBranchId],
+                            );
+                          },
                         ),
                       ),
-                      if (pendingCount > 0)
-                        Positioned(
-                          right: -5,
-                          top: -5,
-                          child: Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
-                            child: Text(
-                              '$pendingCount',
-                              style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
+                    ),
+                    icon: const Icon(Icons.event_available_rounded, size: 18),
+                    label: const Text('Reservations'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.deepPurple.withOpacity(0.1),
+                      foregroundColor: Colors.deepPurple,
+                      elevation: 0,
+                      side:
+                          const BorderSide(color: Colors.deepPurple, width: 1),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  // Super Admin Controls
+                  if (isSuperAdmin) ...[
+                    if (_isEditMode)
+                      ElevatedButton.icon(
+                        onPressed: () =>
+                            _showAddTableDialog(context, currentBranchId),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add Table'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.deepPurple,
+                          foregroundColor: Colors.white,
                         ),
-                    ],
-                  );
-                },
+                      ),
+                    const SizedBox(width: 12),
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _isEditMode = !_isEditMode;
+                        });
+                      },
+                      icon: Icon(_isEditMode ? Icons.check : Icons.edit),
+                      label: Text(
+                          _isEditMode ? 'Done Editing' : 'Edit Floor Plan'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor:
+                            _isEditMode ? Colors.green : Colors.white,
+                        foregroundColor:
+                            _isEditMode ? Colors.white : Colors.deepPurple,
+                      ),
+                    ),
+                    const SizedBox(width: 24),
+                  ],
+                  // Legend
+                  _buildLegendDot(Colors.green, 'Available'),
+                  const SizedBox(width: 16),
+                  _buildLegendDot(Colors.red, 'Occupied'),
+                  const SizedBox(width: 16),
+                  _buildLegendDot(Colors.orange, 'Reserved'),
+                  const SizedBox(width: 16),
+                  _buildLegendDot(Colors.brown, 'Needs Bussing'),
+                  const SizedBox(width: 16),
+                  _buildLegendDot(Colors.cyan, 'QR Active'),
+                ],
               ),
-              const SizedBox(width: 12),
-              // ── Reservations Button ──
-              ElevatedButton.icon(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => TableReservationPanel(
-                      onSeatReservation: (tableId, tableName, partySize) {
-                        widget.onSwitchToPos();
-                        final pos = context.read<PosService>();
-                        pos.loadTableContext(
-                          tableId,
-                          tableName,
-                          guestCount: partySize,
-                          branchIds: [_currentBranchId],
+              const SizedBox(height: 24),
+
+              // ── Floor Plan Grid ──
+              Expanded(
+                child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                  stream:
+                      _getActiveTableOrdersStream(context, effectiveBranchIds),
+                  builder: (context, ordersSnapshot) {
+                    final occupiedTableIds = <String>{};
+                    if (ordersSnapshot.hasData) {
+                      for (final doc in ordersSnapshot.data!.docs) {
+                        final data = doc.data();
+                        final tid = data['tableId']?.toString();
+                        if (tid != null && tid.isNotEmpty) {
+                          occupiedTableIds.add(tid);
+                        }
+                      }
+                    }
+
+                    return StreamBuilder(
+                      stream: _getTablesStream(context, effectiveBranchIds),
+                      builder: (context, AsyncSnapshot snapshot) {
+                        if (snapshot.connectionState ==
+                                ConnectionState.waiting &&
+                            !snapshot.hasData) {
+                          return const Center(
+                              child: CircularProgressIndicator(
+                                  color: Colors.deepPurple));
+                        }
+
+                        if (!snapshot.hasData || snapshot.data == null) {
+                          return _buildEmptyState('No tables configured',
+                              'Set up tables to start managing dine-in orders');
+                        }
+
+                        final branchData =
+                            snapshot.data!.data() as Map<String, dynamic>?;
+                        final tables =
+                            (branchData?['Tables'] ?? branchData?['tables'])
+                                    as Map<String, dynamic>? ??
+                                {};
+
+                        if (tables.isEmpty) {
+                          return _buildEmptyState('No tables found',
+                              'Use the Edit Floor Plan button to add tables');
+                        }
+
+                        final tableEntries = tables.entries.toList()
+                          ..sort((a, b) => (a.value['name'] ?? a.key)
+                              .toString()
+                              .compareTo(
+                                  (b.value['name'] ?? b.key).toString()));
+
+                        // Extract unique zones/floors
+                        final zones = <String>{'All'};
+                        for (final entry in tableEntries) {
+                          final zone =
+                              (entry.value as Map<String, dynamic>)['zone']
+                                      ?.toString() ??
+                                  (entry.value as Map<String, dynamic>)['floor']
+                                      ?.toString() ??
+                                  '';
+                          if (zone.isNotEmpty) zones.add(zone);
+                        }
+
+                        // Filter by selected floor/zone
+                        final filtered = _selectedFloor == 'All'
+                            ? tableEntries
+                            : tableEntries.where((e) {
+                                final data = e.value as Map<String, dynamic>;
+                                final zone = data['zone']?.toString() ??
+                                    data['floor']?.toString() ??
+                                    '';
+                                return zone == _selectedFloor;
+                              }).toList();
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Zone/Floor tabs
+                            if (zones.length > 1)
+                              SizedBox(
+                                height: 44,
+                                child: ListView(
+                                  scrollDirection: Axis.horizontal,
+                                  children: zones.map((zone) {
+                                    final isSelected = _selectedFloor == zone;
+                                    return Padding(
+                                      padding: const EdgeInsets.only(right: 12),
+                                      child: FilterChip(
+                                        showCheckmark: false,
+                                        label: Text(zone),
+                                        selected: isSelected,
+                                        selectedColor: Colors.deepPurple,
+                                        backgroundColor:
+                                            Theme.of(context).brightness ==
+                                                    Brightness.dark
+                                                ? Colors.white.withOpacity(0.02)
+                                                : Theme.of(context).cardColor,
+                                        labelStyle: TextStyle(
+                                          color: isSelected
+                                              ? Colors.white
+                                              : Colors.grey[700],
+                                          fontWeight: isSelected
+                                              ? FontWeight.bold
+                                              : FontWeight.w500,
+                                          fontSize: 14,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 16, vertical: 10),
+                                        onSelected: (_) => setState(
+                                            () => _selectedFloor = zone),
+                                        shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(24),
+                                            side: BorderSide(
+                                              color: isSelected
+                                                  ? Colors.deepPurple
+                                                  : Colors.grey[300]!,
+                                            )),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                            if (zones.length > 1) const SizedBox(height: 20),
+
+                            // Tables grid
+                            Expanded(
+                              child: GridView.builder(
+                                gridDelegate:
+                                    const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 180,
+                                  crossAxisSpacing: 20,
+                                  mainAxisSpacing: 20,
+                                  childAspectRatio: 1.0,
+                                ),
+                                itemCount: filtered.length,
+                                itemBuilder: (context, index) {
+                                  final entry = filtered[index];
+                                  final tableData =
+                                      entry.value as Map<String, dynamic>;
+                                  return _FullScreenFloorPlanTable(
+                                    tableId: entry.key,
+                                    tableData: tableData,
+                                    occupiedTableIds: occupiedTableIds,
+                                    isEditMode: _isEditMode,
+                                    branchId: currentBranchId,
+                                    onSelect: (tableId, tableName) {
+                                      if (_isEditMode) {
+                                        _showEditTableDialog(
+                                            context,
+                                            currentBranchId,
+                                            tableId,
+                                            tableData,
+                                            tables);
+                                      } else {
+                                        _handleTableSelect(context, tableId,
+                                            tableName, currentBranchId,
+                                            maxSeats: tableData['seats'] != null
+                                                ? int.tryParse(
+                                                    tableData['seats']
+                                                        .toString())
+                                                : null);
+                                      }
+                                    },
+                                    onOccupiedTap: (tableId, tableName) {
+                                      if (_isEditMode) {
+                                        _showEditTableDialog(
+                                            context,
+                                            currentBranchId,
+                                            tableId,
+                                            tableData,
+                                            tables);
+                                      } else {
+                                        _handleOccupiedTableTap(
+                                            context,
+                                            tableId,
+                                            tableName,
+                                            currentBranchId);
+                                      }
+                                    },
+                                    onLongPress: (tableId, tableName) {
+                                      if (!_isEditMode) {
+                                        _showForceClearDialog(context, tableId,
+                                            tableName, currentBranchId);
+                                      }
+                                    },
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
                         );
                       },
-                    ),
-                  ),
-                ),
-                icon: const Icon(Icons.event_available_rounded, size: 18),
-                label: const Text('Reservations'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple.withOpacity(0.1),
-                  foregroundColor: Colors.deepPurple,
-                  elevation: 0,
-                  side: const BorderSide(color: Colors.deepPurple, width: 1),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              // Super Admin Controls
-              if (isSuperAdmin) ...[
-                if (_isEditMode)
-                  ElevatedButton.icon(
-                    onPressed: () =>
-                        _showAddTableDialog(context, currentBranchId),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add Table'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
-                      foregroundColor: Colors.white,
-                    ),
-                  ),
-                const SizedBox(width: 12),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    setState(() {
-                      _isEditMode = !_isEditMode;
-                    });
-                  },
-                  icon: Icon(_isEditMode ? Icons.check : Icons.edit),
-                  label: Text(_isEditMode ? 'Done Editing' : 'Edit Floor Plan'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _isEditMode ? Colors.green : Colors.white,
-                    foregroundColor:
-                        _isEditMode ? Colors.white : Colors.deepPurple,
-                  ),
-                ),
-                const SizedBox(width: 24),
-              ],
-              // Legend
-              _buildLegendDot(Colors.green, 'Available'),
-              const SizedBox(width: 16),
-              _buildLegendDot(Colors.red, 'Occupied'),
-              const SizedBox(width: 16),
-              _buildLegendDot(Colors.orange, 'Reserved'),
-              const SizedBox(width: 16),
-              _buildLegendDot(Colors.brown, 'Needs Bussing'),
-              const SizedBox(width: 16),
-              _buildLegendDot(Colors.cyan, 'QR Active'),
-            ],
-          ),
-          const SizedBox(height: 24),
-
-          // ── Floor Plan Grid ──
-          Expanded(
-            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: _getActiveTableOrdersStream(context, effectiveBranchIds),
-              builder: (context, ordersSnapshot) {
-                final occupiedTableIds = <String>{};
-                if (ordersSnapshot.hasData) {
-                  for (final doc in ordersSnapshot.data!.docs) {
-                    final data = doc.data();
-                    final tid = data['tableId']?.toString();
-                    if (tid != null && tid.isNotEmpty) {
-                      occupiedTableIds.add(tid);
-                    }
-                  }
-                }
-
-                return StreamBuilder(
-                  stream: _getTablesStream(context, effectiveBranchIds),
-                  builder: (context, AsyncSnapshot snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting &&
-                        !snapshot.hasData) {
-                      return const Center(
-                          child: CircularProgressIndicator(
-                              color: Colors.deepPurple));
-                    }
-
-                    if (!snapshot.hasData || snapshot.data == null) {
-                      return _buildEmptyState('No tables configured',
-                          'Set up tables to start managing dine-in orders');
-                    }
-
-                    final branchData =
-                        snapshot.data!.data() as Map<String, dynamic>?;
-                    final tables = (branchData?['Tables'] ??
-                            branchData?['tables']) as Map<String, dynamic>? ??
-                        {};
-
-                    if (tables.isEmpty) {
-                      return _buildEmptyState('No tables found',
-                          'Use the Edit Floor Plan button to add tables');
-                    }
-
-                    final tableEntries = tables.entries.toList()
-                      ..sort((a, b) => (a.value['name'] ?? a.key)
-                          .toString()
-                          .compareTo((b.value['name'] ?? b.key).toString()));
-
-                    // Extract unique zones/floors
-                    final zones = <String>{'All'};
-                    for (final entry in tableEntries) {
-                      final zone = (entry.value as Map<String, dynamic>)['zone']
-                              ?.toString() ??
-                          (entry.value as Map<String, dynamic>)['floor']
-                              ?.toString() ??
-                          '';
-                      if (zone.isNotEmpty) zones.add(zone);
-                    }
-
-                    // Filter by selected floor/zone
-                    final filtered = _selectedFloor == 'All'
-                        ? tableEntries
-                        : tableEntries.where((e) {
-                            final data = e.value as Map<String, dynamic>;
-                            final zone = data['zone']?.toString() ??
-                                data['floor']?.toString() ??
-                                '';
-                            return zone == _selectedFloor;
-                          }).toList();
-
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Zone/Floor tabs
-                        if (zones.length > 1)
-                          SizedBox(
-                            height: 44,
-                            child: ListView(
-                              scrollDirection: Axis.horizontal,
-                              children: zones.map((zone) {
-                                final isSelected = _selectedFloor == zone;
-                                return Padding(
-                                  padding: const EdgeInsets.only(right: 12),
-                                  child: FilterChip(
-                                    showCheckmark: false,
-                                    label: Text(zone),
-                                    selected: isSelected,
-                                    selectedColor: Colors.deepPurple,
-                                    backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
-                                    labelStyle: TextStyle(
-                                      color: isSelected
-                                          ? Colors.white
-                                          : Colors.grey[700],
-                                      fontWeight: isSelected
-                                          ? FontWeight.bold
-                                          : FontWeight.w500,
-                                      fontSize: 14,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16, vertical: 10),
-                                    onSelected: (_) =>
-                                        setState(() => _selectedFloor = zone),
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(24),
-                                        side: BorderSide(
-                                          color: isSelected
-                                              ? Colors.deepPurple
-                                              : Colors.grey[300]!,
-                                        )),
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                        if (zones.length > 1) const SizedBox(height: 20),
-
-                        // Tables grid
-                        Expanded(
-                          child: GridView.builder(
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 180,
-                              crossAxisSpacing: 20,
-                              mainAxisSpacing: 20,
-                              childAspectRatio: 1.0,
-                            ),
-                            itemCount: filtered.length,
-                            itemBuilder: (context, index) {
-                              final entry = filtered[index];
-                              final tableData =
-                                  entry.value as Map<String, dynamic>;
-                              return _FullScreenFloorPlanTable(
-                                tableId: entry.key,
-                                tableData: tableData,
-                                occupiedTableIds: occupiedTableIds,
-                                isEditMode: _isEditMode,
-                                branchId: currentBranchId,
-                                onSelect: (tableId, tableName) {
-                                  if (_isEditMode) {
-                                    _showEditTableDialog(
-                                        context,
-                                        currentBranchId,
-                                        tableId,
-                                        tableData,
-                                        tables);
-                                  } else {
-                                    _handleTableSelect(context, tableId,
-                                        tableName, currentBranchId,
-                                        maxSeats: tableData['seats'] != null ? int.tryParse(tableData['seats'].toString()) : null);
-                                  }
-                                },
-                                onOccupiedTap: (tableId, tableName) {
-                                  if (_isEditMode) {
-                                    _showEditTableDialog(
-                                        context,
-                                        currentBranchId,
-                                        tableId,
-                                        tableData,
-                                        tables);
-                                  } else {
-                                    _handleOccupiedTableTap(context, tableId,
-                                        tableName, currentBranchId);
-                                  }
-                                },
-                                onLongPress: (tableId, tableName) {
-                                  if (!_isEditMode) {
-                                    _showForceClearDialog(context, tableId, tableName, currentBranchId);
-                                  }
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                      ],
                     );
                   },
-                );
-              },
-            ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
+        ));
   }
 
   Widget _buildEmptyState(String title, String subtitle) {
@@ -485,7 +551,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   }
 
   Future<void> _handleTableSelect(
-      BuildContext context, String tableId, String tableName, String branchId, {int? maxSeats}) async {
+      BuildContext context, String tableId, String tableName, String branchId,
+      {int? maxSeats}) async {
     int guestCount = 1;
 
     final confirmed = await showDialog<bool>(
@@ -508,7 +575,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                           ? () => setDialogState(() => guestCount--)
                           : null,
                     ),
-                    Text('$guestCount', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                    Text('$guestCount',
+                        style: const TextStyle(
+                            fontSize: 24, fontWeight: FontWeight.bold)),
                     IconButton(
                       icon: const Icon(Icons.add_circle_outline),
                       onPressed: () => setDialogState(() => guestCount++),
@@ -518,14 +587,20 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                 if (maxSeats != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text('Capacity: $maxSeats', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                    child: Text('Capacity: $maxSeats',
+                        style:
+                            const TextStyle(color: Colors.grey, fontSize: 12)),
                   ),
               ],
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel')),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.deepPurple, foregroundColor: Colors.white),
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.deepPurple,
+                    foregroundColor: Colors.white),
                 onPressed: () => Navigator.pop(ctx, true),
                 child: const Text('Proceed'),
               ),
@@ -538,7 +613,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     if (confirmed == true && context.mounted) {
       final pos = context.read<PosService>();
       pos.clearCart();
-      pos.loadTableContext(tableId, tableName, guestCount: guestCount, branchIds: [branchId]);
+      pos.loadTableContext(tableId, tableName,
+          guestCount: guestCount, branchIds: [branchId]);
       widget.onSwitchToPos();
     }
   }
@@ -554,7 +630,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   // ── Super Admin Editing Methods ──
 
   void _showAddTableDialog(BuildContext context, String branchId) {
-    TableDialogHelper.showTableDialog(context, branchId: branchId, existingTableData: null, isEdit: false);
+    TableDialogHelper.showTableDialog(context,
+        branchId: branchId, existingTableData: null, isEdit: false);
   }
 
   void _showEditTableDialog(
@@ -563,7 +640,11 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
       String tableId,
       Map<String, dynamic> tableData,
       Map<String, dynamic> allTables) {
-    TableDialogHelper.showTableDialog(context, branchId: branchId, existingTableId: tableId, existingTableData: tableData, isEdit: true);
+    TableDialogHelper.showTableDialog(context,
+        branchId: branchId,
+        existingTableId: tableId,
+        existingTableData: tableData,
+        isEdit: true);
   }
 
   void _showServiceRequestsDialog(BuildContext context) {
@@ -580,7 +661,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.notifications_active, color: Colors.deepPurple),
+                  const Icon(Icons.notifications_active,
+                      color: Colors.deepPurple),
                   const SizedBox(width: 12),
                   Text('Service Requests',
                       style: GoogleFonts.outfit(
@@ -715,7 +797,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     );
   }
 
-  void _showForceClearDialog(BuildContext context, String tableId, String tableName, String branchId) {
+  void _showForceClearDialog(
+      BuildContext context, String tableId, String tableName, String branchId) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -760,7 +843,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   final data = doc.data();
                   final isPaid = data['isPaid'] == true ||
                       data['paymentStatus'] == PosOrderLifecycle.paymentPaid;
-                  
+
                   // If paid, consider it completed (ghost after payment), else cancelled.
                   if (isPaid) {
                     batch.update(doc.reference, {
@@ -781,7 +864,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                 }
 
                 // Update the table in the Branch document
-                final branchRef = FirebaseFirestore.instance.collection('Branch').doc(branchId);
+                final branchRef = FirebaseFirestore.instance
+                    .collection('Branch')
+                    .doc(branchId);
                 batch.update(branchRef, {
                   'Tables.$tableId.status': 'available',
                   'Tables.$tableId.currentOrderId': FieldValue.delete(),
@@ -790,14 +875,14 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   'Tables.$tableId.occupiedAt': FieldValue.delete(),
                   'Tables.$tableId.dirtyAt': FieldValue.delete(),
                 });
-                
+
                 // If there are any active qr_sessions, close them
                 final sessions = await FirebaseFirestore.instance
                     .collection('qr_sessions')
                     .where('restaurantId', isEqualTo: branchId)
                     .where('tableId', isEqualTo: tableId)
-                    .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
-                    .get();
+                    .where('status',
+                        whereIn: ['open', 'ordering', 'waiting_payment']).get();
                 for (var doc in sessions.docs) {
                   batch.update(doc.reference, {
                     'status': 'closed',
@@ -810,7 +895,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Table $tableName forcefully cleared.')),
+                    SnackBar(
+                        content: Text('Table $tableName forcefully cleared.')),
                   );
                 }
               } catch (e) {
@@ -854,17 +940,21 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   Widget build(BuildContext context) {
     final tableName = tableData['name']?.toString() ?? tableId;
     final seatsRaw = tableData['seats'];
-    final int? seats = seatsRaw != null ? int.tryParse(seatsRaw.toString()) : null;
+    final int? seats =
+        seatsRaw != null ? int.tryParse(seatsRaw.toString()) : null;
     final shape = (tableData['shape'] ?? 'rectangle').toString().toLowerCase();
 
-    final String tableStatus = (tableData['status'] ?? 'available').toString().toLowerCase();
+    final String tableStatus =
+        (tableData['status'] ?? 'available').toString().toLowerCase();
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
     final bool isReserved = tableStatus == 'reserved';
-    final bool isDirty   = tableStatus == 'dirty';
+    final bool isDirty = tableStatus == 'dirty';
     final bool isQrActive = tableData['qrSessionActive'] == true;
     final bool isOccupied = isOccupiedByOrder && !isReserved && !isDirty;
-    final bool isAvailable = !isOccupiedByOrder && !isReserved && !isDirty
-        && tableStatus != 'occupied';
+    final bool isAvailable = !isOccupiedByOrder &&
+        !isReserved &&
+        !isDirty &&
+        tableStatus != 'occupied';
 
     DateTime? occupiedAt;
     if (tableData['occupiedAt'] is Timestamp) {
@@ -943,23 +1033,31 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               final clean = await showDialog<bool>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
                   title: Row(
                     children: [
-                      Icon(Icons.cleaning_services_rounded, color: Colors.brown[800]),
+                      Icon(Icons.cleaning_services_rounded,
+                          color: Colors.brown[800]),
                       const SizedBox(width: 8),
-                      Text('Table Needs Cleaning', style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
+                      Text('Table Needs Cleaning',
+                          style:
+                              GoogleFonts.outfit(fontWeight: FontWeight.bold)),
                     ],
                   ),
-                  content: Text('Table $tableName needs bussing.\n\nMark it as clean and make it available?',
-                    style: GoogleFonts.inter()),
+                  content: Text(
+                      'Table $tableName needs bussing.\n\nMark it as clean and make it available?',
+                      style: GoogleFonts.inter()),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
-                      child: Text('No', style: TextStyle(color: Colors.grey[600])),
+                      child:
+                          Text('No', style: TextStyle(color: Colors.grey[600])),
                     ),
                     ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: Colors.brown, foregroundColor: Colors.white),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.brown,
+                          foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Yes, Mark Clean'),
                     ),
@@ -970,7 +1068,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                 final pos = context.read<PosService>();
                 final userScope = context.read<UserScopeService>();
                 final branchFilter = context.read<BranchFilterService>();
-                final effectiveBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+                final effectiveBranchIds =
+                    branchFilter.getFilterBranchIds(userScope.branchIds);
                 await pos.markTableClean(
                   branchIds: effectiveBranchIds,
                   tableId: tableId,
@@ -982,23 +1081,31 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               final proceed = await showDialog<bool>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
                   title: Row(
                     children: [
-                      Icon(Icons.warning_amber_rounded, color: Colors.orange[800]),
+                      Icon(Icons.warning_amber_rounded,
+                          color: Colors.orange[800]),
                       const SizedBox(width: 8),
-                      Text('Table Reserved', style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
+                      Text('Table Reserved',
+                          style:
+                              GoogleFonts.outfit(fontWeight: FontWeight.bold)),
                     ],
                   ),
-                  content: Text('Table $tableName is currently marked as reserved.\n\nDo you want to use it anyway?',
-                    style: GoogleFonts.inter()),
+                  content: Text(
+                      'Table $tableName is currently marked as reserved.\n\nDo you want to use it anyway?',
+                      style: GoogleFonts.inter()),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
-                      child: Text('Cancel', style: TextStyle(color: Colors.grey[600])),
+                      child: Text('Cancel',
+                          style: TextStyle(color: Colors.grey[600])),
                     ),
                     ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                          foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Use Table'),
                     ),
@@ -1016,7 +1123,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               onOccupiedTap(tableId, tableName);
             }
           },
-          onLongPress: onLongPress != null ? () => onLongPress!(tableId, tableName) : null,
+          onLongPress: onLongPress != null
+              ? () => onLongPress!(tableId, tableName)
+              : null,
           borderRadius: BorderRadius.circular(isRound ? 200 : 20),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 250),
@@ -1024,7 +1133,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             decoration: BoxDecoration(
               color: bgColor,
               borderRadius: BorderRadius.circular(isRound ? 200 : 20),
-              border: Border.all(color: borderColor.withValues(alpha: 0.5), width: 2.5),
+              border: Border.all(
+                  color: borderColor.withValues(alpha: 0.5), width: 2.5),
               boxShadow: (isAvailable || isEditMode)
                   ? [
                       BoxShadow(
@@ -1053,9 +1163,11 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: Colors.blue.withValues(alpha: 0.2),
                         shape: BoxShape.circle,
-                        border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
+                        border: Border.all(
+                            color: Colors.blue.withValues(alpha: 0.3)),
                       ),
-                      child: const Icon(Icons.settings_outlined, size: 14, color: Colors.blue),
+                      child: const Icon(Icons.settings_outlined,
+                          size: 14, color: Colors.blue),
                     ),
                   )
                 else if (isDirty)
@@ -1071,7 +1183,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                           onTap: () async {
                             final pos = context.read<PosService>();
                             final userScope = context.read<UserScopeService>();
-                            final branchFilter = context.read<BranchFilterService>();
+                            final branchFilter =
+                                context.read<BranchFilterService>();
                             final effectiveBranchIds = branchFilter
                                 .getFilterBranchIds(userScope.branchIds);
                             await pos.markTableClean(
@@ -1111,7 +1224,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                           shape: BoxShape.circle,
                         ),
                         child: IconButton(
-                          icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                          icon:
+                              const Icon(Icons.receipt_long_rounded, size: 18),
                           color: textColor,
                           tooltip: 'Print Invoice',
                           onPressed: () async {
@@ -1167,7 +1281,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: borderColor.withValues(alpha: 0.1),
                           shape: isRound ? BoxShape.circle : BoxShape.rectangle,
-                          borderRadius: isRound ? null : BorderRadius.circular(15),
+                          borderRadius:
+                              isRound ? null : BorderRadius.circular(15),
                         ),
                         child: Icon(
                           tableIcon,
@@ -1192,7 +1307,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.people_outline_rounded, size: 14, color: textColor.withValues(alpha: 0.7)),
+                            Icon(Icons.people_outline_rounded,
+                                size: 14,
+                                color: textColor.withValues(alpha: 0.7)),
                             const SizedBox(width: 4),
                             Text(
                               '$seats Seats',
@@ -1212,7 +1329,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: borderColor.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: borderColor.withValues(alpha: 0.2)),
+                          border: Border.all(
+                              color: borderColor.withValues(alpha: 0.2)),
                         ),
                         child: Text(
                           isEditMode
@@ -1241,7 +1359,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     bottom: 8,
                     left: 8,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 3),
                       decoration: BoxDecoration(
                         color: Colors.cyan,
                         borderRadius: BorderRadius.circular(8),
@@ -1249,9 +1368,14 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.phone_android, size: 12, color: Colors.white),
+                          Icon(Icons.phone_android,
+                              size: 12, color: Colors.white),
                           SizedBox(width: 3),
-                          Text('QR', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white)),
+                          Text('QR',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white)),
                         ],
                       ),
                     ),
@@ -1274,9 +1398,12 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         child: Container(
                           padding: const EdgeInsets.all(6),
                           decoration: BoxDecoration(
-                            color: (isQrActive ? Colors.cyan : Colors.grey).withValues(alpha: 0.15),
+                            color: (isQrActive ? Colors.cyan : Colors.grey)
+                                .withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: (isQrActive ? Colors.cyan : Colors.grey).withValues(alpha: 0.3)),
+                            border: Border.all(
+                                color: (isQrActive ? Colors.cyan : Colors.grey)
+                                    .withValues(alpha: 0.3)),
                           ),
                           child: Icon(
                             Icons.qr_code_2,
@@ -1295,4 +1422,3 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     );
   }
 }
-
