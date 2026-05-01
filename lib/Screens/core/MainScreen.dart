@@ -1258,6 +1258,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Text(
             appBarTitle == 'Dashboard' ? 'Dashboard Overview' : appBarTitle,
             style: TextStyle(
+              color: Theme.of(context).colorScheme.primary,
               fontWeight: FontWeight.bold,
               fontSize: isMobile ? 20 : 26,
               letterSpacing: -0.5,

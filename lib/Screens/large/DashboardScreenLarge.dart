@@ -8,12 +8,11 @@ import '../../Widgets/BranchFilterService.dart';
 
 import '../../constants.dart';
 import '../../main.dart';
-import '../../services/DashboardThemeService.dart'; // ✅ Added for Dark/Light Theme
+import '../../services/DashboardThemeService.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../Widgets/BusinessPerformancePanel.dart';
 import '../../services/inventory/InventoryService.dart';
 import '../../Models/IngredientModel.dart';
-import '../../services/pos/pos_register_service.dart';
 import '../../Widgets/ai/morning_briefing_card.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../services/analytics/ProfitLossService.dart';
@@ -21,30 +20,6 @@ import '../../services/staff/staff_service.dart';
 import '../management/StaffManagementScreen.dart';
 import '../analytics/AnalyticsScreen.dart';
 import '../../utils/currency_formatter.dart';
-
-// ─── Theme Colors ───────────────────────────────────────────────────────────
-class _DashColors {
-  final bool isDark;
-  final Color primaryColor;
-
-  const _DashColors({required this.isDark, required this.primaryColor});
-
-  Color get background =>
-      isDark ? const Color(0xFF0A0A0A) : const Color(0xFFF5F4F8);
-  Color get backgroundDark => background;
-  Color get surfaceDark => isDark ? const Color(0xFF101010) : Colors.white;
-  Color get surfaceElevated =>
-      isDark ? const Color(0xFF181818) : const Color(0xFFF0EEF8);
-  Color get primary => primaryColor;
-  Color get primaryLight => primaryColor;
-  Color get primarySubtle => primaryColor.withOpacity(isDark ? 0.18 : 0.10);
-  Color get textPrimary =>
-      isDark ? const Color(0xFFE8E6F0) : const Color(0xFF1A1A2E);
-  Color get textSecondary =>
-      isDark ? const Color(0xFF9E97AE) : const Color(0xFF6B7280);
-  Color get borderSubtle =>
-      isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.07);
-}
 
 // ─── Chart Data Model ───────────────────────────────────────────────────────
 class _HourlyOrderData {
@@ -94,17 +69,6 @@ class DashboardScreenLarge extends StatelessWidget {
     );
   }
 
-  Stream<int> _getOpenRegistersStream(BuildContext context) {
-    final userScope = Provider.of<UserScopeService>(context, listen: true);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: true);
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
-    return PosRegisterService().streamOpenRegisterCount(
-      filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds,
-    );
-  }
-
   Stream<int> _getClockedInStaffStream(BuildContext context) {
     final userScope = Provider.of<UserScopeService>(context, listen: true);
     final branchFilter =
@@ -122,56 +86,37 @@ class DashboardScreenLarge extends StatelessWidget {
     );
   }
 
-  Stream<int> _getTodayShiftCountStream(BuildContext context) {
-    final userScope = Provider.of<UserScopeService>(context, listen: true);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: true);
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
-    final selectedBranchId =
-        branchFilter.selectedBranchId == BranchFilterService.allBranchesValue
-            ? null
-            : branchFilter.selectedBranchId;
-    return StaffService().getTodayShiftCount(
-      selectedBranchId: selectedBranchId,
-      branchIds:
-          filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds,
-    );
-  }
-
-  /// Total staff who came in today (clocked in), including those who already
-  /// clocked out — differs from [_getClockedInStaffStream].
-  Stream<int> _getTotalAttendanceStream(BuildContext context) {
-    final userScope = Provider.of<UserScopeService>(context, listen: true);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: true);
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
-    final selectedBranchId =
-        branchFilter.selectedBranchId == BranchFilterService.allBranchesValue
-            ? null
-            : branchFilter.selectedBranchId;
-    return StaffService().getTotalAttendanceToday(
-      selectedBranchId: selectedBranchId,
-      branchIds:
-          filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final themeService = context.watch<DashboardThemeService>();
-    final isDark = themeService.isDarkMode;
-    final primaryColor = Theme.of(context).colorScheme.primary;
-    final dashColors = _DashColors(isDark: isDark, primaryColor: primaryColor);
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+
+    // ✅ Premium Layout Box Config
+    final bool isDark = themeService.isDarkMode;
+    final Color cardBg =
+        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF4A4452).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? const Color(0xFF4A148C).withOpacity(0.15)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor:
+          Colors.transparent, // ✅ Let MainScreen canvas show through
       body: Column(
         children: [
-          // ─── Scrollable Content ────────────────────────────────────
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(32),
@@ -181,25 +126,48 @@ class DashboardScreenLarge extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const AnomalyAlertsBanner(),
-                      MorningBriefingCard(
-                        branchIds: branchFilter
-                            .getFilterBranchIds(userScope.branchIds),
-                      ),
-                      const SizedBox(height: 24),
-                      _buildKpiCardsRow(context, dashColors),
+                      // 1. AI Alerts & Briefing
+                      _buildPremiumWrapper(
+                          const AnomalyAlertsBanner(), premiumShadow, 24),
+                      const SizedBox(height: 16),
+                      _buildPremiumWrapper(
+                          MorningBriefingCard(
+                              branchIds: branchFilter
+                                  .getFilterBranchIds(userScope.branchIds)),
+                          premiumShadow,
+                          24),
                       const SizedBox(height: 32),
-                      BusinessPerformancePanel(
-                        branchIds: branchFilter
-                            .getFilterBranchIds(userScope.branchIds),
-                        primaryColor: dashColors.primary,
-                        surfaceColor: dashColors.surfaceDark,
-                        textColor: dashColors.textPrimary,
-                      ),
+
+                      // 2. Live Order Flow (Moved up as requested)
+                      _buildChartSection(context, primary, isDark, cardBg,
+                          glassBorder, premiumShadow),
+                      const SizedBox(height: 40),
+
+                      // 3. Grouped KPIs
+                      _buildSectionTitle('Key Performance Indicators', isDark),
+                      const SizedBox(height: 16),
+                      _buildKpiCardsRow(context, primary, isDark, cardBg,
+                          glassBorder, premiumShadow),
+                      const SizedBox(height: 40),
+
+                      // 4. Business Performance & Tables
+                      _buildPremiumWrapper(
+                          BusinessPerformancePanel(
+                            branchIds: branchFilter
+                                .getFilterBranchIds(userScope.branchIds),
+                            primaryColor: primary,
+                            surfaceColor: cardBg,
+                            textColor: theme.textTheme.bodyLarge?.color ??
+                                Colors.black,
+                          ),
+                          premiumShadow,
+                          24),
                       const SizedBox(height: 32),
-                      _buildChartSection(context, dashColors),
-                      const SizedBox(height: 32),
-                      _buildRecentOrdersTable(context, dashColors),
+
+                      _buildSectionTitle('Live Operations', isDark),
+                      const SizedBox(height: 16),
+                      _buildRecentOrdersTable(context, primary, isDark, cardBg,
+                          glassBorder, premiumShadow),
                       const SizedBox(height: 40),
                     ],
                   ),
@@ -212,72 +180,42 @@ class DashboardScreenLarge extends StatelessWidget {
     );
   }
 
-
-  Widget _buildBranchChip(
-      BuildContext context,
-      BranchFilterService branchFilter,
-      UserScopeService userScope,
-      _DashColors dashColors) {
+  // ✅ Wraps external components (like AI cards) to give them matching corner radii and shadows
+  Widget _buildPremiumWrapper(
+      Widget child, List<BoxShadow> shadow, double radius) {
     return Container(
-      height: 44, // Match sibling button heights
       decoration: BoxDecoration(
-        color: dashColors.surfaceDark,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: dashColors.borderSubtle),
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: shadow,
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: branchFilter.selectedBranchId ??
-              BranchFilterService.allBranchesValue,
-          icon: Icon(Icons.storefront_outlined,
-              size: 18, color: dashColors.textPrimary),
-          dropdownColor: dashColors.surfaceDark,
-          style: TextStyle(
-            color: dashColors.textPrimary,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
-          onChanged: (String? newValue) {
-            if (newValue != null) {
-              branchFilter.selectBranch(
-                  newValue == BranchFilterService.allBranchesValue
-                      ? null
-                      : newValue);
-            }
-          },
-          items: [
-            DropdownMenuItem<String>(
-              value: BranchFilterService.allBranchesValue,
-              child: Text('All Branches',
-                  style: TextStyle(color: dashColors.textPrimary)),
-            ),
-            ...userScope.branchIds
-                .where((id) => id != BranchFilterService.allBranchesValue)
-                .toSet()
-                .map((id) {
-              return DropdownMenuItem<String>(
-                value: id,
-                child: Text(branchFilter.getBranchName(id),
-                    style: TextStyle(color: dashColors.textPrimary)),
-              );
-            }),
-          ],
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: child,
+      ),
+    );
+  }
+
+  Widget _buildSectionTitle(String title, bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 20,
+          fontWeight: FontWeight.w900,
+          letterSpacing: -0.5,
+          color: isDark ? Colors.white : const Color(0xFF1A1A2E),
         ),
       ),
     );
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // KPI CARDS ROW
+  // KPI CARDS ROW (Streamlined & Grouped)
   // ═══════════════════════════════════════════════════════════════════════════
-  /// Builds exactly 12 KPI cards in a clean 3-row × 4-column grid.
-  /// One StreamBuilder for today's orders feeds all 6 order-derived cards,
-  /// and one FutureBuilder feeds both P&L cards — zero redundant listeners.
-  Widget _buildKpiCardsRow(BuildContext context, _DashColors dashColors) {
-    // ── Pre-initialize streams so they aren't recreated on every order update ──
+  Widget _buildKpiCardsRow(BuildContext context, Color primary, bool isDark,
+      Color cardBg, Color glassBorder, List<BoxShadow> premiumShadow) {
     final ridersStream = _getActiveRidersStream(context);
-    final registersStream = _getOpenRegistersStream(context);
     final ingredientsStream = _getIngredientsStream(context);
     final clockedInStream = _getClockedInStaffStream(context);
     final ckTransfersStream = FirebaseFirestore.instance
@@ -299,38 +237,15 @@ class DashboardScreenLarge extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final snap = context.watch<QuerySnapshot<Map<String, dynamic>>?>();
-
-          // Computed once, reused by all order-derived child cards
           final docs = snap?.docs ?? [];
           final isLoading = snap == null;
 
           final totalOrders = docs.length;
           final revenue =
               snap != null ? OrderService.calculateRevenue(docs) : 0.0;
-          final avg = totalOrders > 0 ? revenue / totalOrders : 0.0;
-
           final pendingCount = docs.where((d) {
             final st = d.data()['status'] as String? ?? '';
             return st == AppConstants.statusPending || st == 'pending_payment';
-          }).length;
-
-          final kitchenCount = docs.where((d) {
-            final st = d.data()['status'] as String? ?? '';
-            return st.toLowerCase() ==
-                AppConstants.statusPreparing.toLowerCase();
-          }).length;
-
-          final dineInCount = docs.where((d) {
-            final data = d.data();
-            final st = data['status'] as String? ?? '';
-            final tp = data['Order_type'] as String? ?? '';
-            final active = [
-              AppConstants.statusPending,
-              AppConstants.statusPreparing,
-              AppConstants.statusPrepared,
-              AppConstants.statusServed,
-            ].contains(st);
-            return tp.toLowerCase() == 'dine_in' && active;
           }).length;
 
           return LayoutBuilder(
@@ -344,232 +259,206 @@ class DashboardScreenLarge extends StatelessWidget {
               Widget box(Widget child) =>
                   SizedBox(width: cardWidth, child: child);
 
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Card 1 — Today's Revenue
-                  box(_KpiCard(
-                    title: "Today's Revenue",
-                    value:
-                        isLoading ? '...' : CurrencyFormatter.format(revenue),
-                    icon: Icons.attach_money_rounded,
-                    iconColor: Colors.orangeAccent,
-                    badge: isLoading ? null : 'Live',
-                    badgeColor: Colors.orangeAccent,
-                    onTap: () => onTabChange(2),
-                    dashColors: dashColors,
-                  )),
-                  // Card 2 — Today's Orders
-                  box(_KpiCard(
-                    title: "Today's Orders",
-                    value: isLoading ? '...' : totalOrders.toString(),
-                    icon: Icons.shopping_bag_outlined,
-                    iconColor: Colors.blueAccent,
-                    badge: isLoading
-                        ? null
-                        : pendingCount > 0
-                            ? '$pendingCount pending'
-                            : 'All handled',
-                    badgeColor:
-                        pendingCount > 0 ? Colors.orange : Colors.blueAccent,
-                    onTap: () => onTabChange(2),
-                    dashColors: dashColors,
-                  )),
-                  // Card 3 — Avg. Order Value
-                  box(_KpiCard(
-                    title: 'Avg. Order Value',
-                    value: isLoading ? '...' : CurrencyFormatter.format(avg),
-                    icon: Icons.bar_chart_rounded,
-                    iconColor: Colors.deepOrange,
-                    badge: isLoading ? null : 'Today',
-                    badgeColor: Colors.deepOrange,
-                    onTap: () => onTabChange(2),
-                    dashColors: dashColors,
-                  )),
-                  // Card 4 — Kitchen Orders
-                  box(_KpiCard(
-                    title: 'POS Orders',
-                    value: isLoading ? '...' : kitchenCount.toString(),
-                    icon: Icons.point_of_sale_outlined,
-                    iconColor: Colors.deepOrange,
-                    badge: isLoading ? null : 'Preparing',
-                    badgeColor:
-                        kitchenCount > 0 ? Colors.deepOrange : Colors.grey,
-                    onTap: () => onTabChange(2),
-                    dashColors: dashColors,
-                  )),
-                  // Card 5 — Active Dine-in
-                  box(_KpiCard(
-                    title: 'Active Dine-in',
-                    value: isLoading ? '...' : dineInCount.toString(),
-                    icon: Icons.table_restaurant_outlined,
-                    iconColor: Colors.teal,
-                    badge: isLoading ? null : 'Tables occupied',
-                    badgeColor: dineInCount > 0 ? Colors.teal : Colors.grey,
-                    onTap: () => onTabChange(2),
-                    dashColors: dashColors,
-                  )),
-                  // Card 6 — Pending Orders
-                  box(_KpiCard(
-                    title: 'Pending Orders',
-                    value: isLoading ? '...' : pendingCount.toString(),
-                    icon: Icons.pending_actions_outlined,
-                    iconColor: Colors.amber,
-                    badge: isLoading
-                        ? null
-                        : pendingCount > 0
-                            ? 'Action needed'
-                            : 'Up to date',
-                    badgeColor: pendingCount > 0 ? Colors.amber : Colors.green,
-                    onTap: () => onTabChange(2),
-                    dashColors: dashColors,
-                  )),
-                  // Card 7 — Active Riders
-                  box(StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: ridersStream,
-                    builder: (context, snap) {
-                      final count = snap.hasData ? snap.data!.docs.length : 0;
-                      final isRiderLoading = !snap.hasData;
-                      return _KpiCard(
-                        title: 'Active Riders',
-                        value: isRiderLoading ? '...' : count.toString(),
-                        icon: Icons.delivery_dining_outlined,
-                        iconColor: Colors.green,
-                        badge: isRiderLoading
-                            ? null
-                            : count > 0
-                                ? 'Online'
-                                : 'None active',
-                        badgeColor: count > 0 ? Colors.green : Colors.orange,
-                        onTap: () => onTabChange(4),
-                        dashColors: dashColors,
-                      );
-                    },
-                  )),
-                  // Card 8 — Active Registers
-                  box(StreamBuilder<int>(
-                    stream: registersStream,
-                    builder: (context, snap) {
-                      final count = snap.hasData ? snap.data! : 0;
-                      final isRegLoading = !snap.hasData;
-                      return _KpiCard(
-                        title: 'Active Registers',
-                        value: isRegLoading ? '...' : count.toString(),
-                        icon: Icons.point_of_sale_outlined,
-                        iconColor: Colors.deepPurpleAccent,
-                        badge: isRegLoading ? null : 'Open sessions',
-                        badgeColor: count > 0 ? Colors.green : Colors.grey,
-                        onTap: () {},
-                        dashColors: dashColors,
-                      );
-                    },
-                  )),
-                  // Card 9 — Low Stock Alerts
-                  box(StreamBuilder<List<IngredientModel>>(
-                    stream: ingredientsStream,
-                    builder: (context, snap) {
-                      int count = 0;
-                      if (snap.hasData) {
-                        final uScope = context.read<UserScopeService>();
-                        final bFilter = context.read<BranchFilterService>();
-                        final effectiveBranchIds =
-                            bFilter.getFilterBranchIds(uScope.branchIds);
-                        count = snap.data!
-                            .where((ing) =>
-                                ing.isLowStockInAnyBranch(effectiveBranchIds) ||
-                                ing.isOutOfStockInAnyBranch(effectiveBranchIds))
-                            .length;
-                      }
-                      final isIngLoading = !snap.hasData;
-                      return _KpiCard(
-                        title: 'Low Stock Alerts',
-                        value: isIngLoading ? '...' : count.toString(),
-                        icon: Icons.warning_amber_rounded,
-                        iconColor: Colors.redAccent,
-                        badge: isIngLoading ? null : 'Needs refill',
-                        badgeColor: count > 0 ? Colors.redAccent : Colors.grey,
-                        onTap: () => onTabChange(1),
-                        dashColors: dashColors,
-                      );
-                    },
-                  )),
-                  // Card 10 — Clocked In Staff
-                  box(StreamBuilder<int>(
-                    stream: clockedInStream,
-                    builder: (context, snap) {
-                      final count = snap.hasData ? snap.data! : 0;
-                      final isStaffLoading = !snap.hasData;
-                      return _KpiCard(
-                        title: 'Clocked In Staff',
-                        value: isStaffLoading ? '...' : count.toString(),
-                        icon: Icons.badge_outlined,
-                        iconColor: Colors.indigo,
-                        badge: isStaffLoading ? null : 'On shift now',
-                        badgeColor: count > 0 ? Colors.green : Colors.grey,
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) =>
-                                  const StaffManagementScreen(),
-                            ),
-                          );
-                        },
-                        dashColors: dashColors,
-                      );
-                    },
-                  )),
-                  // Card 11 — Pending CK Transfers
-                  box(StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: ckTransfersStream,
-                    builder: (context, snap) {
-                      final count = snap.hasData ? snap.data!.docs.length : 0;
-                      final isCkLoading = !snap.hasData;
-                      return _KpiCard(
-                        title: 'Pending Transfers',
-                        value: isCkLoading ? '...' : count.toString(),
-                        icon: Icons.factory_outlined,
-                        iconColor: Colors.deepPurpleAccent,
-                        badge: isCkLoading
-                            ? null
-                            : count > 0
-                                ? 'Needs action'
-                                : 'All clear',
-                        badgeColor: count > 0 ? Colors.orange : Colors.green,
-                        onTap: () {},
-                        dashColors: dashColors,
-                      );
-                    },
-                  )),
-                  // Card 12 — Net Profit (MTD)
-                  box(FutureBuilder<ProfitLossSnapshot>(
-                    future: pnlFuture,
-                    builder: (context, snap) {
-                      final isPnlLoading =
-                          snap.connectionState == ConnectionState.waiting;
-                      final profit = snap.hasData ? snap.data!.netProfit : 0.0;
-                      return _KpiCard(
-                        title: 'Net Profit',
-                        value: isPnlLoading
+                  // ── Group 1: Sales & Revenue ──
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8, bottom: 12),
+                    child: Text('SALES & REVENUE',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: primary.withOpacity(0.6),
+                            letterSpacing: 1.2)),
+                  ),
+                  Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      box(_PremiumKpiCard(
+                        title: "Today's Revenue",
+                        value: isLoading
                             ? '...'
-                            : CurrencyFormatter.format(profit),
-                        icon: Icons.account_balance_wallet_outlined,
-                        iconColor: profit >= 0 ? Colors.green : Colors.red,
-                        badge: isPnlLoading ? null : 'MTD',
-                        badgeColor: profit >= 0 ? Colors.green : Colors.red,
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const AnalyticsScreen(),
-                            ),
+                            : CurrencyFormatter.format(revenue),
+                        icon: Icons.attach_money_rounded,
+                        color: Colors.green,
+                        badge: isLoading ? null : 'Live',
+                        onTap: () => onTabChange(2),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                      )),
+                      box(_PremiumKpiCard(
+                        title: "Today's Orders",
+                        value: isLoading ? '...' : totalOrders.toString(),
+                        icon: Icons.shopping_bag_outlined,
+                        color: Colors.blueAccent,
+                        badge: isLoading
+                            ? null
+                            : (pendingCount > 0
+                                ? '$pendingCount pending'
+                                : 'All handled'),
+                        onTap: () => onTabChange(2),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                      )),
+                      box(_PremiumKpiCard(
+                        title: 'Pending Orders',
+                        value: isLoading ? '...' : pendingCount.toString(),
+                        icon: Icons.pending_actions_outlined,
+                        color: Colors.orange,
+                        badge: isLoading
+                            ? null
+                            : (pendingCount > 0
+                                ? 'Action needed'
+                                : 'Up to date'),
+                        onTap: () => onTabChange(2),
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                      )),
+                      box(FutureBuilder<ProfitLossSnapshot>(
+                        future: pnlFuture,
+                        builder: (context, snap) {
+                          final isPnlLoading =
+                              snap.connectionState == ConnectionState.waiting;
+                          final profit =
+                              snap.hasData ? snap.data!.netProfit : 0.0;
+                          return _PremiumKpiCard(
+                            title: 'Net Profit (MTD)',
+                            value: isPnlLoading
+                                ? '...'
+                                : CurrencyFormatter.format(profit),
+                            icon: Icons.account_balance_wallet_outlined,
+                            color: profit >= 0 ? Colors.teal : Colors.red,
+                            badge: isPnlLoading ? null : 'This Month',
+                            onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (context) =>
+                                        const AnalyticsScreen())),
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            glassBorder: glassBorder,
+                            premiumShadow: premiumShadow,
                           );
                         },
-                        dashColors: dashColors,
-                      );
-                    },
-                  )),
+                      )),
+                    ],
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // ── Group 2: Operations & Logistics ──
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8, bottom: 12),
+                    child: Text('OPERATIONS & LOGISTICS',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: primary.withOpacity(0.6),
+                            letterSpacing: 1.2)),
+                  ),
+                  Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      box(StreamBuilder<int>(
+                        stream: clockedInStream,
+                        builder: (context, snap) {
+                          final count = snap.hasData ? snap.data! : 0;
+                          return _PremiumKpiCard(
+                            title: 'Clocked-In Staff',
+                            value: !snap.hasData ? '...' : count.toString(),
+                            icon: Icons.badge_outlined,
+                            color: Colors.indigo,
+                            badge: !snap.hasData ? null : 'On shift',
+                            onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (context) =>
+                                        const StaffManagementScreen())),
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            glassBorder: glassBorder,
+                            premiumShadow: premiumShadow,
+                          );
+                        },
+                      )),
+                      box(StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                        stream: ridersStream,
+                        builder: (context, snap) {
+                          final count =
+                              snap.hasData ? snap.data!.docs.length : 0;
+                          return _PremiumKpiCard(
+                            title: 'Active Riders',
+                            value: !snap.hasData ? '...' : count.toString(),
+                            icon: Icons.delivery_dining_outlined,
+                            color: Colors.deepPurple,
+                            badge: !snap.hasData ? null : 'Online',
+                            onTap: () => onTabChange(4),
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            glassBorder: glassBorder,
+                            premiumShadow: premiumShadow,
+                          );
+                        },
+                      )),
+                      box(StreamBuilder<List<IngredientModel>>(
+                        stream: ingredientsStream,
+                        builder: (context, snap) {
+                          int count = 0;
+                          if (snap.hasData) {
+                            final effectiveBranchIds = branchFilter
+                                .getFilterBranchIds(userScope.branchIds);
+                            count = snap.data!
+                                .where((ing) =>
+                                    ing.isLowStockInAnyBranch(
+                                        effectiveBranchIds) ||
+                                    ing.isOutOfStockInAnyBranch(
+                                        effectiveBranchIds))
+                                .length;
+                          }
+                          return _PremiumKpiCard(
+                            title: 'Low Stock Alerts',
+                            value: !snap.hasData ? '...' : count.toString(),
+                            icon: Icons.warning_amber_rounded,
+                            color: count > 0 ? Colors.redAccent : Colors.grey,
+                            badge: !snap.hasData ? null : 'Needs refill',
+                            onTap: () => onTabChange(1),
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            glassBorder: glassBorder,
+                            premiumShadow: premiumShadow,
+                          );
+                        },
+                      )),
+                      box(StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                        stream: ckTransfersStream,
+                        builder: (context, snap) {
+                          final count =
+                              snap.hasData ? snap.data!.docs.length : 0;
+                          return _PremiumKpiCard(
+                            title: 'Pending Transfers',
+                            value: !snap.hasData ? '...' : count.toString(),
+                            icon: Icons.factory_outlined,
+                            color: Colors.brown,
+                            badge: !snap.hasData ? null : 'Action needed',
+                            onTap: () {},
+                            isDark: isDark,
+                            cardBg: cardBg,
+                            glassBorder: glassBorder,
+                            premiumShadow: premiumShadow,
+                          );
+                        },
+                      )),
+                    ],
+                  ),
                 ],
               );
             },
@@ -580,27 +469,21 @@ class DashboardScreenLarge extends StatelessWidget {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // CHART SECTION
+  // CHART SECTION (Live Order Flow)
   // ═══════════════════════════════════════════════════════════════════════════
-  Widget _buildChartSection(BuildContext context, _DashColors dashColors) {
+  Widget _buildChartSection(BuildContext context, Color primary, bool isDark,
+      Color cardBg, Color glassBorder, List<BoxShadow> premiumShadow) {
     return Container(
       decoration: BoxDecoration(
-        color: dashColors.surfaceDark,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: dashColors.borderSubtle),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(32),
       child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: _getTodayOrdersStream(context),
         builder: (context, snapshot) {
-          // Compute hourly data
           List<_HourlyOrderData> hourlyData = [];
           double totalRevenue = 0;
           int totalOrders = 0;
@@ -611,7 +494,6 @@ class DashboardScreenLarge extends StatelessWidget {
             totalOrders = docs.length;
             totalRevenue = OrderService.calculateRevenue(docs);
 
-            // Group by hour
             Map<int, double> hourlyRevenue = {};
             for (final doc in docs) {
               final data = doc.data();
@@ -624,7 +506,6 @@ class DashboardScreenLarge extends StatelessWidget {
               }
             }
 
-            // Fill 24 hours
             for (int h = 0; h < 24; h++) {
               final label = '${h.toString().padLeft(2, '0')}:00';
               hourlyData.add(_HourlyOrderData(
@@ -634,13 +515,9 @@ class DashboardScreenLarge extends StatelessWidget {
               ));
             }
           } else {
-            // Empty chart placeholder
             for (int h = 0; h < 24; h++) {
-              hourlyData.add(_HourlyOrderData(
-                '${h.toString().padLeft(2, '0')}:00',
-                0,
-                0,
-              ));
+              hourlyData.add(
+                  _HourlyOrderData('${h.toString().padLeft(2, '0')}:00', 0, 0));
             }
           }
 
@@ -658,7 +535,6 @@ class DashboardScreenLarge extends StatelessWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Chart header
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -669,17 +545,22 @@ class DashboardScreenLarge extends StatelessWidget {
                         Text(
                           'Live Order Flow',
                           style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: dashColors.textPrimary,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.5,
+                            color: Theme.of(context).textTheme.bodyLarge?.color,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 6),
                         Text(
                           'Revenue flow over the current business day.',
                           style: TextStyle(
-                            fontSize: 13,
-                            color: dashColors.textSecondary,
+                            fontSize: 14,
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.6),
                           ),
                         ),
                       ],
@@ -694,8 +575,9 @@ class DashboardScreenLarge extends StatelessWidget {
                             : '...',
                         style: TextStyle(
                           fontSize: 28,
-                          fontWeight: FontWeight.bold,
-                          color: dashColors.textPrimary,
+                          fontWeight: FontWeight.w900,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          letterSpacing: -0.5,
                         ),
                       ),
                       Row(
@@ -706,40 +588,36 @@ class DashboardScreenLarge extends StatelessWidget {
                                 ? Icons.trending_up_rounded
                                 : Icons.trending_flat_rounded,
                             size: 16,
-                            color: totalOrders > 0
-                                ? dashColors.primaryLight
-                                : dashColors.textSecondary,
+                            color: totalOrders > 0 ? primary : Colors.grey,
                           ),
                           const SizedBox(width: 4),
                           Text(
                             '$totalOrders orders today',
                             style: TextStyle(
                               fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: totalOrders > 0
-                                  ? dashColors.primaryLight
-                                  : dashColors.textSecondary,
+                              fontWeight: FontWeight.bold,
+                              color: totalOrders > 0 ? primary : Colors.grey,
                             ),
                           ),
                         ],
                       ),
                       if (totalOrders > 0 && peakHourCount > 0) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 12),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
+                              horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(6),
+                            color: Colors.orange.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                                color: Colors.orange.withValues(alpha: 0.3)),
+                                color: Colors.orange.withOpacity(0.3)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.local_fire_department_rounded,
                                   size: 14, color: Colors.orange[800]),
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 6),
                               Text(
                                 'Peak: ${peakHour.toString().padLeft(2, '0')}:00 - ${(peakHour + 1).toString().padLeft(2, '0')}:00 (${peakPercentage.toStringAsFixed(1)}%)',
                                 style: TextStyle(
@@ -756,31 +634,30 @@ class DashboardScreenLarge extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
-              // Syncfusion Area Chart
+              const SizedBox(height: 32),
               SizedBox(
-                height: 220,
+                height: 240,
                 child: SfCartesianChart(
                   plotAreaBorderWidth: 0,
                   margin: EdgeInsets.zero,
                   primaryXAxis: CategoryAxis(
                     labelStyle: TextStyle(
-                      color: dashColors.textSecondary.withOpacity(0.6),
+                      color: isDark ? Colors.white54 : Colors.black54,
                       fontSize: 11,
                     ),
                     majorGridLines: const MajorGridLines(width: 0),
                     axisLine: const AxisLine(width: 0),
                     majorTickLines: const MajorTickLines(size: 0),
-                    interval: 4, // Show every 4th label
+                    interval: 4,
                   ),
                   primaryYAxis: NumericAxis(
                     labelStyle: TextStyle(
-                      color: dashColors.textSecondary.withOpacity(0.5),
-                      fontSize: 10,
+                      color: isDark ? Colors.white54 : Colors.black54,
+                      fontSize: 11,
                     ),
                     majorGridLines: MajorGridLines(
                       width: 0.5,
-                      color: Colors.white.withOpacity(0.05),
+                      color: isDark ? Colors.white10 : Colors.black12,
                       dashArray: const <double>[4, 4],
                     ),
                     axisLine: const AxisLine(width: 0),
@@ -792,9 +669,11 @@ class DashboardScreenLarge extends StatelessWidget {
                   ),
                   tooltipBehavior: TooltipBehavior(
                     enable: true,
-                    color: dashColors.surfaceDark,
-                    textStyle:
-                        TextStyle(color: dashColors.textPrimary, fontSize: 12),
+                    color: isDark ? const Color(0xFF2A2A2A) : Colors.black87,
+                    textStyle: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold),
                     format: 'point.x\nQAR point.y',
                   ),
                   series: <CartesianSeries>[
@@ -803,15 +682,15 @@ class DashboardScreenLarge extends StatelessWidget {
                       xValueMapper: (data, _) => data.hour,
                       yValueMapper: (data, _) => data.revenue,
                       splineType: SplineType.monotonic,
-                      color: dashColors.primary.withOpacity(0.6),
-                      borderColor: dashColors.primaryLight,
-                      borderWidth: 2.5,
+                      color: primary.withOpacity(0.4),
+                      borderColor: primary,
+                      borderWidth: 3,
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                         colors: [
-                          dashColors.primary.withOpacity(0.25),
-                          dashColors.primary.withOpacity(0.0),
+                          primary.withOpacity(0.3),
+                          primary.withOpacity(0.0),
                         ],
                       ),
                     ),
@@ -828,151 +707,135 @@ class DashboardScreenLarge extends StatelessWidget {
   // ═══════════════════════════════════════════════════════════════════════════
   // RECENT ORDERS TABLE
   // ═══════════════════════════════════════════════════════════════════════════
-  Widget _buildRecentOrdersTable(BuildContext context, _DashColors dashColors) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 16),
-          child: Text(
-            'Recent Orders',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: dashColors.textPrimary,
-            ),
-          ),
-        ),
-        Container(
-          decoration: BoxDecoration(
-            color: dashColors.surfaceDark,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: dashColors.borderSubtle),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.06),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
+  Widget _buildRecentOrdersTable(
+      BuildContext context,
+      Color primary,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow) {
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: _getTodayOrdersStream(context),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) {
+            return Padding(
+              padding: const EdgeInsets.all(48),
+              child: Center(
+                child: CircularProgressIndicator(
+                  valueColor: AlwaysStoppedAnimation(primary),
+                ),
+              ),
+            );
+          }
+
+          final orders = snapshot.data!.docs.take(8).toList();
+          if (orders.isEmpty) {
+            return Padding(
+              padding: const EdgeInsets.all(48),
+              child: Center(
+                child: Column(
+                  children: [
+                    Icon(Icons.receipt_long_outlined,
+                        size: 48, color: Theme.of(context).dividerColor),
+                    const SizedBox(height: 12),
+                    Text(
+                      'No orders yet today',
+                      style: TextStyle(
+                        color: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.6),
+                        fontSize: 15,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return Column(
+            children: [
+              // Table header
+              Container(
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? primary.withOpacity(0.05)
+                      : const Color(0xFFF9FAFB),
+                  border: Border(bottom: BorderSide(color: glassBorder)),
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                child: Row(
+                  children: [
+                    _tableHeader('ORDER', flex: 3, isDark: isDark),
+                    _tableHeader('TYPE', flex: 2, isDark: isDark),
+                    _tableHeader('STATUS', flex: 2, isDark: isDark),
+                    _tableHeader('AMOUNT',
+                        flex: 2, align: TextAlign.right, isDark: isDark),
+                    _tableHeader('ACTION',
+                        flex: 1, align: TextAlign.center, isDark: isDark),
+                  ],
+                ),
+              ),
+              // Table rows
+              ...orders.map((doc) =>
+                  _buildOrderRow(context, doc, primary, isDark, glassBorder)),
+              // Footer
+              Container(
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? primary.withOpacity(0.02)
+                      : const Color(0xFFF9FAFB),
+                  border: Border(top: BorderSide(color: glassBorder)),
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Showing ${orders.length} of ${snapshot.data!.docs.length} orders',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.6),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => onTabChange(2),
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+                      label: const Text('View All',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      style: TextButton.styleFrom(
+                        foregroundColor: primary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: _getTodayOrdersStream(context),
-            builder: (context, snapshot) {
-              if (!snapshot.hasData) {
-                return Padding(
-                  padding: const EdgeInsets.all(48),
-                  child: Center(
-                    child: CircularProgressIndicator(
-                      valueColor:
-                          AlwaysStoppedAnimation(dashColors.primaryLight),
-                    ),
-                  ),
-                );
-              }
-
-              final orders = snapshot.data!.docs.take(8).toList();
-              if (orders.isEmpty) {
-                return Padding(
-                  padding: const EdgeInsets.all(48),
-                  child: Center(
-                    child: Column(
-                      children: [
-                        Icon(Icons.receipt_long_outlined,
-                            size: 48,
-                            color: dashColors.textSecondary.withOpacity(0.4)),
-                        const SizedBox(height: 12),
-                        Text(
-                          'No orders yet today',
-                          style: TextStyle(
-                            color: dashColors.textSecondary,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }
-
-              return Column(
-                children: [
-                  // Table header
-                  Container(
-                    decoration: BoxDecoration(
-                      color: dashColors.surfaceElevated,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(16),
-                        topRight: Radius.circular(16),
-                      ),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 24, vertical: 14),
-                    child: Row(
-                      children: [
-                        _tableHeader('ORDER', flex: 3, dashColors: dashColors),
-                        _tableHeader('TYPE', flex: 2, dashColors: dashColors),
-                        _tableHeader('STATUS', flex: 2, dashColors: dashColors),
-                        _tableHeader('AMOUNT',
-                            flex: 2,
-                            align: TextAlign.right,
-                            dashColors: dashColors),
-                        _tableHeader('ACTION',
-                            flex: 1,
-                            align: TextAlign.center,
-                            dashColors: dashColors),
-                      ],
-                    ),
-                  ),
-                  // Table rows
-                  ...orders.map((doc) => _buildOrderRow(doc, dashColors)),
-                  // Footer
-                  Container(
-                    decoration: BoxDecoration(
-                      color: dashColors.surfaceElevated,
-                      borderRadius: const BorderRadius.only(
-                        bottomLeft: Radius.circular(16),
-                        bottomRight: Radius.circular(16),
-                      ),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 24, vertical: 14),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Showing ${orders.length} of ${snapshot.data!.docs.length} orders',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: dashColors.textSecondary,
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: () => onTabChange(2),
-                          icon:
-                              const Icon(Icons.arrow_forward_rounded, size: 16),
-                          label: const Text('View All'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: dashColors.primaryLight,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-      ],
+          );
+        },
+      ),
     );
   }
 
   Widget _tableHeader(String label,
-      {int flex = 1,
-      TextAlign align = TextAlign.left,
-      required _DashColors dashColors}) {
+      {int flex = 1, TextAlign align = TextAlign.left, required bool isDark}) {
     return Expanded(
       flex: flex,
       child: Text(
@@ -980,8 +843,8 @@ class DashboardScreenLarge extends StatelessWidget {
         textAlign: align,
         style: TextStyle(
           fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: dashColors.textSecondary,
+          fontWeight: FontWeight.w700,
+          color: isDark ? Colors.white54 : Colors.black54,
           letterSpacing: 0.5,
         ),
       ),
@@ -989,7 +852,11 @@ class DashboardScreenLarge extends StatelessWidget {
   }
 
   Widget _buildOrderRow(
-      QueryDocumentSnapshot<Map<String, dynamic>> doc, _DashColors dashColors) {
+      BuildContext context,
+      QueryDocumentSnapshot<Map<String, dynamic>> doc,
+      Color primary,
+      bool isDark,
+      Color glassBorder) {
     final data = doc.data();
     final orderId = doc.id;
     final displayNumber =
@@ -1004,38 +871,35 @@ class DashboardScreenLarge extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(color: dashColors.borderSubtle, width: 1),
-        ),
+        border: Border(bottom: BorderSide(color: glassBorder, width: 1)),
       ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: () => onTabChange(2),
-          hoverColor: dashColors.primarySubtle,
+          hoverColor: primary.withOpacity(0.05),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
             child: Row(
               children: [
-                // Order info
                 Expanded(
                   flex: 3,
                   child: Row(
                     children: [
                       Container(
-                        height: 36,
-                        width: 36,
+                        height: 40,
+                        width: 40,
                         decoration: BoxDecoration(
-                          color: dashColors.primary.withOpacity(0.15),
-                          borderRadius: BorderRadius.circular(10),
+                          color: primary.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                         child: Icon(
                           Icons.receipt_long_rounded,
-                          size: 18,
-                          color: dashColors.primaryLight,
+                          size: 20,
+                          color: primary,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1043,17 +907,25 @@ class DashboardScreenLarge extends StatelessWidget {
                             Text(
                               displayNumber,
                               style: TextStyle(
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.bold,
                                 fontSize: 14,
-                                color: dashColors.textPrimary,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color,
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
+                            const SizedBox(height: 2),
                             Text(
                               customer,
                               style: TextStyle(
                                 fontSize: 12,
-                                color: dashColors.textSecondary,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.7),
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -1063,19 +935,25 @@ class DashboardScreenLarge extends StatelessWidget {
                     ],
                   ),
                 ),
-                // Type
                 Expanded(
                   flex: 2,
                   child: Row(
                     children: [
-                      Icon(typeIcon, size: 16, color: dashColors.textSecondary),
-                      const SizedBox(width: 6),
+                      Icon(typeIcon,
+                          size: 16,
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.6)),
+                      const SizedBox(width: 8),
                       Flexible(
                         child: Text(
                           _formatOrderType(orderType),
                           style: TextStyle(
                             fontSize: 13,
-                            color: dashColors.textSecondary,
+                            fontWeight: FontWeight.w500,
+                            color: Theme.of(context).textTheme.bodyLarge?.color,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1083,46 +961,41 @@ class DashboardScreenLarge extends StatelessWidget {
                     ],
                   ),
                 ),
-                // Status
                 Expanded(
                   flex: 2,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
+                          horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.12),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: statusColor.withOpacity(0.25),
-                        ),
+                        color: statusColor.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        AppConstants.getStatusDisplayText(status),
+                        AppConstants.getStatusDisplayText(status).toUpperCase(),
                         style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
                           color: statusColor,
+                          letterSpacing: 0.5,
                         ),
                       ),
                     ),
                   ),
                 ),
-                // Amount
                 Expanded(
                   flex: 2,
                   child: Text(
                     CurrencyFormatter.format(amount),
                     textAlign: TextAlign.right,
                     style: TextStyle(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.bold,
                       fontSize: 14,
-                      color: dashColors.textPrimary,
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
                     ),
                   ),
                 ),
-                // Action
                 Expanded(
                   flex: 1,
                   child: Center(
@@ -1130,8 +1003,12 @@ class DashboardScreenLarge extends StatelessWidget {
                       onPressed: () => onTabChange(2),
                       icon: Icon(
                         Icons.more_horiz_rounded,
-                        color: dashColors.textSecondary,
-                        size: 20,
+                        color: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.6),
+                        size: 22,
                       ),
                       splashRadius: 20,
                     ),
@@ -1205,167 +1082,118 @@ class DashboardScreenLarge extends StatelessWidget {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// KPI CARD WIDGET
+// PREMIUM KPI CARD WIDGET (Clean White Box Style)
 // ═══════════════════════════════════════════════════════════════════════════════
-class _KpiCard extends StatefulWidget {
+class _PremiumKpiCard extends StatelessWidget {
   final String title;
   final String value;
   final IconData icon;
-  final Color iconColor;
+  final Color color;
   final String? badge;
-  final Color badgeColor;
   final VoidCallback onTap;
-  final _DashColors dashColors;
+  final bool isDark;
+  final Color cardBg;
+  final Color glassBorder;
+  final List<BoxShadow> premiumShadow;
 
-  const _KpiCard({
+  const _PremiumKpiCard({
     required this.title,
     required this.value,
     required this.icon,
-    required this.iconColor,
+    required this.color,
     this.badge,
-    required this.badgeColor,
     required this.onTap,
-    required this.dashColors,
+    required this.isDark,
+    required this.cardBg,
+    required this.glassBorder,
+    required this.premiumShadow,
   });
 
   @override
-  State<_KpiCard> createState() => _KpiCardState();
-}
-
-class _KpiCardState extends State<_KpiCard> {
-  bool _isHovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-          decoration: BoxDecoration(
-            color: widget.dashColors.surfaceDark,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: _isHovered
-                  ? widget.iconColor.withOpacity(0.35)
-                  : widget.dashColors.borderSubtle,
-            ),
-            boxShadow: _isHovered
-                ? [
-                    BoxShadow(
-                      color: widget.iconColor.withOpacity(0.12),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ]
-                : [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.05),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: isDark
+                ? const Color(0xFF4A4452).withOpacity(0.15)
+                : color.withOpacity(0.15),
+            width: 1,
           ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Stack(
+          boxShadow: premiumShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Left accent bar via Positioned (avoids stretch constraint crash)
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    width: 4,
-                    color: _isHovered
-                        ? widget.iconColor
-                        : widget.iconColor.withOpacity(0.5),
+                Expanded(
+                  child: Text(
+                    title.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.5,
+                      color: isDark ? Colors.white70 : Colors.black54,
+                    ),
                   ),
                 ),
-                // Card content padded away from accent bar
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 16, 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              color: widget.iconColor.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              widget.icon,
-                              size: 19,
-                              color: widget.iconColor,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (widget.badge != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: widget.badgeColor.withOpacity(0.12),
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(
-                                  color: widget.badgeColor.withOpacity(0.2),
-                                  width: 1,
-                                ),
-                              ),
-                              child: Text(
-                                widget.badge!,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: widget.badgeColor,
-                                  letterSpacing: 0.3,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          widget.value,
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            color: widget.dashColors.textPrimary,
-                            letterSpacing: -0.5,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        widget.title,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: widget.dashColors.textSecondary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
+                Icon(
+                  icon,
+                  color: color.withOpacity(isDark ? 0.8 : 0.6),
+                  size: 20,
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 32,
+                      fontWeight: FontWeight.w900,
+                      color: isDark ? Colors.white : Colors.black87,
+                      letterSpacing: -1.0,
+                    ),
+                  ),
+                ),
+                if (badge != null)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: color.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      badge!.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: color,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ),
       ),
     );

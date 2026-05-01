@@ -250,17 +250,87 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     }
   }
 
+  Widget _buildAppBarButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    required Color primary,
+    bool filled = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 12),
+      child: filled
+          ? ElevatedButton.icon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 18),
+              label: Text(label),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
+              ),
+            )
+          : OutlinedButton.icon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 18),
+              label: Text(label),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Theme.of(context).textTheme.bodyLarge?.color,
+                side: BorderSide(color: Theme.of(context).dividerColor),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+    );
+  }
+
+  Widget _buildAppBarSearch(
+      {required String hint,
+      required ValueChanged<String> onChanged,
+      double width = 300}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      width: width,
+      margin: const EdgeInsets.only(right: 16),
+      child: TextField(
+        onChanged: onChanged,
+        decoration: InputDecoration(
+          hintText: hint,
+          prefixIcon: Icon(Icons.search,
+              color: Theme.of(context).disabledColor, size: 18),
+          filled: true,
+          fillColor:
+              isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF1F5F9),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide.none),
+          contentPadding:
+              const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+          isDense: true,
+        ),
+        style: const TextStyle(fontSize: 14),
+      ),
+    );
+  }
+
   Widget _buildContentHeader(
       String selectedSection, bool isDark, Color cardBg, Color glassBorder) {
+    final primary = Theme.of(context).colorScheme.primary;
+
     return Container(
+      height: 80, // ✅ Matches exact height of MainScreen App Bar
       width: double.infinity,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
-          // ✅ Deep premium shadow matching MainScreen
           BoxShadow(
             color: isDark
                 ? const Color(0xFF4A148C).withOpacity(0.15)
@@ -271,251 +341,168 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           ),
         ],
       ),
-      child: Wrap(
-        spacing: 16,
-        runSpacing: 16,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
+          // ── Title & Subtitle ──
+          Expanded(
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (_sectionTag(selectedSection).isNotEmpty)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      _sectionTag(selectedSection),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.primary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 11,
-                        letterSpacing: 1.0,
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _sectionTitle(selectedSection),
+                        style: TextStyle(
+                          color: primary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 26, // ✅ Matches MainScreen Title
+                          letterSpacing: -0.5,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  ),
-                const SizedBox(height: 12),
-                Text(
-                  _sectionTitle(selectedSection),
-                  style: const TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.4,
-                  ),
+                    if (_sectionTag(selectedSection).isNotEmpty) ...[
+                      const SizedBox(width: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: primary.withOpacity(0.08),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          _sectionTag(selectedSection),
+                          style: TextStyle(
+                            color: primary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 10,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                      ),
+                    ]
+                  ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 2),
                 Text(
                   _sectionSubtitle(selectedSection),
                   style: TextStyle(
-                    color: Theme.of(context).textTheme.bodySmall?.color,
-                    height: 1.45,
-                    fontWeight: FontWeight.w500,
+                    fontSize: 14,
+                    color: Colors.grey.shade500,
+                    fontWeight: FontWeight.normal,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selectedSection == 'tables') ...[
-                SizedBox(
-                  width: 240,
-                  child: TextField(
+
+          // ── Actions ──
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (selectedSection == 'tables')
+                  _buildAppBarSearch(
+                    hint: 'Search branches or tables...',
                     onChanged: (v) => TableManagementScreen
                         .globalKey.currentState
                         ?.updateSearchQuery(v),
-                    decoration: InputDecoration(
-                      hintText: 'Search branches or tables...',
-                      prefixIcon: Icon(Icons.search,
-                          color: Theme.of(context).disabledColor, size: 18),
+                    width: 240,
+                  ),
+                if (selectedSection == 'history') ...[
+                  _buildAppBarSearch(
+                    hint: 'Search orders...',
+                    onChanged: (v) => context
+                        .read<GlobalSearchService>()
+                        .updateQuery(v.trim().toLowerCase()),
+                    width: 220,
+                  ),
+                  _buildAppBarButton(
+                    icon: Icons.calendar_month_rounded,
+                    label: 'Filter Date',
+                    primary: primary,
+                    onTap: () => OrderHistoryScreen.globalKey.currentState
+                        ?.selectDateRange(context),
+                  ),
+                ],
+                if (selectedSection == 'branches' ||
+                    selectedSection == 'analytics' ||
+                    selectedSection == 'promotions') ...[
+                  TextButton.icon(
+                    onPressed: () {
+                      ExportReportDialog.show(context, preSelectedSections: {
+                        if (selectedSection == 'branches') ...{
+                          'revenue_by_branch',
+                          'sales_summary',
+                        },
+                        if (selectedSection == 'analytics') ...{
+                          'sales_summary',
+                          'revenue_by_source',
+                          'item_wise_sales',
+                        },
+                        if (selectedSection == 'promotions') ...{
+                          'promotions_performance',
+                          'sales_summary',
+                        }
+                      });
+                    },
+                    icon:
+                        Icon(Icons.download_rounded, color: primary, size: 20),
+                    label: Text(
+                      'Export Report',
+                      style: TextStyle(
+                        color: primary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (selectedSection == 'branches')
+                    _buildAppBarButton(
+                      icon: Icons.add,
+                      label: 'New Branch',
                       filled: true,
-                      fillColor: isDark
-                          ? Colors.white.withOpacity(0.05)
-                          : const Color(0xFFF1F5F9),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide.none,
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                          vertical: 0, horizontal: 16),
-                      isDense: true,
-                    ),
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                ),
-                const SizedBox(width: 12),
-              ],
-              if (selectedSection == 'history') ...[
-                SizedBox(
-                  width: 220,
-                  child: Builder(builder: (ctx) {
-                    final searchService = ctx.watch<GlobalSearchService>();
-                    return TextField(
-                      onChanged: (v) =>
-                          searchService.updateQuery(v.trim().toLowerCase()),
-                      decoration: InputDecoration(
-                        hintText: 'Search orders...',
-                        prefixIcon: Icon(Icons.search,
-                            color: Theme.of(ctx).disabledColor, size: 18),
-                        filled: true,
-                        fillColor: Theme.of(ctx).brightness == Brightness.dark
-                            ? Colors.white.withOpacity(0.05)
-                            : const Color(0xFFF1F5F9),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                            vertical: 0, horizontal: 16),
-                        isDense: true,
-                      ),
-                      style: const TextStyle(fontSize: 14),
-                    );
-                  }),
-                ),
-                const SizedBox(width: 10),
-                // Date filter button
-                StatefulBuilder(builder: (ctx, localSetState) {
-                  return OutlinedButton.icon(
-                    onPressed: () {
-                      OrderHistoryScreen.globalKey.currentState
-                          ?.selectDateRange(ctx);
-                    },
-                    icon: const Icon(Icons.calendar_month_rounded, size: 16),
-                    label: const Text('Filter Date',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Theme.of(ctx).colorScheme.primary,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 16),
-                      side: BorderSide(
-                          color: Theme.of(ctx)
-                              .colorScheme
-                              .primary
-                              .withOpacity(0.2)),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
-                  );
-                }),
-                const SizedBox(width: 12),
-              ],
-              if (selectedSection == 'branches' ||
-                  selectedSection == 'analytics' ||
-                  selectedSection == 'promotions') ...[
-                OutlinedButton.icon(
-                  onPressed: () {
-                    ExportReportDialog.show(context, preSelectedSections: {
-                      if (selectedSection == 'branches') ...{
-                        'revenue_by_branch',
-                        'sales_summary',
-                      },
-                      if (selectedSection == 'analytics') ...{
-                        'sales_summary',
-                        'revenue_by_source',
-                        'item_wise_sales',
-                      },
-                      if (selectedSection == 'promotions') ...{
-                        'promotions_performance',
-                        'sales_summary',
-                      }
-                    });
-                  },
-                  icon: const Icon(Icons.download_rounded, size: 16),
-                  label: const Text('Export',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.primary,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 16),
-                    side: BorderSide(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withOpacity(0.2)),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                if (selectedSection == 'branches')
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      showDialog(
+                      primary: primary,
+                      onTap: () => showDialog(
                           context: context,
-                          builder: (_) => const BranchDialog());
-                    },
-                    icon: const Icon(Icons.add_location, size: 16),
-                    label: const Text('New Branch',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 16),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
-                      elevation: 0,
+                          builder: (_) => const BranchDialog()),
                     ),
-                  ),
-                if (selectedSection == 'promotions')
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      PromotionsScreenLargeState.globalKey.currentState
-                          ?.launchCampaign();
-                    },
-                    icon: const Icon(Icons.rocket_launch_rounded, size: 16),
-                    label: const Text('Launch Campaign',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 16),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
-                      elevation: 0,
+                  if (selectedSection == 'promotions')
+                    _buildAppBarButton(
+                      icon: Icons.rocket_launch_rounded,
+                      label: 'New Campaign',
+                      filled: true,
+                      primary: primary,
+                      onTap: () => PromotionsScreenLargeState
+                          .globalKey.currentState
+                          ?.launchCampaign(),
                     ),
+                  Container(
+                    height: 24,
+                    width: 1,
+                    margin: const EdgeInsets.only(left: 4, right: 12),
+                    color: Theme.of(context).dividerColor,
                   ),
-                const SizedBox(width: 16),
-                Container(
-                  width: 1,
-                  height: 32,
-                  color: Theme.of(context)
-                      .dividerColor
-                      .withOpacity(isDark ? 0.3 : 0.1),
+                ],
+                _buildAppBarButton(
+                  icon: Icons.arrow_back_rounded,
+                  label: 'Back to Home',
+                  primary: primary,
+                  onTap: _handleBackToHome,
                 ),
-                const SizedBox(width: 16),
               ],
-              OutlinedButton.icon(
-                onPressed: _handleBackToHome,
-                icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                label: const Text('Back to Home'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Theme.of(context).colorScheme.primary,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-                  side: BorderSide(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withOpacity(0.2)),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ],
       ),
