@@ -157,7 +157,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
 
   Widget _buildFilterBar(ThemeData theme, bool isDark, Color primary,
       List<String> categories, int criticalCount, int lowCount, int belowParCount, UserScopeService userScope) {
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
@@ -298,7 +298,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
           decoration: BoxDecoration(
             color: isSelected
                 ? primary.withOpacity(isDark ? 0.15 : 0.05)
-                : (isDark ? const Color(0xFF3C4043) : Colors.white),
+                : (isDark ? const Color(0xFF303134) : Colors.white),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: isSelected ? primary : (isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
@@ -535,7 +535,7 @@ class _GlobalStockVisibilityScreenState extends State<GlobalStockVisibilityScree
                     margin: const EdgeInsets.only(bottom: 12),
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF3C4043) : Colors.white,
+                      color: isDark ? const Color(0xFF303134) : Colors.white,
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
@@ -1251,7 +1251,7 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: theme.dividerColor),
       ),

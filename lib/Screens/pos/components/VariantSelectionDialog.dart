@@ -24,7 +24,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
           side: BorderSide(
@@ -142,7 +142,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                 ),
                                 child: isSelected
                                     ? Icon(Icons.check,
-                                        size: 14, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)
+                                        size: 14, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)
                                     : null,
                               ),
                               const SizedBox(width: 16),

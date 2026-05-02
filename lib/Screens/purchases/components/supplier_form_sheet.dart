@@ -136,7 +136,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
       ),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
       child: Form(

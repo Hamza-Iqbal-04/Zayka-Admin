@@ -75,7 +75,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
     // ✅ Premium Layout Box Config
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);

@@ -16,6 +16,9 @@ class TimingKpiRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+
     return Row(
       children: [
         _buildKpiCard(
@@ -24,7 +27,7 @@ class TimingKpiRow extends StatelessWidget {
           value: 'QAR $projectedLaborCost',
           subtitle: 'Estimated today',
           icon: Icons.payments,
-          color: Theme.of(context).colorScheme.primary,
+          color: primary,
         ),
         const SizedBox(width: 24),
         _buildKpiCard(
@@ -42,7 +45,7 @@ class TimingKpiRow extends StatelessWidget {
           value: shiftConflicts.toString(),
           subtitle: 'Overlaps detected',
           icon: Icons.warning_amber_rounded,
-          color: shiftConflicts > 0 ? Colors.orange : Colors.grey,
+          color: shiftConflicts > 0 ? Colors.orange : theme.hintColor,
         ),
         const SizedBox(width: 24),
         _buildKpiCard(
@@ -51,7 +54,7 @@ class TimingKpiRow extends StatelessWidget {
           value: '$scheduleCoverage%',
           subtitle: 'Operational uptime',
           icon: Icons.verified_user,
-          color: scheduleCoverage > 80 ? Theme.of(context).colorScheme.primary : Colors.orange,
+          color: scheduleCoverage > 80 ? primary : Colors.orange,
         ),
       ],
     );
@@ -65,35 +68,38 @@ class TimingKpiRow extends StatelessWidget {
     required IconData icon,
     required Color color,
   }) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
+    final textTheme = theme.textTheme;
     return Expanded(
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF3C4043)   // Google dark surface — clearly above #202124 scaffold
-              : Colors.white,
+          color: cardBg,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF5F6368)
-                : Colors.grey.shade200,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(
-                  Theme.of(context).brightness == Brightness.dark ? 0.3 : 0.04),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            )
-          ],
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
         ),
         child: Row(
           children: [
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: color.withOpacity(0.1),
+                color: color.withOpacity(isDark ? 0.2 : 0.1),
                 borderRadius: BorderRadius.circular(16),
               ),
               child: Icon(icon, color: color, size: 24),
@@ -106,13 +112,14 @@ class TimingKpiRow extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: textTheme.labelSmall?.copyWith(color: Colors.grey, fontWeight: FontWeight.bold),
+                    style: textTheme.labelSmall?.copyWith(
+                        color: theme.hintColor, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     value,
                     style: textTheme.headlineSmall?.copyWith(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w900,
                       letterSpacing: -0.5,
                     ),
@@ -120,7 +127,8 @@ class TimingKpiRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    style: textTheme.labelSmall?.copyWith(color: Colors.grey[400], fontSize: 10),
+                    style: textTheme.labelSmall
+                        ?.copyWith(color: theme.hintColor.withOpacity(0.7), fontSize: 10),
                   ),
                 ],
               ),

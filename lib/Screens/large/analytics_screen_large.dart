@@ -29,30 +29,6 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   String _orderTypeFilter = 'All';
   String _statusFilter = 'All';
 
-  // Industrial Grade Palette Getters
-  Color get appPrimary => Theme.of(context).colorScheme.primary;
-  Color get appBackground => Theme.of(context).scaffoldBackgroundColor;
-  Color get appSurface => Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
-  Color get appText =>
-      Theme.of(context).textTheme.bodyLarge?.color ??
-      (Theme.of(context).brightness == Brightness.dark
-          ? Colors.white
-          : Colors.black87);
-  Color get appTextVariant =>
-      Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.6) ??
-      Colors.grey;
-  Color get appBorder => Theme.of(context).dividerColor;
-  Color get appTertiary => Colors.orange;
-  Color get appError => Colors.red;
-
-  Color get chartPrimary => appPrimary;
-  Color get chartSecondary => Colors.orange;
-  Color get chartTertiary => Colors.blue;
-  Color get chartQuaternary => Colors.teal;
-
-  Color get chartLabelColor => appText;
-  Color get chartGridColor => appBorder;
-
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
@@ -62,10 +38,35 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
-    final primaryColor = theme.primaryColor;
+    final primaryColor = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+
+    // ✅ Premium Design Tokens (Google Dark Mode Palette)
+    final Color scaffoldBg = Colors.transparent; // Let parent handle background
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
+    final Color chartLabelColor =
+        isDark ? const Color(0xFF9AA0A6) : Colors.grey[600]!;
+    final Color chartGridColor = glassBorder;
+    final Color appText = isDark ? const Color(0xFFE8EAED) : Colors.black87;
+    final Color appTextVariant = isDark ? const Color(0xFF9AA0A6) : Colors.grey;
 
     return Scaffold(
-      backgroundColor: appBackground,
+      backgroundColor: scaffoldBg,
       body: StreamBuilder<QuerySnapshot>(
         stream: FirebaseFirestore.instance
             .collection('Orders')
@@ -153,10 +154,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           }
 
           return Scaffold(
-            backgroundColor: appBackground,
+            backgroundColor: scaffoldBg,
             body: Column(
               children: [
-                _buildMasterFilterCard(primaryColor, userScope, branchFilter),
+                _buildMasterFilterCard(primaryColor, userScope, branchFilter,
+                    isDark, cardBg, innerBoxBg, glassBorder, premiumShadow),
                 // ── Scrollable body ────────────────────────────────
                 Expanded(
                   child: allOrders.isEmpty
@@ -190,19 +192,73 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const SizedBox(height: 12),
-                              _buildKPIGrid(allOrders, primaryColor),
+                              _buildKPIGrid(
+                                  allOrders,
+                                  primaryColor,
+                                  isDark,
+                                  cardBg,
+                                  glassBorder,
+                                  premiumShadow,
+                                  appTextVariant,
+                                  appText),
                               const SizedBox(height: 32),
-                              _buildBentoMain(allOrders, primaryColor),
+                              _buildBentoMain(
+                                  allOrders,
+                                  primaryColor,
+                                  isDark,
+                                  cardBg,
+                                  glassBorder,
+                                  premiumShadow,
+                                  appText,
+                                  appTextVariant,
+                                  chartLabelColor,
+                                  chartGridColor),
                               const SizedBox(height: 32),
-                              _buildLeaderboardsRow(allOrders, primaryColor),
+                              _buildLeaderboardsRow(
+                                  allOrders,
+                                  primaryColor,
+                                  isDark,
+                                  cardBg,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  premiumShadow,
+                                  appText,
+                                  appTextVariant),
                               const SizedBox(height: 32),
-                              _buildLiveTransactionTable(allOrders, primaryColor),
+                              _buildLiveTransactionTable(
+                                  allOrders,
+                                  primaryColor,
+                                  isDark,
+                                  cardBg,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  premiumShadow,
+                                  appText,
+                                  appTextVariant),
                               const SizedBox(height: 32),
                               _buildPayrollExpensesReport(
-                                  primaryColor, effectiveBranchIds),
+                                  primaryColor,
+                                  effectiveBranchIds,
+                                  isDark,
+                                  cardBg,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  premiumShadow,
+                                  appText,
+                                  appTextVariant),
                               const SizedBox(height: 32),
                               _buildAttendanceAnalytics(
-                                  primaryColor, effectiveBranchIds),
+                                  primaryColor,
+                                  effectiveBranchIds,
+                                  isDark,
+                                  cardBg,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  premiumShadow,
+                                  appText,
+                                  appTextVariant,
+                                  chartLabelColor,
+                                  chartGridColor),
                               const SizedBox(height: 48),
                             ],
                           ),
@@ -216,21 +272,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-  Widget _buildMasterFilterCard(Color primaryColor, UserScopeService userScope, BranchFilterService branchFilter) {
+  Widget _buildMasterFilterCard(
+      Color primaryColor,
+      UserScopeService userScope,
+      BranchFilterService branchFilter,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow) {
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Row(
         children: [
@@ -239,18 +297,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  if (userScope.branchIds.length > 1 || userScope.isSuperAdmin) ...[
+                  if (userScope.branchIds.length > 1 ||
+                      userScope.isSuperAdmin) ...[
                     _buildDropdown(
                       label: 'Branch',
                       value: branchFilter.selectedBranchId ?? 'All',
                       items: [
-                        const DropdownMenuItem(value: 'All', child: Text('All Branches')),
+                        const DropdownMenuItem(
+                            value: 'All', child: Text('All Branches')),
                         ...branchFilter.branchNames.entries.map((e) =>
-                            DropdownMenuItem(value: e.key, child: Text(e.value))),
+                            DropdownMenuItem(
+                                value: e.key, child: Text(e.value))),
                       ],
                       onChanged: (val) {
                         branchFilter.selectBranch(val == 'All' ? null : val);
                       },
+                      innerBoxBg: innerBoxBg,
+                      glassBorder: glassBorder,
                     ),
                     const SizedBox(width: 12),
                   ],
@@ -261,6 +324,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                         .toList(),
                     onChanged: (val) => setState(() => _orderTypeFilter = val!),
+                    innerBoxBg: innerBoxBg,
+                    glassBorder: glassBorder,
                   ),
                   const SizedBox(width: 12),
                   _buildDropdown(
@@ -273,17 +338,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       'Ready',
                       'Completed',
                       'Cancelled'
-                    ].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                    ]
+                        .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+                        .toList(),
                     onChanged: (val) => setState(() => _statusFilter = val!),
+                    innerBoxBg: innerBoxBg,
+                    glassBorder: glassBorder,
                   ),
                   const SizedBox(width: 16),
-                  Container(width: 1, height: 32, color: Theme.of(context).dividerColor),
+                  Container(width: 1, height: 32, color: glassBorder),
                   const SizedBox(width: 16),
-                  _buildPresetButton('Last 24h', _isLast24h(), primaryColor),
-                  _buildPresetButton('Last 7 Days', _isLast7Days(), primaryColor),
-                  _buildPresetButton('Last 30 Days', _isLast30Days(), primaryColor),
+                  _buildPresetButton('Last 24h', _isLast24h(), primaryColor,
+                      innerBoxBg, glassBorder),
                   const SizedBox(width: 8),
-                  _buildCustomRangeButton(primaryColor),
+                  _buildPresetButton('Last 7 Days', _isLast7Days(),
+                      primaryColor, innerBoxBg, glassBorder),
+                  const SizedBox(width: 8),
+                  _buildPresetButton('Last 30 Days', _isLast30Days(),
+                      primaryColor, innerBoxBg, glassBorder),
+                  const SizedBox(width: 8),
+                  _buildCustomRangeButton(
+                      primaryColor, innerBoxBg, glassBorder),
                 ],
               ),
             ),
@@ -293,22 +368,20 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-
-
   Widget _buildDropdown(
       {required String label,
       required String value,
       required List<DropdownMenuItem<String>> items,
-      required void Function(String?) onChanged}) {
+      required void Function(String?) onChanged,
+      required Color innerBoxBg,
+      required Color glassBorder}) {
     return Container(
       height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.05)
-            : Colors.grey[50],
+        color: innerBoxBg,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: glassBorder),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -323,19 +396,19 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               value: value,
               items: items,
               onChanged: onChanged,
+              dropdownColor: Theme.of(context).cardColor,
               style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                   color: Theme.of(context).textTheme.bodyLarge?.color),
-              icon: Icon(Icons.expand_more, size: 16),
+              icon: Icon(Icons.expand_more,
+                  size: 16, color: Theme.of(context).hintColor),
             ),
           ),
         ],
       ),
     );
   }
-
-
 
   bool _isLast24h() {
     final now = DateTime.now();
@@ -359,7 +432,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             .isAfter(now.subtract(const Duration(days: 30, hours: 1)));
   }
 
-  Widget _buildPresetButton(String label, bool isSelected, Color primaryColor) {
+  Widget _buildPresetButton(String label, bool isSelected, Color primaryColor,
+      Color innerBoxBg, Color glassBorder) {
     return InkWell(
       onTap: () {
         setState(() {
@@ -380,24 +454,28 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           }
         });
       },
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected ? primaryColor : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          color: isSelected ? primaryColor.withOpacity(0.1) : innerBoxBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+              color: isSelected ? primaryColor.withOpacity(0.5) : glassBorder),
         ),
         child: Text(
           label,
           style: TextStyle(
-              color: isSelected ? Colors.white : Theme.of(context).hintColor,
+              color: isSelected ? primaryColor : Theme.of(context).hintColor,
               fontSize: 12,
-              fontWeight: isSelected ? FontWeight.w900 : FontWeight.w500),
+              fontWeight: isSelected ? FontWeight.w900 : FontWeight.w600),
         ),
       ),
     );
   }
 
-  Widget _buildCustomRangeButton(Color primaryColor) {
+  Widget _buildCustomRangeButton(
+      Color primaryColor, Color innerBoxBg, Color glassBorder) {
     return InkWell(
       onTap: () async {
         final picked = await showDateRangePicker(
@@ -407,14 +485,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             initialDateRange: _dateRange);
         if (picked != null) setState(() => _dateRange = picked);
       },
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.05)
-              : Colors.grey[50],
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Theme.of(context).dividerColor),
+          color: innerBoxBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: glassBorder),
         ),
         child: Row(
           children: [
@@ -434,7 +511,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-  Widget _buildKPIGrid(List<QueryDocumentSnapshot> orders, Color primaryColor) {
+  Widget _buildKPIGrid(
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appTextVariant,
+      Color appText) {
     double totalRevenue = 0;
     int totalOrders = orders.length;
     int cancelledOrders = 0;
@@ -444,7 +529,6 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       final status = (data['status']?.toString() ?? '').toLowerCase();
 
       // Accuracy: Only successful/in-progress orders contribute to revenue
-      // (Exclude cancelled, failed)
       bool isSuccessful = status != 'cancelled' && status != 'failed';
 
       if (isSuccessful) {
@@ -486,28 +570,46 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 'Total Revenue',
                 CurrencyFormatter.format(totalRevenue),
                 '+8.2%',
-                appTertiary,
+                Colors.orange,
                 Icons.payments,
-                0.8)),
-        const SizedBox(width: 16),
+                0.8,
+                isDark,
+                cardBg,
+                glassBorder,
+                premiumShadow,
+                appTextVariant,
+                appText)),
+        const SizedBox(width: 24),
         Expanded(
             child: _buildKPICard(
                 'Avg Order Value',
                 CurrencyFormatter.format(avgOrder),
                 '+3.1%',
-                appPrimary,
+                primaryColor,
                 Icons.shopping_basket,
-                0.65)),
-        const SizedBox(width: 16),
+                0.65,
+                isDark,
+                cardBg,
+                glassBorder,
+                premiumShadow,
+                appTextVariant,
+                appText)),
+        const SizedBox(width: 24),
         Expanded(
             child: _buildKPICard(
                 'Problem Rate',
                 '${problemRate.toStringAsFixed(1)}%',
                 '-2.4%',
-                appError,
+                Colors.red,
                 Icons.report_problem,
-                0.15)),
-        const SizedBox(width: 16),
+                0.15,
+                isDark,
+                cardBg,
+                glassBorder,
+                premiumShadow,
+                appTextVariant,
+                appText)),
+        const SizedBox(width: 24),
         Expanded(
             child: _buildKPICard(
                 'Repeat Customers',
@@ -515,7 +617,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 '+12.5%',
                 Colors.blue,
                 Icons.person_add,
-                0.4)),
+                0.4,
+                isDark,
+                cardBg,
+                glassBorder,
+                premiumShadow,
+                appTextVariant,
+                appText)),
       ],
     );
   }
@@ -557,23 +665,26 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     }
   }
 
-  Widget _buildKPICard(String label, String value, String trend, Color color,
-      IconData icon, double progress) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _buildKPICard(
+      String label,
+      String value,
+      String trend,
+      Color color,
+      IconData icon,
+      double progress,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appTextVariant,
+      Color appText) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-          horizontal: 20, vertical: 12), // Reduced vertical padding
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
       decoration: BoxDecoration(
-        color: appSurface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: appBorder),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -589,7 +700,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       borderRadius: BorderRadius.circular(12)),
                   child: Icon(icon, color: color, size: 20)),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                     color: color.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(20)),
@@ -602,12 +714,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                                 ? Icons.remove
                                 : Icons.trending_down),
                         color: color,
-                        size: 10),
-                    const SizedBox(width: 4),
+                        size: 12),
+                    const SizedBox(width: 6),
                     Text(trend,
                         style: TextStyle(
                             color: color,
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.w900,
                             letterSpacing: 0.5)),
                   ],
@@ -615,33 +727,33 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(label.toUpperCase(),
                   style: TextStyle(
                       color: appTextVariant.withOpacity(0.7),
-                      fontSize: 9,
+                      fontSize: 10,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 1.2)),
-              const SizedBox(height: 4),
+              const SizedBox(height: 6),
               Text(value,
                   style: TextStyle(
                       color: appText,
-                      fontSize: 24, // Reduced from 32
+                      fontSize: 28,
                       fontWeight: FontWeight.w900,
                       letterSpacing: -1)),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 20),
           ClipRRect(
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
               value: progress,
-              backgroundColor: Theme.of(context).dividerColor.withOpacity(0.5),
+              backgroundColor: glassBorder.withOpacity(0.5),
               valueColor: AlwaysStoppedAnimation<Color>(color),
-              minHeight: 3,
+              minHeight: 4,
             ),
           ),
         ],
@@ -650,28 +762,68 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   Widget _buildBentoMain(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(flex: 2, child: _buildSalesTrendSection(orders, primaryColor)),
-        const SizedBox(width: 24),
-        Expanded(
-            flex: 1,
-            child: _buildChannelDistributionSection(orders, primaryColor)),
-      ],
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant,
+      Color chartLabelColor,
+      Color chartGridColor) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+              flex: 2,
+              child: _buildSalesTrendSection(
+                  orders,
+                  primaryColor,
+                  isDark,
+                  cardBg,
+                  glassBorder,
+                  premiumShadow,
+                  appText,
+                  appTextVariant,
+                  chartLabelColor,
+                  chartGridColor)),
+          const SizedBox(width: 24),
+          Expanded(
+              flex: 1,
+              child: _buildChannelDistributionSection(
+                  orders,
+                  primaryColor,
+                  isDark,
+                  cardBg,
+                  glassBorder,
+                  premiumShadow,
+                  appText,
+                  appTextVariant,
+                  chartLabelColor)),
+        ],
+      ),
     );
   }
 
   Widget _buildSalesTrendSection(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant,
+      Color chartLabelColor,
+      Color chartGridColor) {
     final diff = _dateRange.end.difference(_dateRange.start);
     final isHourly = diff.inHours <= 48;
 
     final Map<String, double> salesData = {};
 
     if (isHourly) {
-      // Initialize all hours in the range
       for (int i = 0; i <= diff.inHours; i++) {
         final time = _dateRange.start.add(Duration(hours: i));
         final label = DateFormat('HH:00').format(time);
@@ -688,7 +840,6 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         }
       }
     } else {
-      // Initialize all days in range
       for (int i = 0; i <= diff.inDays; i++) {
         final time = _dateRange.start.add(Duration(days: i));
         final label = DateFormat('MMM dd').format(time);
@@ -711,19 +862,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     }).toList();
 
     return Container(
-      height: 500,
+      height: 500, // Kept fixed to ensure chart renders correctly
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-        color: appSurface,
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: appBorder),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          )
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -750,11 +895,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   child: InkWell(
                     onTap: _exportSalesTrend,
                     borderRadius: BorderRadius.circular(12),
-                    child: _buildSmallIconBtn(Icons.download_rounded),
+                    child: _buildSmallIconBtn(Icons.download_rounded, isDark,
+                        cardBg, glassBorder, appTextVariant),
                   ),
                 ),
-                const SizedBox(width: 8),
-                _buildSmallIconBtn(Icons.more_vert)
               ]),
             ],
           ),
@@ -786,8 +930,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   dataSource: trendData,
                   xValueMapper: (datum, _) => datum['label'],
                   yValueMapper: (datum, _) => datum['value'],
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(8)),
-                  color: chartPrimary,
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(8)),
+                  color: primaryColor,
                 ),
               ],
               tooltipBehavior: TooltipBehavior(
@@ -800,14 +945,22 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   Widget _buildChannelDistributionSection(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant,
+      Color chartLabelColor) {
     int delivery = 0, takeaway = 0, dinein = 0, qrtable = 0, whatsapp = 0;
     for (var doc in orders) {
       final data = doc.data() as Map<String, dynamic>;
       final type =
           AppConstants.normalizeOrderType(data['Order_type']?.toString());
       final source = data['orderSource']?.toString();
-      
+
       if (source == 'qr_table') {
         qrtable++;
       } else if (type == AppConstants.orderTypeDelivery) {
@@ -827,19 +980,19 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       {
         'label': 'Dine In',
         'value': total > 0 ? (dinein / total * 100).toDouble() : 0.0,
-        'color': chartPrimary,
+        'color': primaryColor,
         'raw': dinein
       },
       {
         'label': 'Take Away',
         'value': total > 0 ? (takeaway / total * 100).toDouble() : 0.0,
-        'color': chartSecondary,
+        'color': Colors.orange,
         'raw': takeaway
       },
       {
         'label': 'Delivery',
         'value': total > 0 ? (delivery / total * 100).toDouble() : 0.0,
-        'color': chartTertiary,
+        'color': Colors.blue,
         'raw': delivery
       },
       {
@@ -857,28 +1010,20 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     ];
 
     return Container(
-      height: 500,
+      height: 500, // Kept fixed to match adjacent chart
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-        color: appSurface,
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: appBorder),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          )
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Channel Dist.',
               style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold)),
+                  color: appText, fontSize: 20, fontWeight: FontWeight.bold)),
           const SizedBox(height: 32),
           SizedBox(
             height: 220,
@@ -912,67 +1057,125 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ],
             ),
           ),
-          const SizedBox(height: 24), // Reduced spacing
+          const Spacer(), // Replaces fixed height for fluid spacing
           _buildChannelLegend(
               'Dine In',
               '${(channelData[0]['value'] as num).toStringAsFixed(0)}%',
-              primaryColor),
+              primaryColor,
+              appText),
           _buildChannelLegend(
               'Take Away',
               '${(channelData[1]['value'] as num).toStringAsFixed(0)}%',
-              Colors.orange),
+              Colors.orange,
+              appText),
           _buildChannelLegend(
               'Delivery',
               '${(channelData[2]['value'] as num).toStringAsFixed(0)}%',
-              Colors.blue),
+              Colors.blue,
+              appText),
           _buildChannelLegend(
               'QR Table',
               '${(channelData[3]['value'] as num).toStringAsFixed(0)}%',
-              Colors.cyan),
+              Colors.cyan,
+              appText),
         ],
       ),
     );
   }
 
-  Widget _buildChannelLegend(String label, String pct, Color color) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Row(children: [
-          Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 12),
-          Text(label,
+  Widget _buildChannelLegend(
+      String label, String pct, Color color, Color appText) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(children: [
+            Container(
+                width: 8,
+                height: 8,
+                decoration:
+                    BoxDecoration(color: color, shape: BoxShape.circle)),
+            const SizedBox(width: 12),
+            Text(label,
+                style: TextStyle(
+                    color: appText, fontSize: 14, fontWeight: FontWeight.w600))
+          ]),
+          Text(pct,
               style: TextStyle(
-                  color: appText, fontSize: 14, fontWeight: FontWeight.w600))
-        ]),
-        Text(pct,
-            style: TextStyle(
-                color: appText, fontSize: 14, fontWeight: FontWeight.bold)),
-      ],
+                  color: appText, fontSize: 14, fontWeight: FontWeight.bold)),
+        ],
+      ),
     );
   }
 
   Widget _buildLeaderboardsRow(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
-    return Row(
-      children: [
-        Expanded(child: _buildRiderLeaderboard(orders, primaryColor)),
-        const SizedBox(width: 24),
-        Expanded(child: _buildProductLeaderboard(orders, primaryColor)),
-        const SizedBox(width: 24),
-        Expanded(child: _buildCustomerLeaderboard(orders, primaryColor)),
-      ],
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+              child: _buildRiderLeaderboard(
+                  orders,
+                  primaryColor,
+                  isDark,
+                  cardBg,
+                  innerBoxBg,
+                  glassBorder,
+                  premiumShadow,
+                  appText,
+                  appTextVariant)),
+          const SizedBox(width: 24),
+          Expanded(
+              child: _buildProductLeaderboard(
+                  orders,
+                  primaryColor,
+                  isDark,
+                  cardBg,
+                  innerBoxBg,
+                  glassBorder,
+                  premiumShadow,
+                  appText,
+                  appTextVariant)),
+          const SizedBox(width: 24),
+          Expanded(
+              child: _buildCustomerLeaderboard(
+                  orders,
+                  primaryColor,
+                  isDark,
+                  cardBg,
+                  innerBoxBg,
+                  glassBorder,
+                  premiumShadow,
+                  appText,
+                  appTextVariant)),
+        ],
+      ),
     );
   }
 
   Widget _buildRiderLeaderboard(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     if (orders.isEmpty) {
-      return _buildLeaderboardBox(
-          'Top Riders', Icons.delivery_dining, primaryColor, [
+      return _buildLeaderboardBox('Top Riders', Icons.delivery_dining,
+          primaryColor, cardBg, glassBorder, premiumShadow, appText, [
         Center(
             child: Text('No data',
                 style: TextStyle(
@@ -1007,8 +1210,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       ..sort((a, b) => b.value.compareTo(a.value));
     final topRiders = sortedRiders.take(2).toList();
 
-    return _buildLeaderboardBox(
-        'Top Riders', Icons.delivery_dining, primaryColor, [
+    return _buildLeaderboardBox('Top Riders', Icons.delivery_dining,
+        primaryColor, cardBg, glassBorder, premiumShadow, appText, [
       if (topRiders.isEmpty)
         Center(
             child: Text('No delivery data',
@@ -1024,16 +1227,28 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               riderRatings[name]?.toStringAsFixed(1) ?? '4.8',
               index.toString(),
               '',
-              primaryColor);
+              primaryColor,
+              appText,
+              appTextVariant,
+              innerBoxBg,
+              glassBorder);
         }),
     ]);
   }
 
   Widget _buildProductLeaderboard(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     if (orders.isEmpty) {
-      return _buildLeaderboardBox(
-          'Best Sellers', Icons.restaurant_menu, primaryColor, [
+      return _buildLeaderboardBox('Best Sellers', Icons.restaurant_menu,
+          primaryColor, cardBg, glassBorder, premiumShadow, appText, [
         Center(
             child: Text('No data',
                 style: TextStyle(color: Colors.grey, fontSize: 12)))
@@ -1055,8 +1270,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       ..sort((a, b) => b.value.compareTo(a.value));
     final topProducts = sortedProducts.take(2).toList();
 
-    return _buildLeaderboardBox(
-        'Best Sellers', Icons.restaurant_menu, primaryColor, [
+    return _buildLeaderboardBox('Best Sellers', Icons.restaurant_menu,
+        primaryColor, cardBg, glassBorder, premiumShadow, appText, [
       if (topProducts.isEmpty)
         Center(
             child: Text('No data',
@@ -1070,14 +1285,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             '',
             '',
             primaryColor,
+            appText,
+            appTextVariant,
+            innerBoxBg,
+            glassBorder,
             isProduct: true)),
     ]);
   }
 
   Widget _buildCustomerLeaderboard(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     if (orders.isEmpty) {
-      return _buildLeaderboardBox('Loyal Patrons', Icons.groups, primaryColor, [
+      return _buildLeaderboardBox('Loyal Patrons', Icons.groups, primaryColor,
+          cardBg, glassBorder, premiumShadow, appText, [
         Center(
             child: Text('No data',
                 style: TextStyle(
@@ -1098,7 +1326,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       ..sort((a, b) => b.value.compareTo(a.value));
     final topCustomers = sortedCustomers.take(2).toList();
 
-    return _buildLeaderboardBox('Loyal Patrons', Icons.groups, primaryColor, [
+    return _buildLeaderboardBox('Loyal Patrons', Icons.groups, primaryColor,
+        cardBg, glassBorder, premiumShadow, appText, [
       if (topCustomers.isEmpty)
         Center(
             child: Text('No customer data',
@@ -1112,25 +1341,36 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             e.key.substring(0, 2).toUpperCase(),
             '',
             primaryColor,
+            appText,
+            appTextVariant,
+            innerBoxBg,
+            glassBorder,
             isAvatar: true)),
     ]);
   }
 
   Widget _buildLeaderboardBox(
-      String title, IconData icon, Color primaryColor, List<Widget> items) {
+      String title,
+      IconData icon,
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      List<Widget> items) {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Theme.of(context).dividerColor)),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           Text(title,
               style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold)),
+                  color: appText, fontSize: 18, fontWeight: FontWeight.bold)),
           Icon(Icons.info_outline, color: Theme.of(context).hintColor, size: 20)
         ]),
         const SizedBox(height: 24),
@@ -1139,17 +1379,29 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-  Widget _buildLeaderboardItem(String name, String sub, String stat,
-      String rank, String img, Color primaryColor,
-      {bool isProduct = false, bool isAvatar = false}) {
+  Widget _buildLeaderboardItem(
+      String name,
+      String sub,
+      String stat,
+      String rank,
+      String img,
+      Color primaryColor,
+      Color appText,
+      Color appTextVariant,
+      Color innerBoxBg,
+      Color glassBorder,
+      {bool isProduct = false,
+      bool isAvatar = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-            color: isProduct && stat == '#1 Choice'
-                ? primaryColor.withOpacity(0.05)
-                : Colors.transparent,
+            color: innerBoxBg, // ✅ Clean inner box for everything
+            border: Border.all(
+                color: isProduct && stat == '#1 Choice'
+                    ? primaryColor.withOpacity(0.3)
+                    : glassBorder),
             borderRadius: BorderRadius.circular(12)),
         child: Row(
           children: [
@@ -1158,12 +1410,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                      color: Theme.of(context).dividerColor,
+                      color: primaryColor.withOpacity(0.1),
                       shape: BoxShape.circle),
                   alignment: Alignment.center,
                   child: Text(rank,
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          color: primaryColor,
                           fontSize: 12,
                           fontWeight: FontWeight.bold)))
             else
@@ -1171,11 +1423,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                      color: Theme.of(context).dividerColor,
+                      color: primaryColor.withOpacity(0.1),
                       borderRadius: BorderRadius.circular(isProduct ? 8 : 20)),
-                  child: Icon(Icons.person,
-                      color: Theme.of(context).hintColor.withOpacity(0.5),
-                      size: 20)),
+                  child: Icon(Icons.person, color: primaryColor, size: 20)),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
@@ -1183,19 +1433,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     children: [
                   Text(name,
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          color: appText,
                           fontSize: 14,
                           fontWeight: FontWeight.bold),
                       overflow: TextOverflow.ellipsis),
                   Text(sub,
                       style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.color
-                              ?.withOpacity(0.6),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w500))
+                          color: appTextVariant,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600))
                 ])),
             Text(stat,
                 style: TextStyle(
@@ -1209,7 +1455,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   Widget _buildLiveTransactionTable(
-      List<QueryDocumentSnapshot> orders, Color primaryColor) {
+      List<QueryDocumentSnapshot> orders,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     final now = DateTime.now();
     final startOfToday = DateTime(now.year, now.month, now.day);
 
@@ -1233,19 +1487,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
     return Container(
       decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Theme.of(context).dividerColor)),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(32),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text('Live Transaction Flow',
                     style: TextStyle(
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        color: appText,
                         fontSize: 20,
                         fontWeight: FontWeight.bold)),
                 Row(
@@ -1254,7 +1510,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     const SizedBox(width: 8),
                     Text('TODAY',
                         style: TextStyle(
-                            color: Colors.green[700],
+                            color: Colors.green,
                             fontSize: 12,
                             fontWeight: FontWeight.w900)),
                   ],
@@ -1272,11 +1528,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   const SizedBox(height: 8),
                   Text('No transactions recorded today',
                       style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.color
-                              ?.withOpacity(0.5),
+                          color: appTextVariant.withOpacity(0.5),
                           fontSize: 13,
                           fontWeight: FontWeight.w500)),
                 ],
@@ -1300,7 +1552,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   'Channel',
                   'Time',
                   'Amount'
-                ], primaryColor, isHeader: true),
+                ], primaryColor, isDark, innerBoxBg, glassBorder, appText,
+                    appTextVariant, isHeader: true),
                 ...recentOrders.map((doc) {
                   final data = doc.data() as Map<String, dynamic>;
                   final timestamp = (data['timestamp'] as Timestamp).toDate();
@@ -1310,8 +1563,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     data['status']?.toString() ?? 'Pending',
                     data['Order_source']?.toString() ?? 'POS',
                     timeago(timestamp),
-                    CurrencyFormatter.format(((data['totalAmount'] as num?)?.toDouble() ?? 0))
-                  ], primaryColor);
+                    CurrencyFormatter.format(
+                        ((data['totalAmount'] as num?)?.toDouble() ?? 0))
+                  ], primaryColor, isDark, innerBoxBg, glassBorder, appText,
+                      appTextVariant);
                 }),
               ],
             ),
@@ -1322,16 +1577,26 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   Widget _buildPayrollExpensesReport(
-      Color primaryColor, List<String> effectiveBranchIds) {
+      Color primaryColor,
+      List<String> effectiveBranchIds,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     return Container(
       decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Theme.of(context).dividerColor)),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(32),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -1340,23 +1605,19 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   children: [
                     Text('Payroll & Expenses Report',
                         style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
+                            color: appText,
                             fontSize: 20,
                             fontWeight: FontWeight.bold)),
                     SizedBox(height: 4),
                     Text('Estimated staff costs based on attendance',
                         style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.color
-                                ?.withOpacity(0.6),
+                            color: appTextVariant.withOpacity(0.6),
                             fontSize: 13)),
                   ],
                 ),
                 Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   decoration: BoxDecoration(
                       color: primaryColor.withOpacity(0.1),
                       borderRadius: BorderRadius.circular(12)),
@@ -1373,9 +1634,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           StreamBuilder<QuerySnapshot>(
               stream: StaffService().getAttendanceByDateRange(
-                  _dateRange.start, _dateRange.end,
-                  branchIds:
-                      effectiveBranchIds.isEmpty ? null : effectiveBranchIds),
+                  _dateRange.start, _dateRange.end),
               builder: (context, attendanceSnap) {
                 if (attendanceSnap.connectionState == ConnectionState.waiting) {
                   return const Padding(
@@ -1384,14 +1643,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 }
 
                 if (attendanceSnap.hasError) {
-                  return const Padding(
-                      padding: EdgeInsets.all(48),
+                  return Padding(
+                      padding: const EdgeInsets.all(48),
                       child: Center(
-                          child: Text('Error loading attendance data',
-                              style: TextStyle(color: Colors.red))));
+                          child: Text('Error loading attendance data: ${attendanceSnap.error}',
+                              style: const TextStyle(color: Colors.red))));
                 }
 
-                final attendanceDocs = attendanceSnap.data?.docs ?? [];
+                final allAttendanceDocs = attendanceSnap.data?.docs ?? [];
+                
+                // Client-side filtering to avoid Firestore composite index requirement
+                final attendanceDocs = effectiveBranchIds.isEmpty 
+                    ? allAttendanceDocs 
+                    : allAttendanceDocs.where((doc) {
+                        final data = doc.data() as Map<String, dynamic>;
+                        final bIds = List<String>.from(data['branchIds'] ?? []);
+                        return bIds.any((id) => effectiveBranchIds.contains(id));
+                      }).toList();
 
                 // Calculate attendance days per staff member
                 // Map<staffId, Set<String> of Dates>
@@ -1410,7 +1678,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
                 return StreamBuilder<QuerySnapshot>(
                     stream: StaffService()
-                        .getStaffStream(branchIds: effectiveBranchIds),
+                        .getStaffStream(branchIds: []), // Pass empty to fetch all, filter locally
                     builder: (context, staffSnap) {
                       if (staffSnap.connectionState ==
                           ConnectionState.waiting) {
@@ -1418,8 +1686,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                             padding: EdgeInsets.all(48),
                             child: Center(child: CircularProgressIndicator()));
                       }
+                      
+                      if (staffSnap.hasError) {
+                        return Padding(
+                            padding: const EdgeInsets.all(48),
+                            child: Center(
+                                child: Text('Error loading staff data: ${staffSnap.error}',
+                                    style: const TextStyle(color: Colors.red))));
+                      }
 
-                      final staffDocs = staffSnap.data?.docs ?? [];
+                      final allStaffDocs = staffSnap.data?.docs ?? [];
+                      final staffDocs = effectiveBranchIds.isEmpty 
+                          ? allStaffDocs 
+                          : allStaffDocs.where((doc) {
+                              final data = doc.data() as Map<String, dynamic>;
+                              final bIds = List<String>.from(data['branchIds'] ?? []);
+                              return bIds.any((id) => effectiveBranchIds.contains(id));
+                            }).toList();
 
                       double totalEstimatedCost = 0;
                       final List<Map<String, dynamic>> payrollRows = [];
@@ -1464,15 +1747,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 24, vertical: 16),
+                                horizontal: 32, vertical: 16),
                             decoration: BoxDecoration(
-                              color: Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? Colors.white.withOpacity(0.05)
-                                  : Colors.grey[50],
+                              color: innerBoxBg,
                               border: Border(
-                                  bottom: BorderSide(
-                                      color: Theme.of(context).dividerColor)),
+                                  bottom: BorderSide(color: glassBorder),
+                                  top: BorderSide(color: glassBorder)),
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.end,
@@ -1488,7 +1768,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                                               fontWeight: FontWeight.w900,
                                               letterSpacing: 1)),
                                       Text(
-                                          CurrencyFormatter.format(totalEstimatedCost),
+                                          CurrencyFormatter.format(
+                                              totalEstimatedCost),
                                           style: TextStyle(
                                               color: Colors.red,
                                               fontSize: 24,
@@ -1521,15 +1802,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                                   'Monthly Base',
                                   'Days Present',
                                   'Est. Cost'
-                                ], primaryColor, isHeader: true),
+                                ], primaryColor, isDark, innerBoxBg,
+                                    glassBorder, appText, appTextVariant,
+                                    isHeader: true),
                                 ...payrollRows.map((row) {
                                   return _buildTableRow([
                                     row['name'].toString(),
                                     row['role'].toString().capitalize(),
-                                    CurrencyFormatter.format(((row['salary'] as num?)?.toDouble() ?? 0)),
+                                    CurrencyFormatter.format(
+                                        ((row['salary'] as num?)?.toDouble() ??
+                                            0)),
                                     '${row['days Worked']} days',
-                                    CurrencyFormatter.format(((row['estimatedCost'] as num?)?.toDouble() ?? 0))
-                                  ], primaryColor, useBadges: false);
+                                    CurrencyFormatter.format(
+                                        ((row['estimatedCost'] as num?)
+                                                ?.toDouble() ??
+                                            0))
+                                  ], primaryColor, isDark, innerBoxBg,
+                                      glassBorder, appText, appTextVariant,
+                                      useBadges: false);
                                 }),
                               ],
                             ),
@@ -1550,12 +1840,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return DateFormat('MMM dd').format(dt);
   }
 
-  TableRow _buildTableRow(List<String> cells, Color primaryColor,
+  TableRow _buildTableRow(List<String> cells, Color primaryColor, bool isDark,
+      Color innerBoxBg, Color glassBorder, Color appText, Color appTextVariant,
       {bool isHeader = false, bool useBadges = true}) {
-    final theme = Theme.of(context);
     return TableRow(
       decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: theme.dividerColor))),
+          color: isHeader ? innerBoxBg : Colors.transparent,
+          border: Border(bottom: BorderSide(color: glassBorder))),
       children: cells.asMap().entries.map((entry) {
         final i = entry.key;
         final cell = entry.value;
@@ -1566,9 +1857,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               : Text(cell,
                   textAlign: i == 5 ? TextAlign.right : TextAlign.left,
                   style: TextStyle(
-                      color: isHeader
-                          ? theme.hintColor
-                          : theme.textTheme.bodyLarge?.color,
+                      color: isHeader ? appTextVariant : appText,
                       fontSize: isHeader ? 10 : 13,
                       fontWeight: isHeader
                           ? FontWeight.w900
@@ -1596,13 +1885,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 color: color, fontSize: 9, fontWeight: FontWeight.w900)));
   }
 
-  Widget _buildSmallIconBtn(IconData icon) {
+  Widget _buildSmallIconBtn(IconData icon, bool isDark, Color cardBg,
+      Color glassBorder, Color appTextVariant) {
     return Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-            color: appSurface,
+            color: cardBg,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: appBorder)),
+            border: Border.all(color: glassBorder)),
         child: Icon(icon, color: appTextVariant.withOpacity(0.8), size: 16));
   }
 
@@ -1611,7 +1901,17 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   // ══════════════════════════════════════════════════════════════════════════
 
   Widget _buildAttendanceAnalytics(
-      Color primaryColor, List<String> branchIds) {
+      Color primaryColor,
+      List<String> branchIds,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant,
+      Color chartLabelColor,
+      Color chartGridColor) {
     // Last 7 days
     final now = DateTime.now();
     final sevenDaysAgo = now.subtract(const Duration(days: 6));
@@ -1629,7 +1929,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       future: query.get(),
       builder: (context, snap) {
         // Section header always visible
-        final header = _attendanceHeader(primaryColor);
+        final header = _attendanceHeader(primaryColor, appText, appTextVariant);
 
         if (!snap.hasData) {
           return Column(
@@ -1645,16 +1945,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         final allDocs = snap.data!.docs;
 
         // Filter by branch client-side.
-        // Records with empty branchIds are always included (created from
-        // dashboard clock-in where branch context may be absent).
-        final records = allDocs.where((d) {
-          final data = d.data() as Map<String, dynamic>;
-          if (branchIds.isEmpty) return true;
-          final docBranches =
-              List<String>.from((data['branchIds'] as List?) ?? []);
-          if (docBranches.isEmpty) return true; // include unassigned records
-          return branchIds.any((id) => docBranches.contains(id));
-        }).map((d) => d.data() as Map<String, dynamic>).toList();
+        final records = allDocs
+            .where((d) {
+              final data = d.data() as Map<String, dynamic>;
+              if (branchIds.isEmpty) return true;
+              final docBranches =
+                  List<String>.from((data['branchIds'] as List?) ?? []);
+              if (docBranches.isEmpty)
+                return true; // include unassigned records
+              return branchIds.any((id) => docBranches.contains(id));
+            })
+            .map((d) => d.data() as Map<String, dynamic>)
+            .toList();
 
         if (records.isEmpty) {
           return Column(
@@ -1665,14 +1967,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               Container(
                 padding: const EdgeInsets.all(40),
                 decoration: BoxDecoration(
-                    color: appSurface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: appBorder)),
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: glassBorder),
+                    boxShadow: premiumShadow),
                 child: Center(
                   child: Column(children: [
                     Icon(Icons.fingerprint,
-                        size: 56,
-                        color: appTextVariant.withOpacity(0.15)),
+                        size: 56, color: appTextVariant.withOpacity(0.15)),
                     const SizedBox(height: 12),
                     Text('No attendance records in the last 7 days.',
                         style: TextStyle(color: appTextVariant, fontSize: 14)),
@@ -1686,16 +1988,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         // ── Compute KPIs ────────────────────────────────────────────────────
         int totalRecords = records.length;
         int presentCount = records
-            .where((r) =>
-                ['present', 'early', 'regularized', 'overtime']
-                    .contains(r['status']))
+            .where((r) => ['present', 'early', 'regularized', 'overtime']
+                .contains(r['status']))
             .length;
         int lateCount = records
             .where((r) =>
                 ['late', 'very_late', 'partial_shift'].contains(r['status']))
             .length;
-        int absentCount =
-            records.where((r) => r['status'] == 'absent').length;
+        int absentCount = records.where((r) => r['status'] == 'absent').length;
         int earlyLeaveCount =
             records.where((r) => r['status'] == 'early_leave').length;
 
@@ -1708,8 +2008,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             0.0,
             (sum, r) =>
                 sum + ((r['totalHoursWorked'] as num?)?.toDouble() ?? 0.0));
-        double avgHours =
-            totalRecords > 0 ? totalHours / totalRecords : 0.0;
+        double avgHours = totalRecords > 0 ? totalHours / totalRecords : 0.0;
 
         // ── 7-day trend data ─────────────────────────────────────────────────
         final Map<String, Map<String, int>> dayData = {};
@@ -1730,14 +2029,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           final status = r['status'] as String? ?? '';
           if (['present', 'early', 'regularized', 'overtime']
               .contains(status)) {
-            dayData[label]!['present'] =
-                (dayData[label]!['present'] ?? 0) + 1;
-          } else if (['late', 'very_late', 'partial_shift']
-              .contains(status)) {
+            dayData[label]!['present'] = (dayData[label]!['present'] ?? 0) + 1;
+          } else if (['late', 'very_late', 'partial_shift'].contains(status)) {
             dayData[label]!['late'] = (dayData[label]!['late'] ?? 0) + 1;
           } else if (status == 'absent') {
-            dayData[label]!['absent'] =
-                (dayData[label]!['absent'] ?? 0) + 1;
+            dayData[label]!['absent'] = (dayData[label]!['absent'] ?? 0) + 1;
           }
         }
 
@@ -1794,8 +2090,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           final id = r['staffEmail'] as String? ?? '';
           if (id.isEmpty) continue;
           nameMap[id] = r['staffName'] as String? ?? id;
-          lateMinMap[id] =
-              (lateMinMap[id] ?? 0) + ((r['lateMinutes'] as num?)?.toInt() ?? 0);
+          lateMinMap[id] = (lateMinMap[id] ?? 0) +
+              ((r['lateMinutes'] as num?)?.toInt() ?? 0);
         }
         final topLate = lateMinMap.entries.toList()
           ..sort((a, b) => b.value.compareTo(a.value));
@@ -1821,7 +2117,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                             : attendanceRate >= 70
                                 ? const Color(0xFFF59E0B)
                                 : const Color(0xFFEF4444),
-                        attendanceRate / 100)),
+                        attendanceRate / 100,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appTextVariant)),
                 const SizedBox(width: 16),
                 Expanded(
                     child: _attKpi(
@@ -1829,7 +2129,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         '${lateRate.toStringAsFixed(1)}%',
                         Icons.timer_off_rounded,
                         const Color(0xFFF59E0B),
-                        lateRate / 100)),
+                        lateRate / 100,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appTextVariant)),
                 const SizedBox(width: 16),
                 Expanded(
                     child: _attKpi(
@@ -1839,7 +2143,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         const Color(0xFFEF4444),
                         absentCount > 0
                             ? (absentCount / totalRecords).clamp(0.0, 1.0)
-                            : 0.0)),
+                            : 0.0,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appTextVariant)),
                 const SizedBox(width: 16),
                 Expanded(
                     child: _attKpi(
@@ -1847,48 +2155,88 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         '${avgHours.toStringAsFixed(1)}h',
                         Icons.access_time_rounded,
                         primaryColor,
-                        (avgHours / 10).clamp(0.0, 1.0))),
+                        (avgHours / 10).clamp(0.0, 1.0),
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appTextVariant)),
               ],
             ),
 
             const SizedBox(height: 24),
 
             // Charts row
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 7-day trend chart
-                Expanded(
-                  flex: 3,
-                  child: _buildAttTrendChart(
-                      trendList, primaryColor),
-                ),
-                const SizedBox(width: 24),
-                // Status breakdown donut
-                Expanded(
-                  flex: 2,
-                  child: _buildStatusDonut(
-                      statusMap, statusColors, statusLabels, primaryColor),
-                ),
-              ],
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // 7-day trend chart
+                  Expanded(
+                    flex: 3,
+                    child: _buildAttTrendChart(
+                        trendList,
+                        primaryColor,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appText,
+                        appTextVariant,
+                        chartLabelColor,
+                        chartGridColor),
+                  ),
+                  const SizedBox(width: 24),
+                  // Status breakdown donut
+                  Expanded(
+                    flex: 2,
+                    child: _buildStatusDonut(
+                        statusMap,
+                        statusColors,
+                        statusLabels,
+                        primaryColor,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appText,
+                        appTextVariant),
+                  ),
+                ],
+              ),
             ),
 
             const SizedBox(height: 24),
 
             // Top late-comers & early-leave summary
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: _buildTopLateLeaderboard(
-                      top5Late, nameMap, primaryColor),
-                ),
-                const SizedBox(width: 24),
-                Expanded(
-                  child: _buildAttendanceSummaryTable(
-                      records, statusColors, statusLabels, primaryColor),
-                ),
-              ],
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _buildTopLateLeaderboard(
+                        top5Late,
+                        nameMap,
+                        primaryColor,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        appText,
+                        appTextVariant),
+                  ),
+                  const SizedBox(width: 24),
+                  Expanded(
+                    child: _buildAttendanceSummaryTable(
+                        records,
+                        statusColors,
+                        statusLabels,
+                        primaryColor,
+                        cardBg,
+                        innerBoxBg,
+                        glassBorder,
+                        premiumShadow,
+                        appText,
+                        appTextVariant),
+                  ),
+                ],
+              ),
             ),
           ],
         );
@@ -1896,7 +2244,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
-  Widget _attendanceHeader(Color primaryColor) {
+  Widget _attendanceHeader(
+      Color primaryColor, Color appText, Color appTextVariant) {
     return Row(
       children: [
         Container(
@@ -1919,22 +2268,31 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   letterSpacing: -0.5),
             ),
             Text('Last 7 days · Shift-based tracking',
-                style:
-                    TextStyle(color: appTextVariant.withOpacity(0.6), fontSize: 13)),
+                style: TextStyle(
+                    color: appTextVariant.withOpacity(0.6), fontSize: 13)),
           ],
         ),
       ],
     );
   }
 
-  Widget _attKpi(String label, String value, IconData icon, Color color,
-      double progress) {
+  Widget _attKpi(
+      String label,
+      String value,
+      IconData icon,
+      Color color,
+      double progress,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appTextVariant) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-          color: appSurface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: appBorder)),
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1944,30 +2302,30 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 decoration: BoxDecoration(
                     color: color.withOpacity(0.12),
                     borderRadius: BorderRadius.circular(10)),
-                child: Icon(icon, color: color, size: 18)),
+                child: Icon(icon, color: color, size: 20)),
             Text(value,
                 style: TextStyle(
                     color: color,
-                    fontSize: 26,
+                    fontSize: 28,
                     fontWeight: FontWeight.w900,
                     letterSpacing: -1)),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         Text(label.toUpperCase(),
             style: TextStyle(
-                color: appTextVariant.withOpacity(0.6),
-                fontSize: 9,
+                color: appTextVariant.withOpacity(0.7),
+                fontSize: 10,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2)),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         ClipRRect(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(4),
           child: LinearProgressIndicator(
             value: progress.clamp(0.0, 1.0),
-            backgroundColor: appBorder.withOpacity(0.5),
+            backgroundColor: glassBorder.withOpacity(0.5),
             valueColor: AlwaysStoppedAnimation<Color>(color),
-            minHeight: 3,
+            minHeight: 4,
           ),
         ),
       ]),
@@ -1975,26 +2333,33 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   Widget _buildAttTrendChart(
-      List<Map<String, dynamic>> trendList, Color primaryColor) {
+      List<Map<String, dynamic>> trendList,
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant,
+      Color chartLabelColor,
+      Color chartGridColor) {
     return Container(
-      height: 320,
-      padding: const EdgeInsets.all(28),
+      padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-          color: appSurface,
+          color: cardBg,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: appBorder)),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('7-Day Attendance Trend',
               style: TextStyle(
-                  color: appText,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold)),
+                  color: appText, fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
           Text('Present · Late · Absent per day',
               style: TextStyle(
-                  color: appTextVariant.withOpacity(0.6), fontSize: 12)),
-          const SizedBox(height: 16),
+                  color: appTextVariant.withOpacity(0.6), fontSize: 13)),
+          const SizedBox(height: 24),
           Expanded(
             child: SfCartesianChart(
               plotAreaBorderWidth: 0,
@@ -2003,13 +2368,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 axisLine: const AxisLine(width: 0),
                 majorGridLines: const MajorGridLines(width: 0),
                 labelStyle: TextStyle(
-                    color: chartLabelColor.withOpacity(0.7), fontSize: 10),
+                    color: chartLabelColor.withOpacity(0.7), fontSize: 11),
               ),
               primaryYAxis: NumericAxis(
                 isVisible: true,
                 axisLine: const AxisLine(width: 0),
                 labelStyle: TextStyle(
-                    color: chartLabelColor.withOpacity(0.6), fontSize: 10),
+                    color: chartLabelColor.withOpacity(0.6), fontSize: 11),
                 majorGridLines: MajorGridLines(
                     width: 1,
                     color: chartGridColor.withOpacity(0.5),
@@ -2018,7 +2383,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ),
               legend: Legend(
                 isVisible: true,
-                textStyle: TextStyle(color: appText, fontSize: 10),
+                textStyle: TextStyle(color: appText, fontSize: 11),
               ),
               tooltipBehavior: TooltipBehavior(enable: true),
               series: <CartesianSeries<Map<String, dynamic>, String>>[
@@ -2057,7 +2422,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       Map<String, int> statusMap,
       Map<String, Color> statusColors,
       Map<String, String> statusLabels,
-      Color primaryColor) {
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     final donutData = statusMap.entries
         .where((e) => e.value > 0)
         .map((e) => {
@@ -2068,30 +2438,29 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         .toList();
 
     return Container(
-      height: 320,
-      padding: const EdgeInsets.all(28),
+      padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-          color: appSurface,
+          color: cardBg,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: appBorder)),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Status Breakdown',
               style: TextStyle(
-                  color: appText,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold)),
+                  color: appText, fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
           Text('7-day distribution',
               style: TextStyle(
-                  color: appTextVariant.withOpacity(0.6), fontSize: 12)),
-          const SizedBox(height: 12),
+                  color: appTextVariant.withOpacity(0.6), fontSize: 13)),
+          const SizedBox(height: 16),
           Expanded(
             child: SfCircularChart(
               backgroundColor: Colors.transparent,
               legend: Legend(
                 isVisible: true,
-                textStyle: TextStyle(color: appText, fontSize: 10),
+                textStyle: TextStyle(color: appText, fontSize: 11),
                 overflowMode: LegendItemOverflowMode.wrap,
               ),
               tooltipBehavior: TooltipBehavior(enable: true),
@@ -2117,42 +2486,45 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   Widget _buildTopLateLeaderboard(
       List<MapEntry<String, int>> top5,
       Map<String, String> nameMap,
-      Color primaryColor) {
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-          color: appSurface,
+          color: cardBg,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: appBorder)),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
             const Icon(Icons.timer_off_rounded,
-                color: Color(0xFFF59E0B), size: 18),
-            const SizedBox(width: 8),
+                color: Color(0xFFF59E0B), size: 22),
+            const SizedBox(width: 12),
             Text('Top Late Arrivals (7d)',
                 style: TextStyle(
-                    color: appText,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold)),
+                    color: appText, fontSize: 20, fontWeight: FontWeight.bold)),
           ]),
           const SizedBox(height: 4),
           Text('Ranked by total late minutes',
               style: TextStyle(
-                  color: appTextVariant.withOpacity(0.6), fontSize: 12)),
-          const SizedBox(height: 20),
+                  color: appTextVariant.withOpacity(0.6), fontSize: 13)),
+          const SizedBox(height: 24),
           if (top5.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 24),
+              padding: const EdgeInsets.symmetric(vertical: 32),
               child: Center(
                 child: Column(children: [
                   const Icon(Icons.check_circle_rounded,
-                      color: Color(0xFF22C55E), size: 36),
-                  const SizedBox(height: 8),
+                      color: Color(0xFF22C55E), size: 48),
+                  const SizedBox(height: 12),
                   Text('No late arrivals this week! 🎉',
-                      style: TextStyle(
-                          color: appTextVariant, fontSize: 13)),
+                      style: TextStyle(color: appTextVariant, fontSize: 14)),
                 ]),
               ),
             )
@@ -2162,22 +2534,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               final id = entry.value.key;
               final mins = entry.value.value;
               final name = nameMap[id] ?? id;
-              final maxMins =
-                  top5.isNotEmpty ? top5.first.value.toDouble() : 1;
+              final maxMins = top5.isNotEmpty ? top5.first.value.toDouble() : 1;
               return Padding(
-                padding: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.only(bottom: 16),
                 child: Row(children: [
                   SizedBox(
-                    width: 24,
+                    width: 28,
                     child: Text('#$rank',
                         style: TextStyle(
                             color: rank == 1
                                 ? const Color(0xFFEF4444)
                                 : appTextVariant,
                             fontWeight: FontWeight.w900,
-                            fontSize: 12)),
+                            fontSize: 14)),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2186,28 +2557,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                               style: TextStyle(
                                   color: appText,
                                   fontWeight: FontWeight.w700,
-                                  fontSize: 13)),
-                          const SizedBox(height: 4),
+                                  fontSize: 14)),
+                          const SizedBox(height: 6),
                           ClipRRect(
-                            borderRadius: BorderRadius.circular(3),
+                            borderRadius: BorderRadius.circular(4),
                             child: LinearProgressIndicator(
                               value: mins / maxMins,
                               backgroundColor:
                                   const Color(0xFFF59E0B).withOpacity(0.1),
-                              valueColor:
-                                  const AlwaysStoppedAnimation<Color>(
-                                      Color(0xFFF59E0B)),
-                              minHeight: 5,
+                              valueColor: const AlwaysStoppedAnimation<Color>(
+                                  Color(0xFFF59E0B)),
+                              minHeight: 6,
                             ),
                           ),
                         ]),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 16),
                   Text('${mins}m',
                       style: const TextStyle(
                           color: Color(0xFFF59E0B),
                           fontWeight: FontWeight.w900,
-                          fontSize: 13)),
+                          fontSize: 15)),
                 ]),
               );
             }),
@@ -2220,20 +2590,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       List<Map<String, dynamic>> records,
       Map<String, Color> statusColors,
       Map<String, String> statusLabels,
-      Color primaryColor) {
-    // Per-staff summary: name → {present, late, absent, avgHours}
+      Color primaryColor,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
     final Map<String, Map<String, dynamic>> staffSummary = {};
     for (final r in records) {
       final id = r['staffEmail'] as String? ?? '';
       if (id.isEmpty) continue;
-      staffSummary.putIfAbsent(id, () => {
-            'name': r['staffName'] ?? id,
-            'present': 0,
-            'late': 0,
-            'absent': 0,
-            'hours': 0.0,
-            'shifts': 0,
-          });
+      staffSummary.putIfAbsent(
+          id,
+          () => {
+                'name': r['staffName'] ?? id,
+                'present': 0,
+                'late': 0,
+                'absent': 0,
+                'hours': 0.0,
+                'shifts': 0,
+              });
       final status = r['status'] as String? ?? '';
       final s = staffSummary[id]!;
       s['shifts'] = (s['shifts'] as int) + 1;
@@ -2249,111 +2626,135 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     }
 
     final staffList = staffSummary.values.toList()
-      ..sort((a, b) =>
-          (b['present'] as int).compareTo(a['present'] as int));
+      ..sort((a, b) => (b['present'] as int).compareTo(a['present'] as int));
 
     return Container(
-      padding: const EdgeInsets.all(28),
       decoration: BoxDecoration(
-          color: appSurface,
+          color: cardBg,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: appBorder)),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(children: [
-            Icon(Icons.people_rounded, color: primaryColor, size: 18),
-            const SizedBox(width: 8),
-            Text('Per-Staff Summary (7d)',
-                style: TextStyle(
-                    color: appText,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold)),
-          ]),
-          const SizedBox(height: 4),
-          Text('Shifts · Present · Late · Absent · Avg Hours',
-              style: TextStyle(
-                  color: appTextVariant.withOpacity(0.6), fontSize: 12)),
-          const SizedBox(height: 20),
-          // Header
-          Row(children: [
-            Expanded(
-                flex: 3,
-                child: Text('EMPLOYEE',
-                    style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1,
-                        color: appTextVariant.withOpacity(0.5)))),
-            Expanded(
-                child: _th('SHIFTS')),
-            Expanded(child: _th('PRES')),
-            Expanded(child: _th('LATE')),
-            Expanded(child: _th('ABS')),
-            Expanded(child: _th('AVG H')),
-          ]),
-          Divider(color: appBorder, height: 16),
-          ...staffList.take(8).map((s) {
-            final shifts = s['shifts'] as int;
-            final present = s['present'] as int;
-            final late = s['late'] as int;
-            final absent = s['absent'] as int;
-            final hours = s['hours'] as double;
-            final avgH = shifts > 0 ? hours / shifts : 0.0;
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(children: [
-                Expanded(
-                  flex: 3,
-                  child: Text(s['name'] as String,
+          Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Icon(Icons.people_rounded, color: primaryColor, size: 22),
+                  const SizedBox(width: 12),
+                  Text('Per-Staff Summary (7d)',
                       style: TextStyle(
                           color: appText,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 12),
-                      overflow: TextOverflow.ellipsis),
-                ),
-                Expanded(
-                    child: Text('$shifts',
-                        style: TextStyle(
-                            color: appTextVariant, fontSize: 12))),
-                Expanded(
-                    child: Text('$present',
-                        style: const TextStyle(
-                            color: Color(0xFF22C55E),
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12))),
-                Expanded(
-                    child: Text('$late',
-                        style: TextStyle(
-                            color: late > 0
-                                ? const Color(0xFFF59E0B)
-                                : appTextVariant,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12))),
-                Expanded(
-                    child: Text('$absent',
-                        style: TextStyle(
-                            color: absent > 0
-                                ? const Color(0xFFEF4444)
-                                : appTextVariant,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12))),
-                Expanded(
-                    child: Text('${avgH.toStringAsFixed(1)}h',
-                        style: TextStyle(
-                            color: appText, fontSize: 12))),
-              ]),
-            );
-          }),
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold)),
+                ]),
+                const SizedBox(height: 4),
+                Text('Shifts · Present · Late · Absent · Avg Hours',
+                    style: TextStyle(
+                        color: appTextVariant.withOpacity(0.6), fontSize: 13)),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            decoration: BoxDecoration(
+              color: innerBoxBg,
+              border: Border(
+                  bottom: BorderSide(color: glassBorder),
+                  top: BorderSide(color: glassBorder)),
+            ),
+            child: Row(children: [
+              Expanded(
+                  flex: 3,
+                  child: Text('EMPLOYEE',
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1,
+                          color: appTextVariant.withOpacity(0.6)))),
+              Expanded(child: _th('SHIFTS', appTextVariant)),
+              Expanded(child: _th('PRES', appTextVariant)),
+              Expanded(child: _th('LATE', appTextVariant)),
+              Expanded(child: _th('ABS', appTextVariant)),
+              Expanded(child: _th('AVG H', appTextVariant)),
+            ]),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  ...staffList.take(8).map((s) {
+                    final shifts = s['shifts'] as int;
+                    final present = s['present'] as int;
+                    final late = s['late'] as int;
+                    final absent = s['absent'] as int;
+                    final hours = s['hours'] as double;
+                    final avgH = shifts > 0 ? hours / shifts : 0.0;
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 24, vertical: 16),
+                      decoration: BoxDecoration(
+                          border:
+                              Border(bottom: BorderSide(color: glassBorder))),
+                      child: Row(children: [
+                        Expanded(
+                          flex: 3,
+                          child: Text(s['name'] as String,
+                              style: TextStyle(
+                                  color: appText,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13),
+                              overflow: TextOverflow.ellipsis),
+                        ),
+                        Expanded(
+                            child: Text('$shifts',
+                                style: TextStyle(
+                                    color: appTextVariant, fontSize: 13))),
+                        Expanded(
+                            child: Text('$present',
+                                style: const TextStyle(
+                                    color: Color(0xFF22C55E),
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13))),
+                        Expanded(
+                            child: Text('$late',
+                                style: TextStyle(
+                                    color: late > 0
+                                        ? const Color(0xFFF59E0B)
+                                        : appTextVariant,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13))),
+                        Expanded(
+                            child: Text('$absent',
+                                style: TextStyle(
+                                    color: absent > 0
+                                        ? const Color(0xFFEF4444)
+                                        : appTextVariant,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13))),
+                        Expanded(
+                            child: Text('${avgH.toStringAsFixed(1)}h',
+                                style:
+                                    TextStyle(color: appText, fontSize: 13))),
+                      ]),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          )
         ],
       ),
     );
   }
 
-  Widget _th(String text) => Text(text,
+  Widget _th(String text, Color appTextVariant) => Text(text,
       style: TextStyle(
-          fontSize: 9,
+          fontSize: 10,
           fontWeight: FontWeight.w900,
           letterSpacing: 1,
-          color: appTextVariant.withOpacity(0.5)));
+          color: appTextVariant.withOpacity(0.6)));
 }

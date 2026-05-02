@@ -17,20 +17,34 @@ class HolidayClosuresCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
+    final textTheme = theme.textTheme;
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -40,13 +54,12 @@ class HolidayClosuresCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.event_busy,
-                      color: Colors.deepPurple, size: 20),
+                  Icon(Icons.event_busy, color: primary, size: 20),
                   const SizedBox(width: 12),
                   Text(
                     'HOLIDAY CLOSURES',
                     style: textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.2,
                     ),
@@ -63,7 +76,7 @@ class HolidayClosuresCard extends StatelessWidget {
                 child: Text(
                   'View All',
                   style: textTheme.labelSmall?.copyWith(
-                    color: Colors.deepPurple,
+                    color: primary,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -78,7 +91,7 @@ class HolidayClosuresCard extends StatelessWidget {
                 child: Text(
                   'No holiday closures scheduled',
                   style: textTheme.bodySmall
-                      ?.copyWith(color: const Color(0xFF64748b)),
+                      ?.copyWith(color: theme.hintColor),
                 ),
               ),
             )
@@ -100,9 +113,9 @@ class HolidayClosuresCard extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey[50],
+                    color: innerBoxBg,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Theme.of(context).dividerColor),
+                    border: Border.all(color: glassBorder),
                   ),
                   child: Row(
                     children: [
@@ -110,16 +123,16 @@ class HolidayClosuresCard extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.white,
+                          color: isDark ? Colors.white.withOpacity(0.05) : Colors.white,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Theme.of(context).dividerColor),
+                          border: Border.all(color: glassBorder),
                         ),
                         child: Column(
                           children: [
                             Text(
                               DateFormat('MMM').format(date).toUpperCase(),
                               style: textTheme.labelSmall?.copyWith(
-                                color: const Color(0xFF64748b),
+                                color: theme.hintColor,
                                 fontWeight: FontWeight.bold,
                                 fontSize: 8,
                               ),
@@ -127,7 +140,7 @@ class HolidayClosuresCard extends StatelessWidget {
                             Text(
                               DateFormat('dd').format(date),
                               style: textTheme.titleMedium?.copyWith(
-                                color: Theme.of(context).textTheme.bodyLarge?.color,
+                                color: theme.textTheme.bodyLarge?.color,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -142,7 +155,7 @@ class HolidayClosuresCard extends StatelessWidget {
                             Text(
                               holiday['name'] ?? 'Holiday',
                               style: textTheme.bodySmall?.copyWith(
-                                color: Theme.of(context).textTheme.bodyLarge?.color,
+                                color: theme.textTheme.bodyLarge?.color,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
@@ -158,7 +171,7 @@ class HolidayClosuresCard extends StatelessWidget {
                               Text(
                                 hoursLabel,
                                 style: textTheme.labelSmall?.copyWith(
-                                  color: const Color(0xFF475569),
+                                  color: theme.hintColor,
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
@@ -167,8 +180,8 @@ class HolidayClosuresCard extends StatelessWidget {
                       ),
                       IconButton(
                         onPressed: () => onEditHoliday(index),
-                        icon: const Icon(Icons.edit,
-                            color: Color(0xFF475569), size: 14),
+                        icon: Icon(Icons.edit,
+                            color: theme.hintColor, size: 14),
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                       ),
@@ -194,20 +207,20 @@ class HolidayClosuresCard extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                    color: Theme.of(context).dividerColor,
+                    color: glassBorder,
                     style: BorderStyle.solid,
                     width: 2),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.add_circle,
-                      color: Color(0xFF64748b), size: 16),
+                  Icon(Icons.add_circle,
+                      color: theme.hintColor, size: 16),
                   const SizedBox(width: 8),
                   Text(
                     'ADD EXCEPTION DATE',
                     style: textTheme.labelSmall?.copyWith(
-                      color: Colors.grey,
+                      color: theme.hintColor,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.2,
                     ),

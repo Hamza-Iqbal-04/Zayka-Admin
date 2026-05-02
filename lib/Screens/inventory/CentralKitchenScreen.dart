@@ -317,7 +317,7 @@ class _StatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = theme.brightness == Brightness.dark;
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -615,7 +615,7 @@ class _TransferListView extends StatelessWidget {
 
     // ✅ Match Premium Setup
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -1026,7 +1026,7 @@ class _TransferListView extends StatelessWidget {
 
     // ✅ Setup Premium Modal
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -1422,7 +1422,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         : Colors.black.withOpacity(0.06);
 
     return AlertDialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Row(children: [
         Icon(Icons.swap_horiz, color: primary),

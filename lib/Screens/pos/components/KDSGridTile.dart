@@ -186,7 +186,7 @@ class KDSGridTile extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.timer_outlined,
-                                  size: 11, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
+                                  size: 11, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
                               const SizedBox(width: 2),
                               Text(
                                 '${elapsed}m',
@@ -194,7 +194,7 @@ class KDSGridTile extends StatelessWidget {
                                   color: Theme.of(context).brightness ==
                                           Brightness.dark
                                       ? Colors.white
-                                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 11,
                                 ),
@@ -294,13 +294,13 @@ class KDSGridTile extends StatelessWidget {
                   child: CircularProgressIndicator(
                       color: Theme.of(context).brightness == Brightness.dark
                           ? Colors.white
-                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                       strokeWidth: 2),
                 )
               : Icon(icon,
                   color: Theme.of(context).brightness == Brightness.dark
                       ? Colors.white
-                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                   size: 18),
         ),
       ),

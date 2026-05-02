@@ -313,7 +313,7 @@ class _TemplateEditDialogState extends State<_TemplateEditDialog> {
         decoration: BoxDecoration(
           color: isSelected ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[300]!),
+          border: Border.all(color: isSelected ? const Color(0xFF8AB4F8).withOpacity(0.5) : Colors.transparent),
         ),
         child: Icon(icon, color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey),
       ),

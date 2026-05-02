@@ -343,7 +343,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                 children: [
                   Container(
                     padding: const EdgeInsets.all(24),
-                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withOpacity(0.5),
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.5),
                     child: Column(
                       children: [
                         Table(
@@ -558,7 +558,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     return Container(
       padding: const EdgeInsets.fromLTRB(32, 16, 32, 24),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF3C4043) : Colors.white,
+        color: isDark ? const Color(0xFF303134) : Colors.white,
         border: Border(bottom: BorderSide(
           color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         )),
@@ -791,7 +791,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF3C4043) : Colors.white,
+          color: isDark ? const Color(0xFF303134) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
             color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
@@ -833,7 +833,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
             ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -1297,7 +1297,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       height: 80,
       padding: const EdgeInsets.symmetric(horizontal: 32),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
       ),
       child: Row(
@@ -1378,7 +1378,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white))
+                            strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
                     : Text('Submit Stocktake',
                         style: const TextStyle(
                             color: Colors.white, fontWeight: FontWeight.bold)),

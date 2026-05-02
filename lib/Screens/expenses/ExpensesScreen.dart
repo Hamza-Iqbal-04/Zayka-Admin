@@ -142,7 +142,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     // ✅ Premium UI Setup
     final Color scaffoldBg = Colors.transparent; // Let MainScreen show through
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -1369,7 +1369,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           hint: Text(hint, style: const TextStyle(fontSize: 14)),
           items: items,
           onChanged: onChanged,
-          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           style: TextStyle(
               fontSize: 14,
               color: theme.textTheme.bodyLarge?.color,
@@ -1404,7 +1404,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   DropdownMenuItem(value: opt, child: Text(_getSortLabel(opt))))
               .toList(),
           onChanged: (v) => setState(() => _sortOption = v!),
-          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           icon: const Icon(Icons.sort, size: 18, color: Color(0xFF4A148C)),
           style: TextStyle(
               fontSize: 14,

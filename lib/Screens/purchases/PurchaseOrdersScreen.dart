@@ -192,7 +192,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           icon: const Icon(Icons.file_download_outlined, size: 18),
           label: const Text('Export'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: theme.brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            backgroundColor: theme.brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
             foregroundColor: theme.colorScheme.primary,
             side: BorderSide(color: theme.colorScheme.primary.withOpacity(0.4), width: 1),
             elevation: 0,

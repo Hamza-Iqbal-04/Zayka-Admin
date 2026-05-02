@@ -20,7 +20,8 @@ class PromotionsScreenLarge extends StatefulWidget {
 
 class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   // Static key for global access from SettingsScreenLarge
-  static final GlobalKey<PromotionsScreenLargeState> globalKey = GlobalKey<PromotionsScreenLargeState>();
+  static final GlobalKey<PromotionsScreenLargeState> globalKey =
+      GlobalKey<PromotionsScreenLargeState>();
 
   String _selectedCategory = 'combos'; // combos, sales, coupons
   String _selectedFilter = 'Active'; // Active, Scheduled, Archived
@@ -48,22 +49,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
   bool _isSaving = false;
   final Set<String> _processingExpirations = {};
-
-  // Industrial Grade Palette Getters
-  Color get appPrimary => Theme.of(context).colorScheme.primary;
-  Color get appBackground => Theme.of(context).scaffoldBackgroundColor;
-  Color get appSurface => Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
-  Color get appText =>
-      Theme.of(context).textTheme.bodyLarge?.color ??
-      (Theme.of(context).brightness == Brightness.dark
-          ? Colors.white
-          : Colors.black87);
-  Color get appTextVariant =>
-      Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.6) ??
-      Colors.grey;
-  Color get appBorder => Theme.of(context).dividerColor;
-  Color get appTertiary => Colors.orange;
-  Color get appError => Colors.red;
 
   // Stable stream references
   Stream<QuerySnapshot>? _orderKPIStream;
@@ -136,7 +121,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         field: value,
         'lastUpdated': FieldValue.serverTimestamp(),
       });
-      // Update local state to keep UI in sync without waiting for stream
       setState(() {
         _selectedPromoData[field] = value;
       });
@@ -200,14 +184,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           .collection(collection)
           .limit(_inventoryLimit);
 
-      if (filterBranchIds.isNotEmpty) {
-        // Industry Grade: All promotion types now use branchIds array
-        // NOTE: We move this to client-side filtering to handle both 'branchIds' and 'branchids' variations
-        // query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-
-      // Query simplified: Combine branch filter only (to avoid composite index requirements)
-      // Status filtering (Active/Scheduled/Archived) is moved entirely to client-side
       _inventoryStream = query.snapshots();
 
       _lastInventoryBranchIds = List.from(filterBranchIds);
@@ -260,8 +236,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
   }
 
-  // Dynamic palette will be defined in build()
-
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
@@ -271,17 +245,37 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
+    final primaryColor = theme.colorScheme.primary;
+
+    final isDark = theme.brightness == Brightness.dark;
+
+    // ✅ Google Dark Mode Palette & Premium Containers
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      ),
+    ];
 
     _updateKPIStreams(filterBranchIds);
     _updateInventoryStream(filterBranchIds);
 
     return Scaffold(
-      key: PromotionsScreenLargeState.globalKey,
-      backgroundColor: appBackground,
+      backgroundColor: Colors.transparent, // ✅ Matches global wrapper
       body: Column(
-          children: [
-            _buildMasterFilterCard(appPrimary, userScope, branchFilter),
-            // ── Body ────────────────────────────────────────────
+        children: [
+          // ✅ Master Filter Card now logically houses the Category Tabs and New Campaign Button
+          _buildMasterFilterCard(primaryColor, userScope, branchFilter, cardBg,
+              innerBoxBg, glassBorder, premiumShadow),
           // ── Body ────────────────────────────────────────────
           Expanded(
             child: Row(
@@ -295,14 +289,32 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildKPISection(filterBranchIds, textTheme),
+                        _buildKPISection(filterBranchIds, textTheme,
+                            primaryColor, cardBg, glassBorder, premiumShadow),
                         const SizedBox(height: 32),
-                        _buildMainWorkspace(filterBranchIds, textTheme),
+                        _buildMainWorkspace(
+                            filterBranchIds,
+                            textTheme,
+                            primaryColor,
+                            cardBg,
+                            innerBoxBg,
+                            glassBorder,
+                            premiumShadow,
+                            isDark),
                       ],
                     ),
                   ),
                 ),
-                _buildEditorSidebar(textTheme, userScope, filterBranchIds),
+                _buildEditorSidebar(
+                    textTheme,
+                    userScope,
+                    filterBranchIds,
+                    primaryColor,
+                    cardBg,
+                    innerBoxBg,
+                    glassBorder,
+                    premiumShadow,
+                    isDark),
               ],
             ),
           ),
@@ -311,73 +323,58 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildMasterFilterCard(Color primaryColor, UserScopeService userScope, BranchFilterService branchFilter) {
+  Widget _buildMasterFilterCard(
+      Color primaryColor,
+      UserScopeService userScope,
+      BranchFilterService branchFilter,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow) {
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Row(
         children: [
-          // Status Pills
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? Colors.white.withOpacity(0.05)
-                  : Colors.grey[50],
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Theme.of(context).dividerColor),
-            ),
-            child: Row(
-              children: ['Active', 'Scheduled', 'Archived'].map((f) {
-                final selected = _selectedFilter == f;
-                return GestureDetector(
-                  onTap: () => setState(() => _selectedFilter = f),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: selected ? primaryColor : Colors.transparent,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      f,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: selected ? Colors.white : Theme.of(context).hintColor,
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
+          // ✅ Clean Category Pills
+          _buildPillToggle(['combos', 'sales', 'coupons'], _selectedCategory,
+              (v) {
+            setState(() {
+              _selectedCategory = v;
+              _selectedPromoId = null; // Clear selection on category change
+            });
+          }, primaryColor, innerBoxBg, glassBorder),
+
           const SizedBox(width: 16),
-          // Branch Selector
+          Container(width: 1, height: 32, color: glassBorder),
+          const SizedBox(width: 16),
+
+          // Status Pills
+          _buildPillToggle(['Active', 'Scheduled', 'Archived'], _selectedFilter,
+              (v) {
+            setState(() => _selectedFilter = v);
+          }, primaryColor, innerBoxBg, glassBorder),
+
+          const SizedBox(width: 16),
           const BranchFilterSelector(),
           const SizedBox(width: 16),
-          Container(width: 1, height: 32, color: Theme.of(context).dividerColor),
+          Container(width: 1, height: 32, color: glassBorder),
           const SizedBox(width: 16),
+
           // Search Bar
           Expanded(
             child: SizedBox(
               height: 46,
               child: Row(
                 children: [
-                  const SizedBox(width: 8),
-                  Icon(Icons.search_rounded, color: Theme.of(context).hintColor, size: 22),
+                  Icon(Icons.search_rounded,
+                      color: Theme.of(context).hintColor, size: 20),
                   const SizedBox(width: 12),
                   Expanded(
                     child: TextField(
@@ -386,9 +383,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       style: const TextStyle(fontSize: 14),
                       decoration: InputDecoration(
                         hintText: 'Search campaigns...',
-                        hintStyle: TextStyle(color: Theme.of(context).hintColor, fontSize: 14),
+                        hintStyle: TextStyle(
+                            color: Theme.of(context).hintColor, fontSize: 14),
                         border: InputBorder.none,
                         isDense: true,
+                        filled: false,
                       ),
                     ),
                   ),
@@ -396,12 +395,70 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               ),
             ),
           ),
+
         ],
       ),
     );
   }
 
-  Widget _buildKPISection(List<String> filterBranchIds, TextTheme textTheme) {
+  Widget _buildPillToggle(
+      List<String> options,
+      String currentValue,
+      ValueChanged<String> onChanged,
+      Color primary,
+      Color innerBoxBg,
+      Color glassBorder) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glassBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: options.map((opt) {
+          final isSelected = opt == currentValue;
+          String label = opt;
+          if (opt == 'combos') label = 'Combos';
+          if (opt == 'sales') label = 'Sales';
+          if (opt == 'coupons') label = 'Coupons';
+
+          return GestureDetector(
+            onTap: () => onChanged(opt),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: isSelected ? primary.withOpacity(0.1) : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isSelected ? primary.withOpacity(0.5) : Colors.transparent,
+                ),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color:
+                      isSelected ? primary : Theme.of(context).hintColor,
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildKPISection(
+      List<String> filterBranchIds,
+      TextTheme textTheme,
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow) {
     return StreamBuilder<QuerySnapshot>(
       stream: _orderKPIStream,
       builder: (context, orderSnapshot) {
@@ -495,7 +552,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                   CurrencyFormatter.format(totalRevenue),
                                   '+12.4%',
                                   Icons.monetization_on,
-                                  textTheme)),
+                                  primaryColor,
+                                  cardBg,
+                                  glassBorder,
+                                  premiumShadow)),
                           const SizedBox(width: 24),
                           Expanded(
                               child: _buildKPICard(
@@ -503,15 +563,21 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                   activePromos.toString(),
                                   'In Market',
                                   Icons.campaign,
-                                  textTheme)),
+                                  Colors.blue,
+                                  cardBg,
+                                  glassBorder,
+                                  premiumShadow)),
                           const SizedBox(width: 24),
                           Expanded(
                               child: _buildKPICard(
                                   'Redemption Rate',
                                   '${redemptionRate.toStringAsFixed(1)}%',
-                                  '$ordersWithDiscount Uses',
+                                  '${ordersWithDiscount} Uses',
                                   Icons.confirmation_number,
-                                  textTheme,
+                                  Colors.orange,
+                                  cardBg,
+                                  glassBorder,
+                                  premiumShadow,
                                   isProgress: true,
                                   progress: totalOrders > 0
                                       ? ordersWithDiscount / totalOrders
@@ -523,7 +589,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                   uniqueCustomers.length.toString(),
                                   'Unique users',
                                   Icons.groups,
-                                  textTheme)),
+                                  Colors.teal,
+                                  cardBg,
+                                  glassBorder,
+                                  premiumShadow)),
                         ],
                       ),
                     );
@@ -537,21 +606,24 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildKPICard(String label, String value, String subtext,
-      IconData icon, TextTheme textTheme,
-      {bool isProgress = false, double progress = 0}) {
+  Widget _buildKPICard(
+      String label,
+      String value,
+      String subtext,
+      IconData icon,
+      Color color,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      {bool isProgress = false,
+      double progress = 0}) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withOpacity(0.02),
-              blurRadius: 10,
-              offset: const Offset(0, 4))
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -561,74 +633,68 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                    color: appPrimary.withOpacity(0.1),
+                    color: color.withOpacity(0.12),
                     borderRadius: BorderRadius.circular(10)),
-                child: Icon(icon, color: appPrimary, size: 16),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label.toUpperCase(),
-                  style: TextStyle(
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.color
-                          ?.withOpacity(0.5),
-                      fontSize: 8,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1),
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: Icon(icon, color: color, size: 20),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 16),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                label.toUpperCase(),
+                style: TextStyle(
+                    color: Theme.of(context).hintColor,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.2),
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 4),
               Text(value,
                   style: TextStyle(
                       color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
+                      fontSize: 26,
+                      fontWeight: FontWeight.w900,
                       letterSpacing: -1),
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1),
               if (isProgress) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 Container(
-                  height: 4,
+                  height: 6,
                   width: double.infinity,
                   decoration: BoxDecoration(
-                      color: Theme.of(context).dividerColor,
-                      borderRadius: BorderRadius.circular(2)),
+                      color: glassBorder,
+                      borderRadius: BorderRadius.circular(3)),
                   child: FractionallySizedBox(
                     alignment: Alignment.centerLeft,
                     widthFactor: progress.clamp(0.0, 1.0),
                     child: Container(
                         decoration: BoxDecoration(
-                            color: appPrimary,
-                            borderRadius: BorderRadius.circular(2))),
+                            color: color,
+                            borderRadius: BorderRadius.circular(3))),
                   ),
                 ),
               ] else ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     if (subtext.contains('%'))
-                      Icon(Icons.trending_up, color: appPrimary, size: 10),
+                      Icon(Icons.trending_up, color: color, size: 12),
                     const SizedBox(width: 4),
                     Flexible(
                       child: Text(
                         subtext,
                         style: TextStyle(
                           color: subtext.contains('%')
-                              ? appPrimary
-                              : appTextVariant,
-                          fontSize: 9,
+                              ? color
+                              : Theme.of(context).hintColor,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -645,79 +711,41 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildMainWorkspace(
-      List<String> filterBranchIds, TextTheme textTheme) {
+      List<String> filterBranchIds,
+      TextTheme textTheme,
+      Color primaryColor,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      bool isDark) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildCategoryTabs(),
-        const SizedBox(height: 24),
-        _buildInventoryTableContainer(filterBranchIds, textTheme),
+        _buildInventoryTableContainer(filterBranchIds, textTheme, primaryColor,
+            cardBg, innerBoxBg, glassBorder, premiumShadow, isDark),
         const SizedBox(height: 32),
-        _buildPerformanceChart(),
+        _buildPerformanceChart(
+            cardBg, glassBorder, premiumShadow, primaryColor),
       ],
     );
   }
 
-  Widget _buildCategoryTabs() {
-    return Container(
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildCatBtn('Combo Meals', 'combos'),
-          _buildCatBtn('Promo Sales', 'sales'),
-          _buildCatBtn('Coupon Codes', 'coupons'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCatBtn(String label, String id) {
-    bool isSelected = _selectedCategory == id;
-    return InkWell(
-      onTap: () => setState(() => _selectedCategory = id),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-        decoration: BoxDecoration(
-          color: isSelected ? appPrimary : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected
-                ? Colors.white
-                : Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.color
-                    ?.withOpacity(0.6),
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildInventoryTableContainer(
-      List<String> filterBranchIds, TextTheme textTheme) {
+      List<String> filterBranchIds,
+      TextTheme textTheme,
+      Color primaryColor,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      bool isDark) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withOpacity(0.02),
-              blurRadius: 10,
-              offset: const Offset(0, 4))
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         children: [
@@ -738,12 +766,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     Text(
                         'Managing Active ${_selectedCategory.replaceAll('_', ' ')} Bundles',
                         style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.color
-                                ?.withOpacity(0.6),
-                            fontSize: 12)),
+                            color: Theme.of(context).hintColor, fontSize: 13)),
                   ],
                 ),
                 Row(
@@ -756,8 +779,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               ],
             ),
           ),
-          _buildStreamedTable(filterBranchIds),
-          _buildTableFooter(),
+          _buildStreamedTable(
+              filterBranchIds, primaryColor, isDark, innerBoxBg, glassBorder),
+          _buildTableFooter(glassBorder, primaryColor),
         ],
       ),
     );
@@ -766,26 +790,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   Widget _buildTableAction(String label, IconData icon) {
     return Row(
       children: [
-        Icon(icon,
-            color:
-                Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.5),
-            size: 14),
+        Icon(icon, color: Theme.of(context).hintColor, size: 16),
         const SizedBox(width: 6),
         Text(label,
             style: TextStyle(
-                color: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.color
-                    ?.withOpacity(0.6),
-                fontSize: 11,
+                color: Theme.of(context).hintColor,
+                fontSize: 12,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1)),
       ],
     );
   }
 
-  Widget _buildStreamedTable(List<String> filterBranchIds) {
+  Widget _buildStreamedTable(List<String> filterBranchIds, Color primaryColor,
+      bool isDark, Color innerBoxBg, Color glassBorder) {
     return StreamBuilder<QuerySnapshot>(
         stream: _orderKPIStream,
         builder: (context, orderSnapshot) {
@@ -796,7 +814,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             stream: _inventoryStream,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
-                return Center(
+                return const Center(
                     child: Padding(
                         padding: EdgeInsets.all(32),
                         child: CircularProgressIndicator()));
@@ -921,8 +939,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
               return Column(
                 children: [
-                  _buildTableHeaderUI(),
-                  ...docs.map((doc) => _buildTableRowUI(doc, allOrders)),
+                  _buildTableHeaderUI(isDark, innerBoxBg, glassBorder),
+                  ...docs.map((doc) => _buildTableRowUI(
+                      doc, allOrders, glassBorder, primaryColor)),
                 ],
               );
             },
@@ -930,11 +949,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         });
   }
 
-  Widget _buildTableHeaderUI() {
+  Widget _buildTableHeaderUI(bool isDark, Color innerBoxBg, Color glassBorder) {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? Theme.of(context).colorScheme.surface
-          : Colors.grey[50],
+      decoration: BoxDecoration(
+          color: innerBoxBg,
+          border: Border(
+              bottom: BorderSide(color: glassBorder),
+              top: BorderSide(color: glassBorder))),
       padding: const EdgeInsets.symmetric(vertical: 16),
       child: Row(
         children: [
@@ -954,20 +975,23 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return Expanded(
       flex: flex,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Text(label.toUpperCase(),
             textAlign: align,
             style: TextStyle(
-                color: appTextVariant,
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
+                color: Theme.of(context).hintColor,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
                 letterSpacing: 1.2)),
       ),
     );
   }
 
   Widget _buildTableRowUI(
-      QueryDocumentSnapshot doc, List<QueryDocumentSnapshot> allOrders) {
+      QueryDocumentSnapshot doc,
+      List<QueryDocumentSnapshot> allOrders,
+      Color glassBorder,
+      Color primaryColor) {
     final data = doc.data() as Map<String, dynamic>;
     bool isActive = false;
     String title = '';
@@ -995,7 +1019,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       impactLabel = 'REDEMPTIONS';
       int count = combo.orderCount;
       impactVal = count.toString();
-      // Progress benchmark: 100 redemptions = 100%
       progress = (count / 100).clamp(0.0, 1.0);
 
       if (combo.isLimitedTime &&
@@ -1015,7 +1038,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       savings = 'MIN. QAR ${sale.minOrderValue ?? 0} ORDER';
       impactLabel = 'USAGES';
 
-      // Calculate usages from recent orders if counter is missing
       int usages = (data['usageCount'] ?? data['redemptions'] ?? 0) as int;
       if (usages == 0) {
         usages = allOrders.where((o) {
@@ -1072,20 +1094,26 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       },
       child: Container(
         decoration: BoxDecoration(
-          color: isSelected ? appPrimary.withOpacity(0.05) : Colors.transparent,
-          border: Border(bottom: BorderSide(color: appBorder)),
+          color:
+              isSelected ? primaryColor.withOpacity(0.05) : Colors.transparent,
+          border: Border(bottom: BorderSide(color: glassBorder)),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [
             Expanded(
-                flex: 25, child: _buildDetailsCell(title, sub, isSelected)),
-            Expanded(flex: 18, child: _buildPricingCell(pricing, savings)),
+                flex: 25,
+                child: _buildDetailsCell(title, sub, isSelected, primaryColor)),
+            Expanded(
+                flex: 18,
+                child: _buildPricingCell(pricing, savings, primaryColor)),
             Expanded(
                 flex: 15,
-                child: _buildImpactCell(impactLabel, impactVal, progress)),
+                child: _buildImpactCell(impactLabel, impactVal, progress,
+                    primaryColor, glassBorder)),
             Expanded(flex: 12, child: _buildTextCell(duration)),
-            Expanded(flex: 10, child: _buildStatusCell(isActive, doc)),
+            Expanded(
+                flex: 10, child: _buildStatusCell(isActive, doc, primaryColor)),
             Expanded(flex: 6, child: _buildEditCell(doc)),
           ],
         ),
@@ -1098,22 +1126,25 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return count.toString();
   }
 
-  Widget _buildDetailsCell(String title, String sub, bool selected) {
+  Widget _buildDetailsCell(
+      String title, String sub, bool selected, Color primaryColor) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(title,
               style: TextStyle(
-                  color: selected ? appPrimary : appText,
-                  fontSize: 14,
+                  color: selected
+                      ? primaryColor
+                      : Theme.of(context).textTheme.bodyLarge?.color,
+                  fontSize: 15,
                   fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           Text(sub.toUpperCase(),
               style: TextStyle(
-                  color: appTextVariant,
-                  fontSize: 10,
+                  color: Theme.of(context).hintColor,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.5)),
         ],
@@ -1121,31 +1152,32 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildPricingCell(String price, String savings) {
+  Widget _buildPricingCell(String price, String savings, Color primaryColor) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(price,
               style: TextStyle(
-                  color: appPrimary,
-                  fontSize: 14,
+                  color: primaryColor,
+                  fontSize: 15,
                   fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           Text(savings,
               style: TextStyle(
-                  color: appTextVariant,
-                  fontSize: 9,
+                  color: Theme.of(context).hintColor,
+                  fontSize: 10,
                   fontWeight: FontWeight.w900)),
         ],
       ),
     );
   }
 
-  Widget _buildImpactCell(String label, String value, double progress) {
+  Widget _buildImpactCell(String label, String value, double progress,
+      Color primaryColor, Color glassBorder) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1154,32 +1186,29 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             children: [
               Text(label,
                   style: TextStyle(
-                      color: appTextVariant,
-                      fontSize: 9,
+                      color: Theme.of(context).hintColor,
+                      fontSize: 10,
                       fontWeight: FontWeight.w900)),
               Text(value,
                   style: TextStyle(
-                      color: appText,
-                      fontSize: 10,
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 11,
                       fontWeight: FontWeight.bold)),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Container(
-            height: 4,
+            height: 6,
             width: double.infinity,
             decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? Theme.of(context).colorScheme.surface
-                    : Colors.grey[100],
-                borderRadius: BorderRadius.circular(2)),
+                color: glassBorder, borderRadius: BorderRadius.circular(3)),
             child: FractionallySizedBox(
               alignment: Alignment.centerLeft,
               widthFactor: progress,
               child: Container(
                   decoration: BoxDecoration(
-                      color: appPrimary,
-                      borderRadius: BorderRadius.circular(2))),
+                      color: primaryColor,
+                      borderRadius: BorderRadius.circular(3))),
             ),
           ),
         ],
@@ -1189,18 +1218,19 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
   Widget _buildTextCell(String text) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Text(text,
           style: TextStyle(
-              color: appTextVariant,
-              fontSize: 12,
+              color: Theme.of(context).hintColor,
+              fontSize: 13,
               fontWeight: FontWeight.w500)),
     );
   }
 
-  Widget _buildStatusCell(bool active, QueryDocumentSnapshot doc) {
+  Widget _buildStatusCell(
+      bool active, QueryDocumentSnapshot doc, Color primaryColor) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: InkWell(
         onTap: () {
           String collection = _selectedCategory == 'sales'
@@ -1213,29 +1243,23 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               .update({field: !active});
         },
         child: Container(
-          width: 36,
-          height: 20,
+          width: 44,
+          height: 24,
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             color: active
-                ? appPrimary.withOpacity(0.2)
-                : (Theme.of(context).brightness == Brightness.dark
-                    ? Theme.of(context).colorScheme.surface
-                    : Colors.grey[200]),
-            borderRadius: BorderRadius.circular(10),
+                ? primaryColor.withOpacity(0.2)
+                : Theme.of(context).dividerColor,
+            borderRadius: BorderRadius.circular(12),
           ),
           child: AnimatedAlign(
             duration: const Duration(milliseconds: 200),
             alignment: active ? Alignment.centerRight : Alignment.centerLeft,
             child: Container(
-              width: 16,
-              height: 16,
+              width: 20,
+              height: 20,
               decoration: BoxDecoration(
-                color: active
-                    ? appPrimary
-                    : (Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white
-                        : Colors.white),
+                color: active ? primaryColor : Colors.white,
                 shape: BoxShape.circle,
                 boxShadow: const [
                   BoxShadow(color: Colors.black12, blurRadius: 2)
@@ -1251,9 +1275,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   Widget _buildEditCell(QueryDocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: IconButton(
-        icon: Icon(Icons.edit_outlined, color: appTextVariant, size: 18),
+        icon: Icon(Icons.edit_outlined,
+            color: Theme.of(context).hintColor, size: 20),
         onPressed: () => _editPromo(doc.id, data),
       ),
     );
@@ -1269,7 +1294,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           const SizedBox(height: 16),
           Text('No campaigns found',
               style: TextStyle(
-                  color: appTextVariant,
+                  color: Theme.of(context).hintColor,
                   fontSize: 16,
                   fontWeight: FontWeight.bold)),
         ],
@@ -1277,7 +1302,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildTableFooter() {
+  Widget _buildTableFooter(Color glassBorder, Color primaryColor) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     return InkWell(
@@ -1290,14 +1315,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         width: double.infinity,
         padding: const EdgeInsets.symmetric(vertical: 24),
         decoration: BoxDecoration(
-          color: isDark ? theme.colorScheme.surface : Colors.grey[50],
-          border: Border(top: BorderSide(color: theme.dividerColor)),
+          color: isDark ? theme.colorScheme.surface : Colors.transparent,
+          border: Border(top: BorderSide(color: glassBorder)),
         ),
         child: Text(
           'LOAD MORE CAMPAIGNS',
           textAlign: TextAlign.center,
           style: TextStyle(
-            color: theme.colorScheme.primary,
+            color: primaryColor,
             fontSize: 12,
             fontWeight: FontWeight.w900,
             letterSpacing: 1.5,
@@ -1307,7 +1332,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildPerformanceChart() {
+  Widget _buildPerformanceChart(Color cardBg, Color glassBorder,
+      List<BoxShadow> premiumShadow, Color primaryColor) {
     return StreamBuilder<QuerySnapshot>(
       stream: _orderKPIStream,
       builder: (context, snapshot) {
@@ -1342,11 +1368,12 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         final displayMax = maxCount < 5 ? 5 : maxCount;
 
         return Container(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(32),
           decoration: BoxDecoration(
-              color: appSurface,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: appBorder)),
+              color: cardBg,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: glassBorder),
+              boxShadow: premiumShadow),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1355,18 +1382,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 children: [
                   Text('Daily Redemption Trends',
                       style: TextStyle(
-                          color: appText,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold)),
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900)),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
-                        color: appPrimary.withOpacity(0.1),
+                        color: primaryColor.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(8)),
                     child: Text('PEAK: $maxCount',
                         style: TextStyle(
-                            color: appPrimary,
+                            color: primaryColor,
                             fontSize: 10,
                             fontWeight: FontWeight.bold)),
                   ),
@@ -1393,10 +1420,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                 if (count > 0)
                                   Text(count.toString(),
                                       style: TextStyle(
-                                          fontSize: 10,
+                                          fontSize: 11,
                                           fontWeight: FontWeight.bold,
-                                          color: appPrimary)),
-                                const SizedBox(height: 4),
+                                          color: primaryColor)),
+                                const SizedBox(height: 6),
                                 AnimatedContainer(
                                   duration: const Duration(milliseconds: 500),
                                   height: 180 * heightFactor,
@@ -1405,17 +1432,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                       begin: Alignment.topCenter,
                                       end: Alignment.bottomCenter,
                                       colors: [
-                                        appPrimary.withOpacity(0.8),
-                                        appPrimary.withOpacity(0.4)
+                                        primaryColor.withOpacity(0.8),
+                                        primaryColor.withOpacity(0.3)
                                       ],
                                     ),
-                                    borderRadius: BorderRadius.vertical(
-                                        top: Radius.circular(6)),
+                                    borderRadius: const BorderRadius.vertical(
+                                        top: Radius.circular(8)),
                                     boxShadow: [
                                       BoxShadow(
-                                          color: appPrimary.withOpacity(0.1),
-                                          blurRadius: 4,
-                                          offset: const Offset(0, 2)),
+                                          color: primaryColor.withOpacity(0.15),
+                                          blurRadius: 8,
+                                          offset: const Offset(0, 4)),
                                     ],
                                   ),
                                 ),
@@ -1436,8 +1463,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         child: Text(d.split(' ')[0],
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                                color: appTextVariant,
-                                fontSize: 9,
+                                color: Theme.of(context).hintColor,
+                                fontSize: 10,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: 0.5)),
                       )),
@@ -1450,23 +1477,25 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildEditorSidebar(TextTheme textTheme, UserScopeService userScope,
-      List<String> filterBranchIds) {
+  Widget _buildEditorSidebar(
+      TextTheme textTheme,
+      UserScopeService userScope,
+      List<String> filterBranchIds,
+      Color primaryColor,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      bool isDark) {
     if (_selectedPromoId == null) {
       return Container(
         width: 420,
         margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-          borderRadius: BorderRadius.circular(32),
-          border: Border.all(color: appBorder),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.04),
-              blurRadius: 24,
-              offset: const Offset(0, 8),
-            ),
-          ],
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder),
+          boxShadow: premiumShadow,
         ),
         child: Center(
           child: Padding(
@@ -1477,19 +1506,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 Container(
                   padding: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
-                    color: appPrimary.withOpacity(0.05),
+                    color: primaryColor.withOpacity(0.05),
                     shape: BoxShape.circle,
                   ),
-                  child: Icon(Icons.edit_note_rounded, size: 64, color: appPrimary),
+                  child: Icon(Icons.edit_note_rounded,
+                      size: 64, color: primaryColor),
                 ),
                 const SizedBox(height: 32),
                 Text(
                   'Select a campaign to edit',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: appText,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1497,8 +1527,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   'Choose a promotion from the list to modify its details, pricing, and branch assignments.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: appTextVariant,
-                    fontSize: 13,
+                    color: Theme.of(context).hintColor,
+                    fontSize: 14,
                     height: 1.5,
                   ),
                 ),
@@ -1513,16 +1543,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       width: 420,
       margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-        borderRadius: BorderRadius.circular(32),
-        border: Border.all(color: appBorder),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         children: [
@@ -1536,19 +1560,21 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   children: [
                     Text('Campaign Editor',
                         style: textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.bold, color: appText)),
+                            fontWeight: FontWeight.w900,
+                            color:
+                                Theme.of(context).textTheme.bodyLarge?.color)),
                     const SizedBox(height: 4),
                     Text(
                         'Configuring ${_selectedCategory.replaceAll('_', ' ')}',
                         style: TextStyle(
-                            color: appTextVariant,
-                            fontSize: 10,
+                            color: Theme.of(context).hintColor,
+                            fontSize: 11,
                             fontWeight: FontWeight.bold,
                             letterSpacing: 1)),
                   ],
                 ),
                 IconButton(
-                    icon: Icon(Icons.close, color: appTextVariant),
+                    icon: Icon(Icons.close, color: Theme.of(context).hintColor),
                     onPressed: () => setState(() => _selectedPromoId = null)),
               ],
             ),
@@ -1562,26 +1588,34 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   if (_selectedCategory == 'coupons') ...[
                     _buildEditorSection('Coupon Identity', [
                       _buildEditableField('Title (EN)', _nameController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty('title', v)),
                       _buildEditableField('Title (AR)', _nameArController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty('title_ar', v)),
                       _buildEditableField('Coupon Code', _codeController,
+                          innerBoxBg, glassBorder, primaryColor,
                           isHighlight: true,
                           onSaved: (v) => _updateProperty('code', v)),
                       _buildEditableField('Description (EN)', _descController,
+                          innerBoxBg, glassBorder, primaryColor,
                           maxLines: 3,
                           onSaved: (v) => _updateProperty('description', v)),
                       _buildEditableField('Description (AR)', _descArController,
+                          innerBoxBg, glassBorder, primaryColor,
                           maxLines: 3,
                           onSaved: (v) => _updateProperty('description_ar', v)),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Applicable Branches', [
                       if (userScope.isSuperAdmin)
-                        _buildBranchMultiSelector(userScope.branchIds)
+                        _buildBranchMultiSelector(
+                            userScope.branchIds, primaryColor)
                       else
                         _buildTagList(
-                            _selectedPromoData['branchIds'] as List? ?? []),
+                            _selectedPromoData['branchIds'] as List? ?? [],
+                            innerBoxBg,
+                            glassBorder),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Discount Configuration', [
@@ -1592,11 +1626,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                   'Type',
                                   _selectedPromoData['type'] ?? 'percentage',
                                   ['percentage', 'flat'],
+                                  innerBoxBg,
+                                  glassBorder,
                                   (v) => _updateProperty('type', v))),
                           const SizedBox(width: 12),
                           Expanded(
                               child: _buildPricingField(
-                                  'Value', _valueController,
+                                  'Value',
+                                  _valueController,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  primaryColor,
                                   onSaved: (v) => _updateProperty(
                                       'value', double.tryParse(v) ?? 0))),
                         ],
@@ -1605,14 +1645,22 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         children: [
                           Expanded(
                               child: _buildPricingField(
-                                  'Min Subtotal', _minSubtotalController,
+                                  'Min Subtotal',
+                                  _minSubtotalController,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  primaryColor,
                                   onSaved: (v) => _updateProperty(
                                       'min_subtotal',
                                       double.tryParse(v) ?? 0))),
                           const SizedBox(width: 12),
                           Expanded(
                               child: _buildPricingField(
-                                  'Max Discount', _maxDiscountController,
+                                  'Max Discount',
+                                  _maxDiscountController,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  primaryColor,
                                   onSaved: (v) => _updateProperty(
                                       'max_discount',
                                       double.tryParse(v) ?? 0))),
@@ -1622,20 +1670,27 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     const SizedBox(height: 32),
                     _buildEditorSection('Usage & Status', [
                       _buildEditableField(
-                          'Max Uses Per User', _maxUsesController,
+                          'Max Uses Per User',
+                          _maxUsesController,
+                          innerBoxBg,
+                          glassBorder,
+                          primaryColor,
                           onSaved: (v) => _updateProperty(
                               'maxUsesPerUser', int.tryParse(v))),
                       _buildToggleField(
                           'Active Status',
                           _selectedPromoData['active'] ?? true,
-                          (v) => _updateProperty('active', v)),
+                          (v) => _updateProperty('active', v),
+                          primaryColor),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Validity Period', [
                       _buildDatePickerField(
                           'Valid From',
                           _selectedPromoData['valid_from'] ??
-                              _selectedPromoData['startDate'], (v) {
+                              _selectedPromoData['startDate'],
+                          innerBoxBg,
+                          glassBorder, (v) {
                         final field = _selectedCategory == 'sales'
                             ? 'startDate'
                             : 'valid_from';
@@ -1644,7 +1699,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       _buildDatePickerField(
                           'Valid Until',
                           _selectedPromoData['valid_until'] ??
-                              _selectedPromoData['endDate'], (v) {
+                              _selectedPromoData['endDate'],
+                          innerBoxBg,
+                          glassBorder, (v) {
                         final field = _selectedCategory == 'sales'
                             ? 'endDate'
                             : 'valid_until';
@@ -1654,13 +1711,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   ] else if (_selectedCategory == 'combos') ...[
                     _buildEditorSection('Combo Identity', [
                       _buildEditableField('Combo Name (EN)', _nameController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty('name', v)),
                       _buildEditableField('Combo Name (AR)', _nameArController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty('nameAr', v)),
                       _buildEditableField('Description (EN)', _descController,
+                          innerBoxBg, glassBorder, primaryColor,
                           maxLines: 3,
                           onSaved: (v) => _updateProperty('description', v)),
                       _buildEditableField('Description (AR)', _descArController,
+                          innerBoxBg, glassBorder, primaryColor,
                           maxLines: 3,
                           onSaved: (v) => _updateProperty('descriptionAr', v)),
                     ]),
@@ -1670,32 +1731,41 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                               _selectedPromoData['itemIds'] as List? ??
                               _selectedPromoData['targetItemIds'] as List? ??
                               [])
-                          .map((name) => _buildRemovableItem(name.toString()))
-                          ,
-                      _buildAddBtn('+ ADD MENU ITEM'),
+                          .map((name) => _buildRemovableItem(
+                              name.toString(), innerBoxBg, glassBorder))
+                          .toList(),
+                      _buildAddBtn('+ ADD MENU ITEM', primaryColor),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Pricing & Availability', [
                       _buildPricingField('Combo Price', _valueController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty(
                               'comboPrice', double.tryParse(v) ?? 0)),
                       _buildEditableField(
-                          'Max Qty Per Order', _maxUsesController,
+                          'Max Qty Per Order',
+                          _maxUsesController,
+                          innerBoxBg,
+                          glassBorder,
+                          primaryColor,
                           onSaved: (v) => _updateProperty(
                               'maxQuantityPerOrder', int.tryParse(v))),
                       _buildToggleField(
                           'Active Status',
                           _selectedPromoData['isActive'] ?? true,
-                          (v) => _updateProperty('isActive', v)),
+                          (v) => _updateProperty('isActive', v),
+                          primaryColor),
                       _buildToggleField(
                           'Limited Time',
                           _selectedPromoData['isLimitedTime'] ?? false,
-                          (v) => _updateProperty('isLimitedTime', v)),
+                          (v) => _updateProperty('isLimitedTime', v),
+                          primaryColor),
                     ]),
                     const SizedBox(height: 32),
                     if (userScope.isSuperAdmin)
                       _buildEditorSection('Branch Control (Super Admin)', [
-                        _buildBranchMultiSelector(userScope.branchIds),
+                        _buildBranchMultiSelector(
+                            userScope.branchIds, primaryColor),
                       ]),
                     if (_selectedPromoData['isLimitedTime'] == true) ...[
                       const SizedBox(height: 32),
@@ -1703,27 +1773,39 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         _buildDatePickerField(
                             'Start Date',
                             _selectedPromoData['startDate'],
+                            innerBoxBg,
+                            glassBorder,
                             (v) => _updateProperty('startDate', v)),
                         _buildDatePickerField(
                             'End Date',
                             _selectedPromoData['endDate'],
+                            innerBoxBg,
+                            glassBorder,
                             (v) => _updateProperty('endDate', v)),
                       ]),
                     ],
                   ] else if (_selectedCategory == 'sales') ...[
                     _buildEditorSection('Sale Identity', [
                       _buildEditableField('Sale Name (EN)', _nameController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty('name', v)),
                       _buildEditableField('Sale Name (AR)', _nameArController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) => _updateProperty('nameAr', v)),
                       _buildEditableField('Description (EN)', _descController,
+                          innerBoxBg, glassBorder, primaryColor,
                           maxLines: 3,
                           onSaved: (v) => _updateProperty('description', v)),
                       _buildEditableField('Description (AR)', _descArController,
+                          innerBoxBg, glassBorder, primaryColor,
                           maxLines: 3,
                           onSaved: (v) => _updateProperty('descriptionAr', v)),
                       _buildEditableField(
-                          'Banner Image URL', _imageUrlController,
+                          'Banner Image URL',
+                          _imageUrlController,
+                          innerBoxBg,
+                          glassBorder,
+                          primaryColor,
                           onSaved: (v) => _updateProperty('imageUrl', v)),
                     ]),
                     const SizedBox(height: 32),
@@ -1736,11 +1818,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                   _selectedPromoData['discountType'] ??
                                       'percentage',
                                   ['percentage', 'flat'],
+                                  innerBoxBg,
+                                  glassBorder,
                                   (v) => _updateProperty('discountType', v))),
                           const SizedBox(width: 12),
                           Expanded(
                               child: _buildPricingField(
-                                  'Value', _valueController,
+                                  'Value',
+                                  _valueController,
+                                  innerBoxBg,
+                                  glassBorder,
+                                  primaryColor,
                                   onSaved: (v) => _updateProperty(
                                       'discountValue',
                                       double.tryParse(v) ?? 0))),
@@ -1750,6 +1838,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                           'Target Type',
                           _selectedPromoData['targetType'] ?? 'all',
                           ['all', 'category', 'specific_items'],
+                          innerBoxBg,
+                          glassBorder,
                           (v) => _updateProperty('targetType', v)),
                     ]),
                     if (_selectedPromoData['targetType'] ==
@@ -1760,9 +1850,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                 _selectedPromoData['itemIds'] as List? ??
                                 _selectedPromoData['targetItemIds'] as List? ??
                                 [])
-                            .map((name) => _buildRemovableItem(name.toString()))
-                            ,
-                        _buildAddBtn('+ ADD MENU ITEM'),
+                            .map((name) => _buildRemovableItem(
+                                name.toString(), innerBoxBg, glassBorder))
+                            .toList(),
+                        _buildAddBtn('+ ADD MENU ITEM', primaryColor),
                       ]),
                     ] else if (_selectedPromoData['targetType'] ==
                         'category') ...[
@@ -1770,9 +1861,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       _buildEditorSection('Target Categories', [
                         ...(_selectedPromoData['targetCategoryIds'] as List? ??
                                 [])
-                            .map((id) => _buildRemovableCategory(id.toString()))
-                            ,
-                        _buildAddCategoryBtn('+ ADD CATEGORY'),
+                            .map((id) => _buildRemovableCategory(
+                                id.toString(), innerBoxBg, glassBorder))
+                            .toList(),
+                        _buildAddCategoryBtn('+ ADD CATEGORY', primaryColor),
                       ]),
                     ],
                     const SizedBox(height: 32),
@@ -1781,46 +1873,63 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                           'Start Date',
                           _selectedPromoData['startDate'] ??
                               _selectedPromoData['valid_from'],
+                          innerBoxBg,
+                          glassBorder,
                           (v) => _updateProperty('startDate', v)),
                       _buildDatePickerField(
                           'End Date',
                           _selectedPromoData['endDate'] ??
                               _selectedPromoData['valid_until'],
+                          innerBoxBg,
+                          glassBorder,
                           (v) => _updateProperty('endDate', v)),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Rules & Constraints', [
                       _buildPricingField(
-                          'Min Order Value', _minSubtotalController,
+                          'Min Order Value',
+                          _minSubtotalController,
+                          innerBoxBg,
+                          glassBorder,
+                          primaryColor,
                           onSaved: (v) => _updateProperty(
                               'minOrderValue', double.tryParse(v) ?? 0)),
                       _buildPricingField(
-                          'Max Discount Cap', _maxDiscountController,
+                          'Max Discount Cap',
+                          _maxDiscountController,
+                          innerBoxBg,
+                          glassBorder,
+                          primaryColor,
                           onSaved: (v) => _updateProperty(
                               'maxDiscountCap', double.tryParse(v) ?? 0)),
                       _buildToggleField(
                           'Active Status',
                           _selectedPromoData['isActive'] ?? true,
-                          (v) => _updateProperty('isActive', v)),
+                          (v) => _updateProperty('isActive', v),
+                          primaryColor),
                       _buildToggleField(
                           'Stackable with Coupons',
                           _selectedPromoData['stackableWithCoupons'] ?? false,
-                          (v) => _updateProperty('stackableWithCoupons', v)),
+                          (v) => _updateProperty('stackableWithCoupons', v),
+                          primaryColor),
                       _buildEditableField('Priority', _priorityController,
+                          innerBoxBg, glassBorder, primaryColor,
                           onSaved: (v) =>
                               _updateProperty('priority', int.tryParse(v))),
                     ]),
                     const SizedBox(height: 32),
                     if (userScope.isSuperAdmin)
                       _buildEditorSection('Branch Control (Super Admin)', [
-                        _buildBranchMultiSelector(userScope.branchIds),
+                        _buildBranchMultiSelector(
+                            userScope.branchIds, primaryColor),
                       ]),
                   ],
                   const SizedBox(height: 48),
                   if (_isSaving)
-                    Center(child: CircularProgressIndicator())
+                    const Center(child: CircularProgressIndicator())
                   else
-                    _buildEditorFooter(userScope.isSuperAdmin, filterBranchIds),
+                    _buildEditorFooter(
+                        userScope.isSuperAdmin, filterBranchIds, primaryColor),
                   const SizedBox(height: 48),
                 ],
               ),
@@ -1837,8 +1946,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       children: [
         Text(label.toUpperCase(),
             style: TextStyle(
-                color: appTextVariant,
-                fontSize: 10,
+                color: Theme.of(context).hintColor,
+                fontSize: 11,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 1.5)),
         const SizedBox(height: 16),
@@ -1848,20 +1957,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildEditableField(String label, TextEditingController controller,
+      Color innerBoxBg, Color glassBorder, Color primaryColor,
       {bool isHighlight = false,
       int maxLines = 1,
       bool readOnly = false,
       required Function(String) onSaved}) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: isHighlight ? appPrimary.withOpacity(0.08) : appSurface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-            color: isHighlight ? appPrimary.withOpacity(0.28) : appBorder),
-      ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1870,13 +1972,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             children: [
               Text(label,
                   style: TextStyle(
-                      color: appTextVariant,
-                      fontSize: 10,
+                      color: Theme.of(context).hintColor,
+                      fontSize: 11,
                       fontWeight: FontWeight.bold)),
               if (isHighlight)
-                Icon(Icons.verified, color: appPrimary, size: 14),
+                Icon(Icons.verified, color: primaryColor, size: 16),
             ],
           ),
+          const SizedBox(height: 8),
           IgnorePointer(
             ignoring: readOnly,
             child: TextField(
@@ -1884,14 +1987,29 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               maxLines: maxLines,
               readOnly: readOnly,
               style: TextStyle(
-                  color: isHighlight ? appPrimary : appText,
+                  color: isHighlight
+                      ? primaryColor
+                      : Theme.of(context).textTheme.bodyLarge?.color,
                   fontSize: 14,
-                  fontWeight:
-                      isHighlight ? FontWeight.bold : FontWeight.normal),
-              decoration: const InputDecoration(
-                  border: InputBorder.none,
+                  fontWeight: isHighlight ? FontWeight.bold : FontWeight.w600),
+              decoration: InputDecoration(
+                  filled: true,
+                  fillColor:
+                      isHighlight ? primaryColor.withOpacity(0.08) : innerBoxBg,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: glassBorder)),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(
+                          color: isHighlight
+                              ? primaryColor.withOpacity(0.28)
+                              : glassBorder)),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: primaryColor, width: 2)),
                   isDense: true,
-                  contentPadding: EdgeInsets.symmetric(vertical: 8)),
+                  contentPadding: const EdgeInsets.all(16)),
               onSubmitted: onSaved,
               onEditingComplete: () => onSaved(controller.text),
             ),
@@ -1902,45 +2020,50 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildDropdownField(String label, String value, List<String> options,
-      Function(String) onChanged) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: appSurface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: appBorder),
-      ),
+      Color innerBoxBg, Color glassBorder, Function(String) onChanged) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label,
               style: TextStyle(
-                  color: appTextVariant,
-                  fontSize: 10,
+                  color: Theme.of(context).hintColor,
+                  fontSize: 11,
                   fontWeight: FontWeight.bold)),
-          DropdownButton<String>(
-            value: options.contains(value) ? value : options.first,
-            dropdownColor: appSurface,
-            style: TextStyle(color: appText, fontSize: 13),
-            items: options
-                .map((o) => DropdownMenuItem(
-                    value: o,
-                    child: Text(o,
-                        style: TextStyle(fontSize: 13, color: appText))))
-                .toList(),
-            onChanged: (v) => onChanged(v!),
-            isExpanded: true,
-            underline: const SizedBox(),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: innerBoxBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: glassBorder),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: options.contains(value) ? value : options.first,
+                dropdownColor: Theme.of(context).cardColor,
+                style: TextStyle(
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600),
+                items: options
+                    .map((o) => DropdownMenuItem(
+                        value: o,
+                        child: Text(o, style: TextStyle(fontSize: 14))))
+                    .toList(),
+                onChanged: (v) => onChanged(v!),
+                isExpanded: true,
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDatePickerField(
-      String label, dynamic value, Function(Timestamp) onSelected) {
+  Widget _buildDatePickerField(String label, dynamic value, Color innerBoxBg,
+      Color glassBorder, Function(Timestamp) onSelected) {
     final DateTime date =
         (value is Timestamp) ? value.toDate() : DateTime.now();
     return InkWell(
@@ -1961,8 +2084,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         }
       },
       child: _buildEditableField(
-          label, TextEditingController(text: _formatTs(value)),
-          readOnly: true, onSaved: (_) {}),
+          label,
+          TextEditingController(text: _formatTs(value)),
+          innerBoxBg,
+          glassBorder,
+          Theme.of(context).colorScheme.primary,
+          readOnly: true,
+          onSaved: (_) {}),
     );
   }
 
@@ -1974,46 +2102,48 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return ts?.toString() ?? 'N/A';
   }
 
-  Widget _buildTagList(List tags) {
+  Widget _buildTagList(List tags, Color innerBoxBg, Color glassBorder) {
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         ...tags.map((t) => Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? Theme.of(context).colorScheme.surface
-                      : Colors.grey[100],
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: appBorder)),
+                  color: innerBoxBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: glassBorder)),
               child: Text(t.toString(),
                   style: TextStyle(
-                      color: appTextVariant,
-                      fontSize: 10,
+                      color: Theme.of(context).hintColor,
+                      fontSize: 12,
                       fontWeight: FontWeight.bold)),
             )),
       ],
     );
   }
 
-  Widget _buildRemovableItem(String name) {
+  Widget _buildRemovableItem(String name, Color innerBoxBg, Color glassBorder) {
     return Container(
-      padding: const EdgeInsets.all(12),
-      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-          color: appSurface,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: appBorder)),
+          color: innerBoxBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: glassBorder)),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
               child: Text(name,
-                  style: TextStyle(color: appText, fontSize: 12),
+                  style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600),
                   overflow: TextOverflow.ellipsis)),
           IconButton(
-            icon: Icon(Icons.delete_outline, color: appTextVariant, size: 16),
+            icon: Icon(Icons.delete_outline,
+                color: Theme.of(context).hintColor, size: 20),
             onPressed: () {
               final items = List<String>.from(_selectedPromoData['itemNames'] ??
                   _selectedPromoData['itemIds'] ??
@@ -2036,29 +2166,30 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildAddBtn(String label) {
+  Widget _buildAddBtn(String label, Color primaryColor) {
     return InkWell(
       onTap: _showItemPicker,
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-            border: Border.all(color: appPrimary.withOpacity(0.3)),
-            borderRadius: BorderRadius.circular(8)),
+            border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
+            borderRadius: BorderRadius.circular(12)),
         child: Text(label,
             textAlign: TextAlign.center,
             style: TextStyle(
-                color: appPrimary, fontSize: 10, fontWeight: FontWeight.bold)),
+                color: primaryColor,
+                fontSize: 12,
+                fontWeight: FontWeight.bold)),
       ),
     );
   }
 
   void _showItemPicker() async {
-    // Basic item picker for this demo/upgrade. In a full app, this would be a search dialog.
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Select Menu Item'),
+        title: const Text('Select Menu Item'),
         content: SizedBox(
           width: 300,
           child: StreamBuilder<QuerySnapshot>(
@@ -2102,23 +2233,28 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
   }
 
-  Widget _buildRemovableCategory(String categoryId) {
+  Widget _buildRemovableCategory(
+      String categoryId, Color innerBoxBg, Color glassBorder) {
     return Container(
-      padding: const EdgeInsets.all(12),
-      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-          color: appSurface,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: appBorder)),
+          color: innerBoxBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: glassBorder)),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
               child: Text('Category ID: $categoryId',
-                  style: TextStyle(color: appText, fontSize: 12),
+                  style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600),
                   overflow: TextOverflow.ellipsis)),
           IconButton(
-            icon: Icon(Icons.delete_outline, color: appTextVariant, size: 16),
+            icon: Icon(Icons.delete_outline,
+                color: Theme.of(context).hintColor, size: 20),
             onPressed: () {
               final cats = List<String>.from(
                   _selectedPromoData['targetCategoryIds'] ?? []);
@@ -2134,19 +2270,21 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildAddCategoryBtn(String label) {
+  Widget _buildAddCategoryBtn(String label, Color primaryColor) {
     return InkWell(
       onTap: _showCategoryPicker,
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-            border: Border.all(color: appPrimary.withOpacity(0.3)),
-            borderRadius: BorderRadius.circular(8)),
+            border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
+            borderRadius: BorderRadius.circular(12)),
         child: Text(label,
             textAlign: TextAlign.center,
             style: TextStyle(
-                color: appPrimary, fontSize: 10, fontWeight: FontWeight.bold)),
+                color: primaryColor,
+                fontSize: 12,
+                fontWeight: FontWeight.bold)),
       ),
     );
   }
@@ -2155,7 +2293,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Select Category'),
+        title: const Text('Select Category'),
         content: SizedBox(
           width: 300,
           child: StreamBuilder<QuerySnapshot>(
@@ -2194,75 +2332,83 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildPricingField(String label, TextEditingController controller,
+      Color innerBoxBg, Color glassBorder, Color primaryColor,
       {required Function(String) onSaved}) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-          color: appSurface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: appBorder)),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(color: appTextVariant, fontSize: 10)),
+          Text(label,
+              style: TextStyle(
+                  color: Theme.of(context).hintColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Text('QAR',
-                  style: TextStyle(
-                      color: appPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w900)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  keyboardType: TextInputType.number,
-                  style: TextStyle(
-                      color: appText,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w900),
-                  decoration: const InputDecoration(
-                      border: InputBorder.none, isDense: true),
-                  onSubmitted: onSaved,
-                ),
-              ),
-            ],
+          TextField(
+            controller: controller,
+            keyboardType: TextInputType.number,
+            style: TextStyle(
+                color: Theme.of(context).textTheme.bodyLarge?.color,
+                fontSize: 16,
+                fontWeight: FontWeight.bold),
+            decoration: InputDecoration(
+                prefixText: 'QAR ',
+                prefixStyle: TextStyle(
+                    color: primaryColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16),
+                filled: true,
+                fillColor: innerBoxBg,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: glassBorder)),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: glassBorder)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: primaryColor, width: 2)),
+                isDense: true,
+                contentPadding: const EdgeInsets.all(16)),
+            onSubmitted: onSaved,
+            onEditingComplete: () => onSaved(controller.text),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildToggleField(String label, bool value, Function(bool) onChanged) {
+  Widget _buildToggleField(
+      String label, bool value, Function(bool) onChanged, Color primaryColor) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(label,
               style: TextStyle(
-                  color: appText, fontSize: 13, fontWeight: FontWeight.w500)),
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600)),
           Switch(
             value: value,
             onChanged: onChanged,
-            thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
+            activeColor: primaryColor,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildEditorFooter(
-      bool isSuperAdmin, List<String> userAssignedBranches) {
+  Widget _buildEditorFooter(bool isSuperAdmin,
+      List<String> userAssignedBranches, Color primaryColor) {
     return Column(
       children: [
         ElevatedButton(
           onPressed: () async {
             if (_selectedPromoId == null) return;
 
-            // Build the update map by collecting values from controllers
             final nameField = _selectedCategory == 'coupons' ? 'title' : 'name';
             final Map<String, dynamic> updates = {
               nameField: _nameController.text,
@@ -2271,7 +2417,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               if (_selectedCategory != 'coupons')
                 'nameAr': _nameArController.text,
               'description': _descController.text,
-              // Description Arabic has different names in different models
               if (_selectedCategory == 'coupons')
                 'description_ar': _descArController.text,
               if (_selectedCategory != 'coupons')
@@ -2283,8 +2428,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 'discountValue': double.tryParse(_valueController.text) ?? 0.0,
               if (_selectedCategory == 'coupons')
                 'value': double.tryParse(_valueController.text) ?? 0.0,
-
-              // ✅ ADDED MISSING FIELDS FOR SAVING
               if (_selectedCategory == 'coupons')
                 'min_subtotal':
                     double.tryParse(_minSubtotalController.text) ?? 0.0,
@@ -2299,11 +2442,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     double.tryParse(_maxDiscountController.text) ?? 0.0,
               'maxUsesPerUser': int.tryParse(_maxUsesController.text) ?? 0,
               'priority': int.tryParse(_priorityController.text) ?? 0,
-              'active': _selectedPromoData['active'] ?? true, // For coupons
-              'isActive':
-                  _selectedPromoData['isActive'] ?? true, // For combos/sales
-
-              // ✅ CATEGORY SPECIFIC FIELDS
+              'active': _selectedPromoData['active'] ?? true,
+              'isActive': _selectedPromoData['isActive'] ?? true,
               if (_selectedCategory == 'sales')
                 'discountType':
                     _selectedPromoData['discountType'] ?? 'percentage',
@@ -2318,8 +2458,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 'isLimitedTime': _selectedPromoData['isLimitedTime'] ?? false,
               if (_selectedCategory == 'coupons')
                 'type': _selectedPromoData['type'] ?? 'percentage',
-
-              // ✅ HANDLE DATE FIELD VARIATIONS
               if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
                 'startDate': _selectedPromoData['startDate'] ??
                     _selectedPromoData['valid_from'],
@@ -2332,12 +2470,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               if (_selectedCategory == 'coupons')
                 'valid_until': _selectedPromoData['valid_until'] ??
                     _selectedPromoData['endDate'],
-
-              // ✅ HANDLE BRANCH FIELD VARIATIONS
               if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
                 'branchids': _editingBranchIds,
               'branchIds': _editingBranchIds,
-
               'lastUpdated': FieldValue.serverTimestamp(),
             };
 
@@ -2345,7 +2480,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             if (isSuperAdmin) {
               updates['branchIds'] = _editingBranchIds;
             } else {
-              // Non-super-admins enforce their assigned branches for consistency
               if (userAssignedBranches.isNotEmpty &&
                   (_editingBranchIds.isEmpty)) {
                 updates['branchIds'] = userAssignedBranches;
@@ -2366,7 +2500,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   .doc(_selectedPromoId)
                   .update(updates);
 
-              // Sync local state
               setState(() {
                 updates.forEach((key, value) {
                   _selectedPromoData[key] = value;
@@ -2383,18 +2516,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             }
           },
           style: ElevatedButton.styleFrom(
-            backgroundColor: appPrimary,
+            backgroundColor: primaryColor,
             foregroundColor: Colors.white,
-            minimumSize: const Size(double.infinity, 50),
+            minimumSize: const Size(double.infinity, 56),
             shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             elevation: 0,
             shadowColor: Colors.transparent,
           ),
-          child: Text('Save Campaign Updates',
-              style: TextStyle(fontWeight: FontWeight.bold)),
+          child: const Text('Save Campaign Updates',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         _buildSecondaryBtn('Archive Campaign', () async {
           if (_selectedPromoId == null) return;
           String field = _selectedCategory == 'coupons' ? 'active' : 'isActive';
@@ -2402,18 +2535,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           final confirm = await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-              title: Text('Archive Campaign?'),
-              content: Text(
+              title: const Text('Archive Campaign?'),
+              content: const Text(
                   'This will hide the campaign from customers and move it to the Archived tab.'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(context, false),
-                    child: Text('CANCEL')),
+                    child: const Text('CANCEL')),
                 ElevatedButton(
                     onPressed: () => Navigator.pop(context, true),
                     style:
                         ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                    child: Text('ARCHIVE')),
+                    child: const Text('ARCHIVE')),
               ],
             ),
           );
@@ -2424,25 +2557,26 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                 content: Text('Campaign archived successfully')));
           }
-        }),
+        }, primaryColor),
       ],
     );
   }
 
-  Widget _buildSecondaryBtn(String label, VoidCallback onTap) {
+  Widget _buildSecondaryBtn(
+      String label, VoidCallback onTap, Color primaryColor) {
     return InkWell(
       onTap: onTap,
       child: Container(
         width: double.infinity,
-        height: 50,
+        height: 56,
         decoration: BoxDecoration(
           color: Theme.of(context).brightness == Brightness.dark
-              ? appPrimary.withOpacity(0.14)
+              ? primaryColor.withOpacity(0.14)
               : Colors.grey[100],
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
               color: Theme.of(context).brightness == Brightness.dark
-                  ? appPrimary
+                  ? primaryColor
                   : Colors.transparent),
         ),
         alignment: Alignment.center,
@@ -2450,13 +2584,15 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             style: TextStyle(
                 color: Theme.of(context).brightness == Brightness.dark
                     ? Colors.white
-                    : appTextVariant,
-                fontWeight: FontWeight.bold)),
+                    : Theme.of(context).hintColor,
+                fontWeight: FontWeight.bold,
+                fontSize: 16)),
       ),
     );
   }
 
-  Widget _buildBranchMultiSelector(List<String> userAssignedBranches) {
+  Widget _buildBranchMultiSelector(
+      List<String> userAssignedBranches, Color primaryColor) {
     final bool allSelected = userAssignedBranches.isNotEmpty &&
         userAssignedBranches.every((id) => _editingBranchIds.contains(id));
 
@@ -2468,9 +2604,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           children: [
             Text('Assigned Branches',
                 style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     fontWeight: FontWeight.bold,
-                    color: appTextVariant)),
+                    color: Theme.of(context).hintColor)),
             TextButton(
               onPressed: () {
                 setState(() {
@@ -2483,42 +2619,56 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               },
               child: Text(allSelected ? 'CLEAR ALL' : 'SELECT ALL',
                   style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: appPrimary)),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: primaryColor)),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ...userAssignedBranches.map((id) {
-              final isSelected = _editingBranchIds.contains(id);
-              return FilterChip(
-                label: Text(id,
-                    style: TextStyle(
-                        fontSize: 10,
-                        color: isSelected ? Colors.white : appText,
-                        fontWeight: FontWeight.bold)),
-                selected: isSelected,
-                onSelected: (val) {
-                  setState(() {
-                    if (val) {
-                      _editingBranchIds.add(id);
-                    } else {
-                      _editingBranchIds.remove(id);
-                    }
-                  });
-                },
-                selectedColor: appPrimary,
-                checkmarkColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8)),
-              );
-            }),
-          ],
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(16),
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF202124)
+                : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Theme.of(context).dividerColor),
+          ),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ...userAssignedBranches.map((id) {
+                final isSelected = _editingBranchIds.contains(id);
+                return FilterChip(
+                  label: Text(id,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: isSelected
+                              ? Colors.white
+                              : Theme.of(context).textTheme.bodyLarge?.color,
+                          fontWeight: FontWeight.bold)),
+                  selected: isSelected,
+                  onSelected: (val) {
+                    setState(() {
+                      if (val) {
+                        _editingBranchIds.add(id);
+                      } else {
+                        _editingBranchIds.remove(id);
+                      }
+                    });
+                  },
+                  selectedColor: primaryColor,
+                  backgroundColor: Theme.of(context).cardColor,
+                  checkmarkColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                );
+              }),
+            ],
+          ),
         ),
       ],
     );

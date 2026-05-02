@@ -23,6 +23,26 @@ class WeeklyScheduleGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
     final days = [
       'Monday',
       'Tuesday',
@@ -34,39 +54,35 @@ class WeeklyScheduleGrid extends StatelessWidget {
     ];
 
     return Container(
-      width: double.infinity, // Ensure it fills available width
+      width: double.infinity,
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildHeader(context),
-          _buildGridHeader(context),
+          _buildHeader(context, primary, isDark),
+          _buildGridHeader(context, innerBoxBg, glassBorder),
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: days.length,
             separatorBuilder: (context, index) =>
-                Divider(height: 1, color: Theme.of(context).dividerColor),
-            itemBuilder: (context, index) => _buildDayRow(context, days[index]),
+                Divider(height: 1, color: glassBorder),
+            itemBuilder: (context, index) =>
+                _buildDayRow(context, days[index], primary, isDark),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildHeader(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+  Widget _buildHeader(BuildContext context, Color primary, bool isDark) {
+    final theme = Theme.of(context);
+    final textTheme = theme.textTheme;
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Row(
@@ -78,11 +94,10 @@ class WeeklyScheduleGrid extends StatelessWidget {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: primary.withOpacity(isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.calendar_today,
-                    color: Theme.of(context).primaryColor, size: 20),
+                child: Icon(Icons.calendar_today, color: primary, size: 20),
               ),
               const SizedBox(width: 16),
               Column(
@@ -91,14 +106,14 @@ class WeeklyScheduleGrid extends StatelessWidget {
                   Text(
                     'WEEKLY SCHEDULE',
                     style: textTheme.titleMedium?.copyWith(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
                   Text(
                     'Define operational shifts and staffing',
-                    style: textTheme.bodySmall
-                        ?.copyWith(color: Theme.of(context).hintColor),
+                    style:
+                        textTheme.bodySmall?.copyWith(color: theme.hintColor),
                   ),
                 ],
               ),
@@ -106,7 +121,7 @@ class WeeklyScheduleGrid extends StatelessWidget {
           ),
           Row(
             children: [
-              _buildLegendItem(context, 'STAFFED', Colors.deepPurple),
+              _buildLegendItem(context, 'STAFFED', primary),
               const SizedBox(width: 16),
               _buildLegendItem(
                   context, 'UNDERSTAFFED', const Color(0xFFef4444)),
@@ -140,21 +155,20 @@ class WeeklyScheduleGrid extends StatelessWidget {
     );
   }
 
-  Widget _buildGridHeader(BuildContext context) {
-    final style = Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: Colors.grey,
-          fontWeight: FontWeight.w900,
-          letterSpacing: 1.2,
-        );
+  Widget _buildGridHeader(
+      BuildContext context, Color innerBoxBg, Color glassBorder) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelSmall?.copyWith(
+      color: theme.hintColor,
+      fontWeight: FontWeight.w900,
+      letterSpacing: 1.2,
+    );
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.05)
-            : Colors.grey[50],
-        border:
-            Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
+        color: innerBoxBg,
+        border: Border(bottom: BorderSide(color: glassBorder)),
       ),
       child: Row(
         children: [
@@ -175,21 +189,22 @@ class WeeklyScheduleGrid extends StatelessWidget {
     );
   }
 
-  Widget _buildDayRow(BuildContext context, String day) {
+  Widget _buildDayRow(BuildContext context, String day, Color primary, bool isDark) {
     final isOpen = dayStatus[day] ?? true;
     final shifts = schedule[day] ?? [];
     final isToday = DateFormat('EEEE').format(DateTime.now()) == day;
     final isClosed = !isOpen;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final textTheme = theme.textTheme;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
       decoration: BoxDecoration(
         color: isToday
-            ? Colors.deepPurple.withOpacity(0.05)
+            ? primary.withOpacity(isDark ? 0.1 : 0.05)
             : (isClosed ? Colors.red.withOpacity(0.05) : Colors.transparent),
         border: isToday
-            ? const Border(left: BorderSide(color: Colors.deepPurple, width: 4))
+            ? Border(left: BorderSide(color: primary, width: 4))
             : (isClosed
                 ? Border(
                     left: BorderSide(
@@ -207,7 +222,7 @@ class WeeklyScheduleGrid extends StatelessWidget {
                 Text(
                   day,
                   style: textTheme.titleMedium?.copyWith(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    color: theme.textTheme.bodyLarge?.color,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
@@ -217,12 +232,12 @@ class WeeklyScheduleGrid extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                        color: Colors.deepPurple.withOpacity(0.1),
+                        color: primary.withOpacity(isDark ? 0.2 : 0.1),
                         borderRadius: BorderRadius.circular(4)),
                     child: Text(
                       'TODAY',
                       style: textTheme.labelSmall?.copyWith(
-                        color: Colors.deepPurple,
+                        color: primary,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -236,7 +251,10 @@ class WeeklyScheduleGrid extends StatelessWidget {
               child: Switch(
                 value: isOpen,
                 onChanged: (val) => onToggleDay(day, val),
-                activeColor: Theme.of(context).colorScheme.primary,
+                activeColor: primary,
+                activeTrackColor: primary.withOpacity(isDark ? 0.2 : 0.1),
+                inactiveTrackColor: isDark ? Colors.white10 : Colors.grey[200],
+                trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
               ),
             ),
           ),
@@ -255,9 +273,9 @@ class WeeklyScheduleGrid extends StatelessWidget {
                             .asMap()
                             .entries
                             .map((entry) => _buildShiftBadge(
-                                context, day, entry.key, entry.value))
+                                context, day, entry.key, entry.value, primary, isDark))
                             .toList(),
-                        _buildAddButton(context, day),
+                        _buildAddButton(context, day, primary, isDark),
                       ],
                     ),
             ),
@@ -269,7 +287,7 @@ class WeeklyScheduleGrid extends StatelessWidget {
               child: IconButton(
                 onPressed: () {},
                 icon: Icon(Icons.settings_backup_restore,
-                    color: Theme.of(context).hintColor, size: 18),
+                    color: theme.hintColor, size: 18),
                 tooltip: 'Reset to default',
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
@@ -298,14 +316,17 @@ class WeeklyScheduleGrid extends StatelessWidget {
     );
   }
 
-  Widget _buildShiftBadge(
-      BuildContext context, String day, int index, Map<String, dynamic> shift) {
+  Widget _buildShiftBadge(BuildContext context, String day, int index,
+      Map<String, dynamic> shift, Color primary, bool isDark) {
     final startTime = shift['startTime'] as String;
     final endTime = shift['endTime'] as String;
     final staffCount = shift['staffCount'] as int? ?? 0;
     final requiredStaff = shift['requiredStaff'] as int? ?? 4;
     final isUnderstaffed = staffCount < requiredStaff;
     final hasConflict = shift['hasConflict'] as bool? ?? false;
+    final theme = Theme.of(context);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
     return Stack(
       clipBehavior: Clip.none,
@@ -313,16 +334,14 @@ class WeeklyScheduleGrid extends StatelessWidget {
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.05)
-                : Colors.grey[50],
+            color: isDark ? Colors.white.withOpacity(0.02) : Colors.white,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: isUnderstaffed
                   ? Colors.red.withOpacity(0.5)
                   : (hasConflict
                       ? Colors.orange.withOpacity(0.5)
-                      : Theme.of(context).dividerColor),
+                      : glassBorder),
               width: 1,
             ),
           ),
@@ -336,7 +355,7 @@ class WeeklyScheduleGrid extends StatelessWidget {
               Container(
                   width: 1,
                   height: 16,
-                  color: Theme.of(context).dividerColor,
+                  color: glassBorder,
                   margin: const EdgeInsets.symmetric(horizontal: 8)),
               InkWell(
                 onTap: () => onUpdateShift(day, index, shift),
@@ -346,11 +365,11 @@ class WeeklyScheduleGrid extends StatelessWidget {
               InkWell(
                 onTap: () => onUpdateShift(day, index, shift),
                 child: _buildStaffingBadge(
-                    context, staffCount, requiredStaff, isUnderstaffed),
+                    context, staffCount, requiredStaff, isUnderstaffed, primary),
               ),
               IconButton(
                 onPressed: () => onDeleteShift(day, index),
-                icon: const Icon(Icons.close, size: 14),
+                icon: Icon(Icons.close, size: 14, color: theme.hintColor),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
               ),
@@ -374,30 +393,31 @@ class WeeklyScheduleGrid extends StatelessWidget {
   }
 
   Widget _buildTimeField(BuildContext context, String label, String value) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final textTheme = theme.textTheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           label,
           style: textTheme.labelSmall?.copyWith(
-              color: Theme.of(context).hintColor,
+              color: theme.hintColor,
               fontWeight: FontWeight.bold,
               fontSize: 8),
         ),
         Text(
           value,
           style: textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
+              color: theme.textTheme.bodyLarge?.color,
               fontWeight: FontWeight.bold),
         ),
       ],
     );
   }
 
-  Widget _buildStaffingBadge(
-      BuildContext context, int count, int required, bool isUnderstaffed) {
-    final color = isUnderstaffed ? Colors.red : Colors.deepPurple;
+  Widget _buildStaffingBadge(BuildContext context, int count, int required,
+      bool isUnderstaffed, Color primary) {
+    final color = isUnderstaffed ? Colors.red : primary;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
@@ -422,7 +442,11 @@ class WeeklyScheduleGrid extends StatelessWidget {
     );
   }
 
-  Widget _buildAddButton(BuildContext context, String day) {
+  Widget _buildAddButton(BuildContext context, String day, Color primary, bool isDark) {
+    final theme = Theme.of(context);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     return InkWell(
       onTap: () => onAddShift(day),
       borderRadius: BorderRadius.circular(16),
@@ -431,21 +455,20 @@ class WeeklyScheduleGrid extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-              color: Theme.of(context).dividerColor, style: BorderStyle.solid),
+          border: Border.all(color: glassBorder, style: BorderStyle.solid),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.add, color: Theme.of(context).hintColor, size: 16),
+            Icon(Icons.add, color: theme.hintColor, size: 16),
             const SizedBox(width: 8),
             Text(
               'ADD SHIFT',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).hintColor,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.0,
-                  ),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.hintColor,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 1.0,
+              ),
             ),
           ],
         ),

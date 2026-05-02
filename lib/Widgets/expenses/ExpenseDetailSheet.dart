@@ -127,7 +127,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
       canPop: !_isDeleting,
       child: Drawer(
       width: isDesktop ? 600 : MediaQuery.of(context).size.width,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
       child: SafeArea(
         child: Column(
@@ -286,7 +286,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                       margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: theme.dividerColor),
                       ),

@@ -261,7 +261,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           border: Border.all(color: Theme.of(context).dividerColor),
           borderRadius: BorderRadius.circular(16),
           boxShadow: [

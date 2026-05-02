@@ -317,7 +317,7 @@ class TableDialogHelper {
             child: DropdownButton<String>(
               value: value,
               isExpanded: true,
-              dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF8AB4F8)),
               style: GoogleFonts.inter(fontSize: 14, color: theme.textTheme.bodyLarge?.color),
               items: items.map((item) {

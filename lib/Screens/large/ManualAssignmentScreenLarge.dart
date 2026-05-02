@@ -106,7 +106,7 @@ class _ManualAssignmentScreenLargeState
     final bool isDark = theme.brightness == Brightness.dark;
 
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -2053,7 +2053,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                     decoration: BoxDecoration(
                       color: isDark
                           ? Colors.white.withOpacity(0.02)
-                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Theme.of(context).dividerColor),
                     ),
@@ -2084,7 +2084,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                               : Colors.grey,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                           width: 2),
                                     ),
                                   ),
@@ -2222,7 +2222,7 @@ class _Section extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: isDark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: theme.dividerColor),
       ),

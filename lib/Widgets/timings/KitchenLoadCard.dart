@@ -48,20 +48,34 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
+    final textTheme = theme.textTheme;
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          )
-        ],
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -75,12 +89,12 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: primary.withOpacity(isDark ? 0.2 : 0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.local_fire_department,
-                      color: Colors.deepPurple,
+                      color: primary,
                       size: 24,
                     ),
                   ),
@@ -88,7 +102,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                   Text(
                     'Kitchen Load',
                     style: textTheme.titleMedium?.copyWith(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
@@ -98,17 +112,17 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: primary.withOpacity(isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+                  border: Border.all(color: primary.withOpacity(0.2)),
                 ),
                 child: Row(
                   children: [
                     Container(
                       width: 6,
                       height: 6,
-                      decoration: const BoxDecoration(
-                        color: Colors.deepPurple,
+                      decoration: BoxDecoration(
+                        color: primary,
                         shape: BoxShape.circle,
                       ),
                     ),
@@ -116,7 +130,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     Text(
                       'LIVE SYNC ON',
                       style: textTheme.labelSmall?.copyWith(
-                        color: Colors.deepPurple,
+                        color: primary,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.0,
                       ),
@@ -140,7 +154,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                       Text(
                         'Preparation Buffer',
                         style: textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF94a3b8),
+                          color: theme.hintColor,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 1.2,
                         ),
@@ -149,7 +163,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                       Text(
                         'Extra time per order',
                         style: textTheme.bodySmall?.copyWith(
-                          color: const Color(0xFF64748b),
+                          color: theme.hintColor.withOpacity(0.7),
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -162,14 +176,14 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                           text:
                               '+${widget.isUpdatingPrepTime ? widget.preparationTime : _localPrepTime}',
                           style: textTheme.headlineSmall?.copyWith(
-                            color: Colors.deepPurple,
+                            color: primary,
                             fontWeight: FontWeight.w900,
                           ),
                         ),
                         TextSpan(
                           text: ' min',
                           style: textTheme.labelSmall?.copyWith(
-                            color: Colors.grey,
+                            color: theme.hintColor,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -181,10 +195,10 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
               const SizedBox(height: 16),
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
-                  activeTrackColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.4),
-                  inactiveTrackColor: Theme.of(context).dividerColor,
-                  thumbColor: Theme.of(context).colorScheme.primary,
-                  overlayColor: Colors.deepPurple.withOpacity(0.2),
+                  activeTrackColor: primary.withOpacity(0.4),
+                  inactiveTrackColor: glassBorder,
+                  thumbColor: primary,
+                  overlayColor: primary.withOpacity(0.2),
                   trackHeight: 2,
                   thumbShape:
                       const RoundSliderThumbShape(enabledThumbRadius: 8),
@@ -210,16 +224,13 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                 children: [
                   Text('0m',
                       style: textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF64748b),
-                          fontWeight: FontWeight.w900)),
+                          color: theme.hintColor, fontWeight: FontWeight.w900)),
                   Text('30m',
                       style: textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF64748b),
-                          fontWeight: FontWeight.w900)),
+                          color: theme.hintColor, fontWeight: FontWeight.w900)),
                   Text('60m',
                       style: textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF64748b),
-                          fontWeight: FontWeight.w900)),
+                          color: theme.hintColor, fontWeight: FontWeight.w900)),
                 ],
               ),
             ],
@@ -237,7 +248,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     Text(
                       'AUTO-THROTTLE RULES',
                       style: textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFF94a3b8),
+                        color: theme.hintColor,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.2,
                       ),
@@ -252,7 +263,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                       child: Text(
                         'Add Rule',
                         style: textTheme.labelSmall?.copyWith(
-                          color: Colors.deepPurple,
+                          color: primary,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -268,12 +279,9 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     child: Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.white.withOpacity(0.02)
-                            : Colors.white,
+                        color: innerBoxBg,
                         borderRadius: BorderRadius.circular(12),
-                        border:
-                            Border.all(color: Theme.of(context).dividerColor),
+                        border: Border.all(color: glassBorder),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -283,25 +291,22 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                               Text(
                                 'If orders > ',
                                 style: textTheme.labelSmall
-                                    ?.copyWith(color: const Color(0xFF94a3b8)),
+                                    ?.copyWith(color: theme.hintColor),
                               ),
                               Text(
                                 '${rule['orderCount']}',
                                 style: textTheme.labelSmall?.copyWith(
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyLarge
-                                        ?.color,
+                                    color: theme.textTheme.bodyLarge?.color,
                                     fontWeight: FontWeight.bold),
                               ),
                               const SizedBox(width: 8),
-                              const Icon(Icons.arrow_forward,
-                                  color: const Color(0xFF64748b), size: 10),
+                              Icon(Icons.arrow_forward,
+                                  color: theme.hintColor, size: 10),
                               const SizedBox(width: 8),
                               Text(
                                 '+${rule['extraTime']} min',
                                 style: textTheme.labelSmall?.copyWith(
-                                    color: Colors.deepPurple,
+                                    color: primary,
                                     fontWeight: FontWeight.bold),
                               ),
                             ],
@@ -310,14 +315,14 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                             children: [
                               GestureDetector(
                                 onTap: () => widget.onEditRule(index),
-                                child: const Icon(Icons.edit,
-                                    color: Color(0xFF64748b), size: 14),
+                                child: Icon(Icons.edit,
+                                    color: theme.hintColor, size: 14),
                               ),
                               const SizedBox(width: 12),
                               GestureDetector(
                                 onTap: () => widget.onDeleteRule(index),
-                                child: const Icon(Icons.close,
-                                    color: Color(0xFF64748b), size: 14),
+                                child: Icon(Icons.close,
+                                    color: theme.hintColor, size: 14),
                               ),
                             ],
                           ),
@@ -334,11 +339,9 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? Colors.white.withOpacity(0.02)
-                  : Colors.grey[50],
+              color: innerBoxBg,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Theme.of(context).dividerColor),
+              border: Border.all(color: glassBorder),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -349,7 +352,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     Text(
                       'Rush Mode Override',
                       style: textTheme.titleSmall?.copyWith(
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        color: theme.textTheme.bodyLarge?.color,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
@@ -357,7 +360,7 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     Text(
                       'Increases delivery ETA globally',
                       style: textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFF64748b),
+                        color: theme.hintColor,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -366,9 +369,10 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                 Switch(
                   value: widget.rushModeOverride,
                   onChanged: widget.onRushModeChanged,
-                  activeColor: Theme.of(context).colorScheme.primary,
-                  activeTrackColor:
-                      Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                  activeColor: primary,
+                  activeTrackColor: primary.withOpacity(0.2),
+                  inactiveTrackColor: theme.brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
+                  trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
                 ),
               ],
             ),

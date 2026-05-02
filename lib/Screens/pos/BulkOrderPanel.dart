@@ -446,7 +446,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.03)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -1298,7 +1298,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
       dropdownColor:
-          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
     );
   }
 
@@ -1429,7 +1429,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.04)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: _statusColor.withValues(alpha: 0.3),

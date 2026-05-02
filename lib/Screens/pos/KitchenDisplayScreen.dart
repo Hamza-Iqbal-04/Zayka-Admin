@@ -224,7 +224,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             width: 480,
             padding: const EdgeInsets.all(40),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               borderRadius: BorderRadius.circular(24),
               boxShadow: [
                 BoxShadow(
@@ -411,7 +411,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         width: 420,
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           borderRadius: BorderRadius.circular(18),
         ),
         child: Column(
@@ -452,7 +452,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }) {
     return Container(
       height: 52,
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       child: Row(
         children: [
           const SizedBox(width: 12),
@@ -602,7 +602,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         height: 52,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
-          color: isActive ? (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Color(0xFFE8E8E8)) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color: isActive ? (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Color(0xFFE8E8E8)) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           border: Border(
             bottom: BorderSide(
               color: isActive ? const Color(0xFF555555) : Colors.transparent,
@@ -646,7 +646,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           value: _dateRange,
           isDense: true,
           style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF555555)),
-          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           icon: Icon(Icons.keyboard_arrow_down,
               size: 16, color: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : const Color(0xFF888888)),
           items: const [
@@ -839,7 +839,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: const Color(0xFFDDDDDD)),
             ),
@@ -860,7 +860,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                       color: color, borderRadius: BorderRadius.circular(12)),
                   child: Text(docs.length.toString(),
                       style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                           fontWeight: FontWeight.bold,
                           fontSize: 13)),
                 ),
@@ -974,7 +974,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 450, maxHeight: 600),
@@ -1329,7 +1329,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         decoration: BoxDecoration(
           color: Theme.of(context).brightness == Brightness.dark
               ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: borderColor, width: borderWidth),
           boxShadow: const [
@@ -1834,7 +1834,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
             Text("$elapsed'",
                 style: TextStyle(
                     fontSize: 12,
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                     fontWeight: FontWeight.bold)),
           ],
         ),
@@ -2020,7 +2020,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, strokeWidth: 2),
+                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, strokeWidth: 2),
                   )
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,

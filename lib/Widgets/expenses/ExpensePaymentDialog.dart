@@ -181,7 +181,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                               });
                             }
                           },
-                          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                        ),
                     ]
                   ),

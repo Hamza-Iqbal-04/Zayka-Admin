@@ -66,7 +66,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
               side: BorderSide(
@@ -97,7 +97,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                       shape: BoxShape.circle,
                     ),
                     child: Icon(Icons.check_rounded,
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, size: 48),
+                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 48),
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -123,7 +123,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     return PopScope(
       canPop: true, // Allow dismissal to return to branch selection
       child: Dialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(
@@ -158,7 +158,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(Icons.point_of_sale,
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, size: 24),
+                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 24),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
@@ -230,7 +230,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                               elevation: 0,
                             ),
                             icon: _isForceClosingStale
-                                ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white))
+                                ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
                                 : const Icon(Icons.close, size: 16),
                             label: Text(_isForceClosingStale ? 'Force Closing...' : 'FORCE CLOSE PREVIOUS REGISTER',
                                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
@@ -380,7 +380,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white))
+                                    strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
                             : const Icon(Icons.lock_open, size: 18),
                         label: Text(
                           _isOpening ? 'Opening...' : 'OPEN REGISTER',
@@ -628,7 +628,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
               side: BorderSide(
@@ -664,7 +664,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       widget.isForceClosed
                           ? Icons.warning_amber_rounded
                           : Icons.lock_rounded,
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                       size: 48,
                     ),
                   ),
@@ -698,7 +698,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final m = widget.metrics ?? RegisterSessionMetrics.empty();
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
           side: BorderSide(
@@ -737,7 +737,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         widget.isForceClosed
                             ? Icons.warning_amber_rounded
                             : Icons.lock,
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                         size: 24,
                       ),
                     ),
@@ -1043,7 +1043,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white))
+                                    strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
                             : const Icon(Icons.lock, size: 18),
                         label: Text(
                           _isClosing

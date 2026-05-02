@@ -30,6 +30,7 @@ import '../../services/staff/attendance_auto_absent_service.dart';
 import '../attendance/AttendanceScreen.dart';
 import '../../services/core/GlobalSearchService.dart';
 import '../../services/core/ScreenActionService.dart';
+import '../large/analytics_screen_large.dart';
 
 // ── NEW: Helper class for Submenus ──
 class SidebarSection {
@@ -47,7 +48,7 @@ class _SidebarColors {
   static const Color surfaceContainerLowest = Color(0xFF202124); // Main Bg
   static const Color surfaceContainerLow = Color(0xFF303134); // Surface / Cards
   static const Color surfaceVariant = Color(0xFF303134); // Elevated Bg
-  static const Color outlineVariant = Color(0xFF3C4043); // Dividers & Borders
+  static const Color outlineVariant = Color(0xFF303134); // Dividers & Borders
   static const Color primaryText = Color(0xFFE8EAED); // Primary Text
   static const Color secondaryText =
       Color(0xFF9AA0A6); // Secondary Text & Icons
@@ -55,7 +56,7 @@ class _SidebarColors {
   // ── Keep legacy aliases so downstream widgets compile unchanged ──────────
   static const Color surfaceVariantLegacy = Color(0xFF303134);
   static const Color surfaceDim = Color(0xFF1A1A1A); // Nav Bar
-  static const Color surfaceContainerHigh = Color(0xFF3C4043);
+  static const Color surfaceContainerHigh = Color(0xFF303134);
   static const Color surfaceContainer = Color(0xFF303134);
   static const Color surface = Color(0xFF202124);
   static const Color onSurface = Color(0xFFE8EAED);
@@ -65,9 +66,9 @@ class _SidebarColors {
   static const Color onPrimaryContainer = Color(0xFF8AB4F8);
   static const Color primaryContainer = Color(0xFF303134);
   static const Color error = Color(0xFFEF5350);
-  static const Color surfaceBright = Color(0xFF3C4043);
+  static const Color surfaceBright = Color(0xFF303134);
   static const Color surfaceTint = Color(0xFF8AB4F8);
-  static const Color outline = Color(0xFF3C4043);
+  static const Color outline = Color(0xFF303134);
 }
 
 class HomeScreen extends StatefulWidget {
@@ -114,7 +115,8 @@ class _HomeScreenState extends State<HomeScreen> {
         [AppTab.kitchenDisplay, AppTab.centralKitchen]),
     SidebarSection('Supply Chain', Icons.inventory_2,
         [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
-    SidebarSection('Finance', Icons.account_balance_wallet, [AppTab.expenses]),
+    SidebarSection('Finance', Icons.account_balance_wallet,
+        [AppTab.expenses, AppTab.analytics]),
   ];
 
   BranchFilterService get branchFilter =>
@@ -920,7 +922,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 height: 70,
                 decoration: BoxDecoration(
                   color: isDark
-                      ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
+                      ? _SidebarColors.surfaceContainerLow
                       : Colors.white.withOpacity(0.9),
                   borderRadius:
                       BorderRadius.circular(35), // Heavy circular pill shape
@@ -1592,11 +1594,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
     final Color sidebarBg = isDark
-        ? _SidebarColors.surfaceContainerLow.withOpacity(0.85)
-        : Colors.white; // Pure white for crisp contrast
+        ? const Color(0xFF303134) // Google Surface
+        : Colors.white;
 
     final Color glassBorder = isDark
-        ? _SidebarColors.outlineVariant.withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.5) // Match SettingsScreenLarge
         : Colors.black.withOpacity(0.06); // Soft premium border
 
     return AnimatedContainer(
@@ -1624,11 +1626,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),
-        child: BackdropFilter(
-          filter: isDark
-              ? const ColorFilter.mode(Colors.black26, BlendMode.srcOver)
-              : const ColorFilter.mode(Colors.white10, BlendMode.srcOver),
-          child: Column(
+        child: Column(
             children: [
               _buildModernSidebarHeader(isDark),
               const Divider(
@@ -1677,7 +1675,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -1930,9 +1927,14 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           decoration: BoxDecoration(
             color: isSelected
-                ? activeColor.withOpacity(isDark ? 0.15 : 0.1)
+                ? activeColor.withOpacity(isDark ? 0.1 : 0.1)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isSelected
+                  ? activeColor.withOpacity(0.5)
+                  : Colors.transparent,
+            ),
           ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,

@@ -13,7 +13,7 @@ import '../../utils/currency_formatter.dart';
 // ─── Theme Colors (deepPurple-based to match app theme) ─────────────────────
 class _WColors {
   static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
-  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
+  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
   static Color primary(BuildContext context) => const Color(0xFF4A148C);
   static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
@@ -705,7 +705,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required IconData icon,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
@@ -757,7 +757,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     Widget? trailing,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.all(24),

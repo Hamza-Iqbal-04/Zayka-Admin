@@ -34,7 +34,7 @@ import '../../services/core/ScreenActionService.dart';
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {
   static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
-  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
+  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
   static Color primary(BuildContext context) => const Color(0xFF4A148C);
   static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
@@ -380,7 +380,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         children: [
           // ─── Tab Bar ───
           Container(
-            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
             child: TabBar(
               controller: _tabController,
               isScrollable: false,
@@ -926,7 +926,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
 
   Widget _buildNoBranchState(String message) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Center(
       child: Container(
@@ -1100,7 +1100,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     VoidCallback? onTap,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
@@ -1176,7 +1176,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     bool fillContent = false,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
@@ -1226,7 +1226,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
       context: context,
       builder: (context) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
-        final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+        final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
         final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
         return Dialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
@@ -1551,7 +1551,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
 
             // ─── Table layout ─────────────────────────────────────────
             final isDarkCat = Theme.of(context).brightness == Brightness.dark;
-            final catCardBg = isDarkCat ? const Color(0xFF3C4043) : Colors.white;
+            final catCardBg = isDarkCat ? const Color(0xFF303134) : Colors.white;
             final catGlassBorder = isDarkCat ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
@@ -1885,7 +1885,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
 
             // ─── Table layout ─────────────────────────────────────────
             final isDarkMenu = Theme.of(context).brightness == Brightness.dark;
-            final menuCardBg = isDarkMenu ? const Color(0xFF3C4043) : Colors.white;
+            final menuCardBg = isDarkMenu ? const Color(0xFF303134) : Colors.white;
             final menuGlassBorder = isDarkMenu ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),

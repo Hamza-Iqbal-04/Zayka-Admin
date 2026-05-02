@@ -325,6 +325,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         context.read<DashboardThemeService>().toggleDarkMode();
                       },
                       activeThumbColor: Theme.of(context).colorScheme.primary,
+                      activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
+                      inactiveTrackColor: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
+                      trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
                     ),
                   ),
                   _SettingsItem(
@@ -395,7 +398,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -609,7 +612,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(

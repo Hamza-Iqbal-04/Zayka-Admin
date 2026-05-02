@@ -49,7 +49,7 @@ const Color _darkScaffold        = Color(0xFF202124); // Main Background
 const Color _darkNavBar          = Color(0xFF1A1A1A); // Navigation / App Bar
 const Color _darkSurface         = Color(0xFF303134); // Surface / Cards
 const Color _darkSurfaceVariant  = Color(0xFF303134); // Elevated Background
-const Color _darkOutline         = Color(0xFF3C4043); // Dividers & Borders
+const Color _darkOutline         = Color(0xFF303134); // Dividers & Borders
 const Color _darkPrimaryText     = Color(0xFFE8EAED); // Primary Text
 const Color _darkSecondaryText   = Color(0xFF9AA0A6); // Secondary Text & Icons
 const Color _darkAccent          = Color(0xFF8AB4F8); // Accent / Primary App Color
@@ -409,7 +409,7 @@ class MyApp extends StatelessWidget {
               outlineVariant: _darkOutline,
             ),
             cardTheme: CardThemeData(
-              color: const Color(0xFF3C4043),    // Clearly pops against #202124 scaffold
+              color: const Color(0xFF303134),    // Clearly pops against #202124 scaffold
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               shape: RoundedRectangleBorder(

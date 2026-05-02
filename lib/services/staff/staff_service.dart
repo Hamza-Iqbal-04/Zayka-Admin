@@ -569,8 +569,7 @@ class StaffService {
     Query query = _db
         .collection('attendance')
         .where('date', isGreaterThanOrEqualTo: startStr)
-        .where('date', isLessThanOrEqualTo: endStr)
-        .orderBy('date', descending: true);
+        .where('date', isLessThanOrEqualTo: endStr);
 
     if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
       query = query.where('branchIds', arrayContains: selectedBranchId);

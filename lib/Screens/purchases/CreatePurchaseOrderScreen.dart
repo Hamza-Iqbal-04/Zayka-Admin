@@ -210,7 +210,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           ? null
           : AppBar(
               title: const Text('Create Purchase Order'),
-              backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               elevation: 0,
             ),
       body: Column(
@@ -219,7 +219,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                 border: Border(bottom: BorderSide(color: theme.dividerColor.withOpacity(0.1))),
               ),
               child: Row(
@@ -389,7 +389,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                   Expanded(
                                     child: Container(
                                       decoration: BoxDecoration(
-                                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                         borderRadius: BorderRadius.circular(14),
                                         border: Border.all(
                                             color: theme.dividerColor),
@@ -409,7 +409,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                 data: theme.copyWith(
                                                   colorScheme: theme.colorScheme.copyWith(
                                                     primary: theme.primaryColor,
-                                                    surface: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                                    surface: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                                     onSurface: theme.textTheme.bodyLarge?.color,
                                                   ),
                                                 ),
@@ -531,7 +531,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                           margin:
                                               const EdgeInsets.only(bottom: 12),
                                           decoration: BoxDecoration(
-                                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                             borderRadius:
                                                 BorderRadius.circular(12),
                                             border: Border.all(
@@ -943,7 +943,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         decoration: InputDecoration(
           labelText: 'Ingredient *',
           filled: true,
-          fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white : Colors.white,
+          fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white : Colors.white,
           prefixIcon: Icon(Icons.inventory_2_outlined,
               size: 20, color: theme.primaryColor.withOpacity(0.6)),
           suffixIcon:
@@ -978,7 +978,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: theme.brightness == Brightness.dark 
           ? Border.all(color: theme.dividerColor.withOpacity(0.05))
@@ -1027,7 +1027,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             ? Icon(icon, color: theme.primaryColor.withOpacity(0.6), size: 20)
             : null,
         filled: true,
-        fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white : Colors.white,
+        fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white : Colors.white,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
@@ -1069,7 +1069,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           builder: (ctx) => Container(
             padding: const EdgeInsets.symmetric(vertical: 20),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             child: Column(
@@ -1145,7 +1145,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         decoration: InputDecoration(
           labelText: label,
           filled: true,
-          fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white : Colors.white,
+          fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white : Colors.white,
           prefixIcon: Icon(icon ?? Icons.label_outline,
               size: 20, color: theme.primaryColor.withOpacity(0.6)),
           suffixIcon:
@@ -1467,7 +1467,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
       padding: const EdgeInsets.symmetric(vertical: 20),
       height: MediaQuery.of(context).size.height * 0.7,
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Column(

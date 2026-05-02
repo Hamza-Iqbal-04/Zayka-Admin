@@ -1432,6 +1432,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
           trailing: Switch.adaptive(
             value: isOpen,
             activeColor: Colors.green,
+            activeTrackColor: Colors.green.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
+            inactiveTrackColor: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
+            trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
             onChanged: (val) {
               setState(() {
                 _workingHours[day] = _workingHours[day] ?? {};

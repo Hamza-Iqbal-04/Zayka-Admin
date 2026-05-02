@@ -92,7 +92,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      color: isDark ? const Color(0xFF3C4043) : Colors.white,
+      color: isDark ? const Color(0xFF303134) : Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Column(
         children: [
@@ -319,7 +319,7 @@ class _RecipeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final r = recipe;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(

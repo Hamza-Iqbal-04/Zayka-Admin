@@ -349,7 +349,7 @@ class _OrdersScreenState extends State<OrdersScreen>
 
   Widget _buildOrderTypeTabs() {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       child: TabBar(
         controller: _tabController,
         indicatorSize: TabBarIndicatorSize.tab,
@@ -368,7 +368,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     return Container(
       margin: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -1923,7 +1923,7 @@ class _OrderCardState extends State<_OrderCard> {
       clipBehavior:
           Clip.antiAlias, // Ensure banner doesn't overflow rounded corners
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -3204,7 +3204,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         child: Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, borderRadius: BorderRadius.circular(20)),
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, borderRadius: BorderRadius.circular(20)),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,

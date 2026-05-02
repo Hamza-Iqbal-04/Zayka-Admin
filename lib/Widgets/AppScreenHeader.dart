@@ -36,7 +36,7 @@ class AppScreenHeader extends StatelessWidget {
     final primary = theme.colorScheme.primary;
 
     final Color surface =
-        isDark ? const Color(0xFF101010) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF101010) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
     final Color borderColor =
         isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.07);
     final Color titleColor =

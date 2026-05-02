@@ -34,7 +34,7 @@ class TableOrdersDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
         side: BorderSide(
@@ -827,7 +827,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.grey.withValues(alpha: 0.12)),
             boxShadow: [
@@ -854,7 +854,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.7),
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(14),
               ),
               child: const Center(
@@ -1307,7 +1307,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
+            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
           ),
         ],
       ),

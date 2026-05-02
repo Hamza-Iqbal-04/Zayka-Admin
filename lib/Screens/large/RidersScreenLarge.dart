@@ -306,7 +306,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     // ✅ 2. PREMIUM BOX STYLES: Match MainScreen's floating circular containers
     final bool isDark = theme.brightness == Brightness.dark;
     final Color cardBg =
-        isDark ? const Color(0xFF3C4043) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -814,7 +814,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
           Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               shape: BoxShape.circle,
               border: Border.all(
                 color: isOnline ? Colors.green : Colors.orange,
@@ -839,7 +839,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 color: isOnline ? Colors.green : Colors.orange,
                 shape: BoxShape.circle,
                 border:
-                    Border.all(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, width: 2),
+                    Border.all(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, width: 2),
               ),
             ),
           ),
@@ -1299,7 +1299,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold,
-                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                         ),
                                       ),
                                     ),
@@ -1324,7 +1324,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 ),
                 Container(
                   padding: const EdgeInsets.all(16),
-                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                   child: Row(
                     children: [
                       Icon(Icons.info_outline,
@@ -1491,7 +1491,7 @@ class _DriverListTile extends StatelessWidget {
                       color: statusColor,
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, width: 2),
+                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, width: 2),
                     ),
                   ),
                 ),
@@ -2282,7 +2282,7 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     final inputDecoration = InputDecoration(
       filled: true,
-      fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: theme.dividerColor)),
@@ -2300,7 +2300,7 @@ class _DriverDialogState extends State<_DriverDialog> {
     );
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520, maxHeight: 850),
@@ -2325,7 +2325,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         borderRadius: BorderRadius.circular(12)),
                     child: Icon(
                       _isEdit ? Icons.edit : Icons.person_add,
-                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                       size: 28,
                     ),
                   ),
@@ -2336,7 +2336,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                       Text(
                         _isEdit ? 'Edit Rider' : 'Add New Rider',
                         style: TextStyle(
-                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                             fontSize: 22,
                             fontWeight: FontWeight.bold),
                       ),
@@ -2547,7 +2547,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: theme.dividerColor),
                         ),
@@ -2670,7 +2670,7 @@ class _DriverDialogState extends State<_DriverDialog> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                 border: Border(top: BorderSide(color: theme.dividerColor)),
                 borderRadius:
                     const BorderRadius.vertical(bottom: Radius.circular(20)),
@@ -2826,7 +2826,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3044,7 +3044,7 @@ class _OrderHistoryCard extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
         boxShadow: [
@@ -3147,7 +3147,7 @@ class _OrderHistoryCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                 border: Border.all(color: theme.dividerColor),
                 borderRadius: BorderRadius.circular(12),
               ),

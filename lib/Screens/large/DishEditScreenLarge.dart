@@ -33,9 +33,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   ThemeData get _theme => Theme.of(context);
   bool get _isDark => _theme.brightness == Brightness.dark;
   Color get _primary => _theme.colorScheme.primary;
-  Color get _surface => _isDark ? const Color(0xFF3C4043) : Colors.white;
+  Color get _surface => _isDark ? const Color(0xFF303134) : Colors.white;
   Color get _fieldSurface => _isDark
-      ? (_theme.inputDecorationTheme.fillColor ?? const Color(0xFF3C4043))
+      ? (_theme.inputDecorationTheme.fillColor ?? const Color(0xFF303134))
       : Colors.white;
   Color get _subtleSurface =>
       _isDark ? _theme.colorScheme.surface : Colors.grey[50]!;

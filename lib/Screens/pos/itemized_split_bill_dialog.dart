@@ -266,7 +266,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             : 1000,
         height: MediaQuery.of(context).size.height * 0.88,
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
             color: Theme.of(context).brightness == Brightness.dark
@@ -318,7 +318,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               borderRadius: BorderRadius.circular(14),
             ),
             child:
-                Icon(Icons.call_split, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, size: 24),
+                Icon(Icons.call_split, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 24),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -385,7 +385,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       child: Center(
                         child: isCompleted
                             ? Icon(Icons.check,
-                                color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, size: 16)
+                                color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 16)
                             : Text(
                                 '${i + 1}',
                                 style: TextStyle(
@@ -684,7 +684,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               child: Text(
                 person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
                 style: TextStyle(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                     fontWeight: FontWeight.bold,
                     fontSize: 14),
               ),
@@ -1039,7 +1039,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             child: Text(
               person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
               style: TextStyle(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                   fontWeight: FontWeight.bold,
                   fontSize: 9),
             ),
@@ -1112,7 +1112,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             CircleAvatar(
               radius: 10,
               backgroundColor: person.color.withValues(alpha: 0.3),
-              child: Icon(Icons.add, size: 12, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
+              child: Icon(Icons.add, size: 12, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
             ),
             const SizedBox(width: 6),
             Text(
@@ -1149,7 +1149,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: person.color.withValues(alpha: 0.2)),
         boxShadow: [
@@ -1173,7 +1173,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       ? person.name[0].toUpperCase()
                       : '?',
                   style: TextStyle(
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                       fontWeight: FontWeight.bold,
                       fontSize: 14),
                 ),
@@ -1338,12 +1338,12 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             'Collected',
             '${AppConstants.currencySymbol}${_paidTotal().toStringAsFixed(2)}',
           ),
-          Container(width: 1, height: 36, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withOpacity(0.24)),
+          Container(width: 1, height: 36, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.24)),
           _buildProgressMetric(
             'Remaining',
             '${AppConstants.currencySymbol}${_remainingTotal().toStringAsFixed(2)}',
           ),
-          Container(width: 1, height: 36, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withOpacity(0.24)),
+          Container(width: 1, height: 36, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.24)),
           _buildProgressMetric(
             'Paid',
             '$paidCount / ${_people.length}',
@@ -1361,7 +1361,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             label,
             style: TextStyle(
               fontSize: 11,
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withOpacity(0.6),
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.6),
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -1688,7 +1688,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: Theme.of(context).dividerColor),
           ),
@@ -1751,7 +1751,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
         borderRadius:
             const BorderRadius.vertical(bottom: Radius.circular(24)),
@@ -1785,7 +1785,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
+                          strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
                     )
                   : Icon(
                       _currentStep == 2

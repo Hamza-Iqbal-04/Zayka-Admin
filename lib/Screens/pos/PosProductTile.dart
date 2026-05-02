@@ -104,7 +104,7 @@ class PosProductTile extends StatelessWidget {
                 Positioned.fill(
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.5),
+                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withValues(alpha: 0.5),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Center(
@@ -118,7 +118,7 @@ class PosProductTile extends StatelessWidget {
                         child: Text(
                           unavailableLabel,
                           style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                           ),

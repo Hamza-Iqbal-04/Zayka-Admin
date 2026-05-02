@@ -515,7 +515,7 @@ class _TodayKpiRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
             color: highlight
@@ -640,7 +640,7 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
             color: const Color(0xFFFCD34D).withOpacity(0.4)),
@@ -846,7 +846,7 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
             color: const Color(0xFFEF4444).withOpacity(0.3)),
@@ -935,7 +935,7 @@ class _AttendanceTable extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
       ),
@@ -1917,7 +1917,7 @@ class _BranchDropdown extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           color: selected != null
               ? primaryColor.withOpacity(0.08)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.business, size: 15, color: primaryColor),
@@ -1983,7 +1983,7 @@ class _DateRangeButton extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border.all(color: theme.dividerColor),
           borderRadius: BorderRadius.circular(10),
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2055,7 +2055,7 @@ class _StatusFilterChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           color: selected != null
               ? (_statusColor[selected!] ?? primaryColor).withOpacity(0.08)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2386,7 +2386,7 @@ class _SettingsCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
       ),

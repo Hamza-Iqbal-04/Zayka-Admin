@@ -128,7 +128,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final bgColor = isDark ? const Color(0xFF303134) : Colors.white;
     final surfaceColor =
         isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50]!;
 

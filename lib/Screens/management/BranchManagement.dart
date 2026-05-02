@@ -650,15 +650,22 @@ class _BranchCard extends StatelessWidget {
     final isCentralKitchen = data['isCentralKitchen'] ?? false;
     final brand = data['brand'] as String? ?? '';
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder = isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+            color: isDark ? Colors.black.withOpacity(0.4) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -2553,15 +2560,22 @@ class _BranchCardLarge extends StatelessWidget {
     final deliveryFee = (data['deliveryFee'] as num?)?.toDouble() ?? 0.0;
     final tables = data['Tables'] as Map? ?? {};
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder = isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+            color: isDark ? Colors.black.withOpacity(0.4) : Colors.black.withOpacity(0.06),
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),

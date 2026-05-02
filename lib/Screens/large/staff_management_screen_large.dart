@@ -255,7 +255,7 @@ class _MetricBentoGrid extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder =
-        isDark ? const Color(0xFF3C4043) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -363,7 +363,7 @@ class _StreamMetricCard extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder =
-        isDark ? const Color(0xFF3C4043) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -484,7 +484,7 @@ class _StaffDirectoryTable extends StatelessWidget {
     final Color innerBoxBg =
         isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
     final Color glassBorder =
-        isDark ? const Color(0xFF3C4043) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -1414,7 +1414,7 @@ class _ShiftSchedulingSection extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder =
-        isDark ? const Color(0xFF3C4043) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -1725,7 +1725,7 @@ class _AttendanceSidebar extends StatelessWidget {
     final Color innerBoxBg =
         isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
     final Color glassBorder =
-        isDark ? const Color(0xFF3C4043) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark

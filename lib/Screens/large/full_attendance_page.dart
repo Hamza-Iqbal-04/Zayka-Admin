@@ -833,7 +833,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
   Widget _buildFilterStrip(ThemeData theme, bool isDark, Color pc) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         border: Border(bottom: BorderSide(color: theme.dividerColor)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 10),
@@ -937,7 +937,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color:  active ? color.withOpacity(0.1) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          color:  active ? color.withOpacity(0.1) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           border: Border.all(
               color: active ? color.withOpacity(0.4) : theme.dividerColor),
           borderRadius: BorderRadius.circular(8),
@@ -1099,7 +1099,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         border: Border.all(
             color: active ? pc.withOpacity(0.5) : theme.dividerColor),
         borderRadius: BorderRadius.circular(10),
-        color: active ? pc.withOpacity(0.08) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: active ? pc.withOpacity(0.08) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(icon, size: 14, color: active ? pc : theme.hintColor),
@@ -1123,7 +1123,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
         boxShadow: [
@@ -1407,7 +1407,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: theme.dividerColor),
             ),

@@ -76,7 +76,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
         if (widget.isSubmittingOrder || _isProcessingDeletion)
           Positioned.fill(
             child: Container(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.7),
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withValues(alpha: 0.7),
               child: Center(
                 child: CircularProgressIndicator(
                   color:
@@ -282,7 +282,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   borderRadius: BorderRadius.circular(10)),
             ),
             child:
-                Text('Clear All', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
+                Text('Clear All', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
           ),
         ],
       ),
@@ -613,7 +613,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
@@ -813,7 +813,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
+            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
           ),
         ],
       ),
@@ -1312,7 +1312,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
+            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
           ),
         ],
       ),
@@ -1553,7 +1553,7 @@ class _CartItemTile extends StatelessWidget {
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         color: Colors.red,
-        child: Icon(Icons.delete_outline, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
+        child: Icon(Icons.delete_outline, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1806,7 +1806,7 @@ class _CartItemTile extends StatelessWidget {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
+            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
           ),
         ],
       ),

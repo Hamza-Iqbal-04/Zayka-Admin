@@ -159,7 +159,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                 color: primaryColor,
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                     width: 4),
                                 boxShadow: [
                                   BoxShadow(
@@ -235,7 +235,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                   hintText: 'e.g. 4A148C',
                                   prefixText: '# ',
                                   filled: true,
-                                  fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                                  fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(color: glassBorder),
@@ -317,7 +317,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                       shape: BoxShape.circle,
                       border: Border.all(
                         color: isSelected
-                            ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white
+                            ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white
                             : glassBorder,
                         width: isSelected ? 4 : 1,
                       ),

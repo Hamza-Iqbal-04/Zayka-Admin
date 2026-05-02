@@ -77,7 +77,7 @@ class _SupplierCardState extends State<SupplierCard> {
     final theme = Theme.of(context);
 
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),

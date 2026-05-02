@@ -421,7 +421,7 @@ class _PosScreenState extends State<PosScreen> {
           final theme = Theme.of(context);
           final isDark = theme.brightness == Brightness.dark;
           final Color cardBg =
-              isDark ? const Color(0xFF3C4043) : Colors.white;
+              isDark ? const Color(0xFF303134) : Colors.white;
           final Color glassBorder = isDark
               ? const Color(0xFF3C4043).withOpacity(0.15)
               : Colors.black.withOpacity(0.06);
@@ -534,7 +534,7 @@ class _PosScreenState extends State<PosScreen> {
           decoration: BoxDecoration(
             color: Theme.of(context).brightness == Brightness.dark
                 ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -642,7 +642,7 @@ class _PosScreenState extends State<PosScreen> {
           decoration: BoxDecoration(
             color: Theme.of(context).brightness == Brightness.dark
                 ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -713,7 +713,7 @@ class _PosScreenState extends State<PosScreen> {
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
             ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -1143,8 +1143,11 @@ class _PosScreenState extends State<PosScreen> {
           curve: Curves.easeInOut,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           decoration: BoxDecoration(
-            color: isSelected ? color : Colors.transparent,
+            color: isSelected ? color.withOpacity(0.1) : Colors.transparent,
             borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: isSelected ? color.withOpacity(0.5) : Colors.transparent,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1152,7 +1155,7 @@ class _PosScreenState extends State<PosScreen> {
               Icon(
                 icon,
                 size: 18,
-                color: isSelected ? Colors.white : Colors.grey[600],
+                color: isSelected ? color : Colors.grey[600],
               ),
               const SizedBox(width: 6),
               Text(
@@ -1160,7 +1163,7 @@ class _PosScreenState extends State<PosScreen> {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected ? Colors.white : Colors.grey[700],
+                  color: isSelected ? color : Colors.grey[700],
                 ),
               ),
             ],

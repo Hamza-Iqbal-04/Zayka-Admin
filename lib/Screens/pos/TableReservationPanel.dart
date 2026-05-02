@@ -377,7 +377,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     return Container(
       color: isDark
           ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Form(
@@ -801,7 +801,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
       dropdownColor:
-          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
     );
   }
 
@@ -829,7 +829,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         Container(
           color: isDark
               ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           child: TabBar(
             controller: _tabController,
             labelColor: const Color(0xFF8AB4F8),
@@ -933,7 +933,7 @@ class _ReservationCard extends StatelessWidget {
     final statusColor = _statusColor(status);
     final bgColor = isDark
         ? Colors.white.withOpacity(0.03)
-        : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
+        : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),

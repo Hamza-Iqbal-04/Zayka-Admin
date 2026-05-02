@@ -311,7 +311,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         decoration: BoxDecoration(
           color: isSelected
               ? theme.colorScheme.primary.withOpacity(isDark ? 0.18 : 0.1)
-              : (isDark ? const Color(0xFF3C4043) : Colors.white),
+              : (isDark ? const Color(0xFF303134) : Colors.white),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: isSelected

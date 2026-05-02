@@ -41,7 +41,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
             width: 350, // Fixed width for categories
             child: Container(
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF3C4043) : Colors.white,
+                color: isDark ? const Color(0xFF303134) : Colors.white,
                 border: Border(right: BorderSide(
                   color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
                 )),
@@ -110,7 +110,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF3C4043) : Colors.white,
+        color: isDark ? const Color(0xFF303134) : Colors.white,
         border: Border(bottom: BorderSide(
           color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         )),
@@ -147,7 +147,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF3C4043) : Colors.white,
+        color: isDark ? const Color(0xFF303134) : Colors.white,
         border: Border(bottom: BorderSide(
           color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         )),
@@ -284,7 +284,7 @@ class _CategoriesList extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: isSelected
                         ? primary
-                        : (isDark ? const Color(0xFF3C4043) : Colors.white),
+                        : (isDark ? const Color(0xFF303134) : Colors.white),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: isSelected

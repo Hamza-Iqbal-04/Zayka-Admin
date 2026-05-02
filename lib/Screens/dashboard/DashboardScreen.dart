@@ -80,7 +80,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isDark = themeService.isDarkMode;
 
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
-    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
+    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
     final textColor = Theme.of(context).colorScheme.primary;
 
     return Scaffold(
@@ -187,7 +187,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -312,7 +312,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildEnhancedRecentOrdersSection(BuildContext context) {
     final isDark = context.watch<DashboardThemeService>().isDarkMode;
-    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
+    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
     final accentColor = Theme.of(context).colorScheme.primary;
 
@@ -756,7 +756,7 @@ class _EnhancedOrderListItem extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),

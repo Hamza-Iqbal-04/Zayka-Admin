@@ -235,7 +235,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             colorScheme: Theme.of(context).colorScheme.copyWith(
               primary: Theme.of(context).colorScheme.primary,
               onPrimary: Colors.white,
-              surface: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              surface: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
               onSurface: Theme.of(context).textTheme.bodyLarge?.color,
             ),
           ),
@@ -260,33 +260,38 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   @override
   Widget build(BuildContext context) {
     // Wire up global search service
-    _globalSearchQuery = context.watch<GlobalSearchService>().query.toLowerCase();
+    _globalSearchQuery =
+        context.watch<GlobalSearchService>().query.toLowerCase();
     final isLarge = MediaQuery.of(context).size.width > 900;
-    
+
     if (isLarge) {
       return _buildZenithLayout();
     }
 
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        backgroundColor:
+            theme.brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
         centerTitle: true,
-        iconTheme: IconThemeData(color: Theme.of(context).colorScheme.primary),
+        iconTheme: IconThemeData(color: primary),
         title: Text(
           'Order History',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Theme.of(context).colorScheme.primary,
-            fontSize: 24,
+            color: primary,
+            fontSize: 20,
           ),
         ),
         actions: [
           IconButton(
             icon: Icon(
               _startDate != null ? Icons.filter_alt : Icons.filter_alt_outlined,
-              color: const Color(0xFF8AB4F8),
+              color: primary,
             ),
             onPressed: () => _selectDateRange(context),
           ),
@@ -311,13 +316,12 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               if (_startDate != null)
                 Container(
                   width: double.infinity,
-                  color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
+                  color: primary.withOpacity(0.05),
                   padding:
                       const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
                   child: Text(
                     'Filtering: ${DateFormat('MMM d').format(_startDate!)} - ${DateFormat('MMM d').format(_endDate!)}',
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: primary, fontWeight: FontWeight.bold),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -336,10 +340,14 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   Widget _buildZenithLayout() {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final primaryColor = theme.primaryColor;
+    final primary = theme.colorScheme.primary;
     final screenWidth = MediaQuery.of(context).size.width;
     final isSmallZenith = screenWidth < 1200;
-    
+
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     return Container(
       color: theme.scaffoldBackgroundColor,
       child: SingleChildScrollView(
@@ -347,7 +355,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildKPIGrid(primaryColor, isSmallZenith),
+            _buildKPIGrid(primary, isSmallZenith, isDark, cardBg, glassBorder),
             const SizedBox(height: 32),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -355,12 +363,12 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                 // Filter Sidebar
                 SizedBox(
                   width: 280,
-                  child: _buildFilterSidebar(primaryColor),
+                  child: _buildFilterSidebar(primary, isDark, cardBg, glassBorder),
                 ),
                 const SizedBox(width: 32),
                 // Data Table Section
                 Expanded(
-                  child: _buildTransactionTable(primaryColor),
+                  child: _buildTransactionTable(primary, isDark, cardBg, glassBorder),
                 ),
               ],
             ),
@@ -371,12 +379,18 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Widget _buildZenithHeader(Color primaryColor) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+        color: cardBg,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.04),
@@ -399,7 +413,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               foregroundColor: primaryColor,
               elevation: 0,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape:
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               textStyle: const TextStyle(fontWeight: FontWeight.bold),
             ),
           ),
@@ -419,8 +434,10 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                 backgroundColor: Colors.red.withOpacity(0.1),
                 foregroundColor: Colors.red,
                 elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
                 textStyle: const TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
@@ -431,10 +448,15 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Widget _buildSearchBox(Color primaryColor) {
+    final theme = Theme.of(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(Icons.search, size: 20, color: _searchQuery.isNotEmpty ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor),
+        Icon(Icons.search,
+            size: 20,
+            color: _searchQuery.isNotEmpty
+                ? theme.colorScheme.primary
+                : theme.hintColor),
         const SizedBox(width: 12),
         SizedBox(
           width: 300,
@@ -442,7 +464,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             controller: _searchController,
             decoration: InputDecoration(
               hintText: 'Search orders...',
-              hintStyle: TextStyle(fontSize: 13, color: Theme.of(context).disabledColor),
+              hintStyle: TextStyle(fontSize: 13, color: theme.hintColor),
               border: InputBorder.none,
               contentPadding: const EdgeInsets.symmetric(vertical: 15),
             ),
@@ -453,7 +475,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         ),
         if (_searchQuery.isNotEmpty)
           IconButton(
-            icon: Icon(Icons.close, size: 16, color: Theme.of(context).disabledColor),
+            icon: Icon(Icons.close, size: 16, color: theme.hintColor),
             onPressed: () {
               _searchController.clear();
               setState(() => _searchQuery = '');
@@ -463,7 +485,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildKPIGrid(Color primaryColor, bool isSmallZenith) {
+  Widget _buildKPIGrid(Color primary, bool isSmallZenith, bool isDark,
+      Color cardBg, Color glassBorder) {
     return GridView.count(
       shrinkWrap: true,
       crossAxisCount: isSmallZenith ? 2 : 4,
@@ -472,23 +495,52 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       childAspectRatio: isSmallZenith ? 2.8 : 2.0,
       physics: const NeverScrollableScrollPhysics(),
       children: [
-        _buildKPICard('Total Sales', 'QAR ${_totalSalesMTD.toStringAsFixed(0)}', '', Icons.payments, primaryColor),
-        _buildKPICard('Avg Order Value', 'QAR ${_avgOrderValue.toStringAsFixed(2)}', '', Icons.shopping_bag, Colors.orange),
-        _buildKPICard('Fulfillment Rate', '${_fulfillmentRate.toStringAsFixed(1)}%', '', Icons.verified, primaryColor),
-        _buildKPICard('Successful Orders', _successfulDeliveries.toString(), '', Icons.local_shipping, Colors.green),
+        _buildKPICard('Total Sales', 'QAR ${_totalSalesMTD.toStringAsFixed(0)}',
+            '', Icons.payments, primary, isDark, cardBg, glassBorder),
+        _buildKPICard(
+            'Avg Order Value',
+            'QAR ${_avgOrderValue.toStringAsFixed(2)}',
+            '',
+            Icons.shopping_bag,
+            Colors.orange,
+            isDark,
+            cardBg,
+            glassBorder),
+        _buildKPICard(
+            'Fulfillment Rate',
+            '${_fulfillmentRate.toStringAsFixed(1)}%',
+            '',
+            Icons.verified,
+            primary,
+            isDark,
+            cardBg,
+            glassBorder),
+        _buildKPICard('Successful Orders', _successfulDeliveries.toString(), '',
+            Icons.local_shipping, Colors.green, isDark, cardBg, glassBorder),
       ],
     );
   }
 
-  Widget _buildKPICard(String label, String value, String trend, IconData icon, Color accent) {
+  Widget _buildKPICard(String label, String value, String trend, IconData icon,
+      Color accent, bool isDark, Color cardBg, Color glassBorder) {
+    final theme = Theme.of(context);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(color: Theme.of(context).colorScheme.onSurface.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4)),
-        ],
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -499,11 +551,22 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Flexible(
-                child: Text(label.toUpperCase(), 
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Theme.of(context).textTheme.bodySmall?.color, letterSpacing: 1.2),
-                  overflow: TextOverflow.ellipsis),
+                child: Text(label.toUpperCase(),
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: theme.hintColor,
+                        letterSpacing: 1.2),
+                    overflow: TextOverflow.ellipsis),
               ),
-              Icon(icon, color: accent, size: 20),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(isDark ? 0.2 : 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: accent, size: 18),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -514,10 +577,18 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
-                Text(value, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                Text(value,
+                    style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        color: theme.textTheme.bodyLarge?.color)),
                 if (trend.isNotEmpty) ...[
                   const SizedBox(width: 8),
-                  Text(trend, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: accent)),
+                  Text(trend,
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: accent)),
                 ],
               ],
             ),
@@ -527,14 +598,28 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildFilterSidebar(Color primaryColor) {
+  Widget _buildFilterSidebar(
+      Color primary, bool isDark, Color cardBg, Color glassBorder) {
+    final theme = Theme.of(context);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
     return Column(
       children: [
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Theme.of(context).dividerColor),
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: glassBorder),
+            boxShadow: premiumShadow,
           ),
           padding: const EdgeInsets.all(24),
           child: Column(
@@ -543,60 +628,79 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('ADVANCED FILTER', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, letterSpacing: 0.5)),
+                  const Text('ADVANCED FILTER',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5)),
                   TextButton(
                     onPressed: () {
                       setState(() {
-                        _startDate = null; _endDate = null;
-                        _statusFilter = 'All'; _sourceFilter = 'All'; _orderTypeFilter = 'All';
+                        _startDate = null;
+                        _endDate = null;
+                        _statusFilter = 'All';
+                        _sourceFilter = 'All';
+                        _orderTypeFilter = 'All';
                       });
                       _resetAndFetchOrders();
                     },
-                    child: const Text('RESET', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1)),
+                    child: Text('RESET',
+                        style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: primary,
+                            letterSpacing: 1)),
                   ),
                 ],
               ),
               const SizedBox(height: 24),
               _buildFilterLabel('Date Range'),
-              _buildDateFilterToggle(primaryColor),
+              _buildDateFilterToggle(primary, isDark, glassBorder),
               const SizedBox(height: 20),
               _buildFilterLabel('Order Type'),
-              _buildFilterChips(['All', 'Delivery', 'Takeaway', 'Pickup', 'Dine-in'], _orderTypeFilter, (val) {
+              _buildFilterChips(
+                  ['All', 'Delivery', 'Takeaway', 'Pickup', 'Dine-in'],
+                  _orderTypeFilter, (val) {
                 setState(() => _orderTypeFilter = val);
                 _resetAndFetchOrders();
-              }, primaryColor),
+              }, primary, isDark, glassBorder),
               const SizedBox(height: 20),
               _buildFilterLabel('Branch Location'),
-              Consumer<BranchFilterService>(
-                builder: (context, filter, child) {
-                  final userScope = Provider.of<UserScopeService>(context, listen: false);
-                  final branchIds = userScope.branchIds;
-                  final branchEntries = branchIds.map((id) => MapEntry(id, filter.getBranchName(id))).toList();
-                  
-                  return _buildFilterDropdown(
-                    ['All Branches', ...branchEntries.map((e) => e.value)], 
-                    filter.selectedBranchId == null ? 'All Branches' : filter.getBranchName(filter.selectedBranchId!),
+              Consumer<BranchFilterService>(builder: (context, filter, child) {
+                final userScope =
+                    Provider.of<UserScopeService>(context, listen: false);
+                final branchIds = userScope.branchIds;
+                final branchEntries =
+                    branchIds.map((id) => MapEntry(id, filter.getBranchName(id))).toList();
+
+                return _buildFilterDropdown(
+                    ['All Branches', ...branchEntries.map((e) => e.value)],
+                    filter.selectedBranchId == null
+                        ? 'All Branches'
+                        : filter.getBranchName(filter.selectedBranchId!),
                     (val) {
-                      if (val == 'All Branches') {
-                        filter.selectBranch(null);
-                      } else {
-                        final id = branchEntries.firstWhere((e) => e.value == val).key;
-                        filter.selectBranch(id);
-                      }
-                      _resetAndFetchOrders();
-                    }
-                  );
-                }
-              ),
+                  if (val == 'All Branches') {
+                    filter.selectBranch(null);
+                  } else {
+                    final id =
+                        branchEntries.firstWhere((e) => e.value == val).key;
+                    filter.selectBranch(id);
+                  }
+                  _resetAndFetchOrders();
+                }, isDark, glassBorder);
+              }),
               const SizedBox(height: 20),
               _buildFilterLabel('Order Source'),
-              _buildFilterChips(['All', 'App', 'Web', 'Talabat', 'Snoonu'], _sourceFilter, (val) {
+              _buildFilterChips(['All', 'App', 'Web', 'Talabat', 'Snoonu'],
+                  _sourceFilter, (val) {
                 setState(() => _sourceFilter = val);
                 _resetAndFetchOrders();
-              }, primaryColor),
+              }, primary, isDark, glassBorder),
               const SizedBox(height: 20),
               _buildFilterLabel('Status Filter'),
-              _buildFilterCheckboxGroup(['All', 'Delivered', 'Paid', 'Collected', 'Cancelled', 'Refunded', 'Pending'], primaryColor),
+              _buildFilterCheckboxGroup(
+                  ['All', 'Delivered', 'Paid', 'Collected', 'Cancelled', 'Refunded', 'Pending'],
+                  primary),
             ],
           ),
         ),
@@ -605,129 +709,211 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Widget _buildFilterLabel(String label) {
+    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Text(label.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: Theme.of(context).textTheme.bodySmall?.color, letterSpacing: 1.5)),
+      child: Text(label.toUpperCase(),
+          style: TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w900,
+              color: theme.hintColor,
+              letterSpacing: 1.5)),
     );
   }
 
-  Widget _buildDateFilterToggle(Color primaryColor) {
+  Widget _buildDateFilterToggle(Color primary, bool isDark, Color glassBorder) {
+    final theme = Theme.of(context);
     return InkWell(
       onTap: () => _selectDateRange(context),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(color: Theme.of(context).scaffoldBackgroundColor, borderRadius: BorderRadius.circular(8), border: Border.all(color: Theme.of(context).dividerColor)),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: glassBorder)),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              _startDate == null ? 'Last 30 Days' : '${DateFormat('MMM d').format(_startDate!)} - ${DateFormat('MMM d').format(_endDate!)}',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyLarge?.color),
+              _startDate == null
+                  ? 'Last 30 Days'
+                  : '${DateFormat('MMM d').format(_startDate!)} - ${DateFormat('MMM d').format(_endDate!)}',
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: theme.textTheme.bodyLarge?.color),
             ),
-            Icon(Icons.calendar_month, size: 16, color: primaryColor),
+            Icon(Icons.calendar_month, size: 16, color: primary),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildFilterDropdown(List<String> items, String current, ValueChanged<String?> onChanged) {
+  Widget _buildFilterDropdown(List<String> items, String current,
+      ValueChanged<String?> onChanged, bool isDark, Color glassBorder) {
+    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(color: Theme.of(context).scaffoldBackgroundColor, borderRadius: BorderRadius.circular(8), border: Border.all(color: Theme.of(context).dividerColor)),
+      decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: glassBorder)),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: items.contains(current) ? current : items.first,
           isExpanded: true,
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyLarge?.color, fontFamily: 'Inter'),
-          items: items.map((e) => DropdownMenuItem(value: e, child: Text(e, style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color)))).toList(),
+          dropdownColor: isDark ? const Color(0xFF303134) : Colors.white,
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: theme.textTheme.bodyLarge?.color,
+              fontFamily: 'Inter'),
+          items: items
+              .map((e) => DropdownMenuItem(
+                  value: e,
+                  child: Text(e,
+                      style: TextStyle(color: theme.textTheme.bodyLarge?.color))))
+              .toList(),
           onChanged: onChanged,
         ),
       ),
     );
   }
 
-  Widget _buildFilterChips(List<String> chips, String selected, ValueChanged<String> onSelect, Color primaryColor) {
+  Widget _buildFilterChips(List<String> chips, String selected,
+      ValueChanged<String> onSelect, Color primary, bool isDark, Color glassBorder) {
+    final theme = Theme.of(context);
     return Wrap(
-      spacing: 8, runSpacing: 8,
+      spacing: 8,
+      runSpacing: 8,
       children: chips.map((c) {
         final isSelected = selected == c;
         return InkWell(
           onTap: () => onSelect(c),
+          borderRadius: BorderRadius.circular(10),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: isSelected ? Theme.of(context).colorScheme.primary.withOpacity(0.1) : Theme.of(context).scaffoldBackgroundColor,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: isSelected ? Theme.of(context).colorScheme.primary.withOpacity(0.2) : Theme.of(context).dividerColor),
+              color: isSelected
+                  ? primary.withOpacity(0.1)
+                  : (isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB)),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: isSelected ? primary.withOpacity(0.3) : glassBorder),
             ),
-            child: Text(c, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: isSelected ? Theme.of(context).colorScheme.primary : Theme.of(context).textTheme.bodySmall?.color)),
+            child: Text(c,
+                style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    color: isSelected ? primary : theme.hintColor)),
           ),
         );
       }).toList(),
     );
   }
 
-  Widget _buildFilterCheckboxGroup(List<String> statuses, Color primaryColor) {
+  Widget _buildFilterCheckboxGroup(List<String> statuses, Color primary) {
+    final theme = Theme.of(context);
     return Column(
-      children: statuses.map((s) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 18, height: 18,
-              child: Checkbox(
-                value: _statusFilter == s, 
-                onChanged: (v) {
-                  if (v == true) {
+      children: statuses
+          .map((s) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: InkWell(
+                  onTap: () {
                     setState(() => _statusFilter = s);
                     _resetAndFetchOrders();
-                  }
-                }, 
-                activeColor: primaryColor, 
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3))
-              ),
-            ),
-            const SizedBox(width: 12),
-            Text(s, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Theme.of(context).textTheme.bodyLarge?.color)),
-          ],
-        ),
-      )).toList(),
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: Checkbox(
+                            value: _statusFilter == s,
+                            onChanged: (v) {
+                              if (v == true) {
+                                setState(() => _statusFilter = s);
+                                _resetAndFetchOrders();
+                              }
+                            },
+                            activeColor: primary,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(6))),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(s,
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: theme.textTheme.bodyLarge?.color)),
+                    ],
+                  ),
+                ),
+              ))
+          .toList(),
     );
   }
 
-  Widget _buildInsightTip(Color primaryColor) {
+  Widget _buildInsightTip(Color primary) {
+    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: primaryColor.withValues(alpha: 0.05),
+        color: primary.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: primaryColor.withValues(alpha: 0.1)),
+        border: Border.all(color: primary.withValues(alpha: 0.1)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.auto_awesome, color: primaryColor, size: 16),
+              Icon(Icons.auto_awesome, color: primary, size: 16),
               const SizedBox(width: 8),
-              Text('INSIGHT TIP', style: TextStyle(color: primaryColor, fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1)),
+              Text('INSIGHT TIP',
+                  style: TextStyle(
+                      color: primary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1)),
             ],
           ),
           const SizedBox(height: 12),
-          Text('Orders from Talabat have increased by 14% this week. Consider adjusting stock levels at Downtown HQ.', 
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.7), height: 1.5)),
+          Text(
+              'Orders from Talabat have increased by 14% this week. Consider adjusting stock levels at Downtown HQ.',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: theme.hintColor.withOpacity(0.7),
+                  height: 1.5)),
         ],
       ),
     );
   }
 
-  Widget _buildTransactionTable(Color primaryColor) {
+  Widget _buildTransactionTable(
+      Color primary, bool isDark, Color cardBg, Color glassBorder) {
+    final theme = Theme.of(context);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
+
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         children: [
@@ -736,54 +922,74 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('TRANSACTION RECORDS', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: -0.5, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                Text('TRANSACTION RECORDS',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.5,
+                        color: theme.textTheme.bodyLarge?.color)),
                 Row(
                   children: [
-                    _buildTableAction('EXPORT CSV', Icons.download, onTap: _exportToCSV),
+                    _buildTableAction('EXPORT CSV', Icons.download,
+                        onTap: _exportToCSV, isDark: isDark, glassBorder: glassBorder),
                     const SizedBox(width: 12),
-                    _buildTableAction('PRINT ALL', Icons.print, onTap: _printVisibleOrders),
+                    _buildTableAction('PRINT ALL', Icons.print,
+                        onTap: _printVisibleOrders, isDark: isDark, glassBorder: glassBorder),
                   ],
                 ),
               ],
             ),
           ),
           const Divider(height: 1),
-          _buildTableHeader(),
+          _buildTableHeader(isDark),
           const Divider(height: 1),
           if (_isLoading && _orders.isEmpty)
-            const Padding(padding: EdgeInsets.all(100), child: CircularProgressIndicator())
+            const Padding(
+                padding: EdgeInsets.all(100), child: CircularProgressIndicator())
           else if (_filteredOrders.isEmpty)
-            const Padding(padding: EdgeInsets.all(100), child: Text('No transactions found.'))
+            const Padding(
+                padding: EdgeInsets.all(100), child: Text('No transactions found.'))
           else
             ListView.separated(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: _filteredOrders.length,
-              separatorBuilder: (context, index) => Divider(height: 1, color: Theme.of(context).dividerColor),
+              separatorBuilder: (context, index) =>
+                  Divider(height: 1, color: glassBorder),
               itemBuilder: (context, index) {
                 final doc = _filteredOrders[index];
-                return _buildTransactionRow(doc.data() as Map<String, dynamic>, doc.id, primaryColor);
+                return _buildTransactionRow(
+                    doc.data() as Map<String, dynamic>, doc.id, primary, isDark);
               },
             ),
           const Divider(height: 1),
-          _buildPaginationFooter(),
+          _buildPaginationFooter(isDark),
         ],
       ),
     );
   }
 
-  Widget _buildTableAction(String label, IconData icon, {VoidCallback? onTap}) {
+  Widget _buildTableAction(String label, IconData icon,
+      {VoidCallback? onTap, required bool isDark, required Color glassBorder}) {
+    final theme = Theme.of(context);
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(color: (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey[50]), borderRadius: BorderRadius.circular(8), border: Border.all(color: Theme.of(context).dividerColor)),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: glassBorder)),
         child: Row(
           children: [
-            Icon(icon, size: 14, color: Theme.of(context).iconTheme.color?.withOpacity(0.6)),
+            Icon(icon, size: 14, color: theme.hintColor),
             const SizedBox(width: 8),
-            Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Theme.of(context).textTheme.bodyLarge?.color)),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    color: theme.textTheme.bodyLarge?.color)),
           ],
         ),
       ),
@@ -792,11 +998,16 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
   Color _getSourceColor(String source) {
     switch (source.toUpperCase()) {
-      case 'APP': return const Color(0xFF8AB4F8);
-      case 'TALABAT': return Colors.pink;
-      case 'SNOONU': return Colors.orange;
-      case 'WEB': return Colors.blue;
-      default: return Colors.grey;
+      case 'APP':
+        return const Color(0xFF8AB4F8);
+      case 'TALABAT':
+        return Colors.pink;
+      case 'SNOONU':
+        return Colors.orange;
+      case 'WEB':
+        return Colors.blue;
+      default:
+        return Colors.grey;
     }
   }
 
@@ -817,9 +1028,10 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     }
   }
 
-  Widget _buildTableHeader() {
+  Widget _buildTableHeader(bool isDark) {
+    final theme = Theme.of(context);
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
+      color: isDark ? const Color(0xFF202124).withOpacity(0.5) : const Color(0xFFF9FAFB),
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       child: Row(
         children: [
@@ -835,32 +1047,42 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Widget _buildHeaderCell(String label, double flex) {
+    final theme = Theme.of(context);
     return Expanded(
       flex: (flex * 10).toInt(),
-      child: Text(label.toUpperCase(), 
-          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Theme.of(context).textTheme.bodySmall?.color, letterSpacing: 1)),
+      child: Text(label.toUpperCase(),
+          style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w900,
+              color: theme.hintColor,
+              letterSpacing: 1)),
     );
   }
 
-  Widget _buildTransactionRow(Map<String, dynamic> data, String id, Color primaryColor) {
+  Widget _buildTransactionRow(
+      Map<String, dynamic> data, String id, Color primary, bool isDark) {
+    final theme = Theme.of(context);
     final status = data['status']?.toString() ?? 'unknown';
     final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
     final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-    final source = data['Order_source'] ?? (data['Order_type'] == 'delivery' ? 'APP' : 'POS');
-    
+    final source =
+        data['Order_source'] ?? (data['Order_type'] == 'delivery' ? 'APP' : 'POS');
+
     // Get branch name reliably
     final branchService = context.read<BranchFilterService>();
-    final branchId = (data['branchIds'] as List?)?.first?.toString() ?? data['branchId']?.toString();
-    final branch = branchId != null ? branchService.getBranchName(branchId) : 'N/A';
-    
+    final branchId =
+        (data['branchIds'] as List?)?.first?.toString() ?? data['branchId']?.toString();
+    final branch =
+        branchId != null ? branchService.getBranchName(branchId) : 'N/A';
+
     final payment = AppConstants.getPaymentDisplayText(data['paymentMethod']);
 
     return InkWell(
       onTap: () => _printOrder(id),
       onSecondaryTap: () => _showDetails(context, id, data),
-      hoverColor: Theme.of(context).colorScheme.primary.withOpacity(0.02),
+      hoverColor: primary.withOpacity(0.04),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: Row(
           children: [
             Expanded(
@@ -869,7 +1091,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                 OrderNumberHelper.getDisplayNumber(data, orderId: id),
                 style: TextStyle(
                   fontWeight: FontWeight.w900,
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                  color: theme.textTheme.bodyLarge?.color,
                   fontSize: 11,
                   fontFamily: 'Monospace',
                 ),
@@ -883,8 +1105,16 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(data['customerName'] ?? 'N/A', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Theme.of(context).textTheme.bodyLarge?.color)),
-                  Text(branch.toString().toUpperCase(), style: TextStyle(fontSize: 10, color: Theme.of(context).textTheme.bodySmall?.color, fontWeight: FontWeight.w500)),
+                  Text(data['customerName'] ?? 'N/A',
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: theme.textTheme.bodyLarge?.color)),
+                  Text(branch.toString().toUpperCase(),
+                      style: TextStyle(
+                          fontSize: 10,
+                          color: theme.hintColor,
+                          fontWeight: FontWeight.w700)),
                 ],
               ),
             ),
@@ -894,9 +1124,16 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(timestamp != null ? DateFormat('MMM d, yyyy').format(timestamp) : 'N/A', 
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Theme.of(context).textTheme.bodyLarge?.color)),
-                  Text(timestamp != null ? DateFormat('HH:mm:ss').format(timestamp) : '', style: TextStyle(fontSize: 10, color: Theme.of(context).textTheme.bodySmall?.color)),
+                  Text(
+                      timestamp != null
+                          ? DateFormat('MMM d, yyyy').format(timestamp)
+                          : 'N/A',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: theme.textTheme.bodyLarge?.color)),
+                  Text(timestamp != null ? DateFormat('HH:mm').format(timestamp) : '',
+                      style: TextStyle(fontSize: 10, color: theme.hintColor)),
                 ],
               ),
             ),
@@ -906,12 +1143,17 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('QAR ${totalAmount.toStringAsFixed(2)}', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                  Text('QAR ${totalAmount.toStringAsFixed(2)}',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w900,
+                          color: theme.textTheme.bodyLarge?.color)),
                   Row(
                     children: [
-                      Icon(Icons.credit_card, size: 12, color: Theme.of(context).disabledColor),
+                      Icon(Icons.credit_card, size: 10, color: theme.hintColor),
                       const SizedBox(width: 4),
-                      Text(payment, style: TextStyle(fontSize: 10, color: Theme.of(context).disabledColor)),
+                      Text(payment,
+                          style: TextStyle(fontSize: 10, color: theme.hintColor)),
                     ],
                   ),
                 ],
@@ -922,13 +1164,16 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               flex: 10,
               child: Center(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: _getSourceColor(source).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(4),
+                    color: _getSourceColor(source).withOpacity(isDark ? 0.2 : 0.1),
+                    borderRadius: BorderRadius.circular(6),
                   ),
-                  child: Text(source.toString().toUpperCase(), 
-                      style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: _getSourceColor(source))),
+                  child: Text(source.toString().toUpperCase(),
+                      style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w900,
+                          color: _getSourceColor(source))),
                 ),
               ),
             ),
@@ -936,17 +1181,28 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             Expanded(
               flex: 15,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: _getStatusColor(status).withValues(alpha: 0.1),
+                  color: _getStatusColor(status).withOpacity(isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(width: 6, height: 6, decoration: BoxDecoration(color: _getStatusColor(status), shape: BoxShape.circle)),
+                    Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                            color: _getStatusColor(status), shape: BoxShape.circle)),
                     const SizedBox(width: 8),
-                    Text(AppConstants.getStatusDisplayText(status), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: _getStatusColor(status))),
+                    Flexible(
+                      child: Text(AppConstants.getStatusDisplayText(status),
+                          style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                              color: _getStatusColor(status)),
+                          overflow: TextOverflow.ellipsis),
+                    ),
                   ],
                 ),
               ),
@@ -958,33 +1214,37 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   void _printOrder(String docId) async {
-    final doc = await FirebaseFirestore.instance.collection('Orders').doc(docId).get();
+    final doc =
+        await FirebaseFirestore.instance.collection('Orders').doc(docId).get();
     if (doc.exists && mounted) {
       await PrintingService.printReceipt(context, doc);
     }
   }
 
-
-  Widget _buildPaginationFooter() {
+  Widget _buildPaginationFooter(bool isDark) {
     if (!_hasMore) return const SizedBox.shrink();
-    
+    final primary = Theme.of(context).colorScheme.primary;
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 24),
+      padding: const EdgeInsets.symmetric(vertical: 32),
       decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
+        color: isDark ? const Color(0xFF202124).withOpacity(0.3) : const Color(0xFFF9FAFB),
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
       ),
       child: Center(
-        child: _isLoading 
-          ? const CircularProgressIndicator(strokeWidth: 2)
-          : TextButton.icon(
-              onPressed: _fetchOrders,
-              icon: const Icon(Icons.add_circle_outline, size: 18),
-              label: const Text('LOAD MORE TRANSACTIONS', 
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 1)),
-              style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.primary),
-            ),
+        child: _isLoading
+            ? const CircularProgressIndicator(strokeWidth: 2)
+            : TextButton.icon(
+                onPressed: _fetchOrders,
+                icon: const Icon(Icons.add_circle_outline, size: 18),
+                label: const Text('LOAD MORE TRANSACTIONS',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1)),
+                style: TextButton.styleFrom(foregroundColor: primary),
+              ),
       ),
     );
   }
@@ -1054,10 +1314,12 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       // Financials
       final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
       final tax = (data['tax'] as num?)?.toDouble() ??
-          (data['taxAmount'] as num?)?.toDouble() ?? 0.0;
+          (data['taxAmount'] as num?)?.toDouble() ??
+          0.0;
       final discount = (data['discountAmount'] as num?)?.toDouble() ??
           (data['discount'] as num?)?.toDouble() ??
-          (data['couponDiscount'] as num?)?.toDouble() ?? 0.0;
+          (data['couponDiscount'] as num?)?.toDouble() ??
+          0.0;
       final subtotal = totalAmount - tax + discount;
 
       // Payment — check all common field names
@@ -1072,11 +1334,13 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       final orderType = AppConstants.normalizeOrderType(
           data['Order_type']?.toString() ?? data['order_type']?.toString());
       final source = data['Order_source']?.toString() ??
-          data['order_source']?.toString() ?? 'N/A';
-      final phone = data['customerPhone']?.toString() ??
-          data['phone']?.toString() ?? 'N/A';
+          data['order_source']?.toString() ??
+          'N/A';
+      final phone =
+          data['customerPhone']?.toString() ?? data['phone']?.toString() ?? 'N/A';
       final notes = data['notes']?.toString() ??
-          data['specialInstructions']?.toString() ?? '';
+          data['specialInstructions']?.toString() ??
+          '';
 
       rows.add([
         q(orderNumber),
@@ -1112,8 +1376,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content:
-            Text('✅ Exported ${_filteredOrders.length} orders (18 columns)'),
+        content: Text('✅ Exported ${_filteredOrders.length} orders (18 columns)'),
         backgroundColor: Colors.green,
         duration: const Duration(seconds: 3),
       ),
@@ -1122,22 +1385,44 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
   void _printVisibleOrders() {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Bulk printing is not supported. Please select individual orders.'), backgroundColor: Colors.orange),
+      const SnackBar(
+          content: Text(
+              'Bulk printing is not supported. Please select individual orders.'),
+          backgroundColor: Colors.orange),
     );
   }
 
-  Widget _buildPageButton(IconData? icon, {String? label, bool isSelected = false, bool isActive = true}) {
+  Widget _buildPageButton(IconData? icon,
+      {String? label, bool isSelected = false, bool isActive = true}) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+
     return Container(
-      width: 32, height: 32,
+      width: 32,
+      height: 32,
       decoration: BoxDecoration(
-        color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[50],
+        color: isSelected ? primary : (isDark ? Colors.white10 : Colors.grey[50]),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[200]!),
+        border: Border.all(
+            color: isSelected
+                ? primary
+                : (isDark ? Colors.white24 : Colors.grey[200]!)),
       ),
       child: Center(
-        child: icon != null 
-          ? Icon(icon, size: 16, color: isActive ? (Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.grey[800]) : Colors.grey[300])
-          : Text(label!, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: isSelected ? Colors.white : (Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.grey[800]))),
+        child: icon != null
+            ? Icon(icon,
+                size: 16,
+                color: isActive
+                    ? (isDark ? Colors.white : Colors.grey[800])
+                    : Colors.grey[300])
+            : Text(label!,
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: isSelected
+                        ? Colors.white
+                        : (isDark ? Colors.white : Colors.grey[800]))),
       ),
     );
   }
@@ -1176,7 +1461,11 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             Icon(Icons.history, size: 80, color: Colors.grey[300]),
             const SizedBox(height: 16),
             Text('No completed orders found',
-                style: TextStyle(fontSize: 18, color: Theme.of(context).brightness == Brightness.dark ? Colors.white70 : Colors.grey[600])),
+                style: TextStyle(
+                    fontSize: 18,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white70
+                        : Colors.grey[600])),
           ],
         ),
       );
@@ -1220,6 +1509,8 @@ class _OrderHistoryItem extends StatelessWidget {
   Color _getStatusColor(String status) {
     switch (status.toLowerCase()) {
       case 'delivered':
+      case 'paid':
+      case 'collected':
         return Colors.green;
       case 'cancelled':
         return Colors.red;
@@ -1237,6 +1528,9 @@ class _OrderHistoryItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
     final data = orderDoc.data() as Map<String, dynamic>;
     final status = data['status']?.toString() ?? 'Unknown';
     final orderNumber =
@@ -1246,15 +1540,27 @@ class _OrderHistoryItem extends StatelessWidget {
     final customerName = data['customerName']?.toString() ?? 'Guest';
     final orderType = data['Order_type']?.toString() ?? 'Delivery';
 
-    return Card(
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
+    return Container(
       margin: const EdgeInsets.only(bottom: 16),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      elevation: 2,
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF303134) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: glassBorder),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(isDark ? 0.2 : 0.04),
+              blurRadius: 10,
+              offset: const Offset(0, 4)),
+        ],
+      ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         onTap: () => _showDetails(context),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1263,24 +1569,22 @@ class _OrderHistoryItem extends StatelessWidget {
                 children: [
                   Text(
                     'Order #$orderNumber',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 16),
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
                   ),
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: _getStatusColor(status).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                          color: _getStatusColor(status).withOpacity(0.5)),
+                      border:
+                          Border.all(color: _getStatusColor(status).withOpacity(0.3)),
                     ),
                     child: Text(
                       AppConstants.getStatusDisplayText(status),
                       style: TextStyle(
                         color: _getStatusColor(status),
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
                       ),
                     ),
                   ),
@@ -1289,77 +1593,91 @@ class _OrderHistoryItem extends StatelessWidget {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Icon(Icons.calendar_today, size: 14, color: Colors.grey[600]),
-                  const SizedBox(width: 4),
+                  Icon(Icons.calendar_today, size: 12, color: theme.hintColor),
+                  const SizedBox(width: 6),
                   Text(
                     timestamp != null
                         ? DateFormat('MMM d, yyyy • h:mm a').format(timestamp)
                         : 'No Date',
-                    style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.white70 : Colors.grey[600], fontSize: 13),
+                    style: TextStyle(color: theme.hintColor, fontSize: 12),
                   ),
                 ],
               ),
-              const Divider(height: 24),
+              const Divider(height: 32),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Customer',
-                          style:
-                              TextStyle(color: Colors.grey[600], fontSize: 12)),
-                      const SizedBox(height: 2),
+                      Text('CUSTOMER',
+                          style: TextStyle(
+                              color: theme.hintColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5)),
+                      const SizedBox(height: 4),
                       Text(customerName,
-                          style: const TextStyle(fontWeight: FontWeight.w500)),
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
                     ],
                   ),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      Text('Total',
-                          style:
-                              TextStyle(color: Colors.grey[600], fontSize: 12)),
-                      const SizedBox(height: 2),
+                      Text('TOTAL',
+                          style: TextStyle(
+                              color: theme.hintColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5)),
+                      const SizedBox(height: 4),
                       Text(
                         'QAR ${totalAmount.toStringAsFixed(2)}',
                         style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).colorScheme.primary),
+                            fontWeight: FontWeight.w900,
+                            fontSize: 16,
+                            color: primary),
                       ),
                     ],
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              // Show quick rejection reason if cancelled
+              const SizedBox(height: 16),
               if (status.toLowerCase() == 'cancelled' &&
                   data['cancellationReason'] != null)
                 Container(
                   width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(8),
+                  margin: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.red.shade100),
+                    color: Colors.red.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.red.withOpacity(0.1)),
                   ),
-                  child: Text(
-                    'Cancelled: ${data['cancellationReason']}',
-                    style: TextStyle(
-                        color: Colors.red.shade800,
-                        fontSize: 12,
-                        fontStyle: FontStyle.italic),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.info_outline, color: Colors.red, size: 14),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Cancelled: ${data['cancellationReason']}',
+                          style: TextStyle(
+                              color: Colors.red,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
 
               Container(
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.grey[100],
-                  borderRadius: BorderRadius.circular(8),
+                  color: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
                   children: [
@@ -1368,22 +1686,21 @@ class _OrderHistoryItem extends StatelessWidget {
                           ? Icons.delivery_dining
                           : Icons.storefront,
                       size: 16,
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : Colors.grey[700],
+                      color: primary,
                     ),
                     const SizedBox(width: 8),
                     Text(
                       orderType,
-                      style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Colors.grey[800],
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                     ),
                     const Spacer(),
-                    const Text('Tap for details',
-                        style: TextStyle(color: Colors.blue, fontSize: 12)),
+                    Text('View Details',
+                        style: TextStyle(
+                            color: primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900)),
                     const SizedBox(width: 4),
-                    const Icon(Icons.arrow_forward_ios,
-                        size: 10, color: Colors.blue),
+                    Icon(Icons.arrow_forward_ios, size: 10, color: primary),
                   ],
                 ),
               ),
@@ -1404,7 +1721,11 @@ class OrderDetailsDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Map<String, dynamic> orderData = data ?? (orderDoc?.data() as Map<String, dynamic>);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final Map<String, dynamic> orderData =
+        data ?? (orderDoc?.data() as Map<String, dynamic>);
     final id = orderId ?? orderDoc?.id ?? 'Unknown';
     final status = orderData['status']?.toString() ?? 'unknown';
     final orderNumber = OrderNumberHelper.getDisplayNumber(orderData, orderId: id);
@@ -1422,11 +1743,12 @@ class OrderDetailsDialog extends StatelessWidget {
     final Timestamp? rejectedAt = orderData['rejectedAt'];
 
     return Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        backgroundColor: isDark ? const Color(0xFF303134) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         child: Container(
           constraints: const BoxConstraints(maxWidth: 600),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(32),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1442,14 +1764,14 @@ class OrderDetailsDialog extends StatelessWidget {
                             'Order #$orderNumber',
                             style: TextStyle(
                                 fontSize: 22,
-                                fontWeight: FontWeight.bold,
-                                color: Theme.of(context).colorScheme.primary),
+                                fontWeight: FontWeight.w900,
+                                color: primary),
                           ),
+                          const SizedBox(height: 4),
                           Text(
                             DateFormat('MMM d, yyyy • h:mm a').format(
                                 (orderData['timestamp'] as Timestamp).toDate()),
-                            style: const TextStyle(
-                                color: Colors.grey, fontSize: 14),
+                            style: TextStyle(color: theme.hintColor, fontSize: 14),
                           ),
                         ],
                       ),
@@ -1459,119 +1781,139 @@ class OrderDetailsDialog extends StatelessWidget {
                         icon: const Icon(Icons.close)),
                   ],
                 ),
-                const Divider(height: 30),
+                const SizedBox(height: 24),
+                const Divider(),
+                const SizedBox(height: 24),
 
                 // 🛑 CANCELLATION INFO (Only if cancelled)
                 if (status.toLowerCase() == 'cancelled') ...[
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.red.shade200),
+                      color: Colors.red.withOpacity(0.05),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.red.withOpacity(0.1)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            Icon(Icons.cancel,
-                                color: Colors.red.shade700, size: 20),
+                            const Icon(Icons.cancel, color: Colors.red, size: 20),
                             const SizedBox(width: 8),
-                            Text(
+                            const Text(
                               'ORDER CANCELLED',
                               style: TextStyle(
-                                color: Colors.red.shade900,
-                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                                fontWeight: FontWeight.w900,
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 12),
                         if (cancellationReason != null)
                           Text('Reason: $cancellationReason',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600)),
+                              style: const TextStyle(fontWeight: FontWeight.bold)),
                         if (rejectedBy != null)
                           Text('Cancelled by: $rejectedBy',
-                              style: const TextStyle(fontSize: 12)),
+                              style: TextStyle(fontSize: 12, color: theme.hintColor)),
                         if (rejectedAt != null)
                           Text(
                             'Time: ${DateFormat('h:mm a').format(rejectedAt.toDate())}',
-                            style: const TextStyle(
-                                fontSize: 12, color: Colors.grey),
+                            style: TextStyle(fontSize: 12, color: theme.hintColor),
                           ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 24),
                 ],
 
                 // Customer Details
-                _buildSectionTitle('Customer Details', Icons.person),
-                const SizedBox(height: 8),
+                _buildSectionTitle('Customer Details', Icons.person, primary),
+                const SizedBox(height: 16),
                 _buildDetailRow(context, 'Name', orderData['customerName'] ?? 'N/A'),
                 _buildDetailRow(context, 'Phone', orderData['customerPhone'] ?? 'N/A'),
                 if (orderData['Order_type'] == 'delivery')
                   _buildDetailRow(context, 'Address',
                       '${orderData['deliveryAddress']?['street'] ?? ''}, ${orderData['deliveryAddress']?['city'] ?? ''}'),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: 32),
 
                 // Items
-                _buildSectionTitle('Items', Icons.restaurant_menu),
-                const SizedBox(height: 8),
+                _buildSectionTitle('Order Items', Icons.restaurant_menu, primary),
+                const SizedBox(height: 16),
                 ...items.map((item) => Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Row(
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
+                                horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                                color: Colors.grey[200],
-                                borderRadius: BorderRadius.circular(4)),
+                                color: primary.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(8)),
                             child: Text('${item['quantity']}x',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold)),
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12,
+                                    color: primary)),
                           ),
                           const SizedBox(width: 12),
-                          Expanded(child: Text(item['name'] ?? 'Item')),
+                          Expanded(
+                              child: Text(item['name'] ?? 'Item',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold))),
                           Text(
-                              'QAR ${((item['price'] ?? 0) * (item['quantity'] ?? 1)).toStringAsFixed(2)}'),
+                            'QAR ${((item['price'] ?? 0) * (item['quantity'] ?? 1)).toStringAsFixed(2)}',
+                            style: const TextStyle(fontWeight: FontWeight.w900),
+                          ),
                         ],
                       ),
                     )),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: 32),
                 const Divider(),
+                const SizedBox(height: 24),
 
                 // Payment Summary
                 _buildSummaryRow(context, 'Subtotal', subtotal),
                 if (deliveryFee > 0)
                   _buildSummaryRow(context, 'Delivery Fee', deliveryFee),
-                const SizedBox(height: 8),
-                _buildSummaryRow(context, 'Total', totalAmount,
-                    isBold: true, color: Theme.of(context).colorScheme.primary),
+                const SizedBox(height: 12),
+                _buildSummaryRow(context, 'Total Amount', totalAmount,
+                    isBold: true, color: primary),
 
-                const SizedBox(height: 24),
-                _buildSectionTitle('Order Info', Icons.info_outline),
-                const SizedBox(height: 8),
-                _buildDetailRow(context, 'Order Number', orderNumber),
+                const SizedBox(height: 32),
+                _buildSectionTitle('Internal Tracking', Icons.info_outline, primary),
+                const SizedBox(height: 16),
+                _buildDetailRow(context, 'Order ID', id),
                 _buildDetailRow(context, 'Branch', () {
                   final branchService = context.read<BranchFilterService>();
-                  final branchIds = List<String>.from(orderData['branchIds'] ?? []);
+                  final branchIds =
+                      List<String>.from(orderData['branchIds'] ?? []);
                   if (branchIds.isEmpty) return 'N/A';
-                  return branchIds.map((id) => branchService.getBranchName(id)).join(', ');
+                  return branchIds
+                      .map((id) => branchService.getBranchName(id))
+                      .join(', ');
                 }()),
 
-                const SizedBox(height: 24),
+                const SizedBox(height: 40),
                 SizedBox(
                   width: double.infinity,
-                  child: OutlinedButton(
+                  height: 54,
+                  child: ElevatedButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('Close Details'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: primary,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16)),
+                    ),
+                    child: const Text('DISMISS',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w900, letterSpacing: 1)),
                   ),
                 )
               ],
@@ -1580,31 +1922,44 @@ class OrderDetailsDialog extends StatelessWidget {
         ));
   }
 
-  Widget _buildSectionTitle(String title, IconData icon) {
+  Widget _buildSectionTitle(String title, IconData icon, Color primary) {
     return Row(
       children: [
-        Icon(icon, size: 18, color: Colors.grey[600]),
-        const SizedBox(width: 8),
-        Text(title,
-            style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Colors.grey[800])),
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: primary.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, size: 16, color: primary),
+        ),
+        const SizedBox(width: 12),
+        Text(title.toUpperCase(),
+            style: const TextStyle(
+                fontSize: 12, fontWeight: FontWeight.w900, letterSpacing: 1)),
       ],
     );
   }
 
   Widget _buildDetailRow(BuildContext context, String label, String value) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-              width: 80,
-              child: Text('$label:',
-                  style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.white70 : Colors.grey[600], fontSize: 13))),
-          Expanded(child: Text(value, style: const TextStyle(fontSize: 14))),
+            width: 120,
+            child: Text(label,
+                style: TextStyle(
+                    color: theme.hintColor,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500)),
+          ),
+          Expanded(
+            child: Text(value,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+          ),
         ],
       ),
     );
@@ -1612,20 +1967,26 @@ class OrderDetailsDialog extends StatelessWidget {
 
   Widget _buildSummaryRow(BuildContext context, String label, double amount,
       {bool isBold = false, Color? color}) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(label,
               style: TextStyle(
-                  fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-                  fontSize: isBold ? 16 : 14)),
-          Text('QAR ${amount.toStringAsFixed(2)}',
-              style: TextStyle(
-                  fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-                  fontSize: isBold ? 16 : 14,
-                  color: color)),
+                fontSize: isBold ? 16 : 14,
+                fontWeight: isBold ? FontWeight.w900 : FontWeight.w500,
+                color: isBold ? theme.textTheme.bodyLarge?.color : theme.hintColor,
+              )),
+          Text(
+            'QAR ${amount.toStringAsFixed(2)}',
+            style: TextStyle(
+              fontSize: isBold ? 20 : 14,
+              fontWeight: isBold ? FontWeight.w900 : FontWeight.bold,
+              color: color ?? theme.textTheme.bodyLarge?.color,
+            ),
+          ),
         ],
       ),
     );

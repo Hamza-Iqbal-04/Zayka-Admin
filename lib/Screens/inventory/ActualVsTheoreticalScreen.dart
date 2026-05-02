@@ -82,7 +82,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF3C4043) : Colors.white,
+            color: isDark ? const Color(0xFF303134) : Colors.white,
             border: Border(bottom: BorderSide(
               color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
             )),
@@ -240,7 +240,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
 
   Widget _summaryCard(String label, String value, IconData icon, Color color, ThemeData theme) {
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Expanded(
       child: Container(

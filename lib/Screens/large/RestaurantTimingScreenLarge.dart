@@ -136,8 +136,9 @@ class _RestaurantTimingScreenLargeState
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const Center(
-          child: CircularProgressIndicator(color: Colors.deepPurple)),
+      builder: (context) => Center(
+          child: CircularProgressIndicator(
+              color: Theme.of(context).colorScheme.primary)),
     );
 
     try {
@@ -469,9 +470,20 @@ class _RestaurantTimingScreenLargeState
     final timeController = TextEditingController(text: extraTime.toString());
     final formKey = GlobalKey<FormState>();
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     final result = await showDialog<Map<String, int>>(
       context: context,
       builder: (context) => AlertDialog(
+        backgroundColor: cardBg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Text(index == null ? 'Add Throttle Rule' : 'Edit Throttle Rule'),
         content: Form(
           key: formKey,
@@ -480,15 +492,40 @@ class _RestaurantTimingScreenLargeState
             children: [
               TextFormField(
                 controller: countController,
-                decoration: const InputDecoration(labelText: 'If orders >'),
+                decoration: InputDecoration(
+                  labelText: 'If orders >',
+                  filled: true,
+                  fillColor: innerBoxBg,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: glassBorder)),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: glassBorder)),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: primary, width: 2)),
+                ),
                 keyboardType: TextInputType.number,
                 validator: (v) => v == null || v.isEmpty ? 'Required' : null,
               ),
               const SizedBox(height: 16),
               TextFormField(
                 controller: timeController,
-                decoration:
-                    const InputDecoration(labelText: 'Add extra time (mins)'),
+                decoration: InputDecoration(
+                  labelText: 'Add extra time (mins)',
+                  filled: true,
+                  fillColor: innerBoxBg,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: glassBorder)),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: glassBorder)),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: primary, width: 2)),
+                ),
                 keyboardType: TextInputType.number,
                 validator: (v) => v == null || v.isEmpty ? 'Required' : null,
               ),
@@ -498,7 +535,7 @@ class _RestaurantTimingScreenLargeState
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel')),
+              child: Text('Cancel', style: TextStyle(color: theme.hintColor))),
           ElevatedButton(
             onPressed: () {
               if (formKey.currentState!.validate()) {
@@ -508,6 +545,12 @@ class _RestaurantTimingScreenLargeState
                 });
               }
             },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primary,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
             child: const Text('Save'),
           ),
         ],
@@ -543,25 +586,43 @@ class _RestaurantTimingScreenLargeState
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
 
     if (_isLoading) {
-      return const Center(
-          child: CircularProgressIndicator(color: Colors.deepPurple));
+      return Center(child: CircularProgressIndicator(color: primary));
     }
 
     final prepTime = (_branchData['estimatedTime'] as num?)?.toInt() ?? 20;
-    final theme = Theme.of(context);
-    final textTheme = theme.textTheme;
+
+    // ✅ Premium Layout Box Config (Google Palette Support)
+    final isDark = theme.brightness == Brightness.dark;
+    final Color scaffoldBg = Colors.transparent; // Let parent handle background
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.4)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: scaffoldBg,
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildMasterHeaderCard(context, userScope, branchFilter),
-            const SizedBox(height: 32),
+            _buildMasterHeaderCard(context, userScope, branchFilter, isDark,
+                cardBg, innerBoxBg, glassBorder, premiumShadow),
             const SizedBox(height: 32),
 
             // KPI Row
@@ -579,8 +640,7 @@ class _RestaurantTimingScreenLargeState
               children: [
                 // Left Column (Schedule)
                 Expanded(
-                  flex:
-                      3, // Increased flex to reduce empty space on right if any
+                  flex: 3,
                   child: Column(
                     children: [
                       WeeklyScheduleGrid(
@@ -632,25 +692,27 @@ class _RestaurantTimingScreenLargeState
     );
   }
 
-  Widget _buildMasterHeaderCard(BuildContext context, UserScopeService userScope,
-      BranchFilterService branchFilter) {
+  Widget _buildMasterHeaderCard(
+      BuildContext context,
+      UserScopeService userScope,
+      BranchFilterService branchFilter,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow) {
     final activeTemplate = _branchData['activeTemplate'] ?? 'Standard Ops';
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
+    final primary = theme.colorScheme.primary;
 
     return Container(
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-        color: theme.cardColor,
+        color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: theme.dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
-          ),
-        ],
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
       ),
       child: Column(
         children: [
@@ -663,7 +725,7 @@ class _RestaurantTimingScreenLargeState
                   Text(
                     'TIMING MANAGEMENT',
                     style: textTheme.labelSmall?.copyWith(
-                      color: Colors.deepPurple,
+                      color: primary,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 2.0,
                     ),
@@ -679,22 +741,22 @@ class _RestaurantTimingScreenLargeState
                   ),
                 ],
               ),
-              _buildSyncStatus(context),
+              _buildSyncStatus(context, primary, isDark),
             ],
           ),
           const SizedBox(height: 24),
-          Divider(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+          Divider(color: glassBorder),
           const SizedBox(height: 24),
           Row(
             children: [
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: primary.withOpacity(isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child: const Icon(Icons.dashboard_customize,
-                    color: Colors.deepPurple, size: 24),
+                child:
+                    Icon(Icons.dashboard_customize, color: primary, size: 24),
               ),
               const SizedBox(width: 20),
               Column(
@@ -703,7 +765,7 @@ class _RestaurantTimingScreenLargeState
                   Text(
                     'ACTIVE TIMING TEMPLATE',
                     style: textTheme.labelSmall?.copyWith(
-                      color: Colors.grey,
+                      color: theme.hintColor,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 1.2,
                     ),
@@ -713,7 +775,7 @@ class _RestaurantTimingScreenLargeState
                     activeTemplate,
                     style: textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w900,
-                      color: Colors.deepPurple,
+                      color: primary,
                     ),
                   ),
                 ],
@@ -726,26 +788,28 @@ class _RestaurantTimingScreenLargeState
                   return PopupMenuButton<TimingTemplate>(
                     onSelected: _applyTemplate,
                     offset: const Offset(0, 48),
-                    itemBuilder: (context) =>
-                        templates.map((t) => _buildTemplateItem(t)).toList(),
+                    itemBuilder: (context) => templates
+                        .map((t) => _buildTemplateItem(t, primary))
+                        .toList(),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 12),
                       decoration: BoxDecoration(
-                        color: Colors.deepPurple,
+                        color: primary.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: primary.withOpacity(0.5)),
                       ),
-                      child: const Row(
+                      child: Row(
                         children: [
                           Text(
                             'Change Template',
                             style: TextStyle(
-                                color: Colors.white,
+                                color: primary,
                                 fontWeight: FontWeight.bold,
                                 fontSize: 13),
                           ),
-                          SizedBox(width: 8),
-                          Icon(Icons.arrow_drop_down, color: Colors.white),
+                          const SizedBox(width: 8),
+                          Icon(Icons.arrow_drop_down, color: primary),
                         ],
                       ),
                     ),
@@ -765,17 +829,17 @@ class _RestaurantTimingScreenLargeState
                 icon: Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    border: Border.all(color: Colors.grey.shade300),
+                    border: Border.all(color: glassBorder),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child:
-                      const Icon(Icons.settings, color: Colors.grey, size: 20),
+                  child: Icon(Icons.settings, color: theme.hintColor, size: 20),
                 ),
                 tooltip: 'Manage Templates',
               ),
               const SizedBox(width: 12),
               if (userScope.isSuperAdmin) ...[
-                _buildBranchSelector(userScope, branchFilter),
+                _buildBranchSelector(userScope, branchFilter, innerBoxBg,
+                    glassBorder, isDark, primary),
                 const SizedBox(width: 12),
               ],
               OutlinedButton.icon(
@@ -786,8 +850,8 @@ class _RestaurantTimingScreenLargeState
                           ChangeLogDialog(branchId: _currentBranchId));
                 },
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.deepPurple,
-                  side: const BorderSide(color: Colors.deepPurple),
+                  foregroundColor: primary,
+                  side: BorderSide(color: glassBorder),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                   shape: RoundedRectangleBorder(
@@ -805,7 +869,7 @@ class _RestaurantTimingScreenLargeState
     );
   }
 
-  Widget _buildSyncStatus(BuildContext context) {
+  Widget _buildSyncStatus(BuildContext context, Color primary, bool isDark) {
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
     return Row(
@@ -813,10 +877,10 @@ class _RestaurantTimingScreenLargeState
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withOpacity(0.1),
+            color: primary.withOpacity(isDark ? 0.2 : 0.1),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: const Icon(Icons.cloud_done, color: Colors.deepPurple, size: 20),
+          child: Icon(Icons.cloud_done, color: primary, size: 20),
         ),
         const SizedBox(width: 16),
         Column(
@@ -824,8 +888,8 @@ class _RestaurantTimingScreenLargeState
           children: [
             Text(
               'DATA SYNC STATUS',
-              style: textTheme.labelSmall
-                  ?.copyWith(color: Colors.grey, fontWeight: FontWeight.bold),
+              style: textTheme.labelSmall?.copyWith(
+                  color: theme.hintColor, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 2),
             Text(
@@ -1052,7 +1116,8 @@ class _RestaurantTimingScreenLargeState
     await _showHolidayEditor(index: index);
   }
 
-  PopupMenuItem<TimingTemplate> _buildTemplateItem(TimingTemplate template) {
+  PopupMenuItem<TimingTemplate> _buildTemplateItem(
+      TimingTemplate template, Color primary) {
     IconData icon;
     switch (template.icon) {
       case 'wb_sunny':
@@ -1068,11 +1133,11 @@ class _RestaurantTimingScreenLargeState
       value: template,
       child: Row(
         children: [
-          Icon(icon, color: Colors.deepPurple, size: 18),
+          Icon(icon, color: primary, size: 18),
           const SizedBox(width: 12),
           Text(template.name,
-              style: const TextStyle(
-                  color: Colors.black,
+              style: TextStyle(
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
                   fontSize: 13,
                   fontWeight: FontWeight.bold)),
         ],
@@ -1081,23 +1146,26 @@ class _RestaurantTimingScreenLargeState
   }
 
   Widget _buildBranchSelector(
-      UserScopeService userScope, BranchFilterService branchFilter) {
+      UserScopeService userScope,
+      BranchFilterService branchFilter,
+      Color innerBoxBg,
+      Color glassBorder,
+      bool isDark,
+      Color primary) {
     return Container(
       height: 40,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: innerBoxBg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+        border: Border.all(color: glassBorder),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _currentBranchId,
-          icon: const Icon(Icons.keyboard_arrow_down, color: Colors.deepPurple),
-          style: const TextStyle(
-              color: Colors.deepPurple,
-              fontWeight: FontWeight.bold,
-              fontSize: 13),
+          icon: Icon(Icons.keyboard_arrow_down, color: primary),
+          style: TextStyle(
+              color: primary, fontWeight: FontWeight.bold, fontSize: 13),
           onChanged: (String? newValue) {
             if (newValue != null && newValue != _currentBranchId) {
               setState(() {
@@ -1155,8 +1223,16 @@ class _ShiftEditDialogState extends State<_ShiftEditDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final primary = theme.colorScheme.primary;
+
     return Dialog(
-      backgroundColor: theme.cardColor,
+      backgroundColor: cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 400,
@@ -1165,35 +1241,48 @@ class _ShiftEditDialogState extends State<_ShiftEditDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'EDIT SHIFT',
               style: TextStyle(
-                  color: Colors.black,
+                  color: theme.textTheme.bodyLarge?.color,
                   fontSize: 12,
                   fontWeight: FontWeight.w900,
                   letterSpacing: 1.5),
             ),
             const SizedBox(height: 24),
             _buildTimePicker(
-                'START TIME', _open, (v) => setState(() => _open = v)),
+                'START TIME',
+                _open,
+                (v) => setState(() => _open = v),
+                innerBoxBg,
+                glassBorder,
+                primary,
+                theme),
             const SizedBox(height: 16),
             _buildTimePicker(
-                'END TIME', _close, (v) => setState(() => _close = v)),
+                'END TIME',
+                _close,
+                (v) => setState(() => _close = v),
+                innerBoxBg,
+                glassBorder,
+                primary,
+                theme),
             const SizedBox(height: 24),
-            _buildCounter(
-                'STAFF ON DUTY', _staff, (v) => setState(() => _staff = v)),
+            _buildCounter('STAFF ON DUTY', _staff,
+                (v) => setState(() => _staff = v), primary, theme, isDark),
             const SizedBox(height: 16),
             _buildCounter('REQUIRED STAFF', _required,
-                (v) => setState(() => _required = v)),
+                (v) => setState(() => _required = v), primary, theme, isDark),
             const SizedBox(height: 32),
             Row(
               children: [
                 Expanded(
                   child: TextButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('CANCEL',
+                    child: Text('CANCEL',
                         style: TextStyle(
-                            color: Colors.grey, fontWeight: FontWeight.bold)),
+                            color: theme.hintColor,
+                            fontWeight: FontWeight.bold)),
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -1206,7 +1295,7 @@ class _ShiftEditDialogState extends State<_ShiftEditDialog> {
                       'requiredStaff': _required,
                     }),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: primary,
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
@@ -1225,13 +1314,21 @@ class _ShiftEditDialogState extends State<_ShiftEditDialog> {
   }
 
   Widget _buildTimePicker(
-      String label, String value, ValueChanged<String> onChanged) {
+      String label,
+      String value,
+      ValueChanged<String> onChanged,
+      Color innerBoxBg,
+      Color glassBorder,
+      Color primary,
+      ThemeData theme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style: const TextStyle(
-                color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
+            style: TextStyle(
+                color: theme.hintColor,
+                fontSize: 10,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         InkWell(
           onTap: () async {
@@ -1246,20 +1343,20 @@ class _ShiftEditDialogState extends State<_ShiftEditDialog> {
             }
           },
           child: Container(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: Colors.grey[100],
+              color: innerBoxBg,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.grey[300]!),
+              border: Border.all(color: glassBorder),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(value,
-                    style: const TextStyle(
-                        color: Colors.black, fontWeight: FontWeight.bold)),
-                const Icon(Icons.access_time,
-                    color: Colors.deepPurple, size: 18),
+                    style: TextStyle(
+                        color: theme.textTheme.bodyLarge?.color,
+                        fontWeight: FontWeight.bold)),
+                Icon(Icons.access_time, color: primary, size: 18),
               ],
             ),
           ),
@@ -1268,41 +1365,46 @@ class _ShiftEditDialogState extends State<_ShiftEditDialog> {
     );
   }
 
-  Widget _buildCounter(String label, int value, ValueChanged<int> onChanged) {
+  Widget _buildCounter(String label, int value, ValueChanged<int> onChanged,
+      Color primary, ThemeData theme, bool isDark) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(label,
-            style: const TextStyle(
-                color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
+            style: TextStyle(
+                color: theme.hintColor,
+                fontSize: 10,
+                fontWeight: FontWeight.bold)),
         Row(
           children: [
-            _counterButton(
-                Icons.remove, () => onChanged(value > 0 ? value - 1 : 0)),
+            _counterButton(Icons.remove,
+                () => onChanged(value > 0 ? value - 1 : 0), primary, isDark),
             const SizedBox(width: 16),
             Text(value.toString().padLeft(2, '0'),
-                style: const TextStyle(
-                    color: Colors.black,
+                style: TextStyle(
+                    color: theme.textTheme.bodyLarge?.color,
                     fontWeight: FontWeight.bold,
                     fontSize: 16)),
             const SizedBox(width: 16),
-            _counterButton(Icons.add, () => onChanged(value + 1)),
+            _counterButton(
+                Icons.add, () => onChanged(value + 1), primary, isDark),
           ],
         ),
       ],
     );
   }
 
-  Widget _counterButton(IconData icon, VoidCallback onTap) {
+  Widget _counterButton(
+      IconData icon, VoidCallback onTap, Color primary, bool isDark) {
     return InkWell(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.all(4),
         decoration: BoxDecoration(
-          color: Colors.deepPurple.withOpacity(0.1),
+          color: primary.withOpacity(isDark ? 0.2 : 0.1),
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Icon(icon, color: Colors.deepPurple, size: 16),
+        child: Icon(icon, color: primary, size: 16),
       ),
     );
   }
@@ -1352,8 +1454,16 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final primary = theme.colorScheme.primary;
+
     return Dialog(
-      backgroundColor: theme.cardColor,
+      backgroundColor: cardBg,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 400,
@@ -1364,55 +1474,66 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'HOLIDAY EXCEPTION',
                 style: TextStyle(
-                    color: Colors.black,
+                    color: theme.textTheme.bodyLarge?.color,
                     fontSize: 12,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 1.5),
               ),
               const SizedBox(height: 24),
-              _buildTextField('EXCEPTION NAME', _name, (v) => _name = v),
+              _buildTextField('EXCEPTION NAME', _name, (v) => _name = v,
+                  innerBoxBg, glassBorder, primary),
               const SizedBox(height: 16),
-              _buildDatePicker('DATE', _date, (v) => setState(() => _date = v)),
+              _buildDatePicker('DATE', _date, (v) => setState(() => _date = v),
+                  innerBoxBg, glassBorder, primary, isDark),
               const SizedBox(height: 16),
               _buildDropdown(
                   'TYPE',
                   _type,
                   ['Fully Closed', 'Short Hours', 'Special Event'],
-                  (v) => setState(() => _type = v!)),
+                  (v) => setState(() => _type = v!),
+                  innerBoxBg,
+                  glassBorder),
               if (_type != 'Fully Closed') ...[
                 const SizedBox(height: 16),
                 if (_type == 'Special Event')
                   SwitchListTile.adaptive(
                     value: _openAllDay,
                     contentPadding: EdgeInsets.zero,
-                    title: const Text(
+                    title: Text(
                       'Open all day',
                       style: TextStyle(
-                          color: Colors.black, fontWeight: FontWeight.bold),
+                          color: theme.textTheme.bodyLarge?.color,
+                          fontWeight: FontWeight.bold),
                     ),
-                    subtitle: const Text(
+                    subtitle: Text(
                       'Disable to set a custom event window',
-                      style: TextStyle(fontSize: 12),
+                      style: TextStyle(fontSize: 12, color: theme.hintColor),
                     ),
                     onChanged: (value) => setState(() => _openAllDay = value),
-                    activeColor: Theme.of(context).colorScheme.primary,
+                    activeColor: primary,
                   ),
                 if (!(_type == 'Special Event' && _openAllDay)) ...[
                   const SizedBox(height: 8),
                   _buildTimePicker(
-                    'START TIME',
-                    _open,
-                    (value) => setState(() => _open = value),
-                  ),
+                      'START TIME',
+                      _open,
+                      (value) => setState(() => _open = value),
+                      innerBoxBg,
+                      glassBorder,
+                      primary,
+                      isDark),
                   const SizedBox(height: 16),
                   _buildTimePicker(
-                    'END TIME',
-                    _close,
-                    (value) => setState(() => _close = value),
-                  ),
+                      'END TIME',
+                      _close,
+                      (value) => setState(() => _close = value),
+                      innerBoxBg,
+                      glassBorder,
+                      primary,
+                      isDark),
                 ],
               ],
               const SizedBox(height: 32),
@@ -1421,9 +1542,10 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                   Expanded(
                     child: TextButton(
                       onPressed: () => Navigator.pop(context),
-                      child: const Text('CANCEL',
+                      child: Text('CANCEL',
                           style: TextStyle(
-                              color: Colors.grey, fontWeight: FontWeight.bold)),
+                              color: theme.hintColor,
+                              fontWeight: FontWeight.bold)),
                     ),
                   ),
                   const SizedBox(width: 16),
@@ -1459,7 +1581,7 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                         });
                       },
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: primary,
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
@@ -1479,20 +1601,27 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   }
 
   Widget _buildTextField(
-      String label, String initialValue, ValueChanged<String> onChanged) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+      String label,
+      String initialValue,
+      ValueChanged<String> onChanged,
+      Color innerBoxBg,
+      Color glassBorder,
+      Color primary) {
+    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style: const TextStyle(
-                color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
+            style: TextStyle(
+                color: theme.hintColor,
+                fontSize: 10,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         TextFormField(
           initialValue: initialValue,
           onChanged: onChanged,
           style: TextStyle(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
+              color: theme.textTheme.bodyLarge?.color,
               fontWeight: FontWeight.bold),
           validator: (value) {
             if (value == null || value.trim().isEmpty) {
@@ -1502,11 +1631,16 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
           },
           decoration: InputDecoration(
             filled: true,
-            fillColor:
-                isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+            fillColor: innerBoxBg,
             border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none),
+                borderSide: BorderSide(color: glassBorder)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: glassBorder)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: primary, width: 2)),
             contentPadding: const EdgeInsets.all(16),
           ),
         ),
@@ -1515,14 +1649,22 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   }
 
   Widget _buildDatePicker(
-      String label, DateTime value, ValueChanged<DateTime> onChanged) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+      String label,
+      DateTime value,
+      ValueChanged<DateTime> onChanged,
+      Color innerBoxBg,
+      Color glassBorder,
+      Color primary,
+      bool isDark) {
+    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style: const TextStyle(
-                color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
+            style: TextStyle(
+                color: theme.hintColor,
+                fontSize: 10,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         InkWell(
           onTap: () async {
@@ -1535,14 +1677,14 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                 return Theme(
                   data: Theme.of(context).copyWith(
                     colorScheme: isDark
-                        ? const ColorScheme.dark(
-                            primary: Colors.deepPurple,
+                        ? ColorScheme.dark(
+                            primary: primary,
                             onPrimary: Colors.white,
-                            surface: Color(0xFF1E1E1E),
-                            onSurface: Colors.white,
+                            surface: const Color(0xFF303134),
+                            onSurface: const Color(0xFFE8EAED),
                           )
-                        : const ColorScheme.light(
-                            primary: Colors.deepPurple,
+                        : ColorScheme.light(
+                            primary: primary,
                           ),
                   ),
                   child: child!,
@@ -1554,18 +1696,17 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
           child: Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
-              borderRadius: BorderRadius.circular(12),
-            ),
+                color: innerBoxBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: glassBorder)),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(DateFormat('MMM dd, yyyy').format(value),
                     style: TextStyle(
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        color: theme.textTheme.bodyLarge?.color,
                         fontWeight: FontWeight.bold)),
-                const Icon(Icons.calendar_today,
-                    color: Colors.deepPurple, size: 18),
+                Icon(Icons.calendar_today, color: primary, size: 18),
               ],
             ),
           ),
@@ -1575,37 +1716,38 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   }
 
   Widget _buildDropdown(String label, String value, List<String> options,
-      ValueChanged<String?> onChanged) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+      ValueChanged<String?> onChanged, Color innerBoxBg, Color glassBorder) {
+    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style: const TextStyle(
-                color: Color(0xFF94a3b8),
+            style: TextStyle(
+                color: theme.hintColor,
                 fontSize: 10,
                 fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: DropdownButton<String>(
-            value: value,
-            isExpanded: true,
-            dropdownColor: Theme.of(context).cardColor,
-            underline: const SizedBox(),
-            items: options
-                .map((o) => DropdownMenuItem(
-                    value: o,
-                    child: Text(o,
-                        style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
-                            fontWeight: FontWeight.bold))))
-                .toList(),
-            onChanged: onChanged,
+              color: innerBoxBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: glassBorder)),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: value,
+              isExpanded: true,
+              dropdownColor: theme.cardColor,
+              items: options
+                  .map((o) => DropdownMenuItem(
+                      value: o,
+                      child: Text(o,
+                          style: TextStyle(
+                              color: theme.textTheme.bodyLarge?.color,
+                              fontWeight: FontWeight.bold))))
+                  .toList(),
+              onChanged: onChanged,
+            ),
           ),
         ),
       ],
@@ -1613,14 +1755,22 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   }
 
   Widget _buildTimePicker(
-      String label, String value, ValueChanged<String> onChanged) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+      String label,
+      String value,
+      ValueChanged<String> onChanged,
+      Color innerBoxBg,
+      Color glassBorder,
+      Color primary,
+      bool isDark) {
+    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style: const TextStyle(
-                color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
+            style: TextStyle(
+                color: theme.hintColor,
+                fontSize: 10,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         InkWell(
           onTap: () async {
@@ -1636,14 +1786,14 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                 return Theme(
                   data: Theme.of(context).copyWith(
                     colorScheme: isDark
-                        ? const ColorScheme.dark(
-                            primary: Colors.deepPurple,
+                        ? ColorScheme.dark(
+                            primary: primary,
                             onPrimary: Colors.white,
-                            surface: Color(0xFF1E1E1E),
-                            onSurface: Colors.white,
+                            surface: const Color(0xFF303134),
+                            onSurface: const Color(0xFFE8EAED),
                           )
-                        : const ColorScheme.light(
-                            primary: Colors.deepPurple,
+                        : ColorScheme.light(
+                            primary: primary,
                           ),
                   ),
                   child: child!,
@@ -1659,12 +1809,9 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
           child: Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+              color: innerBoxBg,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                  color: isDark
-                      ? Colors.white.withOpacity(0.1)
-                      : Colors.grey[300]!),
+              border: Border.all(color: glassBorder),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1672,11 +1819,10 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                 Text(
                   value,
                   style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.bold),
                 ),
-                const Icon(Icons.access_time,
-                    color: Colors.deepPurple, size: 18),
+                Icon(Icons.access_time, color: primary, size: 18),
               ],
             ),
           ),
@@ -1711,63 +1857,75 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: cardBg,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 600,
         height: 500,
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(32),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Timing Change Logs',
+                Text('Timing Change Logs',
                     style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
-                        color: Colors.deepPurple)),
+                        color: primary)),
                 IconButton(
-                    icon: const Icon(Icons.close),
+                    icon: Icon(Icons.close, color: theme.disabledColor),
                     onPressed: () => Navigator.pop(context)),
               ],
             ),
-            const Divider(),
+            Divider(color: glassBorder),
             Expanded(
               child: StreamBuilder<QuerySnapshot>(
                 stream: _logStream,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting)
-                    return const Center(child: CircularProgressIndicator());
+                    return Center(
+                        child: CircularProgressIndicator(color: primary));
                   if (!snapshot.hasData || snapshot.data!.docs.isEmpty)
-                    return const Center(
+                    return Center(
                         child: Text('No change logs found.',
-                            style: TextStyle(color: Colors.grey)));
+                            style: TextStyle(color: theme.hintColor)));
                   return ListView.separated(
                     itemCount: snapshot.data!.docs.length,
-                    separatorBuilder: (_, __) => const Divider(),
+                    separatorBuilder: (_, __) =>
+                        Divider(color: glassBorder, height: 1),
                     itemBuilder: (context, index) {
                       final data = snapshot.data!.docs[index].data()
                           as Map<String, dynamic>;
                       final desc =
                           data['description'] ?? 'System configuration updated';
-                      final user = data['usedBy'] ??
-                          data['user'] ??
-                          'System'; // Fixed typo in previous implementation mapping?
+                      final user = data['usedBy'] ?? data['user'] ?? 'System';
                       final ts = data['timestamp'] as Timestamp?;
                       final dateStr = ts != null
                           ? DateFormat('MMM dd, yyyy HH:mm').format(ts.toDate())
                           : 'Unknown Date';
                       return ListTile(
-                        leading: const CircleAvatar(
-                            backgroundColor: Colors.deepPurple,
-                            child: Icon(Icons.history,
-                                color: Colors.white, size: 18)),
-                        title: Text(desc, style: const TextStyle(fontSize: 14)),
+                        leading: CircleAvatar(
+                            backgroundColor: primary.withOpacity(0.1),
+                            child:
+                                Icon(Icons.history, color: primary, size: 18)),
+                        title: Text(desc,
+                            style: TextStyle(
+                                fontSize: 14,
+                                color: theme.textTheme.bodyLarge?.color,
+                                fontWeight: FontWeight.w600)),
                         subtitle: Text('By $user on $dateStr',
-                            style: const TextStyle(
-                                fontSize: 12, color: Colors.grey)),
+                            style: TextStyle(
+                                fontSize: 12, color: theme.hintColor)),
                       );
                     },
                   );

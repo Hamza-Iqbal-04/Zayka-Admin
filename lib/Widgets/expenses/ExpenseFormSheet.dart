@@ -295,7 +295,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                 width: 140,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.2)),
                 ),
@@ -346,7 +346,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
       canPop: !_isLoading,
       child: Drawer(
       width: 500,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
       child: SafeArea(
