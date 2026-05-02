@@ -101,11 +101,11 @@
 //         return Theme(
 //           data: ThemeData.light().copyWith(
 //             colorScheme: const ColorScheme.light(
-//               primary: Colors.deepPurple,
+//               primary: const Color(0xFF8AB4F8),
 //               onPrimary: Colors.white,
 //               surface: Colors.white,
 //               onSurface: Colors.black,
-//               secondary: Colors.deepPurple,
+//               secondary: const Color(0xFF8AB4F8),
 //               onSecondary: Colors.white,
 //             ),
 //             dialogBackgroundColor: Colors.white,
@@ -117,7 +117,7 @@
 //               shape: RoundedRectangleBorder(
 //                 borderRadius: BorderRadius.circular(24),
 //               ),
-//               headerBackgroundColor: Colors.deepPurple,
+//               headerBackgroundColor: const Color(0xFF8AB4F8),
 //               headerForegroundColor: Colors.white,
 //               headerHeadlineStyle: const TextStyle(
 //                 fontSize: 24,
@@ -146,14 +146,14 @@
 //                 if (states.contains(WidgetState.disabled)) {
 //                   return Colors.grey[400];
 //                 }
-//                 return Colors.deepPurple;
+//                 return const Color(0xFF8AB4F8);
 //               }),
 //               dayBackgroundColor: WidgetStateProperty.resolveWith((states) {
 //                 if (states.contains(WidgetState.selected)) {
-//                   return Colors.deepPurple;
+//                   return const Color(0xFF8AB4F8);
 //                 }
 //                 if (states.contains(WidgetState.hovered)) {
-//                   return Colors.deepPurple.withOpacity(0.1);
+//                   return const Color(0xFF8AB4F8).withOpacity(0.1);
 //                 }
 //                 return Colors.transparent;
 //               }),
@@ -161,27 +161,27 @@
 //                 if (states.contains(WidgetState.selected)) {
 //                   return Colors.white;
 //                 }
-//                 return Colors.deepPurple;
+//                 return const Color(0xFF8AB4F8);
 //               }),
 //               todayBackgroundColor: WidgetStateProperty.resolveWith((states) {
 //                 if (states.contains(WidgetState.selected)) {
-//                   return Colors.deepPurple;
+//                   return const Color(0xFF8AB4F8);
 //                 }
-//                 return Colors.deepPurple.withOpacity(0.15);
+//                 return const Color(0xFF8AB4F8).withOpacity(0.15);
 //               }),
 //               todayBorder: BorderSide(
-//                 color: Colors.deepPurple,
+//                 color: const Color(0xFF8AB4F8),
 //                 width: 2,
 //               ),
 //               yearForegroundColor: WidgetStateProperty.resolveWith((states) {
 //                 if (states.contains(WidgetState.selected)) {
 //                   return Colors.white;
 //                 }
-//                 return Colors.deepPurple;
+//                 return const Color(0xFF8AB4F8);
 //               }),
 //               yearBackgroundColor: WidgetStateProperty.resolveWith((states) {
 //                 if (states.contains(WidgetState.selected)) {
-//                   return Colors.deepPurple;
+//                   return const Color(0xFF8AB4F8);
 //                 }
 //                 return Colors.transparent;
 //               }),
@@ -192,7 +192,7 @@
 //               rangePickerShape: RoundedRectangleBorder(
 //                 borderRadius: BorderRadius.circular(24),
 //               ),
-//               rangePickerHeaderBackgroundColor: Colors.deepPurple,
+//               rangePickerHeaderBackgroundColor: const Color(0xFF8AB4F8),
 //               rangePickerHeaderForegroundColor: Colors.white,
 //               rangePickerHeaderHeadlineStyle: const TextStyle(
 //                 fontSize: 20,
@@ -204,17 +204,17 @@
 //                 fontWeight: FontWeight.w500,
 //                 color: Colors.white70,
 //               ),
-//               rangeSelectionBackgroundColor: Colors.deepPurple.withOpacity(0.2),
+//               rangeSelectionBackgroundColor: const Color(0xFF8AB4F8).withOpacity(0.2),
 //               rangeSelectionOverlayColor: WidgetStateProperty.resolveWith((states) {
 //                 if (states.contains(WidgetState.hovered)) {
-//                   return Colors.deepPurple.withOpacity(0.1);
+//                   return const Color(0xFF8AB4F8).withOpacity(0.1);
 //                 }
 //                 return Colors.transparent;
 //               }),
 //             ),
 //             textButtonTheme: TextButtonThemeData(
 //               style: TextButton.styleFrom(
-//                 foregroundColor: Colors.deepPurple,
+//                 foregroundColor: const Color(0xFF8AB4F8),
 //                 textStyle: const TextStyle(
 //                   fontWeight: FontWeight.bold,
 //                   fontSize: 16,
@@ -227,7 +227,7 @@
 //             ),
 //             elevatedButtonTheme: ElevatedButtonThemeData(
 //               style: ElevatedButton.styleFrom(
-//                 backgroundColor: Colors.deepPurple,
+//                 backgroundColor: const Color(0xFF8AB4F8),
 //                 foregroundColor: Colors.white,
 //                 textStyle: const TextStyle(
 //                   fontWeight: FontWeight.bold,
@@ -278,12 +278,12 @@
 //         elevation: 0,
 //         backgroundColor: Colors.white,
 //         centerTitle: true,
-//         iconTheme: const IconThemeData(color: Colors.deepPurple),
+//         iconTheme: const IconThemeData(color: const Color(0xFF8AB4F8)),
 //         title: const Text(
 //           'Order History',
 //           style: TextStyle(
 //             fontWeight: FontWeight.bold,
-//             color: Colors.deepPurple,
+//             color: const Color(0xFF8AB4F8),
 //             fontSize: 24,
 //           ),
 //         ),
@@ -319,10 +319,10 @@
 //         Container(
 //           padding: const EdgeInsets.all(8),
 //           decoration: BoxDecoration(
-//             color: Colors.deepPurple.withOpacity(0.1),
+//             color: const Color(0xFF8AB4F8).withOpacity(0.1),
 //             borderRadius: BorderRadius.circular(10),
 //           ),
-//           child: Icon(icon, color: Colors.deepPurple, size: 20),
+//           child: Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
 //         ),
 //         const SizedBox(width: 12),
 //         Text(
@@ -330,7 +330,7 @@
 //           style: const TextStyle(
 //               fontSize: 20,
 //               fontWeight: FontWeight.bold,
-//               color: Colors.deepPurple),
+//               color: const Color(0xFF8AB4F8)),
 //         ),
 //       ],
 //     );
@@ -360,12 +360,12 @@
 //                 width: 50,
 //                 height: 50,
 //                 decoration: BoxDecoration(
-//                   color: Colors.deepPurple.withOpacity(0.1),
+//                   color: const Color(0xFF8AB4F8).withOpacity(0.1),
 //                   borderRadius: BorderRadius.circular(16),
 //                 ),
 //                 child: const Icon(
 //                   Icons.calendar_today_outlined,
-//                   color: Colors.deepPurple,
+//                   color: const Color(0xFF8AB4F8),
 //                   size: 26,
 //                 ),
 //               ),
@@ -390,7 +390,7 @@
 //                       style: TextStyle(
 //                         fontSize: 14,
 //                         color: _startDate != null
-//                             ? Colors.deepPurple
+//                             ? const Color(0xFF8AB4F8)
 //                             : Colors.grey[600],
 //                       ),
 //                     ),
@@ -515,7 +515,7 @@
 //         child: Column(
 //           children: [
 //             CircularProgressIndicator(
-//               valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+//               valueColor: AlwaysStoppedAnimation(const Color(0xFF8AB4F8)),
 //             ),
 //             SizedBox(height: 16),
 //             Text(
@@ -594,7 +594,7 @@
 //         borderRadius: BorderRadius.circular(20),
 //         boxShadow: [
 //           BoxShadow(
-//             color: Colors.deepPurple.withOpacity(0.2),
+//             color: const Color(0xFF8AB4F8).withOpacity(0.2),
 //             blurRadius: 10,
 //             offset: const Offset(0, 4),
 //           ),
@@ -612,7 +612,7 @@
 //         ),
 //         onPressed: _fetchOrders,
 //         style: ElevatedButton.styleFrom(
-//           backgroundColor: Colors.deepPurple,
+//           backgroundColor: const Color(0xFF8AB4F8),
 //           padding: const EdgeInsets.symmetric(vertical: 18),
 //           shape: RoundedRectangleBorder(
 //             borderRadius: BorderRadius.circular(20),
@@ -628,7 +628,7 @@
 //       padding: EdgeInsets.symmetric(vertical: 20),
 //       child: Center(
 //         child: CircularProgressIndicator(
-//           valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+//           valueColor: AlwaysStoppedAnimation(const Color(0xFF8AB4F8)),
 //         ),
 //       ),
 //     );
@@ -785,7 +785,7 @@
 //                     Icons.person_outline,
 //                     'Customer',
 //                     customerName,
-//                     Colors.deepPurple,
+//                     const Color(0xFF8AB4F8),
 //                   ),
 //                   const SizedBox(height: 12),
 //
@@ -835,7 +835,7 @@
 //                     decoration: BoxDecoration(
 //                       color: Colors.white,
 //                       borderRadius: BorderRadius.circular(12),
-//                       border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+//                       border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.2)),
 //                     ),
 //                     child: Row(
 //                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -853,7 +853,7 @@
 //                           style: const TextStyle(
 //                             fontSize: 18,
 //                             fontWeight: FontWeight.bold,
-//                             color: Colors.deepPurple,
+//                             color: const Color(0xFF8AB4F8),
 //                           ),
 //                         ),
 //                       ],

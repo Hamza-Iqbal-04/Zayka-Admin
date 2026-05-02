@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../services/inventory/CentralKitchenService.dart';
-import '../../services/inventory/InventoryService.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/ScreenActionService.dart';
@@ -318,11 +317,11 @@ class _StatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = theme.brightness == Brightness.dark;
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -337,7 +336,7 @@ class _StatCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(24), // Matches all wrappers
         border: Border.all(
           color: isDark
-              ? const Color(0xFF4A4452).withOpacity(0.15)
+              ? const Color(0xFF3C4043).withOpacity(0.15)
               : color.withOpacity(0.15), // Hint of color on the border
           width: 1,
         ),
@@ -616,14 +615,14 @@ class _TransferListView extends StatelessWidget {
 
     // ✅ Match Premium Setup
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -779,7 +778,7 @@ class _TransferListView extends StatelessWidget {
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
                       color: isDark
-                          ? const Color(0xFF13111C)
+                          ? const Color(0xFF202124)
                           : const Color(0xFFF9FAFB),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: glassBorder),
@@ -923,8 +922,9 @@ class _TransferListView extends StatelessWidget {
 
   String _cleanError(Object e) {
     final raw = e.toString();
-    if (raw.startsWith('Exception: '))
+    if (raw.startsWith('Exception: ')) {
       return raw.replaceFirst('Exception: ', '');
+    }
     if (raw.startsWith('Error: ')) return raw.replaceFirst('Error: ', '');
     return raw;
   }
@@ -1026,9 +1026,9 @@ class _TransferListView extends StatelessWidget {
 
     // ✅ Setup Premium Modal
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
 
     final createdAt = (transfer['createdAt'] as Timestamp?)?.toDate();
@@ -1167,7 +1167,7 @@ class _TransferListView extends StatelessWidget {
                               // ✅ Clean Inner Box
                               decoration: BoxDecoration(
                                 color: isDark
-                                    ? const Color(0xFF13111C)
+                                    ? const Color(0xFF202124)
                                     : const Color(0xFFF9FAFB),
                                 borderRadius: BorderRadius.circular(16),
                                 border: Border.all(color: glassBorder),
@@ -1178,7 +1178,7 @@ class _TransferListView extends StatelessWidget {
                                     padding: const EdgeInsets.all(12),
                                     decoration: BoxDecoration(
                                       color: (isDish
-                                              ? Colors.deepPurple
+                                              ? const Color(0xFF8AB4F8)
                                               : Colors.teal)
                                           .withOpacity(0.1),
                                       borderRadius: BorderRadius.circular(12),
@@ -1188,7 +1188,7 @@ class _TransferListView extends StatelessWidget {
                                           ? Icons.restaurant
                                           : Icons.science_outlined,
                                       color: isDish
-                                          ? Colors.deepPurple
+                                          ? const Color(0xFF8AB4F8)
                                           : Colors.teal,
                                       size: 20,
                                     ),
@@ -1418,11 +1418,11 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
     final primary = theme.colorScheme.primary;
     final isDark = theme.brightness == Brightness.dark;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
 
     return AlertDialog(
-      backgroundColor: theme.cardColor,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Row(children: [
         Icon(Icons.swap_horiz, color: primary),
@@ -1452,7 +1452,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                       letterSpacing: 1)),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                value: _transferType,
+                initialValue: _transferType,
                 onChanged: (v) => setState(() => _transferType = v!),
                 decoration: InputDecoration(
                   border: OutlineInputBorder(
@@ -1501,7 +1501,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                               letterSpacing: 1)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        value: _sourceBranchId,
+                        initialValue: _sourceBranchId,
                         hint: const Text('Select source'),
                         items: _branches
                             .map((b) => DropdownMenuItem<String>(
@@ -1552,7 +1552,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                               letterSpacing: 1)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        value: _destBranchId,
+                        initialValue: _destBranchId,
                         hint: const Text('Select destination'),
                         items: _branches
                             .where((b) => b['id'] != _sourceBranchId)
@@ -1618,7 +1618,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                   padding: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
                     color: isDark
-                        ? const Color(0xFF13111C)
+                        ? const Color(0xFF202124)
                         : const Color(0xFFF9FAFB),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: glassBorder),
@@ -1639,7 +1639,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: isDark
-                          ? const Color(0xFF13111C)
+                          ? const Color(0xFF202124)
                           : const Color(0xFFF9FAFB),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
@@ -1689,7 +1689,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                             flex: 3,
                             child: isDish
                                 ? DropdownButtonFormField<String>(
-                                    value: item.menuItemId,
+                                    initialValue: item.menuItemId,
                                     hint: const Text('Select dish',
                                         style: TextStyle(fontSize: 12)),
                                     items: _menuItems
@@ -1698,7 +1698,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                               child: Row(children: [
                                                 const Icon(Icons.restaurant,
                                                     size: 13,
-                                                    color: Colors.deepPurple),
+                                                    color: Color(0xFF8AB4F8)),
                                                 const SizedBox(width: 6),
                                                 Expanded(
                                                     child: Text(m['name'] ?? '',
@@ -1729,7 +1729,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                     ),
                                   )
                                 : DropdownButtonFormField<String>(
-                                    value: item.ingredientId,
+                                    initialValue: item.ingredientId,
                                     hint: const Text('Select ingredient',
                                         style: TextStyle(fontSize: 12)),
                                     items: _ingredients

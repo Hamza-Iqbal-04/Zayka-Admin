@@ -37,7 +37,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   bool _isSavingDraft = false;
   bool _isConfirming = false;
   bool _blindCountMode = false;
-  DateTime _lastSync = DateTime.now();
+  final DateTime _lastSync = DateTime.now();
   String? _lastLoadedDraftKey;
   Stream<List<IngredientModel>>? _ingredientsStream;
   String? _lastStreamBranchKey;
@@ -54,8 +54,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   @override
   void dispose() {
-    for (final c in _actualControllers.values) c.dispose();
-    for (final c in _noteControllers.values) c.dispose();
+    for (final c in _actualControllers.values) {
+      c.dispose();
+    }
+    for (final c in _noteControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -339,7 +343,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                 children: [
                   Container(
                     padding: const EdgeInsets.all(24),
-                    color: Theme.of(context).cardColor.withOpacity(0.5),
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withOpacity(0.5),
                     child: Column(
                       children: [
                         Table(
@@ -378,7 +382,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                           : (v > 0 ? Colors.green : null)),
                                 ],
                               );
-                            }).toList(),
+                            }),
                           ],
                         ),
                         const SizedBox(height: 24),
@@ -554,9 +558,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     return Container(
       padding: const EdgeInsets.fromLTRB(32, 16, 32, 24),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        color: isDark ? const Color(0xFF3C4043) : Colors.white,
         border: Border(bottom: BorderSide(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         )),
       ),
       child: Column(
@@ -745,7 +749,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           Switch(
             value: _blindCountMode,
             onChanged: (v) => setState(() => _blindCountMode = v),
-            activeColor: Theme.of(context).colorScheme.primary,
+            activeThumbColor: Theme.of(context).colorScheme.primary,
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
         ],
@@ -787,14 +791,14 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+          color: isDark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
-            color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
           ),
           boxShadow: [
             BoxShadow(
-              color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
               blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
             ),
           ],
@@ -829,7 +833,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
             ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).cardColor,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -1091,7 +1095,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                       }),
                       _actionBtn('Clear All', Icons.clear_all, onTap: () {
                         setState(() {
-                          for (var c in _actualControllers.values) c.clear();
+                          for (var c in _actualControllers.values) {
+                            c.clear();
+                          }
                         });
                       }),
                     ],
@@ -1291,7 +1297,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       height: 80,
       padding: const EdgeInsets.symmetric(horizontal: 32),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
       ),
       child: Row(
@@ -1372,7 +1378,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Theme.of(context).cardColor))
+                            strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white))
                     : Text('Submit Stocktake',
                         style: const TextStyle(
                             color: Colors.white, fontWeight: FontWeight.bold)),
@@ -1627,7 +1633,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                         _td(v.toStringAsFixed(2), color: v < 0 ? Colors.red : (v > 0 ? Colors.green : null)),
                                       ],
                                     );
-                                  }).toList(),
+                                  }),
                                 ],
                               ),
                             ],

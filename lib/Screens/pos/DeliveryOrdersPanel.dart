@@ -12,7 +12,6 @@ import '../../../../Widgets/OrderUIComponents.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
-import '../../../../services/pos/pos_models.dart';
 
 // ── Platform Filter ─────────────────────────────────────────────
 enum DeliveryPlatform { all, snoonu, talabat, rafeeq, keeta, whatsapp, takeaway, dineIn }
@@ -42,7 +41,7 @@ extension DeliveryPlatformExt on DeliveryPlatform {
   Color get color {
     switch (this) {
       case DeliveryPlatform.all:
-        return Colors.deepPurple;
+        return const Color(0xFF8AB4F8);
       case DeliveryPlatform.snoonu:
         return const Color(0xFF00C853);
       case DeliveryPlatform.talabat:
@@ -125,11 +124,11 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final Color glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final Color cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final Color glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
-        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -215,7 +214,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -335,7 +334,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         child: Icon(
           icon,
           size: 20,
-          color: isSelected ? Colors.deepPurple : Colors.grey[400],
+          color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[400],
         ),
       ),
     );
@@ -614,7 +613,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
               icon: const Icon(Icons.refresh, size: 18),
               label: const Text('Retry'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.deepPurple,
+                foregroundColor: const Color(0xFF8AB4F8),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
               ),
@@ -682,12 +681,12 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: widget.isSelected
-            ? Colors.deepPurple.withValues(alpha: 0.05)
+            ? const Color(0xFF8AB4F8).withValues(alpha: 0.05)
             : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: widget.isSelected
-              ? Colors.deepPurple
+              ? const Color(0xFF8AB4F8)
               : Colors.grey.withValues(alpha: 0.12),
           width: widget.isSelected ? 1.5 : 1,
         ),
@@ -747,7 +746,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                 style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
-                    color: Colors.deepPurple),
+                    color: Color(0xFF8AB4F8)),
               ),
               const SizedBox(height: 4),
               _buildStatusBadge(),
@@ -778,7 +777,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
         break;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
-        badgeColor = Colors.deepPurple;
+        badgeColor = const Color(0xFF8AB4F8);
         break;
       default:
         badgeColor = Colors.grey;
@@ -1002,7 +1001,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
 
         return Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             border: Border(left: BorderSide(color: Theme.of(context).dividerColor)),
           ),
           child: Column(
@@ -1158,7 +1157,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           style: const TextStyle(
             fontSize: 24,
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
           ),
         ),
       ],
@@ -1202,7 +1201,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
         boxShadow: [
           BoxShadow(
@@ -1226,7 +1225,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                         width: 24,
                         height: 24,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Theme.of(context).cardColor))
+                            strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white))
                     : Icon(statusIcon, size: 28),
                 label: Text(statusLabel,
                     style: const TextStyle(
@@ -1253,7 +1252,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                         style: TextStyle(
                             fontSize: 18, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 20),
                       shape: RoundedRectangleBorder(
@@ -1321,7 +1320,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(12),
-          child: Container(
+          child: SizedBox(
             width: size,
             height: size,
             child: Icon(icon, color: color, size: size * 0.5),
@@ -1375,19 +1374,19 @@ class _DeliveryOrderGridCard extends StatelessWidget {
       padding: const EdgeInsets.all(10), // Reduced padding
       decoration: BoxDecoration(
         color: isSelected
-            ? Colors.deepPurple.withValues(alpha: 0.05)
+            ? const Color(0xFF8AB4F8).withValues(alpha: 0.05)
             : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isSelected
-              ? Colors.deepPurple
+              ? const Color(0xFF8AB4F8)
               : Colors.grey.withValues(alpha: 0.12),
           width: isSelected ? 2 : 1,
         ),
         boxShadow: isSelected
             ? [
                 BoxShadow(
-                  color: Colors.deepPurple.withValues(alpha: 0.1),
+                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                   blurRadius: 8,
                   offset: const Offset(0, 4),
                 )
@@ -1444,7 +1443,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
             style: const TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 14,
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
             ),
           ),
           const SizedBox(height: 8),
@@ -1491,7 +1490,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
         break;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
-        badgeColor = Colors.deepPurple;
+        badgeColor = const Color(0xFF8AB4F8);
         break;
       default:
         badgeColor = Colors.teal;

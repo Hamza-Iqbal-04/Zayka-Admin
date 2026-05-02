@@ -7,7 +7,7 @@ class DashboardThemeService with ChangeNotifier {
 
   late SharedPreferences _prefs;
   bool _isDarkMode = false; // Default to light mode (white background, blue text)
-  Color _primaryColor = Colors.deepPurple;
+  Color _primaryColor = const Color(0xFF8AB4F8);
 
   bool get isDarkMode => _isDarkMode;
   Color get primaryColor => _primaryColor;

@@ -4,11 +4,10 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../services/ai/ai_insights_service.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../Models/ai_models.dart';
 import '../../Screens/purchases/CreatePurchaseOrderScreen.dart';
 
 class ReorderPredictionsPanel extends StatefulWidget {
-  const ReorderPredictionsPanel({Key? key}) : super(key: key);
+  const ReorderPredictionsPanel({super.key});
 
   @override
   State<ReorderPredictionsPanel> createState() =>
@@ -269,7 +268,7 @@ class _ReorderPredictionsPanelState extends State<ReorderPredictionsPanel> {
 class _ReorderCard extends StatelessWidget {
   final dynamic prediction;
 
-  const _ReorderCard({required this.prediction, Key? key}) : super(key: key);
+  const _ReorderCard({required this.prediction, super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -508,7 +507,7 @@ class _ReorderCard extends StatelessWidget {
                       ),
                       const Spacer(),
                       Material(
-                        color: Colors.deepPurple,
+                        color: const Color(0xFF8AB4F8),
                         borderRadius: BorderRadius.circular(12),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(12),
@@ -602,7 +601,7 @@ class _ReorderCard extends StatelessWidget {
                                                           color: Colors.deepPurple.shade50,
                                                           shape: BoxShape.circle,
                                                         ),
-                                                        child: const Icon(Icons.storefront_outlined, color: Colors.deepPurple, size: 20),
+                                                        child: const Icon(Icons.storefront_outlined, color: Color(0xFF8AB4F8), size: 20),
                                                       ),
                                                       const SizedBox(width: 16),
                                                       Text(

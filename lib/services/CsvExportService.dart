@@ -22,7 +22,7 @@ class CsvExportService {
         context: context,
         barrierDismissible: false,
         builder: (ctx) => const Center(
-          child: CircularProgressIndicator(color: Colors.deepPurple),
+          child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
         ),
       );
 

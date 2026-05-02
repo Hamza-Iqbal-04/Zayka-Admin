@@ -86,7 +86,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               );
             }
 
-            final data = snapshot.data as Map<String, dynamic>? ?? {};
+            final data = snapshot.data ?? {};
             final allItems =
                 (data['ingredients'] as List<IngredientModel>?) ?? [];
             final recipes = (data['recipes'] as List<RecipeModel>?) ?? [];
@@ -285,7 +285,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           icon: Icons.warning_amber_rounded,
           iconColor: Colors.orange.shade700,
           bgColor: Colors.orange.withOpacity(0.1),
-          subtitle: '${lowStockCount > 0 ? 'Needs attention' : 'All good!'}',
+          subtitle: lowStockCount > 0 ? 'Needs attention' : 'All good!',
           subtitleColor: lowStockCount > 0
               ? Colors.orange.shade800
               : Colors.green.shade600,
@@ -298,7 +298,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           iconColor: Colors.red.shade600,
           bgColor: Colors.red.withOpacity(0.1),
           subtitle:
-              '${outOfStockCount > 0 ? 'Critical restock required' : 'Fully stocked'}',
+              outOfStockCount > 0 ? 'Critical restock required' : 'Fully stocked',
           subtitleColor:
               outOfStockCount > 0 ? Colors.red.shade800 : Colors.green.shade600,
         ),
@@ -325,11 +325,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     Color? subtitleColor,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
-        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -340,7 +340,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: cardBg,
-          border: Border.all(color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : iconColor.withOpacity(0.15), width: 1),
+          border: Border.all(color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : iconColor.withOpacity(0.15), width: 1),
           borderRadius: BorderRadius.circular(24),
           boxShadow: premiumShadow,
         ),
@@ -389,8 +389,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   Widget _buildFiltersBarPC() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
@@ -399,7 +399,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -435,7 +435,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       )
                     : null,
                 filled: true,
-                fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+                fillColor: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                 contentPadding:
                     const EdgeInsets.symmetric(vertical: 0, horizontal: 12),
                 border: OutlineInputBorder(
@@ -580,8 +580,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       height: 38,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
-        border: Border.all(color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+        color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+        border: Border.all(color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
@@ -617,8 +617,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     List<String> branchIds,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -626,7 +626,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -769,9 +769,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         minThreshold > 0 ? (stock / (minThreshold * 2)).clamp(0.0, 1.0) : 1.0;
 
     Color stockColor = Colors.green;
-    if (i.isOutOfStockForBranches(branchIds))
+    if (i.isOutOfStockForBranches(branchIds)) {
       stockColor = Colors.red;
-    else if (i.isLowStockForBranches(branchIds)) stockColor = Colors.orange;
+    } else if (i.isLowStockForBranches(branchIds)) stockColor = Colors.orange;
 
     IconData expiryIcon = Icons.event_available;
     Color expiryColor = Colors.grey.shade500;
@@ -805,13 +805,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
     // Determine left-border accent colour for stock indicators
     Color? rowAccentColor;
-    if (i.isOutOfStockForBranches(branchIds))
+    if (i.isOutOfStockForBranches(branchIds)) {
       rowAccentColor = Colors.red.shade400;
-    else if (i.isLowStockForBranches(branchIds))
+    } else if (i.isLowStockForBranches(branchIds))
       rowAccentColor = Colors.orange.shade400;
 
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       child: InkWell(
         onTap: () => _openEditIngredientForm(context, i),
         child: Container(
@@ -1288,9 +1288,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         minThreshold > 0 ? (stock / (minThreshold * 2)).clamp(0.0, 1.0) : 1.0;
 
     Color stockColor = Colors.green;
-    if (i.isOutOfStockForBranches(branchIds))
+    if (i.isOutOfStockForBranches(branchIds)) {
       stockColor = Colors.red;
-    else if (i.isLowStockForBranches(branchIds)) stockColor = Colors.orange;
+    } else if (i.isLowStockForBranches(branchIds)) stockColor = Colors.orange;
 
     return Material(
       color: Colors.transparent,
@@ -1299,7 +1299,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(16),
         child: Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: Theme.of(context).dividerColor),
             boxShadow: [
@@ -1505,7 +1505,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   Widget _buildTopControls() {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       child: Column(
         children: [
@@ -1642,8 +1642,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           (i.sku != null && i.sku!.toLowerCase().contains(_search)) ||
           (i.barcode != null && i.barcode!.toLowerCase().contains(_search));
       if (!matchSearch) return false;
-      if (_selectedCategory != 'all' && i.category != _selectedCategory)
+      if (_selectedCategory != 'all' && i.category != _selectedCategory) {
         return false;
+      }
 
       switch (_filter) {
         case 'low':
@@ -1738,7 +1739,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 return ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.storefront_outlined,
-                      color: Colors.deepPurple),
+                      color: Color(0xFF8AB4F8)),
                   title: Text(branchFilter.getBranchName(branchId)),
                   subtitle: Text(
                     'Stock ${stock.toStringAsFixed(1)} ${ingredient.unit} | Min ${threshold.toStringAsFixed(1)}',
@@ -1825,7 +1826,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     List<String> branchIds,
   ) {
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -1836,7 +1837,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             borderRadius: BorderRadius.circular(16),
             boxShadow: [
               BoxShadow(
-                color: Colors.deepPurple.withOpacity(0.05),
+                color: const Color(0xFF8AB4F8).withOpacity(0.05),
                 blurRadius: 10,
                 offset: const Offset(0, 4),
               ),
@@ -1946,7 +1947,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               IconButton(
                 onPressed: () =>
                     _showMovementHistory(context, i.name, i.id, branchIds),
-                icon: const Icon(Icons.history, color: Colors.deepPurple),
+                icon: const Icon(Icons.history, color: Color(0xFF8AB4F8)),
                 tooltip: 'View movement history',
               ),
             ],
@@ -2031,7 +2032,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
+                      color: Color(0xFF8AB4F8),
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -2054,7 +2055,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
-                    value: reason,
+                    initialValue: reason,
                     items: const [
                       DropdownMenuItem(
                           value: 'correction', child: Text('Correction')),
@@ -2140,7 +2141,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                               width: 18,
                               height: 18,
                               child: CircularProgressIndicator(
-                                color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+                                color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                 strokeWidth: 2,
                               ),
                             )
@@ -2186,7 +2187,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
-                        color: Colors.deepPurple,
+                        color: Color(0xFF8AB4F8),
                       ),
                     ),
                   ),
@@ -2204,7 +2205,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(
                       child:
-                          CircularProgressIndicator(color: Colors.deepPurple),
+                          CircularProgressIndicator(color: Color(0xFF8AB4F8)),
                     );
                   }
                   if (snapshot.hasError) {
@@ -2326,7 +2327,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: Theme.of(context).dividerColor),
         ),
@@ -2418,7 +2419,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text('Restock: ${ingredient.name}'),
-        backgroundColor: Colors.deepPurple,
+        backgroundColor: const Color(0xFF8AB4F8),
         foregroundColor: Colors.white,
         elevation: 0,
       ),
@@ -2549,7 +2550,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text('Go to Central Kitchen → New Transfer for ${ingredient.name}'),
-                                backgroundColor: Colors.deepPurple,
+                                backgroundColor: const Color(0xFF8AB4F8),
                                 duration: const Duration(seconds: 4),
                               ),
                             );
@@ -2567,7 +2568,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                               SnackBar(
                                 content: Text(
                                     'Go to Purchases → New PO to order ${ingredient.name}'),
-                                backgroundColor: Colors.deepPurple,
+                                backgroundColor: const Color(0xFF8AB4F8),
                                 duration: const Duration(seconds: 4),
                               ),
                             );
@@ -2575,7 +2576,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                           icon: const Icon(Icons.shopping_cart_checkout),
                           label: const Text('New PO'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.deepPurple,
+                            backgroundColor: const Color(0xFF8AB4F8),
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 14),

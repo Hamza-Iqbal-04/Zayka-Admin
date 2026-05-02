@@ -136,7 +136,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
       ),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
       child: Form(
@@ -283,7 +283,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                 subtitle: Text(_isActive ? 'Supplier is active' : 'Supplier is inactive'),
                 value: _isActive,
                 onChanged: (val) => setState(() => _isActive = val),
-                activeColor: Theme.of(context).colorScheme.primary,
+                activeThumbColor: Theme.of(context).colorScheme.primary,
               ),
               const SizedBox(height: 32),
               SizedBox(

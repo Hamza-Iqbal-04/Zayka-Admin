@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/DashboardThemeService.dart';
-import '../../main.dart'; // UserScopeService
+// UserScopeService
 
 class ThemeSettingsScreen extends StatefulWidget {
   const ThemeSettingsScreen({super.key});
@@ -15,7 +15,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
 
   final List<Color> _presetColors = [
     const Color(0xFF4A148C), // Default Deep Purple (Qore Admin default)
-    Colors.deepPurple,
+    const Color(0xFF8AB4F8),
     Colors.deepOrange,
     Colors.orange,
     Colors.amber,
@@ -95,9 +95,9 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final Color innerBoxBg =
-        isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB);
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
 
     // ✅ SizedBox.expand forces the view to take full height, preventing AnimatedSwitcher from centering it vertically!
@@ -159,7 +159,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                 color: primaryColor,
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                    color: Theme.of(context).cardColor,
+                                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                     width: 4),
                                 boxShadow: [
                                   BoxShadow(
@@ -235,7 +235,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                   hintText: 'e.g. 4A148C',
                                   prefixText: '# ',
                                   filled: true,
-                                  fillColor: Theme.of(context).cardColor,
+                                  fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(color: glassBorder),
@@ -317,7 +317,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                       shape: BoxShape.circle,
                       border: Border.all(
                         color: isSelected
-                            ? Theme.of(context).cardColor
+                            ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white
                             : glassBorder,
                         width: isSelected ? 4 : 1,
                       ),

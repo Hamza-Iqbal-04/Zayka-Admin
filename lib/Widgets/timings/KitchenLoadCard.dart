@@ -181,9 +181,9 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
               const SizedBox(height: 16),
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
-                  activeTrackColor: Colors.deepPurple,
+                  activeTrackColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.4),
                   inactiveTrackColor: Theme.of(context).dividerColor,
-                  thumbColor: Colors.deepPurple,
+                  thumbColor: Theme.of(context).colorScheme.primary,
                   overlayColor: Colors.deepPurple.withOpacity(0.2),
                   trackHeight: 2,
                   thumbShape:

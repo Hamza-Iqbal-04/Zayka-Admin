@@ -6,7 +6,7 @@ import '../../services/ai/ai_insights_service.dart';
 class MorningBriefingCard extends StatefulWidget {
   final List<String> branchIds;
   
-  const MorningBriefingCard({Key? key, required this.branchIds}) : super(key: key);
+  const MorningBriefingCard({super.key, required this.branchIds});
 
   @override
   _MorningBriefingCardState createState() => _MorningBriefingCardState();

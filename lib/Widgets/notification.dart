@@ -395,8 +395,9 @@ class OrderNotificationService with ChangeNotifier {
                     .runTransaction((transaction) async {
                   final snapshot = await transaction.get(docRef);
 
-                  if (!snapshot.exists)
+                  if (!snapshot.exists) {
                     throw Exception("Order no longer exists!");
+                  }
                   final status = snapshot.get('status');
                   // Allow accepting 'pending' AND 'pending_payment'
                   if (status != 'pending' && status != 'pending_payment') {
@@ -482,8 +483,9 @@ class OrderNotificationService with ChangeNotifier {
                     .runTransaction((transaction) async {
                   final snapshot = await transaction.get(docRef);
 
-                  if (!snapshot.exists)
+                  if (!snapshot.exists) {
                     throw Exception("Order no longer exists!");
+                  }
 
                   final currentStatus = snapshot.get('status');
 
@@ -530,7 +532,7 @@ class NewOrderDialog extends StatefulWidget {
   final VoidCallback onClose;
 
   const NewOrderDialog({
-    Key? key,
+    super.key,
     required this.orderId,
     required this.scopeService,
     required this.playSound,
@@ -539,7 +541,7 @@ class NewOrderDialog extends StatefulWidget {
     required this.onReject,
     required this.onAutoAccept,
     required this.onClose,
-  }) : super(key: key);
+  });
 
   @override
   NewOrderDialogState createState() => NewOrderDialogState();
@@ -876,7 +878,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
   }
 
   Color _getHeaderColor() {
-    if (_orderData == null) return Colors.deepPurple;
+    if (_orderData == null) return const Color(0xFF8AB4F8);
     switch (orderType.toLowerCase()) {
       case 'delivery':
         return Colors.blue.shade800;
@@ -887,7 +889,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
       case 'dine_in':
         return Colors.purple.shade800;
       default:
-        return Colors.deepPurple;
+        return const Color(0xFF8AB4F8);
     }
   }
 
@@ -1668,7 +1670,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                         ],
                       ),
                     ))
-                        .toList(),
+                        ,
                     if (specialInstructions.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       Container(
@@ -1797,7 +1799,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
 }
 
 class CancellationReasonDialog extends StatefulWidget {
-  const CancellationReasonDialog({Key? key}) : super(key: key);
+  const CancellationReasonDialog({super.key});
 
   @override
   State<CancellationReasonDialog> createState() =>
@@ -1934,7 +1936,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                           ),
                         ),
                       );
-                    }).toList(),
+                    }),
                     AnimatedCrossFade(
                       firstChild:
                       const SizedBox(width: double.infinity, height: 0),

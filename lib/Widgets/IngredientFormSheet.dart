@@ -337,7 +337,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     title: const Text('Active Ingredient',
                         style: TextStyle(fontWeight: FontWeight.w600)),
                     value: _isActive,
-                    activeColor: Theme.of(context).colorScheme.primary,
+                    activeThumbColor: Theme.of(context).colorScheme.primary,
                     onChanged: (v) => setState(() => _isActive = v),
                   ),
 
@@ -437,7 +437,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                   children: [
                     Expanded(
                       child: DropdownButtonFormField<String>(
-                        value: _category,
+                        initialValue: _category,
                         decoration: InputDecoration(
                           labelText: 'Category *',
                           prefixIcon: const Icon(Icons.category_outlined),
@@ -456,7 +456,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     const SizedBox(width: 16),
                     Expanded(
                       child: DropdownButtonFormField<String>(
-                        value: _unit,
+                        initialValue: _unit,
                         decoration: InputDecoration(
                           labelText: 'Unit *',
                           prefixIcon: const Icon(Icons.scale_outlined),
@@ -540,7 +540,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       style: TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: const Text('Requires expiration tracking (FIFO)'),
                   value: _isPerishable,
-                  activeColor: Theme.of(context).colorScheme.primary,
+                  activeThumbColor: Theme.of(context).colorScheme.primary,
                   onChanged: (v) {
                     setState(() {
                       _isPerishable = v;
@@ -561,8 +561,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                           borderRadius: BorderRadius.circular(12)),
                     ),
                     validator: (v) {
-                      if (_isPerishable && v!.trim().isEmpty)
+                      if (_isPerishable && v!.trim().isEmpty) {
                         return 'Required for perishable';
+                      }
                       return null;
                     },
                   ),
@@ -663,7 +664,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                             child: ElevatedButton(
                               onPressed: _save,
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.deepPurple,
+                                backgroundColor: const Color(0xFF8AB4F8),
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 16),
                                 shape: RoundedRectangleBorder(

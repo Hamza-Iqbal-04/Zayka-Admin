@@ -11,7 +11,7 @@ class GeminiService {
   static const int _maxCallsPerHour = 120;
   static const int _dailyTokenLimit = 2300; // Target daily budget
 
-  List<DateTime> _callTimestamps = [];
+  final List<DateTime> _callTimestamps = [];
   int _dailyTokensUsed = 0;
   DateTime _lastTokenReset = DateTime.now();
 

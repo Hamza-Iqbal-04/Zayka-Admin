@@ -77,8 +77,8 @@ class _SupplierCardState extends State<SupplierCard> {
     final theme = Theme.of(context);
 
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
@@ -86,14 +86,14 @@ class _SupplierCardState extends State<SupplierCard> {
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: _isExpanded ? const Color(0xFF4A148C).withOpacity(0.5) : glassBorder,
+          color: _isExpanded ? const Color(0xFF8AB4F8).withOpacity(0.5) : glassBorder,
           width: _isExpanded ? 1.5 : 1.0,
         ),
         boxShadow: [
           BoxShadow(
             color: _isExpanded
                 ? const Color(0xFF4A148C).withOpacity(isDark ? 0.2 : 0.1)
-                : (isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05)),
+                : (isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05)),
             blurRadius: _isExpanded ? 32 : 20,
             spreadRadius: -4,
             offset: const Offset(0, 8),
@@ -192,7 +192,7 @@ class _SupplierCardState extends State<SupplierCard> {
               margin: const EdgeInsets.symmetric(horizontal: 20),
               constraints: const BoxConstraints(maxHeight: 300),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF13111C).withOpacity(0.6) : const Color(0xFFF9FAFB),
+                color: isDark ? const Color(0xFF202124).withOpacity(0.6) : const Color(0xFFF9FAFB),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: glassBorder),
               ),
@@ -229,7 +229,7 @@ class _SupplierCardState extends State<SupplierCard> {
         ),
         borderRadius: BorderRadius.circular(14),
         boxShadow: [
-          BoxShadow(color: const Color(0xFF4A148C).withOpacity(0.2), blurRadius: 8, offset: const Offset(0, 4)),
+          BoxShadow(color: Colors.black.withOpacity(0.4), blurRadius: 8, offset: const Offset(0, 4)),
         ],
       ),
       child: Center(
@@ -296,7 +296,7 @@ class _SupplierCardState extends State<SupplierCard> {
               ),
             ),
             if (onTap != null)
-              Icon(Icons.open_in_new, size: 14, color: const Color(0xFF4A148C).withOpacity(0.5)),
+              Icon(Icons.open_in_new, size: 14, color: const Color(0xFF8AB4F8).withOpacity(0.5)),
           ],
         ),
       ),
@@ -309,10 +309,10 @@ class _SupplierCardState extends State<SupplierCard> {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       margin: const EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF13111C).withOpacity(0.5) : const Color(0xFFF9FAFB),
+        color: isDark ? const Color(0xFF202124).withOpacity(0.5) : const Color(0xFFF9FAFB),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         ),
       ),
       child: Row(

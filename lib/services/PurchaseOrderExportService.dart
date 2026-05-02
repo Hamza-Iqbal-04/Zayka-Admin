@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:excel/excel.dart' as excel_lib;
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
@@ -41,7 +40,7 @@ class PurchaseOrderExportService {
               height: 22,
               child: CircularProgressIndicator(
                 strokeWidth: 2.4,
-                color: Colors.deepPurple,
+                color: Color(0xFF8AB4F8),
               ),
             ),
             const SizedBox(width: 16),

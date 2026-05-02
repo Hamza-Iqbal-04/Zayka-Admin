@@ -135,8 +135,9 @@ class _LoginScreenState extends State<LoginScreen> {
         await _clearRateLimitState();
       }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() => _errorMessage = "An unexpected error occurred.");
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -249,7 +250,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         errorBuilder: (context, error, stackTrace) => const Icon(
                           Icons.restaurant_menu_rounded,
                           size: 60,
-                          color: Colors.deepPurple,
+                          color: Color(0xFF8AB4F8),
                         ),
                       ),
                     ),
@@ -323,7 +324,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       onPressed: _resetPassword,
                       child: const Text(
                         'Forgot Password?',
-                        style: TextStyle(color: Colors.deepPurple),
+                        style: TextStyle(color: Color(0xFF8AB4F8)),
                       ),
                     ),
                   ),
@@ -367,7 +368,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _login,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -408,7 +409,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         child: const Text(
                           "Contact Support",
                           style: TextStyle(
-                            color: Colors.deepPurple,
+                            color: Color(0xFF8AB4F8),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -440,7 +441,7 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.deepPurple, width: 2),
+        borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2),
       ),
     );
   }

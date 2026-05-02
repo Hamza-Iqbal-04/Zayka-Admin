@@ -683,7 +683,7 @@ class ExportReportService {
           ['Total Tax', 'QAR ${(stats['totalTax'] as double).toStringAsFixed(2)}'],
           ['Total Discounts', 'QAR ${(stats['totalDiscount'] as double).toStringAsFixed(2)}'],
           ['Peak Hour', '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)'],
-          ['Avg Items/Order', '${(stats['avgItemsPerOrder'] as double).toStringAsFixed(1)}'],
+          ['Avg Items/Order', ((stats['avgItemsPerOrder'] as double).toStringAsFixed(1))],
           ...ordersByType.entries.map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
         ],
       ),
@@ -838,8 +838,9 @@ class ExportReportService {
     int outOfStockCount = 0;
     for (final item in inventoryData) {
       totalValue += item['value'] as double;
-      if (item['isOut'] == true) outOfStockCount++;
-      else if (item['isLow'] == true) lowStockCount++;
+      if (item['isOut'] == true) {
+        outOfStockCount++;
+      } else if (item['isLow'] == true) lowStockCount++;
     }
 
     return [
@@ -869,7 +870,7 @@ class ExportReportService {
         data: inventoryData.take(50).map((i) {
           return [
             i['name'],
-            '${(i['stock'] as double).toStringAsFixed(1)}',
+            ((i['stock'] as double).toStringAsFixed(1)),
             i['unit'],
             'QAR ${(i['value'] as double).toStringAsFixed(2)}',
             i['status'],
@@ -1161,7 +1162,7 @@ class ExportReportService {
                     AppConstants.transferItemTypeDish
                 ? '🍽️ Dish'
                 : '🥬 Ingredient',
-            '${(i['quantity'] as num?)?.toStringAsFixed(1) ?? '0'}',
+            ((i['quantity'] as num?)?.toStringAsFixed(1) ?? '0'),
           ]).toList(),
         ),
       ]);

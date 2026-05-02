@@ -11,9 +11,7 @@ import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../constants.dart';
 import '../../main.dart';
-import '../../services/DashboardThemeService.dart';
 import '../../utils/currency_formatter.dart';
-import '../../Widgets/AppScreenHeader.dart';
 import '../../services/core/GlobalSearchService.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -36,7 +34,7 @@ class _ManualAssignmentScreenLargeState
     extends State<ManualAssignmentScreenLarge> {
   String? _selectedOrderId;
   bool _selectionDismissed = false;
-  String _searchQuery = '';
+  final String _searchQuery = '';
   _DatePreset _datePreset = _DatePreset.today;
   late DateTimeRange _customDateRange;
 
@@ -108,14 +106,14 @@ class _ManualAssignmentScreenLargeState
     final bool isDark = theme.brightness == Brightness.dark;
 
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -499,7 +497,7 @@ class _ManualAssignmentScreenLargeState
               ],
             ),
           ),
-          Divider(height: 1, color: glassBorder),
+          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
           Expanded(
             child: docs.isEmpty
                 ? Center(
@@ -618,8 +616,9 @@ class _ManualAssignmentScreenLargeState
       final data = doc.data();
       final ts = (data['timestamp'] as Timestamp?)?.toDate();
       if (!_matchesDateRange(ts)) return false;
-      if (!_matchesSearch(data, doc.id, branchFilter, currentSearchQuery))
+      if (!_matchesSearch(data, doc.id, branchFilter, currentSearchQuery)) {
         return false;
+      }
       return true;
     }).toList()
       ..sort((a, b) {
@@ -868,7 +867,7 @@ class _MetricCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
           color: isDark
-              ? const Color(0xFF4A4452).withOpacity(0.15)
+              ? const Color(0xFF3C4043).withOpacity(0.15)
               : statusColor.withOpacity(0.15),
           width: 1,
         ),
@@ -1208,7 +1207,7 @@ class _Pill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: Theme.of(context).dividerColor.withOpacity(0.1),
+        color: const Color(0xFF5F6368),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
@@ -1423,7 +1422,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                   ],
                 ),
               ),
-              Divider(height: 1, color: widget.glassBorder),
+              Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -1458,7 +1457,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                               ),
                             ),
                           ),
-                          Divider(height: 1, color: widget.glassBorder),
+                          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
                           Expanded(
                             flex: 3,
                             child: Padding(
@@ -1503,7 +1502,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                             ),
                           ),
                         ),
-                        VerticalDivider(width: 1, color: widget.glassBorder),
+                        VerticalDivider(width: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
                         SizedBox(
                           width: math.min(380, constraints.maxWidth * 0.36),
                           child: Padding(
@@ -2054,7 +2053,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                     decoration: BoxDecoration(
                       color: isDark
                           ? Colors.white.withOpacity(0.02)
-                          : Theme.of(context).cardColor,
+                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Theme.of(context).dividerColor),
                     ),
@@ -2085,7 +2084,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                               : Colors.grey,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                          color: Theme.of(context).cardColor,
+                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                           width: 2),
                                     ),
                                   ),
@@ -2223,7 +2222,7 @@ class _Section extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : theme.cardColor,
+        color: isDark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: theme.dividerColor),
       ),
@@ -2272,7 +2271,7 @@ class _SummaryTile extends StatelessWidget {
       decoration: BoxDecoration(
         color: primary.withOpacity(isDark ? 0.08 : 0.04),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: theme.dividerColor.withOpacity(0.1)),
+        border: Border.all(color: const Color(0xFF5F6368)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -630,7 +630,7 @@ class InventoryService {
     final List<Function()> pendingWrites = [];
 
     for (int itemIndex = 0; itemIndex < items.length; itemIndex++) {
-      final item = items[itemIndex] as Map<String, dynamic>;
+      final item = items[itemIndex];
       final menuItemId = (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '').toString();
       final int itemQuantity = (item['quantity'] as num?)?.toInt() ?? 1;
       if (menuItemId.isEmpty || itemQuantity <= 0) continue;
@@ -639,7 +639,7 @@ class InventoryService {
       final menuSnap = await transaction.get(menuRef);
       if (!menuSnap.exists) continue;
 
-      final menuData = menuSnap.data() as Map<String, dynamic>?;
+      final menuData = menuSnap.data();
       final recipeId = (menuData?['recipeId'] ?? '').toString();
       DocumentSnapshot<Map<String, dynamic>>? recipeSnap;
 

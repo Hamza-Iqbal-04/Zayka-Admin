@@ -22,12 +22,13 @@ import '../settings/ThemeSettingsScreen.dart'; // ✅ Added
 import '../../Widgets/ExportReportDialog.dart';
 
 class _SidebarColors {
-  static const Color surfaceVariant = Color(0xFF353534);
-  static const Color outlineVariant = Color(0xFF4A4452);
-  static const Color onSurfaceVariant = Color(0xFFCDC3D4);
-  static const Color primary = Color(0xFFD7BAFF);
-  static const Color onPrimary = Color(0xFF430585);
-  static const Color primaryContainer = Color(0xFF4A148C);
+  // ── Google Dark Mode Palette ──────────────────────────────────────────────────────
+  static const Color surfaceVariant    = Color(0xFF303134);
+  static const Color outlineVariant    = Color(0xFF3C4043);
+  static const Color onSurfaceVariant  = Color(0xFF9AA0A6);
+  static const Color primary           = Color(0xFF8AB4F8);
+  static const Color onPrimary         = Color(0xFF202124);
+  static const Color primaryContainer  = Color(0xFF303134);
 }
 
 class SettingsScreenLarge extends StatefulWidget {
@@ -54,9 +55,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
 
     // ✅ Define the premium card theme here so we can apply it to the main content wrapper
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF303134) : Colors.white; // Google Surface
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.5) // Google Outline
         : Colors.black.withOpacity(0.06);
 
     final effectiveSelectedSection = allowedSections.contains(_selectedSection)
@@ -69,7 +70,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
 
     return Scaffold(
       backgroundColor:
-          isDark ? const Color(0xFF13111C) : const Color(0xFFF3F4F6),
+          isDark ? const Color(0xFF202124) : const Color(0xFFF3F4F6),
       body: SafeArea(
         child: Row(
           children: [
@@ -95,7 +96,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                           boxShadow: [
                             BoxShadow(
                               color: isDark
-                                  ? const Color(0xFF4A148C).withOpacity(0.15)
+                                  ? Colors.black.withOpacity(0.25)
                                   : Colors.black.withOpacity(0.06),
                               blurRadius: 32,
                               spreadRadius: -4,
@@ -333,7 +334,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         boxShadow: [
           BoxShadow(
             color: isDark
-                ? const Color(0xFF4A148C).withOpacity(0.15)
+                ? Colors.black.withOpacity(0.4)
                 : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
@@ -554,11 +555,11 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
     final Color sidebarBg = isDark
-        ? const Color(0xFF1D1B26).withOpacity(0.85) // Matches MainScreen
+        ? const Color(0xFF303134) // Google Surface
         : Colors.white;
 
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.5) // Google Outline
         : Colors.black.withOpacity(0.06);
 
     return AnimatedContainer(
@@ -574,7 +575,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           // ✅ Deep premium shadow matching MainScreen
           BoxShadow(
             color: isDark
-                ? const Color(0xFF4A148C).withOpacity(0.15)
+                ? Colors.black.withOpacity(0.4)
                 : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
@@ -590,7 +591,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             Divider(
                 height: 1,
                 color: isDark
-                    ? const Color(0xFF4A4452)
+                    ? const Color(0xFF3C4043)
                     : Colors.black.withOpacity(0.06),
                 thickness: 1),
             Expanded(
@@ -716,7 +717,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             Divider(
                 height: 1,
                 color: isDark
-                    ? const Color(0xFF4A4452)
+                    ? const Color(0xFF3C4043)
                     : Colors.black.withOpacity(0.06),
                 thickness: 1),
             _buildSettingsSidebarFooter(isDark, userScope, authService),
@@ -751,7 +752,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     borderRadius: BorderRadius.circular(12),
                     gradient: LinearGradient(
                       colors: isDark
-                          ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
+                          ? [const Color(0xFF8AB4F8), const Color(0xFF4A148C)]
                           : [
                               Theme.of(context)
                                   .colorScheme
@@ -819,7 +820,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       borderRadius: BorderRadius.circular(10),
                       gradient: LinearGradient(
                         colors: isDark
-                            ? [const Color(0xFFD7BAFF), const Color(0xFF4A148C)]
+                            ? [const Color(0xFF8AB4F8), const Color(0xFF4A148C)]
                             : [
                                 Theme.of(context)
                                     .colorScheme
@@ -952,7 +953,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         onChanged: (value) {
           context.read<DashboardThemeService>().toggleDarkMode();
         },
-        activeColor: Theme.of(context).colorScheme.primary,
+        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
       ),
       onTap: () {
         context.read<DashboardThemeService>().toggleDarkMode();
@@ -982,7 +983,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         indent: 16,
         endIndent: 16,
         color:
-            isDark ? const Color(0xFF4A4452) : Colors.black.withOpacity(0.06));
+            isDark ? const Color(0xFF3C4043) : Colors.black.withOpacity(0.06));
   }
 
   Widget _buildSettingsSidebarFooter(
@@ -1007,7 +1008,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   CircleAvatar(
                     radius: 16,
                     backgroundColor: isDark
-                        ? const Color(0xFF4A148C).withOpacity(0.2)
+                        ? Colors.black.withOpacity(0.4)
                         : Theme.of(context)
                             .colorScheme
                             .primary
@@ -1015,7 +1016,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     child: Icon(
                       Icons.person,
                       color: isDark
-                          ? const Color(0xFFD7BAFF)
+                          ? const Color(0xFF8AB4F8)
                           : Theme.of(context).colorScheme.primary,
                       size: 18,
                     ),
@@ -1254,7 +1255,7 @@ class _NotificationSettingItem extends StatelessWidget {
       trailing: Switch(
         value: value,
         onChanged: onChanged,
-        activeColor: Theme.of(context).colorScheme.primary,
+        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
       ),
     );
   }

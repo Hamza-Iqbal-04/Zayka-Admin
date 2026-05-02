@@ -7,7 +7,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 
 class TrendingSuggestionsPanel extends StatefulWidget {
-  const TrendingSuggestionsPanel({Key? key}) : super(key: key);
+  const TrendingSuggestionsPanel({super.key});
 
   @override
   State<TrendingSuggestionsPanel> createState() =>
@@ -132,11 +132,11 @@ class _CacheBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark 
-            ? Colors.deepPurple.withOpacity(0.1) 
+            ? const Color(0xFF8AB4F8).withOpacity(0.1) 
             : Colors.deepPurple.shade50.withOpacity(0.5),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Theme.of(context).brightness == Brightness.dark 
-            ? Colors.deepPurple.withOpacity(0.2) 
+            ? const Color(0xFF8AB4F8).withOpacity(0.2) 
             : Colors.deepPurple.shade100),
       ),
       child: Row(
@@ -234,7 +234,7 @@ class _ErrorState extends StatelessWidget {
             ElevatedButton(
               onPressed: onRetry,
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.deepPurple,
+                backgroundColor: const Color(0xFF8AB4F8),
                 foregroundColor: Colors.white,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
@@ -263,7 +263,7 @@ class _EmptyState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.auto_awesome_rounded, size: 64, color: isDark ? Colors.deepPurple.withOpacity(0.2) : Colors.deepPurple.shade100),
+          Icon(Icons.auto_awesome_rounded, size: 64, color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.2) : Colors.deepPurple.shade100),
           const SizedBox(height: 20),
           Text(
             'No Trends Found',
@@ -280,7 +280,7 @@ class _EmptyState extends StatelessWidget {
             onPressed: onRefresh,
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('Refresh'),
-            style: TextButton.styleFrom(foregroundColor: Colors.deepPurple),
+            style: TextButton.styleFrom(foregroundColor: const Color(0xFF8AB4F8)),
           ),
         ],
       ),
@@ -313,15 +313,15 @@ class _TrendingCard extends StatelessWidget {
             : const Color(0xFFF59E0B); // Amber
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -359,7 +359,7 @@ class _TrendingCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50,
+                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: Icon(Icons.trending_up_rounded,
@@ -439,7 +439,7 @@ class _TrendingCard extends StatelessWidget {
                         onPressed: () => _showRecipeDialog(context, s),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Theme.of(context).brightness == Brightness.dark 
-                              ? Colors.deepPurple.withOpacity(0.1) 
+                              ? const Color(0xFF8AB4F8).withOpacity(0.1) 
                               : Colors.deepPurple.shade50,
                           foregroundColor: Theme.of(context).brightness == Brightness.dark 
                               ? Colors.deepPurple.shade200 
@@ -806,7 +806,7 @@ class _RecipeDialogState extends State<_RecipeDialog>
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.withOpacity(0.15) : Colors.deepPurple.shade50,
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.15) : Colors.deepPurple.shade50,
                 borderRadius:
                     const BorderRadius.vertical(top: Radius.circular(32)),
               ),
@@ -860,9 +860,9 @@ class _RecipeDialogState extends State<_RecipeDialog>
                 tabAlignment: TabAlignment.start,
                 labelStyle: GoogleFonts.outfit(fontWeight: FontWeight.bold),
                 unselectedLabelStyle: GoogleFonts.outfit(fontWeight: FontWeight.w500),
-                labelColor: Colors.deepPurple,
+                labelColor: const Color(0xFF8AB4F8),
                 unselectedLabelColor: Colors.grey.shade500,
-                indicatorColor: Colors.deepPurple,
+                indicatorColor: const Color(0xFF8AB4F8),
                 indicatorWeight: 3,
                 dividerColor: Colors.transparent,
                 labelPadding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1048,7 +1048,7 @@ class _IngListSection extends StatelessWidget {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: accentColor ?? Colors.deepPurple,
+                  color: accentColor ?? const Color(0xFF8AB4F8),
                   shape: BoxShape.circle,
                 ),
               ),
@@ -1112,7 +1112,7 @@ class _RecipeStepsSection extends StatelessWidget {
                 width: 32,
                 height: 32,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.withOpacity(0.2) : Colors.deepPurple.shade50,
+                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.2) : Colors.deepPurple.shade50,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,

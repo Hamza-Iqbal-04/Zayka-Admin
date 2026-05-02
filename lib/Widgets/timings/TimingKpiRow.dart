@@ -24,7 +24,7 @@ class TimingKpiRow extends StatelessWidget {
           value: 'QAR $projectedLaborCost',
           subtitle: 'Estimated today',
           icon: Icons.payments,
-          color: Colors.deepPurple,
+          color: Theme.of(context).colorScheme.primary,
         ),
         const SizedBox(width: 24),
         _buildKpiCard(
@@ -51,7 +51,7 @@ class TimingKpiRow extends StatelessWidget {
           value: '$scheduleCoverage%',
           subtitle: 'Operational uptime',
           icon: Icons.verified_user,
-          color: scheduleCoverage > 80 ? Colors.deepPurple : Colors.orange,
+          color: scheduleCoverage > 80 ? Theme.of(context).colorScheme.primary : Colors.orange,
         ),
       ],
     );
@@ -70,12 +70,19 @@ class TimingKpiRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF3C4043)   // Google dark surface — clearly above #202124 scaffold
+              : Colors.white,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Theme.of(context).dividerColor),
+          border: Border.all(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF5F6368)
+                : Colors.grey.shade200,
+          ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.02),
+              color: Colors.black.withOpacity(
+                  Theme.of(context).brightness == Brightness.dark ? 0.3 : 0.04),
               blurRadius: 10,
               offset: const Offset(0, 4),
             )

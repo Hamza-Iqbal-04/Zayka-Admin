@@ -235,7 +235,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             colorScheme: Theme.of(context).colorScheme.copyWith(
               primary: Theme.of(context).colorScheme.primary,
               onPrimary: Colors.white,
-              surface: Theme.of(context).cardColor,
+              surface: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
               onSurface: Theme.of(context).textTheme.bodyLarge?.color,
             ),
           ),
@@ -271,7 +271,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Theme.of(context).cardColor,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         centerTitle: true,
         iconTheme: IconThemeData(color: Theme.of(context).colorScheme.primary),
         title: Text(
@@ -286,7 +286,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           IconButton(
             icon: Icon(
               _startDate != null ? Icons.filter_alt : Icons.filter_alt_outlined,
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
             ),
             onPressed: () => _selectDateRange(context),
           ),
@@ -374,7 +374,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -483,7 +483,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   Widget _buildKPICard(String label, String value, String trend, IconData icon, Color accent) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -532,7 +532,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: Theme.of(context).dividerColor),
           ),
@@ -725,7 +725,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   Widget _buildTransactionTable(Color primaryColor) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -792,7 +792,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
   Color _getSourceColor(String source) {
     switch (source.toUpperCase()) {
-      case 'APP': return Colors.deepPurple;
+      case 'APP': return const Color(0xFF8AB4F8);
       case 'TALABAT': return Colors.pink;
       case 'SNOONU': return Colors.orange;
       case 'WEB': return Colors.blue;
@@ -1130,9 +1130,9 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     return Container(
       width: 32, height: 32,
       decoration: BoxDecoration(
-        color: isSelected ? Colors.deepPurple : Colors.grey[50],
+        color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[50],
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: isSelected ? Colors.deepPurple : Colors.grey[200]!),
+        border: Border.all(color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[200]!),
       ),
       child: Center(
         child: icon != null 

@@ -1,5 +1,3 @@
-import 'dart:io';
-import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -8,14 +6,11 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import 'package:file_saver/file_saver.dart';
-import '../../utils/responsive_helper.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 import '../../constants.dart';
-import '../../Widgets/ExportReportDialog.dart';
 import '../../services/staff/staff_service.dart';
 import '../../utils/currency_formatter.dart';
-import '../../Widgets/AppScreenHeader.dart';
 
 class AnalyticsScreenLarge extends StatefulWidget {
   const AnalyticsScreenLarge({super.key});
@@ -37,7 +32,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   // Industrial Grade Palette Getters
   Color get appPrimary => Theme.of(context).colorScheme.primary;
   Color get appBackground => Theme.of(context).scaffoldBackgroundColor;
-  Color get appSurface => Theme.of(context).cardColor;
+  Color get appSurface => Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
   Color get appText =>
       Theme.of(context).textTheme.bodyLarge?.color ??
       (Theme.of(context).brightness == Brightness.dark
@@ -120,8 +115,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       AppConstants.statusPaid, // 'paid'
                       AppConstants.statusCollected, // 'collected'
                     };
-                    if (!completedStatuses.contains(normalizedDocStatus))
+                    if (!completedStatuses.contains(normalizedDocStatus)) {
                       return false;
+                    }
                   } else {
                     final normalizedFilter = _statusFilter.toLowerCase();
                     if (normalizedDocStatus != normalizedFilter) return false;
@@ -225,7 +221,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -367,18 +363,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return InkWell(
       onTap: () {
         setState(() {
-          if (label == 'Last 24h')
+          if (label == 'Last 24h') {
             _dateRange = DateTimeRange(
                 start: DateTime.now().subtract(const Duration(hours: 24)),
                 end: DateTime.now());
-          if (label == 'Last 7 Days')
+          }
+          if (label == 'Last 7 Days') {
             _dateRange = DateTimeRange(
                 start: DateTime.now().subtract(const Duration(days: 7)),
                 end: DateTime.now());
-          if (label == 'Last 30 Days')
+          }
+          if (label == 'Last 30 Days') {
             _dateRange = DateTimeRange(
                 start: DateTime.now().subtract(const Duration(days: 30)),
                 end: DateTime.now());
+          }
         });
       },
       child: Container(
@@ -971,7 +970,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   Widget _buildRiderLeaderboard(
       List<QueryDocumentSnapshot> orders, Color primaryColor) {
-    if (orders.isEmpty)
+    if (orders.isEmpty) {
       return _buildLeaderboardBox(
           'Top Riders', Icons.delivery_dining, primaryColor, [
         Center(
@@ -979,6 +978,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 style: TextStyle(
                     color: Theme.of(context).hintColor, fontSize: 12)))
       ]);
+    }
 
     final Map<String, int> riderDeliveries = {};
     final Map<String, double> riderRatings = {}; // Default ratings
@@ -1031,13 +1031,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   Widget _buildProductLeaderboard(
       List<QueryDocumentSnapshot> orders, Color primaryColor) {
-    if (orders.isEmpty)
+    if (orders.isEmpty) {
       return _buildLeaderboardBox(
           'Best Sellers', Icons.restaurant_menu, primaryColor, [
         Center(
             child: Text('No data',
                 style: TextStyle(color: Colors.grey, fontSize: 12)))
       ]);
+    }
 
     final Map<String, int> productSales = {};
     for (var doc in orders) {
@@ -1075,13 +1076,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   Widget _buildCustomerLeaderboard(
       List<QueryDocumentSnapshot> orders, Color primaryColor) {
-    if (orders.isEmpty)
+    if (orders.isEmpty) {
       return _buildLeaderboardBox('Loyal Patrons', Icons.groups, primaryColor, [
         Center(
             child: Text('No data',
                 style: TextStyle(
                     color: Theme.of(context).hintColor, fontSize: 12)))
       ]);
+    }
 
     final Map<String, double> customerSpend = {};
     for (var doc in orders) {
@@ -1119,7 +1121,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: Theme.of(context).dividerColor)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1231,7 +1233,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
     return Container(
       decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: Theme.of(context).dividerColor)),
       child: Column(
@@ -1323,7 +1325,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       Color primaryColor, List<String> effectiveBranchIds) {
     return Container(
       decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: Theme.of(context).dividerColor)),
       child: Column(
@@ -1786,8 +1788,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         final Map<String, String> nameMap = {};
         for (final r in records) {
           final status = r['status'] as String? ?? '';
-          if (!['late', 'very_late', 'partial_shift'].contains(status))
+          if (!['late', 'very_late', 'partial_shift'].contains(status)) {
             continue;
+          }
           final id = r['staffEmail'] as String? ?? '';
           if (id.isEmpty) continue;
           nameMap[id] = r['staffName'] as String? ?? id;

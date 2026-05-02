@@ -44,31 +44,36 @@ import 'services/core/ScreenActionService.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
-const Color _adminPurple = Color(0xFF4A148C);
-const Color _adminPurpleMuted = Color(0x224A148C);
-const Color _darkScaffold = Colors.black;
-const Color _darkSurface = Color(0xFF101010);
-const Color _darkSurfaceVariant = Color(0xFF181818);
-const Color _darkOutline = Color(0xFF2A2A2A);
+// ── Google Dark Mode Palette ────────────────────────────────────────────────
+const Color _darkScaffold        = Color(0xFF202124); // Main Background
+const Color _darkNavBar          = Color(0xFF1A1A1A); // Navigation / App Bar
+const Color _darkSurface         = Color(0xFF303134); // Surface / Cards
+const Color _darkSurfaceVariant  = Color(0xFF303134); // Elevated Background
+const Color _darkOutline         = Color(0xFF3C4043); // Dividers & Borders
+const Color _darkPrimaryText     = Color(0xFFE8EAED); // Primary Text
+const Color _darkSecondaryText   = Color(0xFF9AA0A6); // Secondary Text & Icons
+const Color _darkAccent          = Color(0xFF8AB4F8); // Accent / Primary App Color
 
-TextTheme _exactWhiteTextTheme(TextTheme base) {
-  const white = Colors.white;
-  return base.apply(bodyColor: white, displayColor: white).copyWith(
-        displayLarge: base.displayLarge?.copyWith(color: white),
-        displayMedium: base.displayMedium?.copyWith(color: white),
-        displaySmall: base.displaySmall?.copyWith(color: white),
-        headlineLarge: base.headlineLarge?.copyWith(color: white),
-        headlineMedium: base.headlineMedium?.copyWith(color: white),
-        headlineSmall: base.headlineSmall?.copyWith(color: white),
-        titleLarge: base.titleLarge?.copyWith(color: white),
-        titleMedium: base.titleMedium?.copyWith(color: white),
-        titleSmall: base.titleSmall?.copyWith(color: white),
-        bodyLarge: base.bodyLarge?.copyWith(color: white),
-        bodyMedium: base.bodyMedium?.copyWith(color: white),
-        bodySmall: base.bodySmall?.copyWith(color: white),
-        labelLarge: base.labelLarge?.copyWith(color: white),
-        labelMedium: base.labelMedium?.copyWith(color: white),
-        labelSmall: base.labelSmall?.copyWith(color: white),
+TextTheme _googleDarkTextTheme(TextTheme base) {
+  // Primary text: #E8EAED  |  Secondary (body/label): #9AA0A6
+  const primary   = _darkPrimaryText;
+  const secondary = _darkSecondaryText;
+  return base.copyWith(
+        displayLarge:  base.displayLarge?.copyWith(color: primary),
+        displayMedium: base.displayMedium?.copyWith(color: primary),
+        displaySmall:  base.displaySmall?.copyWith(color: primary),
+        headlineLarge: base.headlineLarge?.copyWith(color: primary),
+        headlineMedium:base.headlineMedium?.copyWith(color: primary),
+        headlineSmall: base.headlineSmall?.copyWith(color: primary),
+        titleLarge:    base.titleLarge?.copyWith(color: primary),
+        titleMedium:   base.titleMedium?.copyWith(color: primary),
+        titleSmall:    base.titleSmall?.copyWith(color: primary),
+        bodyLarge:     base.bodyLarge?.copyWith(color: primary),
+        bodyMedium:    base.bodyMedium?.copyWith(color: secondary),
+        bodySmall:     base.bodySmall?.copyWith(color: secondary),
+        labelLarge:    base.labelLarge?.copyWith(color: primary),
+        labelMedium:   base.labelMedium?.copyWith(color: secondary),
+        labelSmall:    base.labelSmall?.copyWith(color: secondary),
       );
 }
 
@@ -383,52 +388,52 @@ class MyApp extends StatelessWidget {
           darkTheme: ThemeData(
             useMaterial3: true,
             brightness: Brightness.dark,
-            scaffoldBackgroundColor: _darkScaffold,
+            scaffoldBackgroundColor: _darkScaffold,  // #202124
             canvasColor: _darkScaffold,
-            primaryColor: themeService.primaryColor,
-            textTheme: _exactWhiteTextTheme(
+            primaryColor: _darkAccent,
+            textTheme: _googleDarkTextTheme(
                 ThemeData.dark(useMaterial3: true).textTheme),
-            primaryTextTheme: _exactWhiteTextTheme(
+            primaryTextTheme: _googleDarkTextTheme(
                 ThemeData.dark(useMaterial3: true).primaryTextTheme),
-            iconTheme: const IconThemeData(color: Colors.white),
+            iconTheme: const IconThemeData(color: _darkPrimaryText),
             colorScheme: ColorScheme.dark(
-              primary: themeService.primaryColor,
-              onPrimary: Colors.white,
-              secondary: themeService.primaryColor,
-              onSecondary: Colors.white,
-              surface: _darkSurface,
-              onSurface: Colors.white,
+              primary: _darkAccent,              // #8AB4F8 — Google readable blue for dark mode
+              onPrimary: _darkScaffold,
+              secondary: _darkAccent,
+              onSecondary: _darkScaffold,
+              surface: _darkSurface,             // #303134
+              onSurface: _darkPrimaryText,        // #E8EAED
               error: const Color(0xFFEF5350),
-              onError: Colors.white,
-              outline: _darkOutline,
-              outlineVariant: const Color(0xFF242424),
+              onError: _darkPrimaryText,
+              outline: _darkOutline,              // #3C4043
+              outlineVariant: _darkOutline,
             ),
             cardTheme: CardThemeData(
-              color: _darkSurface,
+              color: const Color(0xFF3C4043),    // Clearly pops against #202124 scaffold
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: _darkOutline),
+                side: const BorderSide(color: Color(0xFF5F6368), width: 0.5),
               ),
             ),
             appBarTheme: AppBarTheme(
-              backgroundColor: _darkScaffold,
-              foregroundColor: Colors.white,
+              backgroundColor: _darkNavBar,       // #1A1A1A
+              foregroundColor: _darkPrimaryText,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               centerTitle: true,
-              iconTheme: IconThemeData(color: Colors.white),
-              titleTextStyle: TextStyle(
-                color: Colors.white,
+              iconTheme: const IconThemeData(color: _darkPrimaryText),
+              titleTextStyle: const TextStyle(
+                color: _darkPrimaryText,
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
               ),
             ),
             bottomNavigationBarTheme: BottomNavigationBarThemeData(
-              backgroundColor: _darkSurface,
-              selectedItemColor: themeService.primaryColor,
-              unselectedItemColor: Colors.grey,
+              backgroundColor: _darkNavBar,
+              selectedItemColor: _darkAccent,
+              unselectedItemColor: _darkSecondaryText,
               elevation: 10,
             ),
             drawerTheme: const DrawerThemeData(
@@ -448,9 +453,9 @@ class MyApp extends StatelessWidget {
               modalBackgroundColor: _darkSurface,
             ),
             popupMenuTheme: PopupMenuThemeData(
-              color: _darkSurfaceVariant,
+              color: _darkSurface,
               surfaceTintColor: Colors.transparent,
-              textStyle: const TextStyle(color: Colors.white),
+              textStyle: const TextStyle(color: _darkPrimaryText),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
                 side: const BorderSide(color: _darkOutline),
@@ -458,7 +463,7 @@ class MyApp extends StatelessWidget {
             ),
             menuTheme: MenuThemeData(
               style: MenuStyle(
-                backgroundColor: WidgetStateProperty.all(_darkSurfaceVariant),
+                backgroundColor: WidgetStateProperty.all(_darkSurface),
                 surfaceTintColor: WidgetStateProperty.all(Colors.transparent),
                 side: WidgetStateProperty.all(
                     const BorderSide(color: _darkOutline)),
@@ -469,19 +474,19 @@ class MyApp extends StatelessWidget {
               ),
             ),
             dividerTheme: const DividerThemeData(
-              color: _darkOutline,
+              color: Color(0xFF5F6368),               // Visible on #3C4043 cards
               thickness: 1,
             ),
             listTileTheme: ListTileThemeData(
-              iconColor: Colors.white,
-              textColor: Colors.white,
-              selectedColor: Colors.white,
-              selectedTileColor: themeService.primaryColor,
+              iconColor: _darkPrimaryText,
+              textColor: _darkPrimaryText,
+              selectedColor: _darkPrimaryText,
+              selectedTileColor: _darkAccent.withValues(alpha: 0.15),
             ),
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
-                backgroundColor: themeService.primaryColor,
-                foregroundColor: Colors.white,
+                backgroundColor: _darkAccent,
+                foregroundColor: _darkScaffold,
                 padding:
                     const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                 elevation: 0,
@@ -493,9 +498,9 @@ class MyApp extends StatelessWidget {
             ),
             outlinedButtonTheme: OutlinedButtonThemeData(
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                backgroundColor: themeService.primaryColor.withValues(alpha: 0.13),
-                side: BorderSide(color: themeService.primaryColor, width: 1.2),
+                foregroundColor: _darkPrimaryText,
+                backgroundColor: _darkAccent.withValues(alpha: 0.08),
+                side: const BorderSide(color: _darkOutline, width: 1.2),
                 padding:
                     const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                 shape: RoundedRectangleBorder(
@@ -505,7 +510,7 @@ class MyApp extends StatelessWidget {
             ),
             textButtonTheme: TextButtonThemeData(
               style: TextButton.styleFrom(
-                foregroundColor: Colors.white,
+                foregroundColor: _darkAccent,
                 padding:
                     const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                 shape: RoundedRectangleBorder(
@@ -514,13 +519,13 @@ class MyApp extends StatelessWidget {
               ),
             ),
             chipTheme: ChipThemeData(
-              backgroundColor: _darkSurfaceVariant,
-              selectedColor: themeService.primaryColor,
-              secondarySelectedColor: themeService.primaryColor,
-              disabledColor: const Color(0xFF151515),
-              labelStyle: const TextStyle(color: Colors.white),
-              secondaryLabelStyle: const TextStyle(color: Colors.white),
-              checkmarkColor: Colors.white,
+              backgroundColor: _darkSurface,
+              selectedColor: _darkAccent,
+              secondarySelectedColor: _darkAccent,
+              disabledColor: _darkSurface,
+              labelStyle: const TextStyle(color: _darkPrimaryText),
+              secondaryLabelStyle: const TextStyle(color: _darkPrimaryText),
+              checkmarkColor: _darkScaffold,
               side: const BorderSide(color: _darkOutline),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
@@ -529,19 +534,19 @@ class MyApp extends StatelessWidget {
             switchTheme: SwitchThemeData(
               thumbColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return Colors.white;
+                  return Colors.white;  // White thumb on blue track
                 }
-                return const Color(0xFFBDBDBD);
+                return _darkSecondaryText;
               }),
               trackColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return themeService.primaryColor;
+                  return _darkAccent;
                 }
-                return _darkSurfaceVariant;
+                return _darkSurface;
               }),
               trackOutlineColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return themeService.primaryColor;
+                  return _darkAccent;
                 }
                 return _darkOutline;
               }),
@@ -549,39 +554,39 @@ class MyApp extends StatelessWidget {
             checkboxTheme: CheckboxThemeData(
               fillColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return themeService.primaryColor;
+                  return _darkAccent;
                 }
-                return _darkSurfaceVariant;
+                return _darkSurface;
               }),
-              checkColor: WidgetStateProperty.all(Colors.white),
+              checkColor: WidgetStateProperty.all(_darkScaffold),
               side: const BorderSide(color: _darkOutline),
             ),
             radioTheme: RadioThemeData(
               fillColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return themeService.primaryColor;
+                  return _darkAccent;
                 }
-                return Colors.white;
+                return _darkSecondaryText;
               }),
             ),
             tabBarTheme: TabBarThemeData(
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.white70,
-              indicatorColor: themeService.primaryColor,
-              dividerColor: _darkOutline,
+              labelColor: _darkPrimaryText,
+              unselectedLabelColor: _darkSecondaryText,
+              indicatorColor: _darkAccent,
+              dividerColor: const Color(0xFF5F6368),
             ),
             textSelectionTheme: TextSelectionThemeData(
-              cursorColor: Colors.white,
-              selectionColor: themeService.primaryColor.withValues(alpha: 0.13),
-              selectionHandleColor: themeService.primaryColor,
+              cursorColor: _darkPrimaryText,
+              selectionColor: _darkAccent.withValues(alpha: 0.25),
+              selectionHandleColor: _darkAccent,
             ),
             inputDecorationTheme: InputDecorationTheme(
               filled: true,
-              fillColor: _darkSurfaceVariant,
-              hintStyle: const TextStyle(color: Colors.white70),
-              labelStyle: const TextStyle(color: Colors.white),
-              prefixIconColor: Colors.white70,
-              suffixIconColor: Colors.white70,
+              fillColor: _darkSurface,
+              hintStyle: const TextStyle(color: _darkSecondaryText),
+              labelStyle: const TextStyle(color: _darkSecondaryText),
+              prefixIconColor: _darkSecondaryText,
+              suffixIconColor: _darkSecondaryText,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
                 borderSide: const BorderSide(color: _darkOutline),
@@ -592,7 +597,7 @@ class MyApp extends StatelessWidget {
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: BorderSide(color: themeService.primaryColor, width: 2),
+                borderSide: const BorderSide(color: _darkAccent, width: 2),
               ),
               errorBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),

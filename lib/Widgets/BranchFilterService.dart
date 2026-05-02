@@ -11,7 +11,7 @@ class BranchFilterService with ChangeNotifier {
   static const String allBranchesValue = '__all_branches__';
 
   String? _selectedBranchId; // null = "All Branches"
-  Map<String, String> _branchNames = {}; // Cache: branchId -> branchName
+  final Map<String, String> _branchNames = {}; // Cache: branchId -> branchName
   bool _isLoaded = false;
 
   /// Currently selected branch ID (null means "All Branches")

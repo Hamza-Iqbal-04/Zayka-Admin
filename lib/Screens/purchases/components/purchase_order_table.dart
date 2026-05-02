@@ -23,8 +23,8 @@ class PurchaseOrderTable extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     if (orders.isEmpty) {
       return Container(
         padding: const EdgeInsets.all(48),
@@ -34,7 +34,7 @@ class PurchaseOrderTable extends StatelessWidget {
           border: Border.all(color: glassBorder),
           boxShadow: [
             BoxShadow(
-              color: isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05),
+              color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05),
               blurRadius: 24,
               spreadRadius: -4,
               offset: const Offset(0, 8),
@@ -70,7 +70,7 @@ class PurchaseOrderTable extends StatelessWidget {
         border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05),
             blurRadius: 24,
             spreadRadius: -4,
             offset: const Offset(0, 8),

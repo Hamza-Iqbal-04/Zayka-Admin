@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -338,7 +337,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
             onPressed: _isLoading ? null : () => Navigator.of(context).pop(),
             style: OutlinedButton.styleFrom(
               foregroundColor: const Color(0xFF4A148C),
-              side: BorderSide(color: const Color(0xFF4A148C).withOpacity(0.3)),
+              side: BorderSide(color: Colors.black.withOpacity(0.4)),
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
@@ -417,7 +416,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                         if (states.contains(WidgetState.selected)) {
                           return const Color(0xFF4A148C);
                         }
-                        return const Color(0xFF4A148C).withOpacity(0.08);
+                        return Colors.black.withOpacity(0.15);
                       },
                     ),
                     foregroundColor: WidgetStateProperty.resolveWith<Color?>(
@@ -428,7 +427,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                         return const Color(0xFF4A148C);
                       },
                     ),
-                    side: WidgetStateProperty.all(BorderSide(color: const Color(0xFF4A148C).withOpacity(0.2))),
+                    side: WidgetStateProperty.all(BorderSide(color: Colors.black.withOpacity(0.4))),
                   ),
                 ),
               ),
@@ -612,8 +611,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
 
   Widget _buildValueAndContextCard() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -621,7 +620,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         border: Border.all(color: isDark ? glassBorder : Colors.red.withOpacity(0.15), width: 1),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
           ),
         ],
@@ -848,8 +847,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     Widget? trailing,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final primary = Theme.of(context).colorScheme.primary;
     return Container(
       width: double.infinity,
@@ -859,7 +858,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -913,13 +912,13 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(
-            color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
           ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(
-            color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
           ),
         ),
         focusedBorder: OutlineInputBorder(
@@ -927,7 +926,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 2),
         ),
         filled: true,
-        fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        fillColor: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
       ),
     );
   }
@@ -964,7 +963,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5),
+            borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
           ),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1011,24 +1010,24 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
                       color: selected
-                          ? Colors.deepPurple.withOpacity(0.3)
+                          ? const Color(0xFF8AB4F8).withOpacity(0.3)
                           : Colors.grey.shade200,
                     ),
                   ),
                   child: Icon(itemIcon,
                       size: 18,
-                      color: selected ? Colors.deepPurple : Colors.grey[600]),
+                      color: selected ? const Color(0xFF8AB4F8) : Colors.grey[600]),
                 ),
                 title: Text(labelFn(item),
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight:
                           selected ? FontWeight.bold : FontWeight.normal,
-                      color: selected ? Colors.deepPurple : Colors.black87,
+                      color: selected ? const Color(0xFF8AB4F8) : Colors.black87,
                     )),
                 trailing: selected
                     ? const Icon(Icons.check_circle,
-                        color: Colors.deepPurple, size: 20)
+                        color: Color(0xFF8AB4F8), size: 20)
                     : null,
               );
             },
@@ -1187,7 +1186,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                       style:
                           TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 13)),
                   trailing: isSelected
-                      ? const Icon(Icons.check, color: Colors.deepPurple)
+                      ? const Icon(Icons.check, color: Color(0xFF8AB4F8))
                       : const Icon(Icons.chevron_right, color: Colors.grey),
                   onTap: () {
                     widget.onSelect(id, name, item);

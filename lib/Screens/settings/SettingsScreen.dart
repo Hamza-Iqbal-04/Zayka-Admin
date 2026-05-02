@@ -71,7 +71,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onPressed: _handleBackToHome,
               icon: const Icon(
                 Icons.arrow_back_rounded,
-                color: Colors.deepPurple,
+                color: Color(0xFF8AB4F8),
               ),
               tooltip: 'Back to Home',
             )
@@ -80,7 +80,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'Settings',
         style: TextStyle(
           fontWeight: FontWeight.bold,
-          color: Colors.deepPurple,
+          color: Color(0xFF8AB4F8),
           fontSize: 24,
         ),
       ),
@@ -101,7 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(color: Colors.deepPurple),
+              CircularProgressIndicator(color: Color(0xFF8AB4F8)),
               SizedBox(height: 16),
               Text("Signing out...", style: TextStyle(color: Colors.grey)),
             ],
@@ -129,7 +129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(color: Colors.deepPurple),
+              CircularProgressIndicator(color: Color(0xFF8AB4F8)),
               SizedBox(height: 16),
               Text('Loading...', style: TextStyle(color: Colors.grey)),
             ],
@@ -149,7 +149,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                CircularProgressIndicator(color: Colors.deepPurple),
+                CircularProgressIndicator(color: Color(0xFF8AB4F8)),
                 SizedBox(height: 16),
                 Text('Refreshing...', style: TextStyle(color: Colors.grey)),
               ],
@@ -223,7 +223,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         icon: Icons.people_alt,
                         title: 'Staff Management',
                         subtitle: 'Manage team members',
-                        iconColor: Colors.deepPurple,
+                        iconColor: const Color(0xFF8AB4F8),
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (context) => const StaffManagementScreen(),
@@ -324,7 +324,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (value) {
                         context.read<DashboardThemeService>().toggleDarkMode();
                       },
-                      activeColor: Colors.deepPurple,
+                      activeThumbColor: Theme.of(context).colorScheme.primary,
                     ),
                   ),
                   _SettingsItem(
@@ -395,7 +395,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -415,12 +415,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             height: 60,
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [Color(0xFF7C4DFF), Colors.deepPurple],
+                colors: [Color(0xFF7C4DFF), Color(0xFF8AB4F8)],
               ),
               borderRadius: BorderRadius.circular(16),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.deepPurple.withValues(alpha: 0.3),
+                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.3),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -556,7 +556,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Color _getRoleColor(String role) {
     switch (role.toLowerCase()) {
       case 'super_admin':
-        return Colors.deepPurple;
+        return const Color(0xFF8AB4F8);
       case 'branch_admin':
         return Colors.blue;
       case 'manager':
@@ -584,10 +584,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withValues(alpha: 0.1),
+            color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Icon(icon, color: Colors.deepPurple, size: 18),
+          child: Icon(icon, color: const Color(0xFF8AB4F8), size: 18),
         ),
         const SizedBox(width: 12),
         Text(
@@ -609,7 +609,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -780,10 +780,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withValues(alpha: 0.1),
+            color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Icon(icon, color: Colors.deepPurple, size: 20),
+          child: Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
         ),
         const SizedBox(width: 12),
         Text(
@@ -791,7 +791,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: const TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
           ),
         ),
       ],
@@ -806,7 +806,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Color? iconColor,
     Color? cardColor,
   }) {
-    final effectiveIconColor = iconColor ?? Colors.deepPurple;
+    final effectiveIconColor = iconColor ?? const Color(0xFF8AB4F8);
     final effectiveCardColor = cardColor ?? Colors.white;
 
     return Container(
@@ -1043,7 +1043,7 @@ class _NotificationSettingItem extends StatelessWidget {
       trailing: Switch(
         value: value,
         onChanged: onChanged,
-        activeColor: Colors.deepPurple,
+        activeThumbColor: Theme.of(context).colorScheme.primary,
       ),
     );
   }
@@ -1185,7 +1185,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                 ),
               ),
             ],
@@ -1337,7 +1337,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: Colors.deepPurple,
+                    color: Color(0xFF8AB4F8),
                   ),
                 ),
               ],
@@ -1408,7 +1408,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                     : Switch(
                         value: _isOpen,
                         onChanged: _toggleStatus,
-                        activeColor: Colors.green,
+                        activeThumbColor: Colors.green,
                         inactiveThumbColor: Colors.red,
                       ),
               ],

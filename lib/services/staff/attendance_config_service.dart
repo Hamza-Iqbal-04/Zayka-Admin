@@ -81,18 +81,24 @@ class AttendanceConfigService extends ChangeNotifier {
     bool? allowUnscheduled,
   }) async {
     final updates = <String, dynamic>{};
-    if (gracePeriodMinutes != null)
+    if (gracePeriodMinutes != null) {
       updates['grace_period_minutes'] = gracePeriodMinutes;
-    if (earlyArrivalMinutes != null)
+    }
+    if (earlyArrivalMinutes != null) {
       updates['early_arrival_minutes'] = earlyArrivalMinutes;
-    if (overtimeTriggerMinutes != null)
+    }
+    if (overtimeTriggerMinutes != null) {
       updates['overtime_trigger_minutes'] = overtimeTriggerMinutes;
-    if (autoAbsentAfterMinutes != null)
+    }
+    if (autoAbsentAfterMinutes != null) {
       updates['auto_absent_after_minutes'] = autoAbsentAfterMinutes;
-    if (veryLateThresholdMinutes != null)
+    }
+    if (veryLateThresholdMinutes != null) {
       updates['very_late_threshold_minutes'] = veryLateThresholdMinutes;
-    if (allowUnscheduled != null)
+    }
+    if (allowUnscheduled != null) {
       updates['allow_unscheduled'] = allowUnscheduled;
+    }
 
     await _db.collection(_docPath).doc(_docId).set(updates, SetOptions(merge: true));
   }

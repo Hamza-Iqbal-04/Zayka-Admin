@@ -118,10 +118,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           (data['Tables'] as Map?)?.cast<String, dynamic>() ??
           (data['tables'] as Map?)?.cast<String, dynamic>() ??
           <String, dynamic>{};
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _availableTables = tables;
         _isLoadingTables = false;
       });
+      }
     } catch (_) {
       if (mounted) setState(() => _isLoadingTables = false);
     }
@@ -444,7 +446,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.03)
-            : Theme.of(context).cardColor,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -455,9 +457,9 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       ),
       child: TabBar(
         controller: _tabController,
-        indicatorColor: Colors.deepPurple,
+        indicatorColor: const Color(0xFF8AB4F8),
         indicatorWeight: 3,
-        labelColor: Colors.deepPurple,
+        labelColor: const Color(0xFF8AB4F8),
         unselectedLabelColor: Colors.grey[500],
         labelStyle:
             GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),
@@ -515,7 +517,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Center(
-              child: CircularProgressIndicator(color: Colors.deepPurple));
+              child: CircularProgressIndicator(color: Color(0xFF8AB4F8)));
         }
         final orders = snap.data ?? [];
         if (orders.isEmpty) {
@@ -673,7 +675,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                             children: [
                               Icon(Icons.calendar_today_rounded,
                                   size: 16,
-                                  color: Colors.deepPurple),
+                                  color: const Color(0xFF8AB4F8)),
                               const SizedBox(width: 8),
                               Text(
                                 _formatDate(_eventDate),
@@ -712,7 +714,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                             children: [
                               Icon(Icons.schedule_rounded,
                                   size: 16,
-                                  color: Colors.deepPurple),
+                                  color: const Color(0xFF8AB4F8)),
                               const SizedBox(width: 8),
                               Text(
                                 _eventTime.format(context),
@@ -819,10 +821,10 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                   disabledBackgroundColor:
-                      Colors.deepPurple.withValues(alpha: 0.5),
+                      const Color(0xFF8AB4F8).withValues(alpha: 0.5),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14)),
                   elevation: 2,
@@ -855,7 +857,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             child: Row(
               children: [
                 Icon(Icons.restaurant_menu_rounded,
-                    size: 16, color: Colors.deepPurple),
+                    size: 16, color: const Color(0xFF8AB4F8)),
                 const SizedBox(width: 8),
                 Text(
                   'Selected Items (${_lineItems.length})',
@@ -871,7 +873,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   style: GoogleFonts.outfit(
                       fontWeight: FontWeight.bold,
                       fontSize: 14,
-                      color: Colors.deepPurple),
+                      color: const Color(0xFF8AB4F8)),
                 ),
               ],
             ),
@@ -889,13 +891,13 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
                 leading: CircleAvatar(
                   radius: 14,
-                  backgroundColor: Colors.deepPurple.withValues(alpha: 0.1),
+                  backgroundColor: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                   child: Text(
                     '${item.quantity}',
                     style: GoogleFonts.outfit(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
-                        color: Colors.deepPurple),
+                        color: const Color(0xFF8AB4F8)),
                   ),
                 ),
                 title: Text(item.menuItemName,
@@ -1094,7 +1096,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
                 borderSide: const BorderSide(
-                    color: Colors.deepPurple, width: 1.5),
+                    color: Color(0xFF8AB4F8), width: 1.5),
               ),
               contentPadding: const EdgeInsets.symmetric(vertical: 0),
             ),
@@ -1107,7 +1109,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               if (snap.connectionState == ConnectionState.waiting) {
                 return const Center(
                     child:
-                        CircularProgressIndicator(color: Colors.deepPurple));
+                        CircularProgressIndicator(color: Color(0xFF8AB4F8)));
               }
               final docs = snap.data?.docs ?? [];
               final filtered = docs.where((d) {
@@ -1245,7 +1247,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
   Widget _buildTableDropdown(bool isDark) {
     if (_isLoadingTables) {
-      return const LinearProgressIndicator(color: Colors.deepPurple);
+      return const LinearProgressIndicator(color: Color(0xFF8AB4F8));
     }
     if (_availableTables.isEmpty) {
       return Container(
@@ -1267,7 +1269,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           .compareTo((b.value['name'] ?? b.key).toString()));
 
     return DropdownButtonFormField<String>(
-      value: _selectedTableId,
+      initialValue: _selectedTableId,
       decoration: _inputDeco(
           hint: 'Select a table (optional)',
           icon: Icons.table_bar_rounded),
@@ -1296,7 +1298,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
       dropdownColor:
-          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).cardColor,
+          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
     );
   }
 
@@ -1325,7 +1327,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             borderSide: BorderSide(color: Theme.of(context).dividerColor)),
         focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5)),
+            borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5)),
         errorBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
             borderSide: const BorderSide(color: Colors.red)),
@@ -1343,7 +1345,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
         data: Theme.of(context).copyWith(
           colorScheme: Theme.of(context)
               .colorScheme
-              .copyWith(primary: Colors.deepPurple),
+              .copyWith(primary: const Color(0xFF8AB4F8)),
         ),
         child: child!,
       ),
@@ -1359,7 +1361,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
         data: Theme.of(context).copyWith(
           colorScheme: Theme.of(context)
               .colorScheme
-              .copyWith(primary: Colors.deepPurple),
+              .copyWith(primary: const Color(0xFF8AB4F8)),
         ),
         child: child!,
       ),
@@ -1427,7 +1429,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.04)
-            : Theme.of(context).cardColor,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: _statusColor.withValues(alpha: 0.3),
@@ -1518,7 +1520,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                         style: GoogleFonts.outfit(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
-                          color: Colors.deepPurple,
+                          color: const Color(0xFF8AB4F8),
                         ),
                       ),
                       Text(
@@ -1565,7 +1567,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               width: 28,
                               height: 28,
                               decoration: BoxDecoration(
-                                color: Colors.deepPurple.withValues(alpha: 0.1),
+                                color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               alignment: Alignment.center,
@@ -1573,7 +1575,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                                   style: GoogleFonts.outfit(
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.deepPurple)),
+                                      color: const Color(0xFF8AB4F8))),
                             ),
                             const SizedBox(width: 10),
                             Expanded(
@@ -2014,14 +2016,14 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
       duration: const Duration(milliseconds: 200),
       decoration: BoxDecoration(
         color: _isAdded
-            ? Colors.deepPurple.withValues(alpha: 0.06)
+            ? const Color(0xFF8AB4F8).withValues(alpha: 0.06)
             : widget.isDark
                 ? Colors.white.withValues(alpha: 0.04)
                 : Colors.grey[50],
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: _isAdded
-              ? Colors.deepPurple.withValues(alpha: 0.4)
+              ? const Color(0xFF8AB4F8).withValues(alpha: 0.4)
               : Theme.of(context).dividerColor,
           width: _isAdded ? 1.5 : 1,
         ),
@@ -2053,7 +2055,7 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
                     style: GoogleFonts.outfit(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: Colors.deepPurple,
+                      color: const Color(0xFF8AB4F8),
                     ),
                   ),
                 ],
@@ -2094,7 +2096,7 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
                   widget.onAdd(_qty);
                 },
                 icon: const Icon(Icons.check_circle_rounded,
-                    color: Colors.deepPurple, size: 22),
+                    color: Color(0xFF8AB4F8), size: 22),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 tooltip: 'Update quantity',
@@ -2112,7 +2114,7 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
               _SmallBtn(
                 icon: Icons.add_rounded,
                 onTap: () => widget.onAdd(_qty),
-                color: Colors.deepPurple,
+                color: const Color(0xFF8AB4F8),
                 size: 36,
               ),
             ],

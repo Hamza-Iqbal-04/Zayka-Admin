@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import '../../utils/responsive_helper.dart';
 import 'CouponsScreen.dart';
 import 'ComboMealsScreen.dart';
 import 'PromoSalesScreen.dart';
 
 class PromoSettingsScreen extends StatelessWidget {
-  const PromoSettingsScreen({Key? key}) : super(key: key);
+  const PromoSettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -15,12 +14,12 @@ class PromoSettingsScreen extends StatelessWidget {
         elevation: 0,
         backgroundColor: Colors.white,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Colors.deepPurple),
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: const Text(
           'Promotions & Deals',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),

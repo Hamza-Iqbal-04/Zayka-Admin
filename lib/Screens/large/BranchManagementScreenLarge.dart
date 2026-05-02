@@ -12,8 +12,6 @@ import '../analytics/AnalyticsScreen.dart';
 import 'analytics_screen_large.dart';
 import 'package:provider/provider.dart';
 import '../../constants.dart';
-import '../../Widgets/ExportReportDialog.dart';
-import '../../utils/currency_formatter.dart';
 
 class BranchManagementScreenLarge extends StatefulWidget {
   const BranchManagementScreenLarge({super.key});
@@ -34,7 +32,7 @@ class _BranchManagementScreenLargeState
   // Industrial Grade Palette Getters
   Color get appPrimary => Theme.of(context).colorScheme.primary;
   Color get appBackground => Theme.of(context).scaffoldBackgroundColor;
-  Color get appSurface => Theme.of(context).cardColor;
+  Color get appSurface => Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
   Color get appText =>
       Theme.of(context).textTheme.bodyLarge?.color ??
       (Theme.of(context).brightness == Brightness.dark
@@ -90,7 +88,7 @@ class _BranchManagementScreenLargeState
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).cardColor,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -164,7 +162,7 @@ class _BranchManagementScreenLargeState
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -234,7 +232,7 @@ class _BranchManagementScreenLargeState
           value: items.contains(label.split(': ').last)
               ? label.split(': ').last
               : items.first,
-          dropdownColor: Theme.of(context).cardColor,
+          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           icon: Icon(Icons.keyboard_arrow_down,
               color: Theme.of(context).hintColor, size: 18),
           style: TextStyle(
@@ -359,7 +357,7 @@ class _BranchManagementScreenLargeState
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -475,8 +473,8 @@ class _BranchManagementScreenLargeState
                 Switch(
                   value: isOpen,
                   onChanged: (val) => _toggleBranchStatus(doc.id, val),
-                  activeColor: appPrimary,
-                  activeTrackColor: appPrimary.withOpacity(0.3),
+                  thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
+                  trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.3) : null),
                 ),
               ],
             ),
@@ -605,7 +603,7 @@ class _BranchManagementScreenLargeState
         padding: const EdgeInsets.symmetric(vertical: 8),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: Theme.of(context).dividerColor)),
         child: Text(label,
@@ -624,7 +622,7 @@ class _BranchManagementScreenLargeState
       child: Container(
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: Theme.of(context).dividerColor)),
         child: Icon(icon, size: 14, color: color ?? appTextVariant),
@@ -691,7 +689,7 @@ class _BranchManagementScreenLargeState
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -885,7 +883,7 @@ class _BranchManagementScreenLargeState
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),

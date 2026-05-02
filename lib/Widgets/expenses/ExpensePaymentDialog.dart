@@ -5,7 +5,6 @@ import '../../services/expenses/expense_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
 import '../../services/document_upload_service.dart';
-import '../../services/DashboardThemeService.dart';
 
 class ExpensePaymentDialog extends StatefulWidget {
   final ExpenseModel expense;
@@ -22,7 +21,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
   DateTime _paymentDate = DateTime.now();
   bool _isLoading = false;
   int _cycles = 1;
-  List<UploadedDocument> _attachments = [];
+  final List<UploadedDocument> _attachments = [];
 
   DateTime _simulateNextDate(DateTime baseDate, ExpenseFrequency frequency) {
     switch (frequency) {
@@ -74,15 +73,15 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
           data: Theme.of(context).copyWith(
             colorScheme: Theme.of(context).brightness == Brightness.dark
                 ? const ColorScheme.dark(
-                    primary: Colors.deepPurple,
+                    primary: Color(0xFF8AB4F8),
                     onPrimary: Colors.white,
                     surface: Color(0xFF1E1E1E),
                     onSurface: Colors.white,
                   )
                 : const ColorScheme.light(
-                    primary: Colors.deepPurple,
+                    primary: Color(0xFF8AB4F8),
                     onPrimary: Colors.white,
-                    onSurface: Colors.deepPurple,
+                    onSurface: Color(0xFF8AB4F8),
                   ),
           ),
           child: child!),
@@ -146,7 +145,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            const Icon(Icons.payment, color: Colors.deepPurple),
+            const Icon(Icons.payment, color: Color(0xFF8AB4F8)),
             const SizedBox(width: 8),
             const Text('Record Payment'),
           ],
@@ -182,12 +181,12 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                               });
                             }
                           },
-                          dropdownColor: Theme.of(context).cardColor,
+                          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                        ),
                     ]
                   ),
                   const SizedBox(height: 8),
-                  Text(_generateCoverageNotes(_cycles), style: const TextStyle(color: Colors.deepPurple, fontSize: 13, fontWeight: FontWeight.bold)),
+                  Text(_generateCoverageNotes(_cycles), style: const TextStyle(color: Color(0xFF8AB4F8), fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 16),
                 ],
 
@@ -277,9 +276,9 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                 return Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50,
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
                     borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+                    border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.2)),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -289,7 +288,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                           ? Icons.image 
                           : (doc.extension.toLowerCase() == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
                         size: 14,
-                        color: Colors.deepPurple,
+                        color: const Color(0xFF8AB4F8),
                       ),
                       const SizedBox(width: 4),
                       ConstrainedBox(

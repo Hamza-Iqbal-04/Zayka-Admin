@@ -240,11 +240,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         width: 980,
         height: 700,
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
             color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF4A4452).withOpacity(0.15)
+                ? const Color(0xFF3C4043).withOpacity(0.15)
                 : Colors.black.withOpacity(0.06),
           ),
           boxShadow: [
@@ -275,7 +275,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               Positioned.fill(
                 child: Container(
                   decoration: BoxDecoration(
-                    color: Theme.of(context).cardColor.withValues(alpha: 0.95),
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.95),
                     borderRadius: BorderRadius.circular(24),
                   ),
                   child: Center(
@@ -422,7 +422,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                       width: 24,
                       height: 24,
                       child: CircularProgressIndicator(
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                         strokeWidth: 2.5,
                       ),
                     )
@@ -446,12 +446,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withValues(alpha: 0.1),
+            color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(14),
           ),
           child: const Icon(
             Icons.payments_rounded,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             size: 28,
           ),
         ),
@@ -537,7 +537,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 children: [
                   Text(
                     '${qty}x',
-                    style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.deepPurple),
+                    style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF8AB4F8)),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -576,7 +576,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 style: const TextStyle(
                   fontWeight: FontWeight.bold, 
                   fontSize: 16,
-                  color: Colors.deepPurple,
+                  color: Color(0xFF8AB4F8),
                 ),
               ),
             ],
@@ -610,9 +610,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.deepPurple.withValues(alpha: 0.05),
+        color: const Color(0xFF8AB4F8).withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.deepPurple.withValues(alpha: 0.1)),
+        border: Border.all(color: const Color(0xFF8AB4F8).withValues(alpha: 0.1)),
       ),
       child: Column(
         children: [
@@ -650,7 +650,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            Colors.deepPurple,
+            const Color(0xFF8AB4F8),
             Colors.deepPurple.shade700,
           ],
         ),
@@ -662,7 +662,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           Text(
             'Total Due',
             style: TextStyle(
-              color: Theme.of(context).cardColor.withOpacity(0.7),
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withOpacity(0.7),
               fontSize: 14,
               fontWeight: FontWeight.w500,
             ),
@@ -684,7 +684,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).cardColor.withValues(alpha: 0.12),
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Text(
@@ -750,7 +750,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             duration: const Duration(milliseconds: 180),
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: const Color(0xFF6C63FF).withValues(alpha: 0.3),
@@ -910,12 +910,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: isSelected
-                  ? Colors.deepPurple.withValues(alpha: 0.08)
+                  ? const Color(0xFF8AB4F8).withValues(alpha: 0.08)
                   : Colors.white,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: isSelected
-                    ? Colors.deepPurple
+                    ? const Color(0xFF8AB4F8)
                     : Colors.grey.withValues(alpha: 0.2),
                 width: isSelected ? 2 : 1,
               ),
@@ -925,7 +925,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               children: [
                 Icon(
                   icon,
-                  color: isSelected ? Colors.deepPurple : Colors.grey[600],
+                  color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[600],
                 ),
                 const SizedBox(height: 12),
                 Text(
@@ -933,7 +933,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
-                    color: isSelected ? Colors.deepPurple : Colors.black87,
+                    color: isSelected ? const Color(0xFF8AB4F8) : Colors.black87,
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -957,7 +957,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.grey.withValues(alpha: 0.15)),
       ),
@@ -1029,7 +1029,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.grey.withValues(alpha: 0.15)),
       ),
@@ -1065,7 +1065,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             child: _buildProgressMetric(
               label: 'Guests Paid',
               value: '$paidGuests / $_guestCount',
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
             ),
           ),
         ],
@@ -1142,14 +1142,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               color: share.isPaid
                   ? Colors.green.withValues(alpha: 0.06)
                   : (isSelected
-                      ? Colors.deepPurple.withValues(alpha: 0.07)
+                      ? const Color(0xFF8AB4F8).withValues(alpha: 0.07)
                       : Colors.white),
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: share.isPaid
                     ? Colors.green.withValues(alpha: 0.25)
                     : (isSelected
-                        ? Colors.deepPurple.withValues(alpha: 0.4)
+                        ? const Color(0xFF8AB4F8).withValues(alpha: 0.4)
                         : Colors.grey.withValues(alpha: 0.16)),
                 width: isSelected ? 1.5 : 1,
               ),
@@ -1162,7 +1162,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   decoration: BoxDecoration(
                     color: share.isPaid
                         ? Colors.green.withValues(alpha: 0.12)
-                        : Colors.deepPurple.withValues(alpha: 0.1),
+                        : const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child: Center(
@@ -1172,7 +1172,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                             '${index + 1}',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
-                              color: Colors.deepPurple,
+                              color: Color(0xFF8AB4F8),
                             ),
                           ),
                   ),
@@ -1286,12 +1286,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             padding: const EdgeInsets.symmetric(vertical: 14),
             decoration: BoxDecoration(
               color: isSelected
-                  ? Colors.deepPurple.withValues(alpha: 0.1)
+                  ? const Color(0xFF8AB4F8).withValues(alpha: 0.1)
                   : Colors.white,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color: isSelected
-                    ? Colors.deepPurple
+                    ? const Color(0xFF8AB4F8)
                     : Colors.grey.withValues(alpha: 0.2),
                 width: isSelected ? 2 : 1,
               ),
@@ -1302,7 +1302,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 Icon(
                   icon,
                   size: 20,
-                  color: isSelected ? Colors.deepPurple : Colors.grey[600],
+                  color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[600],
                 ),
                 const SizedBox(width: 8),
                 Text(
@@ -1310,7 +1310,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: isSelected ? Colors.deepPurple : Colors.grey[700],
+                    color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[700],
                   ),
                 ),
               ],
@@ -1333,7 +1333,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       width: double.infinity,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.grey.withValues(alpha: 0.15)),
       ),
@@ -1471,7 +1471,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: const BorderRadius.horizontal(
           right: Radius.circular(24),
         ),
@@ -1552,10 +1552,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 10),
             decoration: BoxDecoration(
-              color: Colors.deepPurple.withValues(alpha: 0.05),
+              color: const Color(0xFF8AB4F8).withValues(alpha: 0.05),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
-                color: Colors.deepPurple.withValues(alpha: 0.15),
+                color: const Color(0xFF8AB4F8).withValues(alpha: 0.15),
               ),
             ),
             child: Center(
@@ -1564,7 +1564,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: Colors.deepPurple,
+                  color: Color(0xFF8AB4F8),
                 ),
               ),
             ),
@@ -1828,7 +1828,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           SnackBar(
             content: Row(
               children: [
-                Icon(Icons.error_outline, color: Theme.of(context).cardColor),
+                Icon(Icons.error_outline, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text('Payment failed: $errorMessage. You may safely retry (idempotent).'),

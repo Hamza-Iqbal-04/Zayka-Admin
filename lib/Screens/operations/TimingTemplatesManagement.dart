@@ -31,7 +31,7 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
               icon: const Icon(Icons.add, size: 18),
               label: const Text('CREATE NEW'),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.deepPurple,
+                backgroundColor: const Color(0xFF8AB4F8),
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
@@ -86,10 +86,10 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Colors.deepPurple.withOpacity(0.1),
+              color: const Color(0xFF8AB4F8).withOpacity(0.1),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: Colors.deepPurple),
+            child: Icon(icon, color: const Color(0xFF8AB4F8)),
           ),
           const SizedBox(width: 24),
           Expanded(
@@ -288,7 +288,7 @@ class _TemplateEditDialogState extends State<_TemplateEditDialog> {
                       }
                     },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -311,11 +311,11 @@ class _TemplateEditDialogState extends State<_TemplateEditDialog> {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: isSelected ? Colors.deepPurple.withOpacity(0.1) : Colors.transparent,
+          color: isSelected ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isSelected ? Colors.deepPurple : Colors.grey[300]!),
+          border: Border.all(color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[300]!),
         ),
-        child: Icon(icon, color: isSelected ? Colors.deepPurple : Colors.grey),
+        child: Icon(icon, color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey),
       ),
     );
   }

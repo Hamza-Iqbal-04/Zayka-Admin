@@ -576,7 +576,7 @@ class PrintingService {
                                     ],
                                   )),
                             ]);
-                          }).toList()
+                          })
                         ]),
 
                     pw.SizedBox(height: 10),
@@ -626,11 +626,11 @@ class PrintingService {
                                         pw.Text(amt.toStringAsFixed(2), style: fontReg.copyWith(fontSize: 8)),
                                       ]
                                     );
-                                  }).toList(),
+                                  }),
                                 ]
                               )
                             );
-                          }).toList(),
+                          }),
                           pw.Divider(thickness: 0.5, color: PdfColors.grey400),
                           pw.SizedBox(height: 5),
                         ]
@@ -658,7 +658,7 @@ class PrintingService {
                                 ]
                               )
                             );
-                          }).toList(),
+                          }),
                           pw.SizedBox(height: 10),
                         ]
                       ),
@@ -1221,7 +1221,7 @@ class PrintingService {
                                   child: pw.Text(item.subtotal.toStringAsFixed(2),
                                       style: fontReg, textAlign: pw.TextAlign.right)),
                             ]);
-                          }).toList()
+                          })
                         ]),
                     pw.SizedBox(height: 10),
                     pw.Row(

@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
@@ -57,10 +56,11 @@ class ExpenseExportService {
       }
 
       totalSpent += spentOnThis;
-      if (e.isRecurring)
+      if (e.isRecurring) {
         recurringTotal += spentOnThis;
-      else
+      } else {
         oneTimeTotal += spentOnThis;
+      }
 
       categoryBreakdown[e.category] =
           (categoryBreakdown[e.category] ?? 0) + spentOnThis;

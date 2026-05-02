@@ -10,7 +10,7 @@ import '../../Widgets/BranchSelectorDialog.dart';
 import '../large/promotions_screen_large.dart';
 
 class PromoSalesScreen extends StatelessWidget {
-  const PromoSalesScreen({Key? key}) : super(key: key);
+  const PromoSalesScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -36,12 +36,12 @@ class PromoSalesScreen extends StatelessWidget {
         elevation: 0,
         backgroundColor: Colors.white,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Colors.deepPurple),
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: const Text(
           'Manage Promo Sales',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -52,10 +52,10 @@ class PromoSalesScreen extends StatelessWidget {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.add, color: Colors.deepPurple),
+                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
               ),
               onPressed: () {
                 Navigator.push(
@@ -334,8 +334,8 @@ class _PromoSaleCard extends StatelessWidget {
                     icon: const Icon(Icons.edit_outlined, size: 16),
                     label: const Text('Edit'),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.deepPurple,
-                      side: const BorderSide(color: Colors.deepPurple),
+                      foregroundColor: const Color(0xFF8AB4F8),
+                      side: const BorderSide(color: Color(0xFF8AB4F8)),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -401,8 +401,7 @@ class PromoSaleAddEditScreen extends StatefulWidget {
   final String? docId;
   final PromoSaleModel? saleModel;
 
-  const PromoSaleAddEditScreen({Key? key, this.docId, this.saleModel})
-      : super(key: key);
+  const PromoSaleAddEditScreen({super.key, this.docId, this.saleModel});
 
   @override
   State<PromoSaleAddEditScreen> createState() => _PromoSaleAddEditScreenState();
@@ -470,10 +469,12 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       _discountType = sale.discountType;
       _targetType = sale.targetType;
 
-      if (sale.targetItemIds != null)
+      if (sale.targetItemIds != null) {
         _selectedItemIds = List<String>.from(sale.targetItemIds!);
-      if (sale.targetCategoryIds != null)
+      }
+      if (sale.targetCategoryIds != null) {
         _selectedCategoryIds = List<String>.from(sale.targetCategoryIds!);
+      }
       _selectedBranchIds = List<String>.from(sale.branchIds);
     }
 
@@ -659,10 +660,11 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                           value: isSelected,
                           onChanged: (bool? val) {
                             setModalState(() {
-                              if (val == true)
+                              if (val == true) {
                                 selectedList.add(id);
-                              else
+                              } else {
                                 selectedList.remove(id);
+                              }
                             });
                             setState(() {}); // trigger main UI reload
                           },
@@ -690,7 +692,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         return Theme(
           data: Theme.of(context).copyWith(
             colorScheme: const ColorScheme.light(
-              primary: Colors.deepPurple,
+              primary: Color(0xFF8AB4F8),
               onPrimary: Colors.white,
               onSurface: Colors.black,
             ),
@@ -708,7 +710,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
           return Theme(
             data: Theme.of(context).copyWith(
               colorScheme: const ColorScheme.light(
-                primary: Colors.deepPurple,
+                primary: Color(0xFF8AB4F8),
                 onPrimary: Colors.white,
                 onSurface: Colors.black,
               ),
@@ -768,7 +770,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                 Icon(
                   isStart ? Icons.calendar_today : Icons.event,
                   size: 16,
-                  color: Colors.deepPurple,
+                  color: const Color(0xFF8AB4F8),
                 ),
                 const SizedBox(width: 8),
                 Text(
@@ -791,7 +793,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       padding: const EdgeInsets.only(bottom: 16, top: 8),
       child: Row(
         children: [
-          Icon(icon, size: 20, color: Colors.deepPurple),
+          Icon(icon, size: 20, color: const Color(0xFF8AB4F8)),
           const SizedBox(width: 8),
           Text(
             title,
@@ -839,7 +841,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Colors.deepPurple, width: 2),
+          borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2),
         ),
       ),
       validator: validator,
@@ -926,7 +928,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                       // Discount Scope
                       _sectionHeader('Discount Scope', Icons.ads_click),
                       DropdownButtonFormField<String>(
-                        value: _targetType,
+                        initialValue: _targetType,
                         style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
                         decoration: InputDecoration(
                           labelText: 'Apply Discount To',
@@ -1048,7 +1050,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
               ),
               child: Icon(_isActive ? Icons.check_circle : Icons.cancel, color: _isActive ? Colors.green : Colors.red, size: 20),
             ),
-            activeColor: Colors.deepPurple,
+            activeThumbColor: Theme.of(context).colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),
@@ -1091,7 +1093,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
 
         _sectionHeader('Discount Configuration', Icons.percent),
         DropdownButtonFormField<String>(
-          value: _discountType,
+          initialValue: _discountType,
           style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
           decoration: InputDecoration(
             labelText: 'Type',
@@ -1149,7 +1151,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
           child: SwitchListTile(
             title: Text('Stackable', style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13)),
             value: _stackableWithCoupons,
-            activeColor: Colors.deepPurple,
+            activeThumbColor: Theme.of(context).colorScheme.primary,
             onChanged: (v) => setState(() => _stackableWithCoupons = v),
           ),
         ),
@@ -1160,7 +1162,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
           child: ElevatedButton(
             onPressed: _isLoading ? null : _saveSale,
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               foregroundColor: Colors.white,
               elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

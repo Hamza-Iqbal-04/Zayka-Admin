@@ -32,7 +32,9 @@ class KDSStatsBar extends StatelessWidget {
       if (status == AppConstants.statusPending) pending++;
       if (status == AppConstants.statusPreparing) preparing++;
       if (status == AppConstants.statusPrepared ||
-          status == AppConstants.statusServed) ready++;
+          status == AppConstants.statusServed) {
+        ready++;
+      }
 
       // Elapsed time
       final ts = data['timestamp'] as Timestamp?;
@@ -66,7 +68,7 @@ class KDSStatsBar extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            _buildStatChip('Total', total.toString(), Colors.deepPurple),
+            _buildStatChip('Total', total.toString(), const Color(0xFF8AB4F8)),
             const SizedBox(width: 8),
             _buildStatChip('New', pending.toString(), Colors.blue),
             const SizedBox(width: 8),

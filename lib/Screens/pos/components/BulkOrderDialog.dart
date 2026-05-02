@@ -128,7 +128,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+    final bgColor = isDark ? const Color(0xFF3C4043) : Colors.white;
     final surfaceColor =
         isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50]!;
 
@@ -171,7 +171,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
-                        colors: [Colors.deepPurple, Color(0xFF7C3AED)],
+                        colors: [Color(0xFF8AB4F8), Color(0xFF7C3AED)],
                       ),
                       borderRadius: BorderRadius.circular(14),
                     ),
@@ -198,7 +198,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                             widget.categoryName!,
                             style: GoogleFonts.inter(
                               fontSize: 12,
-                              color: Colors.deepPurple,
+                              color: const Color(0xFF8AB4F8),
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -221,10 +221,10 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
               margin: const EdgeInsets.symmetric(horizontal: 20),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.withOpacity(0.07),
+                color: const Color(0xFF8AB4F8).withOpacity(0.07),
                 borderRadius: BorderRadius.circular(14),
                 border:
-                    Border.all(color: Colors.deepPurple.withOpacity(0.15)),
+                    Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.15)),
               ),
               child: Row(
                 children: [
@@ -244,7 +244,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                         style: GoogleFonts.outfit(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
-                          color: Colors.deepPurple,
+                          color: const Color(0xFF8AB4F8),
                         ),
                       ),
                     ],
@@ -292,7 +292,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                           style: GoogleFonts.outfit(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
-                            color: Colors.deepPurple,
+                            color: const Color(0xFF8AB4F8),
                           ),
                         ),
                       ],
@@ -398,13 +398,13 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                                 horizontal: 14, vertical: 6),
                             decoration: BoxDecoration(
                               color: isSelected
-                                  ? Colors.deepPurple
-                                  : Colors.deepPurple.withOpacity(0.08),
+                                  ? const Color(0xFF8AB4F8)
+                                  : const Color(0xFF8AB4F8).withOpacity(0.08),
                               borderRadius: BorderRadius.circular(20),
                               border: Border.all(
                                 color: isSelected
-                                    ? Colors.deepPurple
-                                    : Colors.deepPurple.withOpacity(0.2),
+                                    ? const Color(0xFF8AB4F8)
+                                    : const Color(0xFF8AB4F8).withOpacity(0.2),
                               ),
                             ),
                             child: Text(
@@ -414,7 +414,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                                 fontWeight: FontWeight.bold,
                                 color: isSelected
                                     ? Colors.white
-                                    : Colors.deepPurple,
+                                    : const Color(0xFF8AB4F8),
                               ),
                             ),
                           ),
@@ -464,7 +464,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
                     borderSide: const BorderSide(
-                        color: Colors.deepPurple, width: 1.5),
+                        color: Color(0xFF8AB4F8), width: 1.5),
                   ),
                   counterStyle: TextStyle(color: Colors.grey[400], fontSize: 10),
                 ),
@@ -528,7 +528,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                         ),
                       ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         shape: RoundedRectangleBorder(

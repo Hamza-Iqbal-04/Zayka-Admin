@@ -526,7 +526,7 @@ class _ReceivePurchaseOrderScreenState
                 size: 20,
               ),
             ),
-            activeColor: Theme.of(context).colorScheme.primary,
+            activeThumbColor: Theme.of(context).colorScheme.primary,
           ),
           const Divider(height: 1, indent: 16, endIndent: 16),
           ListTile(

@@ -60,7 +60,7 @@ class _InventoryScreenState extends State<InventoryScreen>
           'Inventory Management',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -72,7 +72,7 @@ class _InventoryScreenState extends State<InventoryScreen>
             Container(
               margin: const EdgeInsets.only(right: 16),
               decoration: BoxDecoration(
-                color: Colors.deepPurple,
+                color: const Color(0xFF8AB4F8),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: IconButton(
@@ -91,8 +91,8 @@ class _InventoryScreenState extends State<InventoryScreen>
         bottom: TabBar(
           controller: _tabController,
           indicatorSize: TabBarIndicatorSize.tab,
-          indicatorColor: Colors.deepPurple,
-          labelColor: Colors.deepPurple,
+          indicatorColor: const Color(0xFF8AB4F8),
+          labelColor: const Color(0xFF8AB4F8),
           unselectedLabelColor: Colors.grey,
           labelStyle: const TextStyle(fontWeight: FontWeight.bold),
           tabs: const [
@@ -112,7 +112,7 @@ class _InventoryScreenState extends State<InventoryScreen>
               borderRadius: BorderRadius.circular(16),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
                 ),
@@ -181,7 +181,7 @@ class _InventoryScreenState extends State<InventoryScreen>
 class _CategoriesTab extends StatefulWidget {
   final String searchQuery;
 
-  const _CategoriesTab({super.key, required this.searchQuery});
+  const _CategoriesTab({required this.searchQuery});
 
   @override
   State<_CategoriesTab> createState() => _CategoriesTabState();
@@ -214,7 +214,7 @@ class _CategoriesTabState extends State<_CategoriesTab> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                  valueColor: AlwaysStoppedAnimation(const Color(0xFF8AB4F8)),
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -260,7 +260,7 @@ class _CategoriesTabState extends State<_CategoriesTab> {
                     icon: const Icon(Icons.refresh),
                     label: const Text('Retry'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                     ),
                   ),
@@ -458,7 +458,6 @@ class _CategoryCard extends StatelessWidget {
   final VoidCallback onDelete;
 
   const _CategoryCard({
-    super.key,
     required this.category,
     required this.onEdit,
     required this.onDelete,
@@ -502,7 +501,7 @@ class _CategoryCard extends StatelessWidget {
                     height: 60,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(16),
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
                     ),
                     child: imageUrl.isNotEmpty
                         ? ClipRRect(
@@ -512,11 +511,11 @@ class _CategoryCard extends StatelessWidget {
                               fit: BoxFit.cover,
                               errorBuilder: (context, error, stackTrace) =>
                                   Icon(Icons.category_rounded,
-                                      color: Colors.deepPurple, size: 32),
+                                      color: const Color(0xFF8AB4F8), size: 32),
                             ),
                           )
                         : Icon(Icons.category_rounded,
-                            color: Colors.deepPurple, size: 32),
+                            color: const Color(0xFF8AB4F8), size: 32),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
@@ -571,7 +570,7 @@ class _CategoryCard extends StatelessWidget {
                                     );
                                   }
                                 },
-                                activeColor: Colors.green,
+                                activeThumbColor: Colors.green,
                                 inactiveThumbColor: Colors.red,
                                 inactiveTrackColor: Colors.red.withOpacity(0.5),
                               ),
@@ -645,9 +644,9 @@ class _CategoryCard extends StatelessWidget {
                       label: const Text('View Details'),
                       onPressed: () => _showCategoryDetails(context),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.deepPurple,
+                        foregroundColor: const Color(0xFF8AB4F8),
                         side: BorderSide(
-                            color: Colors.deepPurple.withOpacity(0.5)),
+                            color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -660,7 +659,7 @@ class _CategoryCard extends StatelessWidget {
                     label: const Text('Edit'),
                     onPressed: onEdit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
@@ -952,9 +951,9 @@ class _CategoryCard extends StatelessWidget {
                               icon: const Icon(Icons.edit_outlined, size: 18),
                               label: const Text('Edit Category'),
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.deepPurple,
+                                foregroundColor: const Color(0xFF8AB4F8),
                                 side: BorderSide(
-                                    color: Colors.deepPurple.withOpacity(0.5)),
+                                    color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -1029,12 +1028,12 @@ class _CategoryCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.withOpacity(0.1),
+                color: const Color(0xFF8AB4F8).withOpacity(0.1),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
                 icon,
-                color: Colors.deepPurple,
+                color: const Color(0xFF8AB4F8),
                 size: 18,
               ),
             ),
@@ -1044,7 +1043,7 @@ class _CategoryCard extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
-                color: Colors.deepPurple,
+                color: Color(0xFF8AB4F8),
               ),
             ),
           ],
@@ -1105,7 +1104,7 @@ class _CategoryCard extends StatelessWidget {
 class _MenuItemsTab extends StatefulWidget {
   final String searchQuery;
 
-  const _MenuItemsTab({super.key, required this.searchQuery});
+  const _MenuItemsTab({required this.searchQuery});
 
   @override
   State<_MenuItemsTab> createState() => _MenuItemsTabState();
@@ -1138,7 +1137,7 @@ class _MenuItemsTabState extends State<_MenuItemsTab> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                  valueColor: AlwaysStoppedAnimation(const Color(0xFF8AB4F8)),
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -1184,7 +1183,7 @@ class _MenuItemsTabState extends State<_MenuItemsTab> {
                     icon: const Icon(Icons.refresh),
                     label: const Text('Retry'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                     ),
                   ),
@@ -1382,7 +1381,6 @@ class _MenuItemCard extends StatelessWidget {
   final VoidCallback onDelete;
 
   const _MenuItemCard({
-    super.key,
     required this.item,
     required this.onEdit,
     required this.onDelete,
@@ -1555,7 +1553,7 @@ class _MenuItemCard extends StatelessWidget {
                                 fontWeight: FontWeight.bold,
                                 color: hasDiscount
                                     ? Colors.green
-                                    : Colors.deepPurple,
+                                    : const Color(0xFF8AB4F8),
                               ),
                             ),
                             if (hasDiscount) ...[
@@ -1605,12 +1603,12 @@ class _MenuItemCard extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: isVariant
                               ? Colors.blue.withOpacity(0.1)
-                              : Colors.deepPurple.withOpacity(0.1),
+                              : const Color(0xFF8AB4F8).withOpacity(0.1),
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(
                               color: isVariant
                                   ? Colors.blue.withOpacity(0.2)
-                                  : Colors.deepPurple.withOpacity(0.2)),
+                                  : const Color(0xFF8AB4F8).withOpacity(0.2)),
                         ),
                         child: Text(
                           item['label'] as String,
@@ -1690,7 +1688,7 @@ class _MenuItemCard extends StatelessWidget {
                             value: isAvailable,
                             onChanged:
                                 (v) {}, // Dummy callback for size matching
-                            activeColor: Colors.transparent,
+                            activeThumbColor: Colors.transparent,
                             inactiveThumbColor: Colors.transparent,
                             inactiveTrackColor: Colors.transparent,
                           ),
@@ -1755,7 +1753,7 @@ class _MenuItemCard extends StatelessWidget {
                             );
                           }
                         },
-                        activeColor: Colors.green,
+                        activeThumbColor: Colors.green,
                         inactiveThumbColor: Colors.red,
                         inactiveTrackColor: Colors.red.withOpacity(0.5),
                       ),
@@ -1774,9 +1772,9 @@ class _MenuItemCard extends StatelessWidget {
                     label: const Text('View'),
                     onPressed: () => _showMenuItemDetails(context),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.deepPurple,
+                      foregroundColor: const Color(0xFF8AB4F8),
                       side:
-                          BorderSide(color: Colors.deepPurple.withOpacity(0.5)),
+                          BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -1789,7 +1787,7 @@ class _MenuItemCard extends StatelessWidget {
                     label: const Text('Edit'),
                     onPressed: onEdit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
@@ -2199,7 +2197,7 @@ class _MenuItemCard extends StatelessWidget {
                                   ],
                                 ),
                               );
-                            }).toList(),
+                            }),
                           ],
                         ),
                       ],
@@ -2219,12 +2217,12 @@ class _MenuItemCard extends StatelessWidget {
                                       horizontal: 12, vertical: 6),
                                   decoration: BoxDecoration(
                                     color: isActive
-                                        ? Colors.deepPurple.withOpacity(0.1)
+                                        ? const Color(0xFF8AB4F8).withOpacity(0.1)
                                         : Colors.grey[200],
                                     borderRadius: BorderRadius.circular(16),
                                     border: Border.all(
                                       color: isActive
-                                          ? Colors.deepPurple.withOpacity(0.3)
+                                          ? const Color(0xFF8AB4F8).withOpacity(0.3)
                                           : Colors.grey.withOpacity(0.3),
                                     ),
                                   ),
@@ -2258,9 +2256,9 @@ class _MenuItemCard extends StatelessWidget {
                               icon: const Icon(Icons.edit_outlined, size: 18),
                               label: const Text('Edit Item'),
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.deepPurple,
+                                foregroundColor: const Color(0xFF8AB4F8),
                                 side: BorderSide(
-                                    color: Colors.deepPurple.withOpacity(0.5)),
+                                    color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -2335,12 +2333,12 @@ class _MenuItemCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.withOpacity(0.1),
+                color: const Color(0xFF8AB4F8).withOpacity(0.1),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
                 icon,
-                color: Colors.deepPurple,
+                color: const Color(0xFF8AB4F8),
                 size: 18,
               ),
             ),
@@ -2350,7 +2348,7 @@ class _MenuItemCard extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
-                color: Colors.deepPurple,
+                color: Color(0xFF8AB4F8),
               ),
             ),
           ],
@@ -2654,18 +2652,18 @@ class _CategoryDialogState extends State<_CategoryDialog> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: BoxDecoration(
-        color: Colors.deepPurple.withOpacity(0.05),
+        color: const Color(0xFF8AB4F8).withOpacity(0.05),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: Colors.deepPurple),
+          Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
           const SizedBox(width: 8),
           Text(
             title,
             style: const TextStyle(
               fontWeight: FontWeight.w600,
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
               fontSize: 14,
             ),
           ),
@@ -2698,7 +2696,7 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
+                      color: Color(0xFF8AB4F8),
                     ),
                   ),
                   IconButton(
@@ -2775,7 +2773,7 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                           icon: const Icon(Icons.cloud_upload, size: 18),
                           label: const Text('Upload'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.deepPurple,
+                            backgroundColor: const Color(0xFF8AB4F8),
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 12),
@@ -2890,7 +2888,7 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _saveCategory,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
@@ -3517,7 +3515,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
           width: 4,
           height: 18,
           decoration: BoxDecoration(
-              color: Colors.deepPurple, borderRadius: BorderRadius.circular(2)),
+              color: const Color(0xFF8AB4F8), borderRadius: BorderRadius.circular(2)),
         ),
         const SizedBox(width: 10),
         Text(label,
@@ -3573,13 +3571,13 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
               Container(
                 width: 28, height: 28,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(color: Colors.deepPurple.withOpacity(0.1), shape: BoxShape.circle),
-                child: Text('${idx + 1}', style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.bold, fontSize: 12)),
+                decoration: BoxDecoration(color: const Color(0xFF8AB4F8).withOpacity(0.1), shape: BoxShape.circle),
+                child: Text('${idx + 1}', style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 12)),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  value: line.ingredientId.isNotEmpty ? line.ingredientId : null,
+                  initialValue: line.ingredientId.isNotEmpty ? line.ingredientId : null,
                   hint: const Text('Select Ingredient', style: TextStyle(fontSize: 13)),
                   isExpanded: true,
                   style: const TextStyle(fontSize: 13, color: Colors.black87),
@@ -3676,8 +3674,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
           Container(
             width: 26, height: 26,
             alignment: Alignment.center,
-            decoration: BoxDecoration(color: Colors.deepPurple.withOpacity(0.1), shape: BoxShape.circle),
-            child: Text('${idx + 1}', style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.bold, fontSize: 11)),
+            decoration: BoxDecoration(color: const Color(0xFF8AB4F8).withOpacity(0.1), shape: BoxShape.circle),
+            child: Text('${idx + 1}', style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 11)),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -3782,7 +3780,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                       fontSize: 14,
                       fontWeight: FontWeight.w600)),
               IconButton(
-                  icon: const Icon(Icons.edit, size: 16, color: Colors.deepPurple),
+                  icon: const Icon(Icons.edit, size: 16, color: Color(0xFF8AB4F8)),
                   onPressed: _showAllergenDialog),
             ],
           ),
@@ -3971,7 +3969,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                         alignment: Alignment.bottomCenter,
                         child: Container(
                           decoration: BoxDecoration(
-                            color: Colors.deepPurple.withOpacity(h > 0.8 ? 1.0 : 0.4),
+                            color: const Color(0xFF8AB4F8).withOpacity(h > 0.8 ? 1.0 : 0.4),
                             borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
                           ),
                         ),
@@ -4061,13 +4059,13 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
             Row(
               children: [
                 const Icon(Icons.label_outline,
-                    size: 20, color: Colors.deepPurple),
+                    size: 20, color: Color(0xFF8AB4F8)),
                 const SizedBox(width: 8),
                 Text(
                   'Variant ${index + 1}',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: Colors.deepPurple,
+                    color: const Color(0xFF8AB4F8),
                   ),
                 ),
                 const Spacer(),
@@ -4135,18 +4133,18 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: BoxDecoration(
-        color: Colors.deepPurple.withOpacity(0.05),
+        color: const Color(0xFF8AB4F8).withOpacity(0.05),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: Colors.deepPurple),
+          Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
           const SizedBox(width: 8),
           Text(
             title,
             style: const TextStyle(
               fontWeight: FontWeight.w600,
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
               fontSize: 14,
             ),
           ),
@@ -4164,20 +4162,20 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         title: Row(
           children: [
             Icon(icon,
-                size: 20, color: value ? Colors.deepPurple : Colors.grey[600]),
+                size: 20, color: value ? const Color(0xFF8AB4F8) : Colors.grey[600]),
             const SizedBox(width: 8),
             Text(
               title,
               style: TextStyle(
                 fontWeight: FontWeight.w500,
-                color: value ? Colors.deepPurple : Colors.grey[800],
+                color: value ? const Color(0xFF8AB4F8) : Colors.grey[800],
               ),
             ),
           ],
         ),
         value: value,
         onChanged: onChanged,
-        activeColor: Colors.deepPurple,
+        activeColor: Theme.of(context).colorScheme.primary,
       ),
     );
   }
@@ -4234,7 +4232,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: const BorderSide(
-                            color: Colors.deepPurple, width: 1.5)),
+                            color: Color(0xFF8AB4F8), width: 1.5)),
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 10),
                     isDense: true,
@@ -4267,7 +4265,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                       ? FontWeight.bold
                                       : FontWeight.normal,
                                   color: isSelected
-                                      ? Colors.deepPurple
+                                      ? const Color(0xFF8AB4F8)
                                       : Colors.black87)),
                           subtitle: Text(
                             'Cost: QAR ${((recipe['totalCost'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
@@ -4276,7 +4274,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                           ),
                           trailing: isSelected
                               ? const Icon(Icons.check_circle,
-                                  color: Colors.deepPurple)
+                                  color: Color(0xFF8AB4F8))
                               : null,
                           onTap: () {
                             _applyRecipeLink(recipe,
@@ -4328,7 +4326,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
+                      color: Color(0xFF8AB4F8),
                     ),
                   ),
                   IconButton(
@@ -4452,7 +4450,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: DropdownButtonFormField<int>(
-                            value: _preparationTime,
+                            initialValue: _preparationTime,
                             decoration: const InputDecoration(
                               labelText: 'Prep Time *',
                               border: OutlineInputBorder(),
@@ -4538,7 +4536,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                           icon: const Icon(Icons.cloud_upload, size: 18),
                           label: const Text('Upload'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.deepPurple,
+                            backgroundColor: const Color(0xFF8AB4F8),
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 12),
@@ -4563,7 +4561,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                             Row(
                               children: [
                                 const Icon(Icons.business,
-                                    color: Colors.deepPurple, size: 20),
+                                    color: Color(0xFF8AB4F8), size: 20),
                                 const SizedBox(width: 8),
                                 const Text(
                                   'Select Branches',
@@ -4576,7 +4574,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                 Text(
                                   '${_selectedBranchIds.length} selected',
                                   style: TextStyle(
-                                    color: Colors.deepPurple,
+                                    color: const Color(0xFF8AB4F8),
                                     fontWeight: FontWeight.w600,
                                     fontSize: 12,
                                   ),
@@ -4587,7 +4585,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                             ElevatedButton(
                               onPressed: _showMultiSelect,
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.deepPurple,
+                                backgroundColor: const Color(0xFF8AB4F8),
                                 foregroundColor: Colors.white,
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(8)),
@@ -4612,16 +4610,16 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 12, vertical: 6),
                                     decoration: BoxDecoration(
-                                      color: Colors.deepPurple.withOpacity(0.1),
+                                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
                                       borderRadius: BorderRadius.circular(16),
                                       border: Border.all(
-                                          color: Colors.deepPurple
+                                          color: const Color(0xFF8AB4F8)
                                               .withOpacity(0.3)),
                                     ),
                                     child: Text(
                                       branchId,
                                       style: const TextStyle(
-                                        color: Colors.deepPurple,
+                                        color: Color(0xFF8AB4F8),
                                         fontSize: 12,
                                         fontWeight: FontWeight.w500,
                                       ),
@@ -4675,7 +4673,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     const SizedBox(height: 12),
                     ..._variants.asMap().entries.map((entry) {
                       return _buildVariantField(entry.value, entry.key);
-                    }).toList(),
+                    }),
                     if (_variants.isEmpty)
                       Container(
                         padding: const EdgeInsets.all(16),
@@ -4697,7 +4695,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                       icon: const Icon(Icons.add, size: 18),
                       label: const Text('Add Variant'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         minimumSize: const Size(double.infinity, 44),
                       ),
@@ -4901,10 +4899,10 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.link, color: Colors.deepPurple, size: 16),
+                        const Icon(Icons.link, color: Color(0xFF8AB4F8), size: 16),
                         const SizedBox(width: 8),
                         const Text('Linked to: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                        Expanded(child: Text(_linkedRecipeName!, style: const TextStyle(fontSize: 12, color: Colors.deepPurple, fontWeight: FontWeight.bold))),
+                        Expanded(child: Text(_linkedRecipeName!, style: const TextStyle(fontSize: 12, color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold))),
                         IconButton(
                           icon: const Icon(Icons.link_off, size: 16, color: Colors.red),
                           onPressed: () => setState(() {
@@ -5006,7 +5004,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _saveMenuItem,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
@@ -5073,7 +5071,7 @@ class _CategoryDropdown extends StatelessWidget {
         }).toList();
 
         return DropdownButtonFormField<String>(
-          value: selectedId,
+          initialValue: selectedId,
           decoration: const InputDecoration(
             labelText: 'Category *',
             border: OutlineInputBorder(),

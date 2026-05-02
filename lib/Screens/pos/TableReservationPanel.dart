@@ -1,9 +1,7 @@
 // lib/Screens/pos/TableReservationPanel.dart
 // Industry-grade Table Reservation Management Panel for POS
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
@@ -252,13 +250,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         gradient: LinearGradient(
           colors: isDark
               ? [const Color(0xFF1A0533), const Color(0xFF2D1B69)]
-              : [Colors.deepPurple, const Color(0xFF7C3AED)],
+              : [const Color(0xFF8AB4F8), const Color(0xFF7C3AED)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.deepPurple.withOpacity(0.3),
+            color: const Color(0xFF8AB4F8).withOpacity(0.3),
             blurRadius: 12,
             offset: const Offset(0, 4),
           )
@@ -379,7 +377,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     return Container(
       color: isDark
           ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).cardColor,
+          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Form(
@@ -392,11 +390,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: const Icon(Icons.add_circle_outline_rounded,
-                        color: Colors.deepPurple, size: 20),
+                        color: Color(0xFF8AB4F8), size: 20),
                   ),
                   const SizedBox(width: 12),
                   Text(
@@ -497,9 +495,9 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                         fontSize: 15, fontWeight: FontWeight.bold),
                   ),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.deepPurple,
+                    backgroundColor: const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white,
-                    disabledBackgroundColor: Colors.deepPurple.withOpacity(0.5),
+                    disabledBackgroundColor: const Color(0xFF8AB4F8).withOpacity(0.5),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14)),
                     elevation: 2,
@@ -546,7 +544,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5),
+        borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
@@ -624,14 +622,14 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
                 color: isSelected
-                    ? Colors.deepPurple
+                    ? const Color(0xFF8AB4F8)
                     : isDark
                         ? Colors.white.withOpacity(0.05)
                         : Colors.grey[100],
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: isSelected
-                      ? Colors.deepPurple
+                      ? const Color(0xFF8AB4F8)
                       : Theme.of(context).dividerColor,
                 ),
               ),
@@ -682,14 +680,14 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
                 color: isSelected
-                    ? Colors.deepPurple
+                    ? const Color(0xFF8AB4F8)
                     : isDark
                         ? Colors.white.withOpacity(0.05)
                         : Colors.grey[100],
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: isSelected
-                      ? Colors.deepPurple
+                      ? const Color(0xFF8AB4F8)
                       : Theme.of(context).dividerColor,
                 ),
               ),
@@ -713,7 +711,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
   Widget _buildTableSelector(bool isDark) {
     if (_isLoadingTables) {
-      return const LinearProgressIndicator(color: Colors.deepPurple);
+      return const LinearProgressIndicator(color: Color(0xFF8AB4F8));
     }
     if (_availableTables.isEmpty) {
       return Container(
@@ -744,7 +742,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
           .compareTo((b.value['name'] ?? b.key).toString()));
 
     return DropdownButtonFormField<String>(
-      value: _selectedTableId,
+      initialValue: _selectedTableId,
       decoration: _inputDecoration(
         hint: 'Select a table',
         icon: Icons.table_bar_rounded,
@@ -803,7 +801,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
       dropdownColor:
-          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).cardColor,
+          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
     );
   }
 
@@ -831,12 +829,12 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         Container(
           color: isDark
               ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).cardColor,
+              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           child: TabBar(
             controller: _tabController,
-            labelColor: Colors.deepPurple,
+            labelColor: const Color(0xFF8AB4F8),
             unselectedLabelColor: Colors.grey[600],
-            indicatorColor: Colors.deepPurple,
+            indicatorColor: const Color(0xFF8AB4F8),
             indicatorWeight: 2.5,
             labelStyle:
                 GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.bold),
@@ -856,7 +854,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
             builder: (context, snap) {
               if (snap.connectionState == ConnectionState.waiting) {
                 return const Center(
-                    child: CircularProgressIndicator(color: Colors.deepPurple));
+                    child: CircularProgressIndicator(color: Color(0xFF8AB4F8)));
               }
               if (snap.hasError) {
                 return Center(child: Text('Error: ${snap.error}'));
@@ -935,7 +933,7 @@ class _ReservationCard extends StatelessWidget {
     final statusColor = _statusColor(status);
     final bgColor = isDark
         ? Colors.white.withOpacity(0.03)
-        : Theme.of(context).cardColor;
+        : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),

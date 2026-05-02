@@ -80,7 +80,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isDark = themeService.isDarkMode;
 
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
-    final surfaceColor = Theme.of(context).cardColor;
+    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
     final textColor = Theme.of(context).colorScheme.primary;
 
     return Scaffold(
@@ -122,7 +122,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     context.read<UserScopeService>().branchIds
                   ),
                   isMobile: true,
-                  primaryColor: Colors.deepPurple,
+                  primaryColor: const Color(0xFF8AB4F8),
                   surfaceColor: surfaceColor,
                   textColor: textColor,
                 ),
@@ -187,7 +187,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -312,7 +312,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildEnhancedRecentOrdersSection(BuildContext context) {
     final isDark = context.watch<DashboardThemeService>().isDarkMode;
-    final surfaceColor = Theme.of(context).cardColor;
+    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
     final accentColor = Theme.of(context).colorScheme.primary;
 
@@ -382,7 +382,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Padding(
                       padding: EdgeInsets.all(40),
                       child: CircularProgressIndicator(
-                        valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                        valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
                       ),
                     ),
                   );
@@ -660,7 +660,7 @@ class _EnhancedLoadingStatCard extends StatelessWidget {
       ),
       child: const Center(
         child: CircularProgressIndicator(
-          valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+          valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
           strokeWidth: 2,
         ),
       ),
@@ -756,7 +756,7 @@ class _EnhancedOrderListItem extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -979,7 +979,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         padding: EdgeInsets.all(16.0),
         child: Center(
           child: CircularProgressIndicator(
-            valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+            valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
           ),
         ),
       );
@@ -1012,7 +1012,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
             await PrintingService.printReceipt(context, widget.order);
           },
           style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.deepPurple,
+            foregroundColor: const Color(0xFF8AB4F8),
             side: BorderSide(color: Colors.deepPurple.shade300),
             padding: btnPadding,
             minimumSize: btnMinSize,
@@ -1193,14 +1193,14 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
   Widget _buildSectionHeader(String title, IconData icon) {
     return Row(
       children: [
-        Icon(icon, color: Colors.deepPurple, size: 20),
+        Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
         const SizedBox(width: 8),
         Text(
           title,
           style: const TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 16,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
           ),
         ),
       ],
@@ -1340,7 +1340,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                             style: const TextStyle(
                                 fontSize: 22,
                                 fontWeight: FontWeight.bold,
-                                color: Colors.deepPurple)),
+                                color: Color(0xFF8AB4F8))),
                         const SizedBox(height: 4),
                         Text(
                             timestamp != null

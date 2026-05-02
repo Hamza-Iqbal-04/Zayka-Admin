@@ -294,7 +294,7 @@ class TrendingSuggestion {
       };
 
   factory TrendingSuggestion.fromJson(Map<String, dynamic> j) {
-    List<T> _parseList<T>(
+    List<T> parseList<T>(
       String key,
       T Function(Map<String, dynamic>) fromJson,
     ) {
@@ -314,13 +314,13 @@ class TrendingSuggestion {
       marketingAngle: j['marketingAngle']?.toString() ?? '',
       isHalalConfirmed: j['isHalalConfirmed'] as bool? ?? true,
       recipeIngredients:
-          _parseList('recipeIngredients', RecipeIngredientItem.fromJson),
+          parseList('recipeIngredients', RecipeIngredientItem.fromJson),
       availableIngredients:
-          _parseList('availableIngredients', AvailableIngredientMatch.fromJson),
+          parseList('availableIngredients', AvailableIngredientMatch.fromJson),
       missingIngredients:
-          _parseList('missingIngredients', MissingIngredientItem.fromJson),
+          parseList('missingIngredients', MissingIngredientItem.fromJson),
       substituteIngredients:
-          _parseList('substituteIngredients', SubstituteIngredientItem.fromJson),
+          parseList('substituteIngredients', SubstituteIngredientItem.fromJson),
       recipeSteps: List<String>.from(j['recipeSteps'] ?? []),
       isFavorited: j['isFavorited'] as bool? ?? false,
     );

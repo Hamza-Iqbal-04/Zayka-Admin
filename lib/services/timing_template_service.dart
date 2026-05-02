@@ -51,7 +51,7 @@ class TimingTemplateService {
       final days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 
       // Helper to create template data
-      Map<String, dynamic> _createTemplateData(String name, String icon, Map<String, dynamic> hours) {
+      Map<String, dynamic> createTemplateData(String name, String icon, Map<String, dynamic> hours) {
         return {
           'name': name,
           'icon': icon,
@@ -63,8 +63,10 @@ class TimingTemplateService {
 
       // Standard Ops
       final Map<String, dynamic> standardHours = {};
-      for (var day in days) standardHours[day] = {'isOpen': true, 'slots': standardSlots};
-      batch.set(_collection.doc('default_standard'), _createTemplateData('Standard Ops', 'auto_awesome', standardHours));
+      for (var day in days) {
+        standardHours[day] = {'isOpen': true, 'slots': standardSlots};
+      }
+      batch.set(_collection.doc('default_standard'), createTemplateData('Standard Ops', 'auto_awesome', standardHours));
 
       // Extended Weekend
       final Map<String, dynamic> weekendHours = {};
@@ -75,12 +77,14 @@ class TimingTemplateService {
           weekendHours[day] = {'isOpen': true, 'slots': standardSlots};
         }
       }
-      batch.set(_collection.doc('default_weekend'), _createTemplateData('Extended Weekend', 'wb_sunny', weekendHours));
+      batch.set(_collection.doc('default_weekend'), createTemplateData('Extended Weekend', 'wb_sunny', weekendHours));
 
       // Holiday Minimal
       final Map<String, dynamic> holidayHours = {};
-      for (var day in days) holidayHours[day] = {'isOpen': true, 'slots': holidaySlots};
-      batch.set(_collection.doc('default_holiday'), _createTemplateData('Holiday Minimal', 'ac_unit', holidayHours));
+      for (var day in days) {
+        holidayHours[day] = {'isOpen': true, 'slots': holidaySlots};
+      }
+      batch.set(_collection.doc('default_holiday'), createTemplateData('Holiday Minimal', 'ac_unit', holidayHours));
 
       await batch.commit();
     } catch (e) {

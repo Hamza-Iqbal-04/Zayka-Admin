@@ -421,14 +421,14 @@ class _PosScreenState extends State<PosScreen> {
           final theme = Theme.of(context);
           final isDark = theme.brightness == Brightness.dark;
           final Color cardBg =
-              isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+              isDark ? const Color(0xFF3C4043) : Colors.white;
           final Color glassBorder = isDark
-              ? const Color(0xFF4A4452).withOpacity(0.15)
+              ? const Color(0xFF3C4043).withOpacity(0.15)
               : Colors.black.withOpacity(0.06);
           final List<BoxShadow> premiumShadow = [
             BoxShadow(
               color: isDark
-                  ? const Color(0xFF4A148C).withOpacity(0.15)
+                  ? Colors.black.withOpacity(0.25)
                   : Colors.black.withOpacity(0.06),
               blurRadius: 32,
               spreadRadius: -4,
@@ -534,7 +534,7 @@ class _PosScreenState extends State<PosScreen> {
           decoration: BoxDecoration(
             color: Theme.of(context).brightness == Brightness.dark
                 ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).cardColor,
+                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -573,10 +573,10 @@ class _PosScreenState extends State<PosScreen> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withValues(alpha: 0.05),
+                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.05),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                      color: Colors.deepPurple.withValues(alpha: 0.15)),
+                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.15)),
                 ),
                 child: Row(
                   children: [
@@ -613,7 +613,7 @@ class _PosScreenState extends State<PosScreen> {
               width: 40,
               height: 40,
               child: CircularProgressIndicator(
-                color: Colors.deepPurple,
+                color: Color(0xFF8AB4F8),
                 strokeWidth: 3,
               ),
             ),
@@ -642,7 +642,7 @@ class _PosScreenState extends State<PosScreen> {
           decoration: BoxDecoration(
             color: Theme.of(context).brightness == Brightness.dark
                 ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).cardColor,
+                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
@@ -685,7 +685,7 @@ class _PosScreenState extends State<PosScreen> {
                   label: const Text('Open Register Now',
                       style: TextStyle(fontWeight: FontWeight.bold)),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.deepPurple,
+                    backgroundColor: const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 16),
                     shape: RoundedRectangleBorder(
@@ -713,7 +713,7 @@ class _PosScreenState extends State<PosScreen> {
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
             ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).cardColor,
+            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -738,23 +738,23 @@ class _PosScreenState extends State<PosScreen> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withValues(alpha: 0.05),
+                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.05),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
-                          color: Colors.deepPurple.withValues(alpha: 0.1)),
+                          color: const Color(0xFF8AB4F8).withValues(alpha: 0.1)),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Icon(Icons.table_bar,
-                            size: 16, color: Colors.deepPurple),
+                            size: 16, color: Color(0xFF8AB4F8)),
                         const SizedBox(width: 8),
                         Text(
                           pos.selectedTableName ?? 'Table',
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
-                            color: Colors.deepPurple,
+                            color: Color(0xFF8AB4F8),
                           ),
                         ),
                         if (pos.tableOccupiedAt != null)
@@ -817,7 +817,7 @@ class _PosScreenState extends State<PosScreen> {
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                     borderSide:
-                        const BorderSide(color: Colors.deepPurple, width: 1.5),
+                        const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
                   ),
                 ),
               ),
@@ -1097,7 +1097,7 @@ class _PosScreenState extends State<PosScreen> {
             label: 'POS',
             icon: Icons.point_of_sale,
             isSelected: _viewMode == PosViewMode.pos,
-            color: Colors.deepPurple,
+            color: const Color(0xFF8AB4F8),
             onTap: () => setState(() => _viewMode = PosViewMode.pos),
           ),
           _buildToggleButton(
@@ -1172,7 +1172,7 @@ class _PosScreenState extends State<PosScreen> {
 
   // ── Category Sidebar ────────────────────────────────────────
   Color _getCategoryColor(String? name) {
-    if (name == null) return Colors.deepPurple;
+    if (name == null) return const Color(0xFF8AB4F8);
     final normalized = name.toLowerCase();
     if (normalized.contains('drink') ||
         normalized.contains('beverage') ||
@@ -1229,7 +1229,7 @@ class _PosScreenState extends State<PosScreen> {
         children: [
           // "All" category
           _buildCategoryItem(
-              null, 'All Items', Icons.apps_rounded, Colors.deepPurple),
+              null, 'All Items', Icons.apps_rounded, const Color(0xFF8AB4F8)),
           const Divider(height: 1),
           // Categories passed from parent
           Expanded(
@@ -1343,11 +1343,11 @@ class _PosScreenState extends State<PosScreen> {
     }
 
     // Stream detailed stock status (Map<MenuItemId, List<Issues>>)
-    final _ingredientDetailsStream = _stockAssessmentService
+    final ingredientDetailsStream = _stockAssessmentService
         .streamMenuItemStockDetails(branchId: activeBranchId);
 
     return StreamBuilder<Map<String, List<MenuItemStockStatus>>>(
-      stream: _ingredientDetailsStream,
+      stream: ingredientDetailsStream,
       builder: (context, stockSnapshot) {
         final ingredientStockIssues = stockSnapshot.data ?? {};
         final ingredientOutOfStockIds = ingredientStockIssues.keys.toSet();
@@ -1525,8 +1525,9 @@ class _PosScreenState extends State<PosScreen> {
                               notes: result.notes,
                             ));
                           } finally {
-                            if (mounted)
+                            if (mounted) {
                               setState(() => _isProductTapping = false);
+                            }
                           }
                         }
                       : null,
@@ -2091,7 +2092,7 @@ class _PosScreenState extends State<PosScreen> {
                       icon: const Icon(Icons.print, size: 18),
                       label: const Text('Print Receipt'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10)),

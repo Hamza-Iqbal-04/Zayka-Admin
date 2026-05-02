@@ -98,15 +98,15 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           data: Theme.of(context).copyWith(
             colorScheme: Theme.of(context).brightness == Brightness.dark
                 ? const ColorScheme.dark(
-                    primary: Colors.deepPurple,
+                    primary: Color(0xFF8AB4F8),
                     onPrimary: Colors.white,
                     surface: Color(0xFF1E1E1E),
                     onSurface: Colors.white,
                   )
                 : const ColorScheme.light(
-                    primary: Colors.deepPurple,
+                    primary: Color(0xFF8AB4F8),
                     onPrimary: Colors.white,
-                    onSurface: Colors.deepPurple,
+                    onSurface: Color(0xFF8AB4F8),
                   ),
           ),
           child: child!),
@@ -227,7 +227,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
         : null;
 
     return DropdownButtonFormField<String>(
-      value: selectedValue,
+      initialValue: selectedValue,
       decoration: const InputDecoration(labelText: 'Branch *'),
       items: branchIds
           .map(
@@ -295,9 +295,9 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                 width: 140,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).cardColor,
+                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.deepPurple.withOpacity(0.2)),
+                  border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.2)),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -313,7 +313,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                     ),
                     Icon(
                       isImage ? Icons.image : (doc.extension.toLowerCase() == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
-                      color: Colors.deepPurple,
+                      color: const Color(0xFF8AB4F8),
                       size: 32,
                     ),
                     const SizedBox(height: 4),
@@ -346,7 +346,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
       canPop: !_isLoading,
       child: Drawer(
       width: 500,
-      backgroundColor: theme.cardColor,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
       child: SafeArea(
@@ -360,10 +360,10 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                        color: isDark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50,
+                        color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
                         borderRadius: BorderRadius.circular(8)),
                     child: const Icon(Icons.receipt_long,
-                        color: Colors.deepPurple),
+                        color: Color(0xFF8AB4F8)),
                   ),
                   const SizedBox(width: 12),
                   Text(
@@ -373,7 +373,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                     style: const TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
-                        color: Colors.deepPurple),
+                        color: Color(0xFF8AB4F8)),
                   ),
                   const Spacer(),
                   IconButton(
@@ -427,7 +427,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           const SizedBox(width: 16),
                           Expanded(
                             child: DropdownButtonFormField<ExpenseFrequency>(
-                              value: _frequency,
+                              initialValue: _frequency,
                               decoration:
                                   const InputDecoration(labelText: 'Frequency'),
                               items: ExpenseFrequency.values
@@ -445,7 +445,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<ExpenseCategory>(
-                              value: _category,
+                              initialValue: _category,
                               decoration:
                                   const InputDecoration(labelText: 'Category'),
                               items: ExpenseCategory.values
@@ -473,7 +473,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                       const SizedBox(height: 16),
                       if (widget.expenseToEdit != null) ...[
                         DropdownButtonFormField<ExpenseStatus>(
-                          value: _status,
+                          initialValue: _status,
                           decoration:
                               const InputDecoration(labelText: 'Status'),
                           items: ExpenseStatus.values

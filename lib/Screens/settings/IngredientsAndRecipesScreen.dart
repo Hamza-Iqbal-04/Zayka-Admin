@@ -21,7 +21,7 @@ class IngredientsAndRecipesScreen extends StatelessWidget {
             'Ingredients & Recipes',
             style: TextStyle(
               fontWeight: FontWeight.bold,
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
               fontSize: 22,
             ),
           ),
@@ -35,12 +35,12 @@ class IngredientsAndRecipesScreen extends StatelessWidget {
               ),
               child: TabBar(
                 indicator: BoxDecoration(
-                  color: Colors.deepPurple,
+                  color: const Color(0xFF8AB4F8),
                   borderRadius: BorderRadius.circular(25),
                 ),
                 indicatorSize: TabBarIndicatorSize.tab,
                 labelColor: Colors.white,
-                unselectedLabelColor: Colors.deepPurple,
+                unselectedLabelColor: const Color(0xFF8AB4F8),
                 labelStyle:
                     const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 dividerColor: Colors.transparent,

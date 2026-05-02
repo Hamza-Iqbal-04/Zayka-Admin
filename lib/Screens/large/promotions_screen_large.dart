@@ -9,9 +9,7 @@ import '../promotions/ComboMealsScreen.dart'; // For ComboMealAddEditScreen
 import '../promotions/PromoSalesScreen.dart'; // For PromoSaleAddEditScreen
 import '../promotions/CouponsScreen.dart'; // For CouponAddEditScreen
 import '../../constants.dart';
-import '../../Widgets/ExportReportDialog.dart';
 import '../../utils/currency_formatter.dart';
-import '../../Widgets/AppScreenHeader.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
   const PromotionsScreenLarge({super.key});
@@ -54,7 +52,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   // Industrial Grade Palette Getters
   Color get appPrimary => Theme.of(context).colorScheme.primary;
   Color get appBackground => Theme.of(context).scaffoldBackgroundColor;
-  Color get appSurface => Theme.of(context).cardColor;
+  Color get appSurface => Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
   Color get appText =>
       Theme.of(context).textTheme.bodyLarge?.color ??
       (Theme.of(context).brightness == Brightness.dark
@@ -194,8 +192,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     if (branchIdsChanged || categoryChanged || filterChanged || limitChanged) {
       String collection = 'combos';
       if (_selectedCategory == 'sales') collection = 'promoSales';
-      if (_selectedCategory == 'coupons')
+      if (_selectedCategory == 'coupons') {
         collection = AppConstants.collectionCoupons;
+      }
 
       Query query = FirebaseFirestore.instance
           .collection(collection)
@@ -317,7 +316,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -510,7 +509,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                               child: _buildKPICard(
                                   'Redemption Rate',
                                   '${redemptionRate.toStringAsFixed(1)}%',
-                                  '${ordersWithDiscount} Uses',
+                                  '$ordersWithDiscount Uses',
                                   Icons.confirmation_number,
                                   textTheme,
                                   isProgress: true,
@@ -544,7 +543,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -663,7 +662,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return Container(
       padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -710,7 +709,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       List<String> filterBranchIds, TextTheme textTheme) {
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -1458,7 +1457,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         width: 420,
         margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           borderRadius: BorderRadius.circular(32),
           border: Border.all(color: appBorder),
           boxShadow: [
@@ -1514,7 +1513,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       width: 420,
       margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(32),
         border: Border.all(color: appBorder),
         boxShadow: [
@@ -1672,7 +1671,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                               _selectedPromoData['targetItemIds'] as List? ??
                               [])
                           .map((name) => _buildRemovableItem(name.toString()))
-                          .toList(),
+                          ,
                       _buildAddBtn('+ ADD MENU ITEM'),
                     ]),
                     const SizedBox(height: 32),
@@ -1762,7 +1761,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                 _selectedPromoData['targetItemIds'] as List? ??
                                 [])
                             .map((name) => _buildRemovableItem(name.toString()))
-                            .toList(),
+                            ,
                         _buildAddBtn('+ ADD MENU ITEM'),
                       ]),
                     ] else if (_selectedPromoData['targetType'] ==
@@ -1772,7 +1771,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         ...(_selectedPromoData['targetCategoryIds'] as List? ??
                                 [])
                             .map((id) => _buildRemovableCategory(id.toString()))
-                            .toList(),
+                            ,
                         _buildAddCategoryBtn('+ ADD CATEGORY'),
                       ]),
                     ],
@@ -2248,7 +2247,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           Switch(
             value: value,
             onChanged: onChanged,
-            activeColor: appPrimary,
+            thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
           ),
         ],
       ),

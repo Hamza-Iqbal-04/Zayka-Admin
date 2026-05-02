@@ -34,12 +34,12 @@ class TableOrdersDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
         side: BorderSide(
           color: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF4A4452).withOpacity(0.15)
+              ? const Color(0xFF3C4043).withOpacity(0.15)
               : Colors.black.withOpacity(0.06),
         ),
       ),
@@ -63,7 +63,7 @@ class TableOrdersDialog extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
-        color: Colors.deepPurple.withValues(alpha: 0.04),
+        color: const Color(0xFF8AB4F8).withValues(alpha: 0.04),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
       ),
       child: Row(
@@ -71,11 +71,11 @@ class TableOrdersDialog extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: Colors.deepPurple.withValues(alpha: 0.12),
+              color: const Color(0xFF8AB4F8).withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
             ),
             child:
-                const Icon(Icons.table_bar, color: Colors.deepPurple, size: 22),
+                const Icon(Icons.table_bar, color: Color(0xFF8AB4F8), size: 22),
           ),
           const SizedBox(width: 12),
           // Table name + status — constrained so buttons can't push it off
@@ -190,7 +190,7 @@ class TableOrdersDialog extends StatelessWidget {
               label: const Text('Add Items',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.deepPurple,
+                backgroundColor: const Color(0xFF8AB4F8),
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
@@ -318,7 +318,7 @@ class TableOrdersDialog extends StatelessWidget {
           return const Padding(
             padding: EdgeInsets.all(40),
             child: Center(
-                child: CircularProgressIndicator(color: Colors.deepPurple)),
+                child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
           );
         }
 
@@ -476,8 +476,8 @@ class TableOrdersDialog extends StatelessWidget {
                 label: const Text('Print',
                     style: TextStyle(fontWeight: FontWeight.bold)),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.deepPurple,
-                  side: const BorderSide(color: Colors.deepPurple),
+                  foregroundColor: const Color(0xFF8AB4F8),
+                  side: const BorderSide(color: Color(0xFF8AB4F8)),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14)),
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -524,7 +524,7 @@ class TableOrdersDialog extends StatelessWidget {
                             actions: [
                               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
                               ElevatedButton(
-                                style: ElevatedButton.styleFrom(backgroundColor: Colors.deepPurple, foregroundColor: Colors.white),
+                                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF8AB4F8), foregroundColor: Colors.white),
                                 onPressed: () => Navigator.pop(ctx, true),
                                 child: const Text('Force Complete'),
                               ),
@@ -565,7 +565,7 @@ class TableOrdersDialog extends StatelessWidget {
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.deepPurple,
+                backgroundColor: const Color(0xFF8AB4F8),
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14)),
@@ -629,14 +629,15 @@ class TableOrdersDialog extends StatelessWidget {
       ),
     );
 
-    if (result == null || !context.mounted)
+    if (result == null || !context.mounted) {
       return; // User cancelled or unmounted
+    }
 
     late final OverlayEntry loadingOverlay;
     loadingOverlay = OverlayEntry(
       builder: (_) => Container(
         color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.54),
-        child: const Center(child: CircularProgressIndicator(color: Colors.deepPurple)),
+        child: const Center(child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
       ),
     );
     Overlay.of(context).insert(loadingOverlay);
@@ -826,7 +827,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.grey.withValues(alpha: 0.12)),
             boxShadow: [
@@ -853,7 +854,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).cardColor.withValues(alpha: 0.7),
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(14),
               ),
               child: const Center(
@@ -1058,7 +1059,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
         statusColor = Colors.green;
         break;
       case AppConstants.statusServed:
-        statusColor = Colors.deepPurple;
+        statusColor = const Color(0xFF8AB4F8);
         break;
       case AppConstants.statusCancelled:
         statusColor = Colors.red;
@@ -1302,11 +1303,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('OK', style: TextStyle(color: Theme.of(context).cardColor)),
+            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
           ),
         ],
       ),

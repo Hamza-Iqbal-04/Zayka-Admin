@@ -683,7 +683,7 @@ class _RestaurantTimingScreenLargeState
             ],
           ),
           const SizedBox(height: 24),
-          Divider(color: theme.dividerColor.withOpacity(0.1)),
+          Divider(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
           const SizedBox(height: 24),
           Row(
             children: [

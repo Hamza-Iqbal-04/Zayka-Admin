@@ -70,7 +70,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
         context: context,
         barrierDismissible: false,
         builder: (context) => const Center(
-          child: CircularProgressIndicator(color: Colors.deepPurple),
+          child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
         ),
       );
 
@@ -153,7 +153,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
         elevation: 1,
-        shadowColor: Colors.deepPurple.withOpacity(0.1),
+        shadowColor: const Color(0xFF8AB4F8).withOpacity(0.1),
         backgroundColor: Colors.white,
         centerTitle: !(userScope.branchIds.length > 1), // Center if no selector
         actions: const [
@@ -163,7 +163,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           'Manual Rider Assignment',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 22,
           ),
         ),
@@ -175,7 +175,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(
                 child: CircularProgressIndicator(
-              valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+              valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
             ));
           }
 
@@ -338,7 +338,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
 
     return Card(
       elevation: 2,
-      shadowColor: Colors.deepPurple.withOpacity(0.05),
+      shadowColor: const Color(0xFF8AB4F8).withOpacity(0.05),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
       ),
@@ -355,7 +355,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 17,
-                    color: Colors.deepPurple,
+                    color: Color(0xFF8AB4F8),
                   ),
                 ),
                 Container(
@@ -454,7 +454,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                       );
                     },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
@@ -528,7 +528,7 @@ class RiderSelectionDialog extends StatelessWidget {
       actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
       title: const Row(
         children: [
-          Icon(Icons.delivery_dining_outlined, color: Colors.deepPurple),
+          Icon(Icons.delivery_dining_outlined, color: Color(0xFF8AB4F8)),
           SizedBox(width: 10),
           Text(
             'Select Available Rider',
@@ -536,7 +536,7 @@ class RiderSelectionDialog extends StatelessWidget {
           ),
         ],
       ),
-      content: Container(
+      content: SizedBox(
         width: double.maxFinite,
         height: 300,
         child: StreamBuilder<QuerySnapshot>(
@@ -545,7 +545,7 @@ class RiderSelectionDialog extends StatelessWidget {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(
                 child: CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                  valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
                 ),
               );
             }
@@ -619,10 +619,10 @@ class RiderSelectionDialog extends StatelessWidget {
                     contentPadding:
                         const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     leading: CircleAvatar(
-                      backgroundColor: Colors.deepPurple.withOpacity(0.1),
+                      backgroundColor: const Color(0xFF8AB4F8).withOpacity(0.1),
                       child: const Icon(
                         Icons.person,
-                        color: Colors.deepPurple,
+                        color: Color(0xFF8AB4F8),
                       ),
                     ),
                     title: Row(

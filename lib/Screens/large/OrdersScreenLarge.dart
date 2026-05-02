@@ -15,10 +15,7 @@ import '../../main.dart';
 import '../../constants.dart';
 import '../pos/pos_payment_dialog.dart';
 import '../../services/pos/pos_models.dart';
-import '../../services/pos/pos_service.dart';
 import '../../utils/responsive_helper.dart';
-import '../../Widgets/ExportReportDialog.dart';
-import '../../Widgets/AppScreenHeader.dart';
 import '../../services/core/GlobalSearchService.dart';
 
 class OrdersScreenLarge extends StatefulWidget {
@@ -43,7 +40,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   String? _selectedOrderId;
   DocumentSnapshot? _selectedOrderDoc;
   String _statusFilter = 'all';
-  String _searchQuery = '';
+  final String _searchQuery = '';
   final _searchController = TextEditingController();
 
   @override
@@ -78,14 +75,14 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
     // ✅ Premium Layout Box Config
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -1021,7 +1018,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           color: widget.isDark
-                              ? const Color(0xFF13111C)
+                              ? const Color(0xFF202124)
                               : const Color(0xFFF9FAFB),
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(color: widget.glassBorder),
@@ -1096,7 +1093,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: widget.isDark
-            ? const Color(0xFF13111C)
+            ? const Color(0xFF202124)
             : const Color(0xFFF9FAFB), // ✅ Clean inner box
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: widget.glassBorder),
@@ -1285,8 +1282,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
 
   Widget _buildRefundSection(Map<String, dynamic> data) {
     final refund = data['refundRequest'] as Map<String, dynamic>?;
-    if (refund == null || refund['status'] != 'pending')
+    if (refund == null || refund['status'] != 'pending') {
       return const SizedBox.shrink();
+    }
     return Container(
       margin: const EdgeInsets.only(bottom: 24),
       padding: const EdgeInsets.all(16),
@@ -1431,9 +1429,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       buttons.add(_actionBtn('Accept Order', Icons.check_circle,
           Theme.of(context).colorScheme.primary, () async {
         await _updateStatus(AppConstants.statusPreparing);
-        if (isDelivery)
+        if (isDelivery) {
           await RiderAssignmentService.autoAssignRider(
               orderId: widget.order.id);
+        }
       }));
     }
 

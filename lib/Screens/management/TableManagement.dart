@@ -37,7 +37,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
           ? null
           : AppBar(
               elevation: 0,
-              backgroundColor: Theme.of(context).cardColor,
+              backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
               centerTitle: true,
               title: Text(
                 'Table Management',
@@ -76,7 +76,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(20, 24, 20, 0),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
@@ -254,7 +254,7 @@ class _BranchTableCard extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -386,7 +386,7 @@ class _BranchTableCard extends StatelessWidget {
                         tableData: Map<String, dynamic>.from(entry.value),
                         allTables: tables,
                       );
-                    }).toList(),
+                    }),
                 ],
         ),
       ),
@@ -610,7 +610,7 @@ class _TableCardLarge extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [

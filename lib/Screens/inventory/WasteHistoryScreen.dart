@@ -104,7 +104,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
         iconTheme: IconThemeData(color: Theme.of(context).colorScheme.primary),
         actions: [
           IconButton(
-            icon: const Icon(Icons.download, color: Colors.deepPurple),
+            icon: const Icon(Icons.download, color: Color(0xFF8AB4F8)),
             tooltip: 'Export CSV',
             onPressed: () {
               final range = _range ??
@@ -126,7 +126,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(
-                    child: CircularProgressIndicator(color: Colors.deepPurple),
+                    child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
                   );
                 }
                 if (snapshot.hasError) {
@@ -168,7 +168,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
               hintText: 'Search item name...',
               prefixIcon: Icon(Icons.search, color: Colors.deepPurple.shade300),
               filled: true,
-              fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.deepPurple.withOpacity(0.05),
+              fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : const Color(0xFF8AB4F8).withOpacity(0.05),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
                 borderSide: BorderSide(color: Theme.of(context).colorScheme.primary.withOpacity(0.2)),
@@ -181,7 +181,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  value: _reason,
+                  initialValue: _reason,
                   decoration: const InputDecoration(labelText: 'Reason'),
                   items: const [
                     DropdownMenuItem(value: 'all', child: Text('All')),
@@ -203,7 +203,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  value: _datePreset,
+                  initialValue: _datePreset,
                   decoration: const InputDecoration(labelText: 'Date Range'),
                   items: const [
                     DropdownMenuItem(value: 'all', child: Text('All Time')),
@@ -221,7 +221,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
             const SizedBox(height: 8),
             Text(
               'Selected: ${_range!.start.toLocal().toString().split(' ').first} - ${_range!.end.toLocal().toString().split(' ').first}',
-              style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.bold, fontSize: 12),
+              style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 12),
             ),
           ],
           const SizedBox(height: 8),
@@ -320,7 +320,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
           Text(
             'Loss: QAR ${loss.toStringAsFixed(2)}',
             style: const TextStyle(
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
               fontWeight: FontWeight.bold,
             ),
           ),

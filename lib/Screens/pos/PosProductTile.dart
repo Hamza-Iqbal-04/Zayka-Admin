@@ -33,8 +33,8 @@ class PosProductTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final innerBg = isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB);
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final innerBg = isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
 
     return Tooltip(
       message: !isAvailable && unavailableReason != null
@@ -104,7 +104,7 @@ class PosProductTile extends StatelessWidget {
                 Positioned.fill(
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor.withValues(alpha: 0.5),
+                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.5),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Center(
@@ -118,7 +118,7 @@ class PosProductTile extends StatelessWidget {
                         child: Text(
                           unavailableLabel,
                           style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).cardColor,
+                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                           ),

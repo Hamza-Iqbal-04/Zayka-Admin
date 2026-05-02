@@ -4,6 +4,7 @@
 /// Industry-grade stock visibility data classes used across the inventory
 /// management system to provide real-time stock status breakdowns per branch.
 /// ═══════════════════════════════════════════════════════════════════════════
+library;
 
 /// Represents a full stock breakdown for a single ingredient at a single branch.
 class StockBreakdown {

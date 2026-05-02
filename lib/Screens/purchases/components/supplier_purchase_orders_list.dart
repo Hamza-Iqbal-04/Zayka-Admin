@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -32,7 +31,7 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
           return const Center(
             child: Padding(
               padding: EdgeInsets.all(24.0),
-              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.deepPurple),
+              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF8AB4F8)),
             ),
           );
         }

@@ -100,7 +100,7 @@ class IngredientModel {
         final d = b['expiryDate'] as DateTime?;
         final q = (b['quantity'] as num?)?.toDouble() ?? 0.0;
         if (d != null && q > 0) {
-          if (earliest == null || d.isBefore(earliest!)) {
+          if (earliest == null || d.isBefore(earliest)) {
             earliest = d;
           }
         }
@@ -117,7 +117,7 @@ class IngredientModel {
     for (final branchId in bIds) {
       final date = getEarliestExpiryDate(branchId);
       if (date != null) {
-        if (earliest == null || date.isBefore(earliest!)) {
+        if (earliest == null || date.isBefore(earliest)) {
           earliest = date;
         }
       }

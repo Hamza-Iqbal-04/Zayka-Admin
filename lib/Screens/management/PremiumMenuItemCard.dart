@@ -49,15 +49,15 @@ class PremiumMenuItemCard extends StatelessWidget {
     final int tagCount = tags.entries.where((e) => e.value == true).length;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -272,7 +272,7 @@ class PremiumMenuItemCard extends StatelessWidget {
                               fontWeight: FontWeight.bold,
                               color: hasDiscount
                                   ? Colors.green
-                                  : Colors.deepPurple,
+                                  : const Color(0xFF8AB4F8),
                             ),
                           ),
                         ],
@@ -283,7 +283,7 @@ class PremiumMenuItemCard extends StatelessWidget {
                         children: [
                           _ActionButton(
                             icon: Icons.edit_outlined,
-                            color: Colors.deepPurple,
+                            color: const Color(0xFF8AB4F8),
                             onTap: onEdit,
                           ),
                           const SizedBox(width: 8),
@@ -327,7 +327,7 @@ class PremiumMenuItemCard extends StatelessWidget {
       case 'Popular':
         return Colors.amber;
       default:
-        return Colors.deepPurple;
+        return const Color(0xFF8AB4F8);
     }
   }
 }

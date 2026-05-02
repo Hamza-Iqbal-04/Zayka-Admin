@@ -9,7 +9,6 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../services/DashboardThemeService.dart';
-import '../../Widgets/ExportReportDialog.dart';
 import '../../Widgets/BusinessPerformancePanel.dart';
 import '../../services/inventory/InventoryService.dart';
 import '../../Models/IngredientModel.dart';
@@ -97,14 +96,14 @@ class DashboardScreenLarge extends StatelessWidget {
     // ✅ Premium Layout Box Config
     final bool isDark = themeService.isDarkMode;
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -399,7 +398,7 @@ class DashboardScreenLarge extends StatelessWidget {
                             title: 'Active Riders',
                             value: !snap.hasData ? '...' : count.toString(),
                             icon: Icons.delivery_dining_outlined,
-                            color: Colors.deepPurple,
+                            color: const Color(0xFF8AB4F8),
                             badge: !snap.hasData ? null : 'Online',
                             onTap: () => onTabChange(4),
                             isDark: isDark,
@@ -1122,7 +1121,7 @@ class _PremiumKpiCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
             color: isDark
-                ? const Color(0xFF4A4452).withOpacity(0.15)
+                ? const Color(0xFF3C4043).withOpacity(0.15)
                 : color.withOpacity(0.15),
             width: 1,
           ),

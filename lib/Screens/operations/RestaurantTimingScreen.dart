@@ -975,8 +975,8 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         return Theme(
           data: Theme.of(context).copyWith(
             timePickerTheme: const TimePickerThemeData(
-              dayPeriodBorderSide: BorderSide(color: Colors.deepPurple),
-              dialHandColor: Colors.deepPurple,
+              dayPeriodBorderSide: BorderSide(color: Color(0xFF8AB4F8)),
+              dialHandColor: Color(0xFF8AB4F8),
             ),
           ),
           child: child!,
@@ -1073,7 +1073,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     if (_isLoading) {
       return const Scaffold(
         body:
-            Center(child: CircularProgressIndicator(color: Colors.deepPurple)),
+            Center(child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
       );
     }
 
@@ -1112,7 +1112,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(color: Colors.deepPurple),
+            CircularProgressIndicator(color: Color(0xFF8AB4F8)),
             SizedBox(height: 16),
             Text('Loading timings...', style: TextStyle(color: Colors.grey)),
           ],
@@ -1140,7 +1140,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                 ),
               ),
@@ -1196,13 +1196,13 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
+                      color: Color(0xFF8AB4F8),
                     ),
                   ),
                 ),
 
                 // 3. Daily Cards
-                ..._days.map((day) => _buildDayCard(day)).toList(),
+                ..._days.map((day) => _buildDayCard(day)),
               ],
             ),
           ),
@@ -1237,7 +1237,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                     : const Icon(Icons.save_outlined),
                 label: Text(_isSaving ? 'Saving...' : 'Save Timing Changes'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                   disabledBackgroundColor: Colors.grey.shade300,
                   disabledForegroundColor: Colors.grey.shade600,
@@ -1362,11 +1362,11 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         children: [
           const Text("Quick Actions",
               style: TextStyle(
-                  color: Colors.deepPurple, fontWeight: FontWeight.bold)),
+                  color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold)),
           TextButton.icon(
             icon: const Icon(Icons.copy_all, size: 18),
             label: const Text("Apply Monday to All"),
-            style: TextButton.styleFrom(foregroundColor: Colors.deepPurple),
+            style: TextButton.styleFrom(foregroundColor: const Color(0xFF8AB4F8)),
             onPressed: _copyMondayToAll,
           ),
         ],
@@ -1488,8 +1488,8 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                   icon: const Icon(Icons.add, size: 18),
                   label: const Text('Add Shift'),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.deepPurple,
-                    side: const BorderSide(color: Colors.deepPurple),
+                    foregroundColor: const Color(0xFF8AB4F8),
+                    side: const BorderSide(color: Color(0xFF8AB4F8)),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8),
                     ),
@@ -1528,7 +1528,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
               child: Text(
                 '${index + 1}',
                 style: const TextStyle(
-                  color: Colors.deepPurple,
+                  color: Color(0xFF8AB4F8),
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
                 ),

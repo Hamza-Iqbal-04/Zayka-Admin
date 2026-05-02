@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:image_picker/image_picker.dart';
@@ -21,10 +20,10 @@ class MultiBranchSelector extends StatefulWidget {
   final ValueChanged<List<String>> onChanged;
 
   const MultiBranchSelector({
-    Key? key,
+    super.key,
     required this.selectedIds,
     required this.onChanged,
-  }) : super(key: key);
+  });
 
   @override
   State<MultiBranchSelector> createState() => _MultiBranchSelectorState();
@@ -139,7 +138,7 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
               Row(
                 children: [
                   const Icon(Icons.business,
-                      color: Colors.deepPurple, size: 20),
+                      color: Color(0xFF8AB4F8), size: 20),
                   const SizedBox(width: 8),
                   const Text(
                     'Select Branches',
@@ -153,13 +152,13 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       '${_selectedIds.length} selected',
                       style: const TextStyle(
-                        color: Colors.deepPurple,
+                        color: Color(0xFF8AB4F8),
                         fontWeight: FontWeight.w600,
                         fontSize: 12,
                       ),
@@ -176,7 +175,7 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
                     child: OutlinedButton(
                       onPressed: () => _handleSelectAll(branches),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.deepPurple,
+                        foregroundColor: const Color(0xFF8AB4F8),
                         padding: const EdgeInsets.symmetric(vertical: 8),
                       ),
                       child: const Text('Select All'),
@@ -217,12 +216,12 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
                             horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
                           color: isSelected
-                              ? Colors.deepPurple.withOpacity(0.05)
+                              ? const Color(0xFF8AB4F8).withOpacity(0.05)
                               : null,
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
                             color: isSelected
-                                ? Colors.deepPurple.withOpacity(0.3)
+                                ? const Color(0xFF8AB4F8).withOpacity(0.3)
                                 : Colors.transparent,
                           ),
                         ),
@@ -235,7 +234,7 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
                                   ? FontWeight.w600
                                   : FontWeight.normal,
                               color: isSelected
-                                  ? Colors.deepPurple
+                                  ? const Color(0xFF8AB4F8)
                                   : Colors.black87,
                             ),
                           ),
@@ -245,7 +244,7 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
                               _handleSelectionChange(doc.id, selected);
                             }
                           },
-                          activeColor: Colors.deepPurple,
+                          activeColor: Theme.of(context).colorScheme.primary,
                           controlAffinity: ListTileControlAffinity.leading,
                         ),
                       );
@@ -289,7 +288,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
           'Branch Management',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -297,7 +296,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
           Container(
             margin: const EdgeInsets.only(right: 16),
             decoration: BoxDecoration(
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
               borderRadius: BorderRadius.circular(12),
             ),
             child: IconButton(
@@ -323,7 +322,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
               borderRadius: BorderRadius.circular(16),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
                 ),
@@ -368,7 +367,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
                       children: [
                         CircularProgressIndicator(
                           valueColor: AlwaysStoppedAnimation(
-                            Colors.deepPurple,
+                            const Color(0xFF8AB4F8),
                           ),
                         ),
                         const SizedBox(height: 16),
@@ -680,7 +679,7 @@ class _BranchCard extends StatelessWidget {
                     height: 60,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(16),
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
                     ),
                     child: logoUrl.isNotEmpty
                         ? ClipRRect(
@@ -691,14 +690,14 @@ class _BranchCard extends StatelessWidget {
                               errorBuilder: (context, error, stackTrace) =>
                                   Icon(
                                 Icons.business_rounded,
-                                color: Colors.deepPurple,
+                                color: const Color(0xFF8AB4F8),
                                 size: 32,
                               ),
                             ),
                           )
                         : Icon(
                             Icons.business_rounded,
-                            color: Colors.deepPurple,
+                            color: const Color(0xFF8AB4F8),
                             size: 32,
                           ),
                   ),
@@ -826,19 +825,19 @@ class _BranchCard extends StatelessWidget {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
-                        color: Colors.deepPurple.withOpacity(0.1),
+                        color: const Color(0xFF8AB4F8).withOpacity(0.1),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.deepPurple.withOpacity(0.3)),
+                        border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.factory, size: 14, color: Colors.deepPurple),
+                          const Icon(Icons.factory, size: 14, color: Color(0xFF8AB4F8)),
                           const SizedBox(width: 4),
                           const Text(
                             'CENTRAL KITCHEN',
                             style: TextStyle(
-                              color: Colors.deepPurple,
+                              color: Color(0xFF8AB4F8),
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
                             ),
@@ -959,9 +958,9 @@ class _BranchCard extends StatelessWidget {
                       label: const Text('View Details'),
                       onPressed: () => _showBranchDetails(context),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.deepPurple,
+                        foregroundColor: const Color(0xFF8AB4F8),
                         side: BorderSide(
-                            color: Colors.deepPurple.withOpacity(0.5)),
+                            color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -975,7 +974,7 @@ class _BranchCard extends StatelessWidget {
                     label: const Text('Edit'),
                     onPressed: onEdit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
@@ -1044,10 +1043,10 @@ class _BranchCard extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(Icons.business, color: Colors.deepPurple),
+                    child: const Icon(Icons.business, color: Color(0xFF8AB4F8)),
                   ),
                 ),
               )
@@ -1056,10 +1055,10 @@ class _BranchCard extends StatelessWidget {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.business, color: Colors.deepPurple),
+                child: const Icon(Icons.business, color: Color(0xFF8AB4F8)),
               ),
             const SizedBox(width: 12),
             Expanded(
@@ -1134,7 +1133,7 @@ class _BranchCard extends StatelessWidget {
                     isCentralKitchen ? Icons.factory : Icons.store,
                     'Branch Type',
                     isCentralKitchen ? 'Central Kitchen' : 'Regular Branch',
-                    color: isCentralKitchen ? Colors.deepPurple : Colors.grey,
+                    color: isCentralKitchen ? const Color(0xFF8AB4F8) : Colors.grey,
                   ),
                 ]),
 
@@ -1150,7 +1149,7 @@ class _BranchCard extends StatelessWidget {
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
-                          color: Colors.deepPurple,
+                          color: Color(0xFF8AB4F8),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -1180,7 +1179,7 @@ class _BranchCard extends StatelessWidget {
                                       color: Colors.grey[200],
                                       child: Center(
                                         child: CircularProgressIndicator(
-                                          color: Colors.deepPurple,
+                                          color: const Color(0xFF8AB4F8),
                                           value: loadingProgress
                                                       .expectedTotalBytes !=
                                                   null
@@ -1245,7 +1244,7 @@ class _BranchCard extends StatelessWidget {
           style: const TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 16,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
           ),
         ),
         const SizedBox(height: 8),
@@ -1299,8 +1298,7 @@ class _BranchCard extends StatelessWidget {
 class BranchDialog extends StatefulWidget {
   final String? docId;
   final Map? initialData;
-  const BranchDialog({this.docId, this.initialData, Key? key})
-      : super(key: key);
+  const BranchDialog({this.docId, this.initialData, super.key});
 
   @override
   State<BranchDialog> createState() => _BranchDialogState();
@@ -1693,7 +1691,7 @@ class _BranchDialogState extends State<BranchDialog> {
                     style: const TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.bold,
-                        color: Colors.deepPurple)),
+                        color: Color(0xFF8AB4F8))),
                 IconButton(
                     icon: const Icon(Icons.close),
                     onPressed: () => Navigator.pop(context)),
@@ -1722,7 +1720,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                   style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.deepPurple)),
+                                      color: Color(0xFF8AB4F8))),
                               const SizedBox(height: 12),
                               TextFormField(
                                 controller: _nameCtrl,
@@ -1733,7 +1731,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.business_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 validator: (v) => v?.isEmpty ?? true
                                     ? 'Branch name is required'
@@ -1750,7 +1748,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.branding_watermark_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 validator: (v) => v?.isEmpty ?? true
                                     ? 'Brand is required'
@@ -1765,7 +1763,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                       borderRadius:
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(Icons.email_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.emailAddress,
                               ),
@@ -1778,7 +1776,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                       borderRadius:
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(Icons.phone_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.phone,
                               ),
@@ -1801,7 +1799,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                   style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.deepPurple)),
+                                      color: Color(0xFF8AB4F8))),
                               const SizedBox(height: 12),
                               TextFormField(
                                 controller: _estimatedTimeCtrl,
@@ -1811,7 +1809,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                       borderRadius:
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(Icons.timer_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -1823,7 +1821,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                       borderRadius:
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(Icons.attach_money,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.number,
                               ),
@@ -1839,7 +1837,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.local_shipping_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.number,
                                 validator: (value) {
@@ -1864,7 +1862,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.do_not_disturb_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.number,
                                 validator: (value) {
@@ -1893,7 +1891,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                       borderRadius:
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(Icons.image_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                               ),
                             ],
@@ -1915,7 +1913,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                   style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.deepPurple)),
+                                      color: Color(0xFF8AB4F8))),
                               const SizedBox(height: 12),
                               TextFormField(
                                 controller: _cityCtrl,
@@ -1926,7 +1924,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.location_city_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -1942,7 +1940,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.location_city_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -1955,7 +1953,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.location_on_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -1971,7 +1969,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                           BorderRadius.circular(12.0)),
                                   prefixIcon: const Icon(
                                       Icons.location_on_outlined,
-                                      color: Colors.deepPurple),
+                                      color: Color(0xFF8AB4F8)),
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -1982,14 +1980,14 @@ class _BranchDialogState extends State<BranchDialog> {
                                       style: TextStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w600,
-                                          color: Colors.deepPurple)),
+                                          color: const Color(0xFF8AB4F8))),
                                   const SizedBox(height: 8),
                                   TextFormField(
                                     controller: searchController,
                                     decoration: InputDecoration(
                                       labelText: 'Search for a location',
                                       prefixIcon: const Icon(Icons.search,
-                                          color: Colors.deepPurple),
+                                          color: Color(0xFF8AB4F8)),
                                       border: OutlineInputBorder(
                                           borderRadius:
                                               BorderRadius.circular(12.0)),
@@ -2004,7 +2002,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                     child: isMapLoading
                                         ? Center(
                                             child: CircularProgressIndicator(
-                                                color: Colors.deepPurple))
+                                                color: const Color(0xFF8AB4F8)))
                                         : ClipRRect(
                                             borderRadius:
                                                 BorderRadius.circular(12.0),
@@ -2079,7 +2077,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                   //         decoration: InputDecoration(
                                   //           labelText: 'Latitude',
                                   //           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12.0)),
-                                  //           prefixIcon: const Icon(Icons.my_location_outlined, color: Colors.deepPurple),
+                                  //           prefixIcon: const Icon(Icons.my_location_outlined, color: const Color(0xFF8AB4F8)),
                                   //         ),
                                   //       ),
                                   //     ),
@@ -2091,7 +2089,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                   //         decoration: InputDecoration(
                                   //           labelText: 'Longitude',
                                   //           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12.0)),
-                                  //           prefixIcon: const Icon(Icons.place_outlined, color: Colors.deepPurple),
+                                  //           prefixIcon: const Icon(Icons.place_outlined, color: const Color(0xFF8AB4F8)),
                                   //         ),
                                   //       ),
                                   //     ),
@@ -2122,18 +2120,18 @@ class _BranchDialogState extends State<BranchDialog> {
                                       style: TextStyle(
                                           fontSize: 18,
                                           fontWeight: FontWeight.bold,
-                                          color: Colors.deepPurple)),
+                                          color: Color(0xFF8AB4F8))),
                                   _isUploading
                                       ? const SizedBox(
                                           width: 24,
                                           height: 24,
                                           child: CircularProgressIndicator(
                                               strokeWidth: 3,
-                                              color: Colors.deepPurple))
+                                              color: Color(0xFF8AB4F8)))
                                       : IconButton(
                                           icon: const Icon(Icons
                                               .add_photo_alternate_outlined),
-                                          color: Colors.deepPurple,
+                                          color: const Color(0xFF8AB4F8),
                                           onPressed: pickAndUploadImage,
                                           tooltip: 'Add Offer Image',
                                         ),
@@ -2169,8 +2167,8 @@ class _BranchDialogState extends State<BranchDialog> {
                                         });
                                       },
                                       backgroundColor:
-                                          Colors.deepPurple.withOpacity(0.1),
-                                      deleteIconColor: Colors.deepPurple,
+                                          const Color(0xFF8AB4F8).withOpacity(0.1),
+                                      deleteIconColor: const Color(0xFF8AB4F8),
                                     );
                                   }).toList(),
                                 ),
@@ -2193,7 +2191,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                   style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.deepPurple)),
+                                      color: Color(0xFF8AB4F8))),
                               const SizedBox(height: 12),
                               SwitchListTile(
                                 title: const Text('Is Open'),
@@ -2203,7 +2201,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                 value: _isOpen,
                                 onChanged: (value) =>
                                     setState(() => _isOpen = value),
-                                activeColor: Colors.green,
+                                activeThumbColor: Colors.green,
                                 inactiveTrackColor: Colors.red.withOpacity(0.5),
                                 inactiveThumbColor: Colors.red,
                                 secondary: Icon(
@@ -2221,7 +2219,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                 value: _isCentralKitchen,
                                 onChanged: (value) =>
                                     setState(() => _isCentralKitchen = value),
-                                activeColor: Colors.deepPurple,
+                                activeThumbColor: Theme.of(context).colorScheme.primary,
                                 inactiveTrackColor: Colors.grey.withOpacity(0.3),
                                 inactiveThumbColor: Colors.grey,
                                 secondary: Icon(
@@ -2229,7 +2227,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                         ? Icons.factory
                                         : Icons.store,
                                     color: _isCentralKitchen
-                                        ? Colors.deepPurple
+                                        ? const Color(0xFF8AB4F8)
                                         : Colors.grey),
                               ),
                             ],
@@ -2253,10 +2251,10 @@ class _BranchDialogState extends State<BranchDialog> {
                         padding: const EdgeInsets.symmetric(vertical: 15),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
-                        side: const BorderSide(color: Colors.deepPurple)),
+                        side: const BorderSide(color: Color(0xFF8AB4F8))),
                     child: const Text('Cancel',
                         style: TextStyle(
-                            color: Colors.deepPurple,
+                            color: Color(0xFF8AB4F8),
                             fontWeight: FontWeight.bold)),
                   ),
                 ),
@@ -2265,7 +2263,7 @@ class _BranchDialogState extends State<BranchDialog> {
                   child: ElevatedButton(
                     onPressed: _isLoading ? null : _saveBranch,
                     style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         padding: const EdgeInsets.symmetric(vertical: 15),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12))),
@@ -2377,7 +2375,7 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
             },
             icon: const Icon(Icons.edit_calendar, size: 16),
             label: const Text('Update Timings'),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.deepPurple),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF8AB4F8)),
           ),
         ],
       ),
@@ -2523,7 +2521,7 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
       child: Switch(
         value: _isOpen,
         onChanged: _onToggle,
-        activeColor: Colors.green,
+        activeThumbColor: Colors.green,
         inactiveThumbColor: Colors.red,
         inactiveTrackColor: Colors.red.withOpacity(0.5),
       ),
@@ -2578,7 +2576,7 @@ class _BranchCardLarge extends StatelessWidget {
                 decoration: BoxDecoration(
                   borderRadius:
                       const BorderRadius.vertical(top: Radius.circular(20)),
-                  color: Colors.deepPurple.withOpacity(0.05),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.05),
                   image: logoUrl.isNotEmpty
                       ? DecorationImage(
                           image: NetworkImage(logoUrl),
@@ -2590,7 +2588,7 @@ class _BranchCardLarge extends StatelessWidget {
                     ? Center(
                         child: Icon(
                           Icons.business_rounded,
-                          color: Colors.deepPurple.withOpacity(0.3),
+                          color: const Color(0xFF8AB4F8).withOpacity(0.3),
                           size: 64,
                         ),
                       )
@@ -2738,10 +2736,10 @@ class _BranchCardLarge extends StatelessWidget {
                             doc: doc, onEdit: onEdit, onDelete: onDelete)
                         ._showBranchDetails(context),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.deepPurple,
+                      foregroundColor: const Color(0xFF8AB4F8),
                       visualDensity: VisualDensity.compact,
                       side:
-                          BorderSide(color: Colors.deepPurple.withOpacity(0.3)),
+                          BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.3)),
                     ),
                     child: const Text('View'),
                   ),
@@ -2751,7 +2749,7 @@ class _BranchCardLarge extends StatelessWidget {
                   child: ElevatedButton(
                     onPressed: onEdit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       visualDensity: VisualDensity.compact,
                     ),

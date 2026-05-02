@@ -142,14 +142,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     // ✅ Premium UI Setup
     final Color scaffoldBg = Colors.transparent; // Let MainScreen show through
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -221,30 +221,32 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             int dueSoonCount = 0;
             Map<String, double> spentPerCategory = {};
 
-            bool _inRange(DateTime dt) =>
+            bool inRange(DateTime dt) =>
                 !dt.isBefore(rangeStart) && !dt.isAfter(rangeEnd);
 
             for (final e in allExpenses) {
               double amountToCount = 0;
               if (e.paymentHistory.isNotEmpty) {
                 for (var p in e.paymentHistory) {
-                  if (_inRange(p.paidAt)) {
+                  if (inRange(p.paidAt)) {
                     totalInRange += p.amount;
                     amountToCount += p.amount;
-                    if (e.isRecurring)
+                    if (e.isRecurring) {
                       recurringInRange += p.amount;
-                    else
+                    } else {
                       oneTimeInRange += p.amount;
+                    }
                   }
                 }
               } else if (e.status != ExpenseStatus.cancelled &&
-                  _inRange(e.startDate)) {
+                  inRange(e.startDate)) {
                 amountToCount += e.amount;
                 totalInRange += e.amount;
-                if (e.isRecurring)
+                if (e.isRecurring) {
                   recurringInRange += e.amount;
-                else
+                } else {
                   oneTimeInRange += e.amount;
+                }
               }
 
               if (amountToCount > 0) {
@@ -266,16 +268,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 rangeStart.subtract(const Duration(milliseconds: 1));
 
             double prevTotal = 0;
-            bool _inPrevRange(DateTime dt) =>
+            bool inPrevRange(DateTime dt) =>
                 !dt.isBefore(prevStart) && !dt.isAfter(prevEnd);
 
             for (final e in allExpenses) {
               if (e.paymentHistory.isNotEmpty) {
                 for (var p in e.paymentHistory) {
-                  if (_inPrevRange(p.paidAt)) prevTotal += p.amount;
+                  if (inPrevRange(p.paidAt)) prevTotal += p.amount;
                 }
               } else if (e.status != ExpenseStatus.cancelled &&
-                  _inPrevRange(e.startDate)) {
+                  inPrevRange(e.startDate)) {
                 prevTotal += e.amount;
               }
             }
@@ -291,12 +293,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
             // Apply UI Filters to list
             final filteredList = allExpenses.where((e) {
-              if (_selectedCategory != null && e.category != _selectedCategory)
+              if (_selectedCategory != null && e.category != _selectedCategory) {
                 return false;
+              }
               if (_selectedFrequency != null &&
-                  e.frequency != _selectedFrequency) return false;
-              if (_selectedStatus != null && e.status != _selectedStatus)
+                  e.frequency != _selectedFrequency) {
                 return false;
+              }
+              if (_selectedStatus != null && e.status != _selectedStatus) {
+                return false;
+              }
 
               // ── Date-Range Filter ──────────────────────────────────────────────
               bool hasPaymentInRange = false;
@@ -482,8 +488,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             .toList();
 
                         if (spentPerCategory.isEmpty &&
-                            categoriesWithBudget.isEmpty)
+                            categoriesWithBudget.isEmpty) {
                           return const SizedBox.shrink();
+                        }
 
                         // ✅ FIXED STRUCTURE: Stacked vertically so they aren't crammed together,
                         // completely resolving the weird gaps.
@@ -875,9 +882,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     final theme = Theme.of(context);
     Color statusColor = Colors.grey;
-    if (isOverdue)
+    if (isOverdue) {
       statusColor = Colors.red;
-    else if (isDueSoon)
+    } else if (isDueSoon)
       statusColor = Colors.orange;
     else if (expense.status == ExpenseStatus.completed)
       statusColor = Colors.teal;
@@ -1080,7 +1087,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
           color: isDark
-              ? const Color(0xFF4A4452).withOpacity(0.15)
+              ? const Color(0xFF3C4043).withOpacity(0.15)
               : color.withOpacity(0.15),
           width: 1,
         ),
@@ -1353,7 +1360,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
             color: value != null
-                ? const Color(0xFF4A148C).withOpacity(0.3)
+                ? Colors.black.withOpacity(0.4)
                 : Colors.transparent),
       ),
       child: DropdownButtonHideUnderline(
@@ -1362,7 +1369,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           hint: Text(hint, style: const TextStyle(fontSize: 14)),
           items: items,
           onChanged: onChanged,
-          dropdownColor: theme.cardColor,
+          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           style: TextStyle(
               fontSize: 14,
               color: theme.textTheme.bodyLarge?.color,
@@ -1379,14 +1386,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: _sortOption != ExpenseSortOption.dateAddedDesc
-            ? const Color(0xFF4A148C).withOpacity(0.05)
+            ? Colors.black.withOpacity(0.1)
             : (isDark
                 ? Colors.white.withOpacity(0.05)
                 : const Color(0xFFF9FAFB)),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
             color: _sortOption != ExpenseSortOption.dateAddedDesc
-                ? const Color(0xFF4A148C).withOpacity(0.3)
+                ? Colors.black.withOpacity(0.4)
                 : Colors.transparent),
       ),
       child: DropdownButtonHideUnderline(
@@ -1397,7 +1404,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   DropdownMenuItem(value: opt, child: Text(_getSortLabel(opt))))
               .toList(),
           onChanged: (v) => setState(() => _sortOption = v!),
-          dropdownColor: theme.cardColor,
+          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           icon: const Icon(Icons.sort, size: 18, color: Color(0xFF4A148C)),
           style: TextStyle(
               fontSize: 14,
@@ -1562,7 +1569,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   Widget _buildHeaderActions(
       List<ExpenseModel> filteredList,
-      DateTimeRange _dateRange,
+      DateTimeRange dateRange,
       BranchFilterService branchFilter,
       List<String> branchIds,
       bool isDark,
@@ -1575,7 +1582,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             padding: const EdgeInsets.only(right: 12),
             child: OutlinedButton.icon(
               onPressed: () => _exportToPdf(
-                  filteredList, _dateRange, branchFilter, branchIds),
+                  filteredList, dateRange, branchFilter, branchIds),
               icon: const Icon(Icons.download, size: 18),
               label: const Text('Export Report',
                   style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1583,7 +1590,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 foregroundColor:
                     isDark ? const Color(0xFFB39DDB) : const Color(0xFF4A148C),
                 side:
-                    BorderSide(color: const Color(0xFF4A148C).withOpacity(0.5)),
+                    BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 shape: RoundedRectangleBorder(

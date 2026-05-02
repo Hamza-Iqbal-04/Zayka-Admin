@@ -8,13 +8,10 @@ import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../services/qr/qr_token_service.dart';
 import '../../services/pos/pos_order_lifecycle.dart';
-import 'TableOrdersDialog.dart';
 import '../../../../Widgets/PrintingService.dart';
-import '../management/TableManagement.dart';
 import '../management/TableDialogHelper.dart';
 import 'TableReservationPanel.dart';
 import 'GenerateQrDialog.dart';
-import '../../services/qr/qr_token_service.dart';
 
 class DineInFloorPlanPanel extends StatefulWidget {
   final VoidCallback onSwitchToPos;
@@ -80,14 +77,14 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -115,11 +112,11 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withValues(alpha: 0.1),
+                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: const Icon(Icons.table_bar,
-                        color: Colors.deepPurple, size: 28),
+                        color: Color(0xFF8AB4F8), size: 28),
                   ),
                   const SizedBox(width: 16),
                   Column(
@@ -218,11 +215,11 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     icon: const Icon(Icons.event_available_rounded, size: 18),
                     label: const Text('Reservations'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple.withOpacity(0.1),
-                      foregroundColor: Colors.deepPurple,
+                      backgroundColor: const Color(0xFF8AB4F8).withOpacity(0.1),
+                      foregroundColor: const Color(0xFF8AB4F8),
                       elevation: 0,
                       side:
-                          const BorderSide(color: Colors.deepPurple, width: 1),
+                          const BorderSide(color: Color(0xFF8AB4F8), width: 1),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10)),
                     ),
@@ -237,7 +234,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                         icon: const Icon(Icons.add),
                         label: const Text('Add Table'),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.deepPurple,
+                          backgroundColor: const Color(0xFF8AB4F8),
                           foregroundColor: Colors.white,
                         ),
                       ),
@@ -255,7 +252,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                         backgroundColor:
                             _isEditMode ? Colors.green : Colors.white,
                         foregroundColor:
-                            _isEditMode ? Colors.white : Colors.deepPurple,
+                            _isEditMode ? Colors.white : const Color(0xFF8AB4F8),
                       ),
                     ),
                     const SizedBox(width: 24),
@@ -299,7 +296,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                             !snapshot.hasData) {
                           return const Center(
                               child: CircularProgressIndicator(
-                                  color: Colors.deepPurple));
+                                  color: Color(0xFF8AB4F8)));
                         }
 
                         if (!snapshot.hasData || snapshot.data == null) {
@@ -365,12 +362,12 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                         showCheckmark: false,
                                         label: Text(zone),
                                         selected: isSelected,
-                                        selectedColor: Colors.deepPurple,
+                                        selectedColor: const Color(0xFF8AB4F8),
                                         backgroundColor:
                                             Theme.of(context).brightness ==
                                                     Brightness.dark
                                                 ? Colors.white.withOpacity(0.02)
-                                                : Theme.of(context).cardColor,
+                                                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                         labelStyle: TextStyle(
                                           color: isSelected
                                               ? Colors.white
@@ -389,7 +386,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                                 BorderRadius.circular(24),
                                             side: BorderSide(
                                               color: isSelected
-                                                  ? Colors.deepPurple
+                                                  ? const Color(0xFF8AB4F8)
                                                   : Colors.grey[300]!,
                                             )),
                                       ),
@@ -599,7 +596,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   child: const Text('Cancel')),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.deepPurple,
+                    backgroundColor: const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white),
                 onPressed: () => Navigator.pop(ctx, true),
                 child: const Text('Proceed'),
@@ -662,7 +659,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
               Row(
                 children: [
                   const Icon(Icons.notifications_active,
-                      color: Colors.deepPurple),
+                      color: Color(0xFF8AB4F8)),
                   const SizedBox(width: 12),
                   Text('Service Requests',
                       style: GoogleFonts.outfit(

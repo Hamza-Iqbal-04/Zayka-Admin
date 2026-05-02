@@ -40,7 +40,7 @@ class KDSHeader extends StatelessWidget {
       child: Row(
         children: [
           // Title
-          Icon(Icons.kitchen, color: Colors.deepPurple, size: 22),
+          Icon(Icons.kitchen, color: const Color(0xFF8AB4F8), size: 22),
           const SizedBox(width: 10),
           Text(
             'Kitchen Display',
@@ -102,7 +102,7 @@ class KDSHeader extends StatelessWidget {
             isAudioEnabled ? Icons.volume_up : Icons.volume_off,
             'Sound',
             onToggleAudio,
-            color: isAudioEnabled ? Colors.deepPurple : Colors.grey,
+            color: isAudioEnabled ? const Color(0xFF8AB4F8) : Colors.grey,
           ),
 
           const SizedBox(width: 4),
@@ -120,10 +120,10 @@ class KDSHeader extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: selected ? Colors.deepPurple : (isDark ? Colors.white.withValues(alpha: 0.06) : Colors.grey[100]),
+          color: selected ? const Color(0xFF8AB4F8) : (isDark ? Colors.white.withValues(alpha: 0.06) : Colors.grey[100]),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: selected ? Colors.deepPurple : (isDark ? Colors.white12 : Colors.grey[300]!),
+            color: selected ? const Color(0xFF8AB4F8) : (isDark ? Colors.white12 : Colors.grey[300]!),
           ),
         ),
         child: Text(
@@ -143,7 +143,7 @@ class KDSHeader extends StatelessWidget {
       message: tooltip,
       child: IconButton(
         onPressed: onTap,
-        icon: Icon(icon, size: 20, color: color ?? Colors.deepPurple),
+        icon: Icon(icon, size: 20, color: color ?? const Color(0xFF8AB4F8)),
         constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
         padding: EdgeInsets.zero,
       ),

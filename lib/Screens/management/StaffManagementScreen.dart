@@ -47,7 +47,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
       _lastSelectedBranchId = branchFilter.selectedBranchId;
     }
 
-    if (emailChanged && userScope.userEmail != null) {
+    if (emailChanged) {
       _myProfileStream = _db.collection('staff').doc(userScope.userEmail).snapshots();
       _lastMyEmail = userScope.userEmail;
     }
@@ -74,12 +74,12 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         appBar: AppBar(
           elevation: 0,
           backgroundColor: Colors.white,
-          iconTheme: const IconThemeData(color: Colors.deepPurple),
+          iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
           title: const Text(
             'Manage Staff',
             style: TextStyle(
               fontWeight: FontWeight.bold,
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
               fontSize: 24,
             ),
           ),
@@ -88,7 +88,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(color: Colors.deepPurple),
+              CircularProgressIndicator(color: Color(0xFF8AB4F8)),
               SizedBox(height: 16),
               Text('Loading...', style: TextStyle(color: Colors.grey)),
             ],
@@ -107,12 +107,12 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           appBar: AppBar(
             elevation: 0,
             backgroundColor: Colors.white,
-            iconTheme: const IconThemeData(color: Colors.deepPurple),
+            iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
             title: const Text(
               'Manage Staff',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
-                color: Colors.deepPurple,
+                color: Color(0xFF8AB4F8),
                 fontSize: 24,
               ),
             ),
@@ -121,7 +121,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                CircularProgressIndicator(color: Colors.deepPurple),
+                CircularProgressIndicator(color: Color(0xFF8AB4F8)),
                 SizedBox(height: 16),
                 Text('Refreshing...', style: TextStyle(color: Colors.grey)),
               ],
@@ -154,12 +154,12 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         elevation: 0,
         backgroundColor: Colors.white,
         centerTitle: !(userScope.branchIds.length > 1), // Center if no selector
-        iconTheme: const IconThemeData(color: Colors.deepPurple),
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: const Text(
           'Manage Staff',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -172,10 +172,10 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.add, color: Colors.deepPurple),
+                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
               ),
               onPressed: () => _showAddStaffDialog(userScope.userEmail),
             ),
@@ -202,18 +202,19 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                 child: StreamBuilder<DocumentSnapshot>(
                   stream: _myProfileStream,
                   builder: (context, snapshot) {
-                    if (!snapshot.hasData || !snapshot.data!.exists)
+                    if (!snapshot.hasData || !snapshot.data!.exists) {
                       return const SizedBox.shrink();
+                    }
                     final data = snapshot.data!.data() as Map<String, dynamic>;
                     return Padding(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 8),
                       child: _StaffCard(
-                        staffId: userScope.userEmail!,
+                        staffId: userScope.userEmail,
                         data: data,
                         isSelf: true,
                         onEdit: () => _showEditStaffDialog(
-                            userScope.userEmail!, data, true),
+                            userScope.userEmail, data, true),
                       ),
                     );
                   },
@@ -236,8 +237,9 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                     (context, index) {
                       final staff = staffMembers[index];
                       // Skip self because it's shown at top
-                      if (staff.id == userScope.userEmail)
+                      if (staff.id == userScope.userEmail) {
                         return const SizedBox.shrink();
+                      }
 
                       final data = staff.data() as Map<String, dynamic>;
                       return Center(
@@ -449,10 +451,10 @@ class _StaffCard extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: isSelf ? Colors.deepPurple.withOpacity(0.03) : Colors.white,
+        color: isSelf ? const Color(0xFF8AB4F8).withOpacity(0.03) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: isSelf
-            ? Border.all(color: Colors.deepPurple.withOpacity(0.3))
+            ? Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3))
             : null,
         boxShadow: [
           BoxShadow(
@@ -472,7 +474,7 @@ class _StaffCard extends StatelessWidget {
                   width: 50,
                   height: 50,
                   decoration: BoxDecoration(
-                    color: isSelf ? Colors.deepPurple : Colors.grey[300],
+                    color: isSelf ? const Color(0xFF8AB4F8) : Colors.grey[300],
                     borderRadius: BorderRadius.circular(15),
                   ),
                   child: Center(
@@ -509,7 +511,7 @@ class _StaffCard extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: Colors.deepPurple,
+                                color: const Color(0xFF8AB4F8),
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: const Text(
@@ -534,7 +536,7 @@ class _StaffCard extends StatelessWidget {
                 ),
                 IconButton(
                   icon:
-                      const Icon(Icons.edit_outlined, color: Colors.deepPurple),
+                      const Icon(Icons.edit_outlined, color: Color(0xFF8AB4F8)),
                   onPressed: onEdit,
                 ),
               ],
@@ -778,10 +780,12 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                             _buildInputDecoration('Email Address', Icons.email),
                         enabled: !widget.isEditing, // Cannot change email
                         validator: (v) {
-                          if (v == null || v.isEmpty)
+                          if (v == null || v.isEmpty) {
                             return 'Email is required';
-                          if (!_emailRegex.hasMatch(v))
+                          }
+                          if (!_emailRegex.hasMatch(v)) {
                             return 'Invalid email format';
+                          }
                           return null;
                         },
                       ),
@@ -835,7 +839,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 const SizedBox(height: 16),
 
                 DropdownButtonFormField<String>(
-                  value: _selectedRole,
+                  initialValue: _selectedRole,
                   decoration: _buildInputDecoration('Role', Icons.work),
                   items: const [
                     DropdownMenuItem(
@@ -871,7 +875,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                       const SizedBox(width: 16),
                       Expanded(
                         child: DropdownButtonFormField<String>(
-                          value: _vehicleType,
+                          initialValue: _vehicleType,
                           decoration: _buildInputDecoration('Vehicle Type', Icons.local_shipping),
                           items: const [
                             DropdownMenuItem(value: 'car', child: Text('Car')),
@@ -896,7 +900,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     title: const Text('Active Account'),
                     subtitle: const Text('Allow this user to sign in'),
                     value: _isActive,
-                    activeColor: Colors.deepPurple,
+                    activeThumbColor: Theme.of(context).colorScheme.primary,
                     contentPadding: EdgeInsets.zero,
                     onChanged: (val) => setState(() => _isActive = val),
                   ),
@@ -918,8 +922,9 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   child: StreamBuilder<QuerySnapshot>(
                     stream: _branchStream,
                     builder: (context, snapshot) {
-                      if (!snapshot.hasData)
+                      if (!snapshot.hasData) {
                         return const Center(child: CircularProgressIndicator());
+                      }
                       final branches = snapshot.data!.docs;
 
                       return ListView(
@@ -932,7 +937,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                           return CheckboxListTile(
                             title: Text(name),
                             value: isSelected,
-                            activeColor: Colors.deepPurple,
+                            activeColor: Theme.of(context).colorScheme.primary,
                             dense: true,
                             onChanged: (val) {
                               setState(() {
@@ -956,13 +961,13 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   title: const Row(
                     children: [
                       Icon(Icons.lock_person,
-                          color: Colors.deepPurple, size: 20),
+                          color: Color(0xFF8AB4F8), size: 20),
                       SizedBox(width: 8),
                       Text('Fine-grained Permissions',
                           style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
-                              color: Colors.deepPurple)),
+                              color: Color(0xFF8AB4F8))),
                     ],
                   ),
                   children: _permissions.keys.map((key) {
@@ -970,7 +975,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                       title: Text(key.replaceAll('can', '').replaceAll(
                           RegExp(r'(?=[A-Z])'), ' ')), // e.g., "Manage Orders"
                       value: _permissions[key],
-                      activeColor: Colors.deepPurple,
+                      activeColor: Theme.of(context).colorScheme.primary,
                       dense: true,
                       onChanged: widget.isSelf
                           ? null
@@ -1023,7 +1028,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
             }
           },
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.deepPurple,
+            backgroundColor: const Color(0xFF8AB4F8),
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
           ),
           child: const Text('Save Staff'),
@@ -1035,14 +1040,14 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
   Widget _buildSectionHeader(String title, IconData icon) {
     return Row(
       children: [
-        Icon(icon, size: 18, color: Colors.deepPurple),
+        Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
         const SizedBox(width: 8),
         Text(title,
             style: const TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
-                color: Colors.deepPurple)),
-        const Expanded(child: Divider(indent: 12, color: Colors.deepPurple)),
+                color: Color(0xFF8AB4F8))),
+        const Expanded(child: Divider(indent: 12, color: Color(0xFF8AB4F8))),
       ],
     );
   }
@@ -1061,7 +1066,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.deepPurple, width: 2),
+        borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2),
       ),
       filled: true,
       fillColor: Colors.grey[50],

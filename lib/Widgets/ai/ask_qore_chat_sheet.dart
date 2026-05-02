@@ -7,7 +7,7 @@ import '../../main.dart'; // UserScopeService
 import '../../Models/ai_models.dart';
 
 class AskQoreChatSheet extends StatefulWidget {
-  const AskQoreChatSheet({Key? key}) : super(key: key);
+  const AskQoreChatSheet({super.key});
 
   static void show(BuildContext context) {
     showModalBottomSheet(
@@ -125,7 +125,7 @@ class _AskQoreChatSheetState extends State<AskQoreChatSheet> {
       child: Row(
         children: [
           CircleAvatar(
-            backgroundColor: Colors.deepPurple,
+            backgroundColor: const Color(0xFF8AB4F8),
             child: const Icon(Icons.auto_awesome, color: Colors.white, size: 20),
           ),
           const SizedBox(width: 12),
@@ -157,7 +157,7 @@ class _AskQoreChatSheetState extends State<AskQoreChatSheet> {
   Widget _buildMessageBubble(ChatMessage msg) {
     final isUser = msg.role == 'user';
     final alignInfo = isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    final bgColor = isUser ? Colors.deepPurple : Colors.grey.shade200;
+    final bgColor = isUser ? const Color(0xFF8AB4F8) : Colors.grey.shade200;
     final txtColor = isUser ? Colors.white : Colors.black87;
     final borderRadius = isUser
         ? const BorderRadius.only(topLeft: Radius.circular(16), topRight: Radius.circular(16), bottomLeft: Radius.circular(16))
@@ -250,7 +250,7 @@ class _AskQoreChatSheetState extends State<AskQoreChatSheet> {
             const SizedBox(width: 8),
             FloatingActionButton(
               mini: true,
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               elevation: 0,
               onPressed: _sendMessage,
               child: const Icon(Icons.send, color: Colors.white, size: 20),

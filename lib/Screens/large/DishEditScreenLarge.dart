@@ -33,9 +33,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   ThemeData get _theme => Theme.of(context);
   bool get _isDark => _theme.brightness == Brightness.dark;
   Color get _primary => _theme.colorScheme.primary;
-  Color get _surface => _theme.cardColor;
+  Color get _surface => _isDark ? const Color(0xFF3C4043) : Colors.white;
   Color get _fieldSurface => _isDark
-      ? (_theme.inputDecorationTheme.fillColor ?? _theme.cardColor)
+      ? (_theme.inputDecorationTheme.fillColor ?? const Color(0xFF3C4043))
       : Colors.white;
   Color get _subtleSurface =>
       _isDark ? _theme.colorScheme.surface : Colors.grey[50]!;
@@ -1359,7 +1359,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<int>(
-                  value: _preparationTime,
+                  initialValue: _preparationTime,
                   dropdownColor: _surface,
                   style: TextStyle(color: _text),
                   decoration: InputDecoration(
@@ -2293,7 +2293,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Expanded(
             flex: 3,
             child: DropdownButtonFormField<String>(
-              value: line.ingredientId.isNotEmpty ? line.ingredientId : null,
+              initialValue: line.ingredientId.isNotEmpty ? line.ingredientId : null,
               hint: const Text('Select Ingredient',
                   style: TextStyle(fontSize: 13)),
               isExpanded: true,
@@ -2360,7 +2360,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           SizedBox(
             width: 90,
             child: DropdownButtonFormField<String>(
-              value: _standardUnits.any((u) => u.toLowerCase() == line.unit.toLowerCase())
+              initialValue: _standardUnits.any((u) => u.toLowerCase() == line.unit.toLowerCase())
                   ? _standardUnits.firstWhere((u) => u.toLowerCase() == line.unit.toLowerCase())
                   : (line.unit.isEmpty ? _standardUnits[5] : null), // Default to Pcs if empty
               dropdownColor: _surface,

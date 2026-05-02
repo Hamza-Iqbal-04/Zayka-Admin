@@ -24,12 +24,12 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
           side: BorderSide(
             color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF4A4452).withOpacity(0.15)
+                ? const Color(0xFF3C4043).withOpacity(0.15)
                 : Colors.black.withOpacity(0.06),
           )),
       child: Container(
@@ -50,7 +50,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
-                          color: Colors.deepPurple,
+                          color: Color(0xFF8AB4F8),
                           letterSpacing: 0.5,
                         ),
                       ),
@@ -113,12 +113,12 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: isSelected
-                                ? Colors.deepPurple.withValues(alpha: 0.05)
+                                ? const Color(0xFF8AB4F8).withValues(alpha: 0.05)
                                 : Colors.white,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: isSelected
-                                  ? Colors.deepPurple
+                                  ? const Color(0xFF8AB4F8)
                                   : Colors.grey.withValues(alpha: 0.2),
                               width: isSelected ? 2 : 1,
                             ),
@@ -131,18 +131,18 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   color: isSelected
-                                      ? Colors.deepPurple
+                                      ? const Color(0xFF8AB4F8)
                                       : Colors.transparent,
                                   border: Border.all(
                                     color: isSelected
-                                        ? Colors.deepPurple
+                                        ? const Color(0xFF8AB4F8)
                                         : Colors.grey.withValues(alpha: 0.5),
                                     width: 2,
                                   ),
                                 ),
                                 child: isSelected
                                     ? Icon(Icons.check,
-                                        size: 14, color: Theme.of(context).cardColor)
+                                        size: 14, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)
                                     : null,
                               ),
                               const SizedBox(width: 16),
@@ -155,7 +155,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                         ? FontWeight.bold
                                         : FontWeight.w500,
                                     color: isSelected
-                                        ? Colors.deepPurple
+                                        ? const Color(0xFF8AB4F8)
                                         : Colors.black87,
                                   ),
                                 ),
@@ -166,7 +166,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                                   fontSize: 14,
                                   fontWeight: FontWeight.bold,
                                   color: isSelected
-                                      ? Colors.deepPurple
+                                      ? const Color(0xFF8AB4F8)
                                       : Colors.grey[700],
                                 ),
                               ),
@@ -196,7 +196,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                   Navigator.pop(context, selectedAddons);
                 },
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),

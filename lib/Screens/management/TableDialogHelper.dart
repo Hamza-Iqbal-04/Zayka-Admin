@@ -20,8 +20,9 @@ class TableDialogHelper {
     String selectedShape = (existingTableData?['shape'] ?? 'rectangle').toString().toLowerCase();
     
     // Modern Normalization Logic
-    if (selectedShape == 'square') selectedShape = 'square';
-    else if (selectedShape == 'round' || selectedShape == 'circle') selectedShape = 'circle';
+    if (selectedShape == 'square') {
+      selectedShape = 'square';
+    } else if (selectedShape == 'round' || selectedShape == 'circle') selectedShape = 'circle';
     else if (selectedShape == 'sofa' || selectedShape == 'booth') selectedShape = 'booth';
     else if (selectedShape == 'corner_sofa' || selectedShape == 'corner_booth') selectedShape = 'corner_sofa';
     else if (selectedShape == 'oval') selectedShape = 'oval';
@@ -45,10 +46,10 @@ class TableDialogHelper {
               title: Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple,
+                  color: const Color(0xFF8AB4F8),
                   borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
                   gradient: LinearGradient(
-                    colors: [Colors.deepPurple, Colors.deepPurple.withValues(alpha: 0.8)],
+                    colors: [const Color(0xFF8AB4F8), const Color(0xFF8AB4F8).withValues(alpha: 0.8)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
@@ -164,7 +165,7 @@ class TableDialogHelper {
                 const SizedBox(width: 8),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.deepPurple,
+                    backgroundColor: const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -237,14 +238,14 @@ class TableDialogHelper {
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: Colors.deepPurple),
+          Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
           const SizedBox(width: 8),
           Text(
             title.toUpperCase(),
             style: GoogleFonts.outfit(
               fontSize: 12,
               fontWeight: FontWeight.bold,
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
               letterSpacing: 1.2,
             ),
           ),
@@ -278,13 +279,13 @@ class TableDialogHelper {
           decoration: InputDecoration(
             hintText: hint,
             hintStyle: TextStyle(color: theme.textTheme.bodySmall?.color?.withOpacity(0.5)),
-            prefixIcon: Icon(icon, size: 18, color: Colors.deepPurple),
+            prefixIcon: Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
             filled: true,
             fillColor: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey[50],
             contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: theme.dividerColor)),
             enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: theme.dividerColor)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.deepPurple, width: 2)),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2)),
           ),
         ),
       ],
@@ -316,8 +317,8 @@ class TableDialogHelper {
             child: DropdownButton<String>(
               value: value,
               isExpanded: true,
-              dropdownColor: theme.cardColor,
-              icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.deepPurple),
+              dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF8AB4F8)),
               style: GoogleFonts.inter(fontSize: 14, color: theme.textTheme.bodyLarge?.color),
               items: items.map((item) {
                 return DropdownMenuItem<String>(

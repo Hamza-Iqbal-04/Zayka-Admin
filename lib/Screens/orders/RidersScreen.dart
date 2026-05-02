@@ -112,7 +112,7 @@ class _RidersScreenState extends State<RidersScreen> {
             'Riders',
             style: TextStyle(
               fontWeight: FontWeight.bold,
-              color: Colors.deepPurple,
+              color: Color(0xFF8AB4F8),
               fontSize: 24,
             ),
           ),
@@ -121,7 +121,7 @@ class _RidersScreenState extends State<RidersScreen> {
               Container(
                 margin: const EdgeInsets.only(right: 16),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple,
+                  color: const Color(0xFF8AB4F8),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: IconButton(
@@ -171,7 +171,7 @@ class _RidersScreenState extends State<RidersScreen> {
           title,
           style: const TextStyle(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -179,7 +179,7 @@ class _RidersScreenState extends State<RidersScreen> {
           Container(
             margin: const EdgeInsets.only(right: 16),
             decoration: BoxDecoration(
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
               borderRadius: BorderRadius.circular(12),
             ),
             child: IconButton(
@@ -207,7 +207,7 @@ class _RidersScreenState extends State<RidersScreen> {
                 borderRadius: BorderRadius.circular(16),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.deepPurple.withOpacity(0.1),
+                    color: const Color(0xFF8AB4F8).withOpacity(0.1),
                     blurRadius: 10,
                     offset: const Offset(0, 4),
                   ),
@@ -392,7 +392,7 @@ class _RidersScreenState extends State<RidersScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                  valueColor: AlwaysStoppedAnimation(const Color(0xFF8AB4F8)),
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -558,7 +558,7 @@ class _AssignRiderTabBadge extends StatelessWidget {
           children: [
             Icon(
               isActive ? Icons.person_pin_circle : Icons.person_pin_circle_outlined,
-              color: isActive ? Colors.deepPurple : Colors.grey[600],
+              color: isActive ? const Color(0xFF8AB4F8) : Colors.grey[600],
             ),
             if (count > 0)
               Positioned(
@@ -599,13 +599,13 @@ class EnhancedDriverCard extends StatefulWidget {
   final bool showActions;
 
   const EnhancedDriverCard({
-    Key? key,
+    super.key,
     required this.driver,
     this.onTap,
     this.onEdit,
     this.onDelete,
     this.showActions = true,
-  }) : super(key: key);
+  });
 
   @override
   State<EnhancedDriverCard> createState() => _EnhancedDriverCardState();
@@ -1435,7 +1435,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
                 AppBar(
                   title: Text(
                       'Live Tracking: ${(driverDoc.data() as Map)['name'] ?? 'Driver'}'),
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                   shape: const RoundedRectangleBorder(
                     borderRadius:
@@ -1824,7 +1824,7 @@ class _DriverDialogState extends State<_DriverDialog> {
   bool _isAvailable = false;
   bool _isActive = true;
   List<String> _selectedBranchIds = [];
-  Map<String, bool> _permissions = {
+  final Map<String, bool> _permissions = {
     'canManageCoupons': false,
     'canManageInventory': false,
     'canManageOrders': true,
@@ -1912,8 +1912,9 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     // Sync vehicle type and number with roleFields if they were empty
     if (_vehicleTypeRoleCtrl.text.isEmpty) _vehicleTypeRoleCtrl.text = vType;
-    if (_vehiclePlateNumberCtrl.text.isEmpty)
+    if (_vehiclePlateNumberCtrl.text.isEmpty) {
       _vehiclePlateNumberCtrl.text = vNum;
+    }
   }
 
   @override
@@ -2061,7 +2062,7 @@ class _DriverDialogState extends State<_DriverDialog> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.deepPurple, width: 2),
+        borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2),
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     );
@@ -2078,7 +2079,7 @@ class _DriverDialogState extends State<_DriverDialog> {
               width: double.infinity,
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: Colors.deepPurple,
+                color: const Color(0xFF8AB4F8),
                 borderRadius:
                     const BorderRadius.vertical(top: Radius.circular(20)),
               ),
@@ -2138,7 +2139,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         decoration: inputDecoration.copyWith(
                           labelText: 'Full Name',
                           prefixIcon: const Icon(Icons.person_outline,
-                              color: Colors.deepPurple),
+                              color: Color(0xFF8AB4F8)),
                         ),
                         validator: (v) =>
                             v!.isEmpty ? 'Name is required' : null,
@@ -2150,7 +2151,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         decoration: inputDecoration.copyWith(
                           labelText: 'Email (Login ID)',
                           prefixIcon: const Icon(Icons.email_outlined,
-                              color: Colors.deepPurple),
+                              color: Color(0xFF8AB4F8)),
                           helperText:
                               _isEdit ? 'Email cannot be changed' : null,
                         ),
@@ -2166,7 +2167,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               decoration: inputDecoration.copyWith(
                                 labelText: 'Phone Number',
                                 prefixIcon: const Icon(Icons.phone_outlined,
-                                    color: Colors.deepPurple),
+                                    color: Color(0xFF8AB4F8)),
                               ),
                               keyboardType: TextInputType.phone,
                             ),
@@ -2178,7 +2179,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               decoration: inputDecoration.copyWith(
                                 labelText: 'Salary',
                                 prefixIcon: const Icon(Icons.money,
-                                    color: Colors.deepPurple),
+                                    color: Color(0xFF8AB4F8)),
                               ),
                               keyboardType: TextInputType.number,
                             ),
@@ -2194,7 +2195,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               decoration: inputDecoration.copyWith(
                                 labelText: 'QID',
                                 prefixIcon: const Icon(Icons.badge_outlined,
-                                    color: Colors.deepPurple),
+                                    color: Color(0xFF8AB4F8)),
                               ),
                             ),
                           ),
@@ -2206,7 +2207,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                                 labelText: 'Passport Number',
                                 prefixIcon: const Icon(
                                     Icons.contact_emergency_outlined,
-                                    color: Colors.deepPurple),
+                                    color: Color(0xFF8AB4F8)),
                               ),
                             ),
                           ),
@@ -2230,7 +2231,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               decoration: inputDecoration.copyWith(
                                 labelText: 'Vehicle Type',
                                 prefixIcon: const Icon(Icons.two_wheeler,
-                                    color: Colors.deepPurple),
+                                    color: Color(0xFF8AB4F8)),
                               ),
                             ),
                           ),
@@ -2242,7 +2243,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               decoration: inputDecoration.copyWith(
                                 labelText: 'Plate Number',
                                 prefixIcon: const Icon(Icons.pin,
-                                    color: Colors.deepPurple),
+                                    color: Color(0xFF8AB4F8)),
                               ),
                             ),
                           ),
@@ -2254,7 +2255,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         decoration: inputDecoration.copyWith(
                           labelText: 'License Number',
                           prefixIcon: const Icon(Icons.card_membership,
-                              color: Colors.deepPurple),
+                              color: Color(0xFF8AB4F8)),
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -2267,11 +2268,11 @@ class _DriverDialogState extends State<_DriverDialog> {
                               color: Colors.grey[700])),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                        value: _status,
+                        initialValue: _status,
                         decoration: inputDecoration.copyWith(
                           labelText: 'Status',
                           prefixIcon: const Icon(Icons.signal_wifi_4_bar,
-                              color: Colors.deepPurple),
+                              color: Color(0xFF8AB4F8)),
                         ),
                         items: ['online', 'offline', 'on_delivery'].map((s) {
                           IconData icon;
@@ -2316,7 +2317,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               contentPadding: EdgeInsets.zero,
                               title: const Text('Is Active Account'),
                               value: _isActive,
-                              activeColor: Colors.deepPurple,
+                              activeThumbColor: Theme.of(context).colorScheme.primary,
                               onChanged: (v) => setState(() => _isActive = v),
                             ),
                             const Divider(height: 1),
@@ -2330,7 +2331,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                                   style: TextStyle(
                                       color: Colors.grey[600], fontSize: 12)),
                               value: _isAvailable,
-                              activeColor: Colors.deepPurple,
+                              activeThumbColor: Theme.of(context).colorScheme.primary,
                               onChanged: (v) => setState(() => _isAvailable = v),
                             ),
                           ],
@@ -2446,7 +2447,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _onSave,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
@@ -2569,7 +2570,7 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(24),
                 topRight: Radius.circular(24),
@@ -2777,7 +2778,7 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
         style: const TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.bold,
-          color: Colors.deepPurple,
+          color: Color(0xFF8AB4F8),
         ),
       ),
     );
@@ -3326,7 +3327,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
 
   // ✅ Pagination State
   final int _ordersPerPage = 6;
-  List<DocumentSnapshot> _orders = [];
+  final List<DocumentSnapshot> _orders = [];
   bool _isLoading = false;
   bool _hasMore = true;
   DocumentSnapshot? _lastDocument;
@@ -3412,7 +3413,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
               'Order History',
               style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  color: Colors.deepPurple,
+                  color: Color(0xFF8AB4F8),
                   fontSize: 20),
             ),
             Text(
@@ -3422,7 +3423,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
           ],
         ),
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.deepPurple),
+          icon: const Icon(Icons.arrow_back, color: Color(0xFF8AB4F8)),
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
@@ -3450,13 +3451,13 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
                 label: Text(status.toUpperCase()),
                 selected: isSelected,
                 onSelected: (val) => _onFilterChanged(val ? status : 'all'),
-                selectedColor: Colors.deepPurple,
+                selectedColor: const Color(0xFF8AB4F8),
                 labelStyle: TextStyle(
-                  color: isSelected ? Colors.white : Colors.deepPurple,
+                  color: isSelected ? Colors.white : const Color(0xFF8AB4F8),
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
                 ),
-                backgroundColor: Colors.deepPurple.withOpacity(0.1),
+                backgroundColor: const Color(0xFF8AB4F8).withOpacity(0.1),
                 checkmarkColor: Colors.white,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(20)),
@@ -3517,7 +3518,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
                 child: ElevatedButton(
                   onPressed: _fetchOrders,
                   style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.deepPurple),
+                      backgroundColor: const Color(0xFF8AB4F8)),
                   child: _isLoading
                       ? const SizedBox(
                           width: 20,
@@ -3623,7 +3624,7 @@ class _OrderHistoryCard extends StatelessWidget {
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
                           fontFamily: 'monospace',
-                          color: Colors.deepPurple,
+                          color: Color(0xFF8AB4F8),
                         ),
                       ),
                     ],
@@ -3697,7 +3698,7 @@ class _OrderHistoryCard extends StatelessWidget {
             Text('QAR ${totalAmount.toStringAsFixed(2)}',
                 style: const TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: Colors.deepPurple,
+                    color: Color(0xFF8AB4F8),
                     fontSize: 16)),
           ],
         ),

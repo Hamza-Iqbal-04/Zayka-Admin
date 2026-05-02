@@ -11,10 +11,8 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/ProfessionalErrorWidget.dart';
 import '../../main.dart'; // UserScopeService
 import '../management/BranchManagement.dart'; // MultiBranchSelector
-import '../../Widgets/ExportReportDialog.dart';
 import '../../constants.dart'; // OrderNumberHelper
 import '../../utils/currency_formatter.dart';
-import '../../Widgets/AppScreenHeader.dart';
 import '../../services/core/GlobalSearchService.dart';
 import '../../services/core/ScreenActionService.dart';
 
@@ -27,7 +25,7 @@ class RidersScreenLarge extends StatefulWidget {
 
 class _RidersScreenLargeState extends State<RidersScreenLarge> {
   String _filterStatus = 'all';
-  String _searchQuery = '';
+  final String _searchQuery = '';
   String? _selectedDriverId;
   DocumentSnapshot? _selectedDriverDoc;
   final Set<String> _loggedFirestoreErrors = <String>{};
@@ -308,14 +306,14 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     // ✅ 2. PREMIUM BOX STYLES: Match MainScreen's floating circular containers
     final bool isDark = theme.brightness == Brightness.dark;
     final Color cardBg =
-        isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
+        isDark ? const Color(0xFF3C4043) : Colors.white;
     final Color glassBorder = isDark
-        ? const Color(0xFF4A4452).withOpacity(0.15)
+        ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? const Color(0xFF4A148C).withOpacity(0.15)
+            ? Colors.black.withOpacity(0.25)
             : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
@@ -671,7 +669,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               ],
             ),
           ),
-          Divider(height: 1, color: glassBorder),
+          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: stream,
@@ -738,7 +736,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                             _selectedDriverId = doc.id;
                             _selectedDriverDoc = doc;
                             final latLng = _driverLatLng(
-                                doc.data() as Map<String, dynamic>);
+                                doc.data());
                             if (latLng != null) {
                               _mapController.move(latLng, 14.0);
                             }
@@ -816,7 +814,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
           Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
               shape: BoxShape.circle,
               border: Border.all(
                 color: isOnline ? Colors.green : Colors.orange,
@@ -841,7 +839,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 color: isOnline ? Colors.green : Colors.orange,
                 shape: BoxShape.circle,
                 border:
-                    Border.all(color: Theme.of(context).cardColor, width: 2),
+                    Border.all(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, width: 2),
               ),
             ),
           ),
@@ -944,7 +942,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               ],
             ),
           ),
-          Divider(height: 1, color: glassBorder),
+          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: _mapStream,
@@ -978,7 +976,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                           _selectedDriverDoc = doc;
 
                           final latLng =
-                              _driverLatLng(doc.data() as Map<String, dynamic>);
+                              _driverLatLng(doc.data());
                           if (latLng != null) {
                             _mapController.move(latLng, 14.0);
                           }
@@ -1111,7 +1109,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                       // Subtle contrast for inner boxes without breaking the clean look
                       decoration: BoxDecoration(
                         color: isDark
-                            ? const Color(0xFF13111C)
+                            ? const Color(0xFF202124)
                             : const Color(0xFFF9FAFB),
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(color: glassBorder),
@@ -1301,7 +1299,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold,
-                                          color: Theme.of(context).cardColor,
+                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                         ),
                                       ),
                                     ),
@@ -1326,7 +1324,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 ),
                 Container(
                   padding: const EdgeInsets.all(16),
-                  color: theme.cardColor,
+                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                   child: Row(
                     children: [
                       Icon(Icons.info_outline,
@@ -1381,7 +1379,7 @@ class _FilterChip extends StatelessWidget {
           color: selected
               ? primary
               : (theme.brightness == Brightness.dark
-                  ? theme.dividerColor.withOpacity(0.1)
+                  ? const Color(0xFF5F6368)
                   : Colors.transparent),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
@@ -1389,7 +1387,7 @@ class _FilterChip extends StatelessWidget {
                   ? primary
                   : (theme.brightness == Brightness.dark
                       ? theme.dividerColor
-                      : theme.dividerColor.withOpacity(0.3))),
+                      : const Color(0xFF5F6368))),
         ),
         child: Text(
           label,
@@ -1466,7 +1464,7 @@ class _DriverListTile extends StatelessWidget {
               color: isSelected
                   ? primaryColor
                   : (isDark
-                      ? const Color(0xFF4A4452).withOpacity(0.15)
+                      ? const Color(0xFF3C4043).withOpacity(0.15)
                       : Colors.black.withOpacity(0.04))),
         ),
         child: Row(
@@ -1493,7 +1491,7 @@ class _DriverListTile extends StatelessWidget {
                       color: statusColor,
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: Theme.of(context).cardColor, width: 2),
+                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, width: 2),
                     ),
                   ),
                 ),
@@ -1592,7 +1590,7 @@ class _MetricCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(24), // Matches all wrappers
         border: Border.all(
           color: isDark
-              ? const Color(0xFF4A4452).withOpacity(0.15)
+              ? const Color(0xFF3C4043).withOpacity(0.15)
               : statusColor.withOpacity(0.15), // ✅ Hint of color on the border
           width: 1,
         ),
@@ -1927,7 +1925,7 @@ class _DetailRow extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: Theme.of(context).dividerColor.withOpacity(0.1),
+              color: const Color(0xFF5F6368),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(icon, size: 18, color: Theme.of(context).primaryColor),
@@ -1959,7 +1957,7 @@ class _StatBox extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.dividerColor.withOpacity(0.3)),
+        border: Border.all(color: const Color(0xFF5F6368)),
       ),
       child: Column(
         children: [
@@ -2023,7 +2021,7 @@ class _DriverDialogState extends State<_DriverDialog> {
   bool _isAvailable = false;
   bool _isActive = true;
   List<String> _selectedBranchIds = [];
-  Map<String, bool> _permissions = {
+  final Map<String, bool> _permissions = {
     'canManageCoupons': false,
     'canManageInventory': false,
     'canManageOrders': true,
@@ -2109,8 +2107,9 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     // Sync vehicle type and number with roleFields if they were empty
     if (_vehicleTypeRoleCtrl.text.isEmpty) _vehicleTypeRoleCtrl.text = vType;
-    if (_vehiclePlateNumberCtrl.text.isEmpty)
+    if (_vehiclePlateNumberCtrl.text.isEmpty) {
       _vehiclePlateNumberCtrl.text = vNum;
+    }
 
     _passwordCtrl = TextEditingController();
   }
@@ -2283,7 +2282,7 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     final inputDecoration = InputDecoration(
       filled: true,
-      fillColor: theme.cardColor,
+      fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: theme.dividerColor)),
@@ -2301,7 +2300,7 @@ class _DriverDialogState extends State<_DriverDialog> {
     );
 
     return Dialog(
-      backgroundColor: theme.cardColor,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520, maxHeight: 850),
@@ -2326,7 +2325,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         borderRadius: BorderRadius.circular(12)),
                     child: Icon(
                       _isEdit ? Icons.edit : Icons.person_add,
-                      color: Theme.of(context).cardColor,
+                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                       size: 28,
                     ),
                   ),
@@ -2337,7 +2336,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                       Text(
                         _isEdit ? 'Edit Rider' : 'Add New Rider',
                         style: TextStyle(
-                            color: Theme.of(context).cardColor,
+                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                             fontSize: 22,
                             fontWeight: FontWeight.bold),
                       ),
@@ -2509,7 +2508,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                       _SectionTitle('Status & Availability'),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                        value: _status,
+                        initialValue: _status,
                         decoration: inputDecoration.copyWith(
                           labelText: 'Status',
                           prefixIcon:
@@ -2548,7 +2547,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: theme.cardColor,
+                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: theme.dividerColor),
                         ),
@@ -2560,7 +2559,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                                   style: TextStyle(
                                       color: theme.textTheme.bodyLarge?.color)),
                               value: _isActive,
-                              activeColor: primary,
+                              thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
                               onChanged: (v) => setState(() => _isActive = v),
                             ),
                             const Divider(height: 1),
@@ -2578,7 +2577,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                                           ?.withOpacity(0.5),
                                       fontSize: 12)),
                               value: _isAvailable,
-                              activeColor: primary,
+                              thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
                               onChanged: (v) =>
                                   setState(() => _isAvailable = v),
                             ),
@@ -2671,7 +2670,7 @@ class _DriverDialogState extends State<_DriverDialog> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: theme.cardColor,
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                 border: Border(top: BorderSide(color: theme.dividerColor)),
                 borderRadius:
                     const BorderRadius.vertical(bottom: Radius.circular(20)),
@@ -2760,7 +2759,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
   String _filterStatus = 'all';
   final List<String> _statusFilters = ['all', 'delivered', 'cancelled'];
   final int _ordersPerPage = 6;
-  List<DocumentSnapshot> _orders = [];
+  final List<DocumentSnapshot> _orders = [];
   bool _isLoading = false;
   bool _hasMore = true;
   DocumentSnapshot? _lastDocument;
@@ -2827,7 +2826,7 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: theme.cardColor,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3016,8 +3015,9 @@ class _OrderHistoryCard extends StatelessWidget {
       if (entry is Map) {
         final st = entry['status'];
         final ts = entry['timestamp'] as Timestamp?;
-        if (st == 'dispatched' || st == 'picked_up' || st == 'pickedUp')
+        if (st == 'dispatched' || st == 'picked_up' || st == 'pickedUp') {
           pickedTs = ts;
+        }
         if (st == 'delivered') deliveredTs = ts;
       }
     }
@@ -3044,7 +3044,7 @@ class _OrderHistoryCard extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: theme.cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
         boxShadow: [
@@ -3147,7 +3147,7 @@ class _OrderHistoryCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
               decoration: BoxDecoration(
-                color: theme.cardColor,
+                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                 border: Border.all(color: theme.dividerColor),
                 borderRadius: BorderRadius.circular(12),
               ),

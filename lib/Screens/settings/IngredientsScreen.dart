@@ -1,12 +1,8 @@
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:rxdart/rxdart.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../Models/IngredientModel.dart';
-import '../../constants.dart';
 import '../../services/ingredients/IngredientService.dart';
 import '../../main.dart'; // UserScopeService is defined here
 import '../../Widgets/BranchFilterService.dart';
@@ -56,7 +52,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return const Center(
-                        child: CircularProgressIndicator(color: Colors.deepPurple),
+                        child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
                       );
                     }
                     if (snapshot.hasError) {
@@ -88,7 +84,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
           if (constraints.maxWidth > 800) return const SizedBox.shrink();
           return FloatingActionButton.extended(
             onPressed: () => _openForm(context, userScope, branchIds),
-            backgroundColor: Colors.deepPurple,
+            backgroundColor: const Color(0xFF8AB4F8),
             foregroundColor: Colors.white,
             icon: const Icon(Icons.add),
             label: const Text('Add Ingredient'),
@@ -199,7 +195,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                   style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)
                 ),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
+                  backgroundColor: const Color(0xFF8AB4F8),
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   elevation: 2,
@@ -223,7 +219,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
           title: 'Total Ingredients',
           value: all.length.toString(),
           icon: Icons.inventory_2_outlined,
-          iconColor: Colors.deepPurple,
+          iconColor: const Color(0xFF8AB4F8),
           bgColor: Colors.deepPurple.shade50,
         ),
         const SizedBox(width: 16),
@@ -265,7 +261,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
+          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
           border: Border.all(color: Theme.of(context).dividerColor),
           borderRadius: BorderRadius.circular(16),
           boxShadow: [
@@ -349,7 +345,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: Colors.deepPurple.shade100),
             ),
-            child: const Icon(Icons.view_list, color: Colors.deepPurple, size: 20),
+            child: const Icon(Icons.view_list, color: Color(0xFF8AB4F8), size: 20),
           ),
         ],
       ),
@@ -512,8 +508,9 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
         : 1.0;
         
     Color stockColor = Colors.green;
-    if (i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")) stockColor = Colors.red;
-    else if (i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")) stockColor = Colors.orange;
+    if (i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
+      stockColor = Colors.red;
+    } else if (i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")) stockColor = Colors.orange;
     
     // Expiry indicators
     IconData expiryIcon = Icons.event_available;
@@ -880,7 +877,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
         onSelected: (_) => setState(() => _selectedCategory = value),
         showCheckmark: false,
         color: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return Colors.deepPurple;
+          if (states.contains(WidgetState.selected)) return const Color(0xFF8AB4F8);
           return Colors.grey[100];
         }),
         labelStyle: TextStyle(
@@ -888,7 +885,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
           fontWeight: selected ? FontWeight.bold : FontWeight.w500,
         ),
         side: BorderSide(
-          color: selected ? Colors.deepPurple : Colors.grey.shade300,
+          color: selected ? const Color(0xFF8AB4F8) : Colors.grey.shade300,
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
@@ -1075,7 +1072,7 @@ class _IngredientCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.deepPurple.withOpacity(0.06),
+            color: const Color(0xFF8AB4F8).withOpacity(0.06),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -1122,7 +1119,7 @@ class _IngredientCard extends StatelessWidget {
                           _chip(
                             IngredientModel.categoryLabel(i.category),
                             Colors.deepPurple.shade50,
-                            Colors.deepPurple,
+                            const Color(0xFF8AB4F8),
                           ),
                           const SizedBox(width: 6),
                           Text(
@@ -1178,7 +1175,7 @@ class _IngredientCard extends StatelessWidget {
                   children: [
                     IconButton(
                       icon: const Icon(Icons.edit_outlined,
-                          size: 20, color: Colors.deepPurple),
+                          size: 20, color: Color(0xFF8AB4F8)),
                       onPressed: onEdit,
                       tooltip: 'Edit',
                       visualDensity: VisualDensity.compact,
@@ -1206,7 +1203,7 @@ class _IngredientCard extends StatelessWidget {
       height: 56,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
-        color: Colors.deepPurple.withOpacity(0.08),
+        color: const Color(0xFF8AB4F8).withOpacity(0.08),
         image: i.imageUrl != null
             ? DecorationImage(
                 image: NetworkImage(i.imageUrl!),
@@ -1216,7 +1213,7 @@ class _IngredientCard extends StatelessWidget {
       ),
       child: i.imageUrl == null
           ? const Icon(Icons.blender_outlined,
-              color: Colors.deepPurple, size: 28)
+              color: Color(0xFF8AB4F8), size: 28)
           : null,
     );
   }

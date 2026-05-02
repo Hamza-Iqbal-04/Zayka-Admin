@@ -78,14 +78,14 @@ class _SupplierQuickCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        color: isDark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         ),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.12) : Colors.black.withOpacity(0.05),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05),
             blurRadius: 24,
             spreadRadius: -4,
             offset: const Offset(0, 8),

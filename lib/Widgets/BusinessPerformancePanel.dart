@@ -15,7 +15,7 @@ class BusinessPerformancePanel extends StatelessWidget {
     super.key,
     required this.branchIds,
     this.isMobile = false,
-    this.primaryColor = Colors.deepPurple,
+    this.primaryColor = const Color(0xFF8AB4F8),
     this.surfaceColor = Colors.white,
     this.textColor = Colors.black87,
   });

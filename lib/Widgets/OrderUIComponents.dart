@@ -30,7 +30,7 @@ class StatusUtils {
       case 'needs_rider_assignment':
         return Colors.orange.shade700;
       case 'pickedup':
-        return Colors.deepPurple;
+        return const Color(0xFF8AB4F8);
       case 'delivered':
         return Colors.green;
       case 'cancelled':
@@ -328,14 +328,14 @@ class OrderSectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, color: Colors.deepPurple, size: 20),
+        Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
         const SizedBox(width: 8),
         Text(
           title,
           style: const TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 16,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
           ),
         ),
       ],

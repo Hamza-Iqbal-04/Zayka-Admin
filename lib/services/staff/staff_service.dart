@@ -290,7 +290,7 @@ class StaffService {
         .get();
 
     final activeSession = todayDocs.docs.where((d) {
-      final data = d.data() as Map<String, dynamic>;
+      final data = d.data();
       // clockOut is null (never clocked out) but MUST have clocked in (ignore absent)
       return data['clockIn'] != null && data['clockOut'] == null;
     }).toList();
@@ -301,7 +301,7 @@ class StaffService {
 
     // Look for existing 'absent' record to overwrite
     final absentRecords = todayDocs.docs.where((d) {
-      final data = d.data() as Map<String, dynamic>;
+      final data = d.data();
       return data['status'] == 'absent' && data['clockIn'] == null;
     }).toList();
 
@@ -333,15 +333,15 @@ class StaffService {
         // Sort by lastUpdated desc in Dart to always get the freshest shift
         final sorted = shiftDocs.docs.toList()
           ..sort((a, b) {
-            final aTs = (a.data() as Map<String, dynamic>)['lastUpdated'];
-            final bTs = (b.data() as Map<String, dynamic>)['lastUpdated'];
+            final aTs = (a.data())['lastUpdated'];
+            final bTs = (b.data())['lastUpdated'];
             if (aTs == null && bTs == null) return 0;
             if (aTs == null) return 1;
             if (bTs == null) return -1;
             return (bTs as Timestamp).compareTo(aTs as Timestamp);
           });
         final best = sorted.first;
-        final sd = best.data() as Map<String, dynamic>;
+        final sd = best.data();
         effectiveStart = sd['startTime'] as String?;
         effectiveEnd = sd['endTime'] as String?;
         effectiveShiftId = best.id;

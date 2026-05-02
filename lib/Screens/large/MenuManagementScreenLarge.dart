@@ -41,9 +41,9 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
             width: 350, // Fixed width for categories
             child: Container(
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+                color: isDark ? const Color(0xFF3C4043) : Colors.white,
                 border: Border(right: BorderSide(
-                  color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                  color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
                 )),
               ),
               child: Column(
@@ -110,9 +110,9 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        color: isDark ? const Color(0xFF3C4043) : Colors.white,
         border: Border(bottom: BorderSide(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         )),
       ),
       child: Column(
@@ -147,9 +147,9 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+        color: isDark ? const Color(0xFF3C4043) : Colors.white,
         border: Border(bottom: BorderSide(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         )),
       ),
       child: Row(
@@ -165,7 +165,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
                   borderSide: BorderSide.none,
                 ),
                 filled: true,
-                fillColor: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+                fillColor: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               ),
               onChanged: (val) => setState(() => _searchQuery = val),
@@ -284,19 +284,19 @@ class _CategoriesList extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: isSelected
                         ? primary
-                        : (isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white),
+                        : (isDark ? const Color(0xFF3C4043) : Colors.white),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: isSelected
                           ? primary
-                          : (isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+                          : (isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
                       width: isSelected ? 2 : 1,
                     ),
                     boxShadow: isSelected
                         ? []
                         : [
                             BoxShadow(
-                              color: isDark ? const Color(0xFF4A148C).withOpacity(0.08) : Colors.black.withOpacity(0.04),
+                              color: isDark ? Colors.black.withOpacity(0.15) : Colors.black.withOpacity(0.04),
                               blurRadius: 12,
                               spreadRadius: -2,
                               offset: const Offset(0, 4),

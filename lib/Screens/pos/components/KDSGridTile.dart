@@ -186,7 +186,7 @@ class KDSGridTile extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.timer_outlined,
-                                  size: 11, color: Theme.of(context).cardColor),
+                                  size: 11, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
                               const SizedBox(width: 2),
                               Text(
                                 '${elapsed}m',
@@ -194,7 +194,7 @@ class KDSGridTile extends StatelessWidget {
                                   color: Theme.of(context).brightness ==
                                           Brightness.dark
                                       ? Colors.white
-                                      : Theme.of(context).cardColor,
+                                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 11,
                                 ),
@@ -294,13 +294,13 @@ class KDSGridTile extends StatelessWidget {
                   child: CircularProgressIndicator(
                       color: Theme.of(context).brightness == Brightness.dark
                           ? Colors.white
-                          : Theme.of(context).cardColor,
+                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                       strokeWidth: 2),
                 )
               : Icon(icon,
                   color: Theme.of(context).brightness == Brightness.dark
                       ? Colors.white
-                      : Theme.of(context).cardColor,
+                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                   size: 18),
         ),
       ),
@@ -309,7 +309,9 @@ class KDSGridTile extends StatelessWidget {
 
   String _statusLabel(String status) {
     if (status == AppConstants.statusPending ||
-        status == AppConstants.statusNeedsAssignment) return 'WAITING';
+        status == AppConstants.statusNeedsAssignment) {
+      return 'WAITING';
+    }
     if (status == AppConstants.statusPreparing) return 'COOKING';
     if (status == AppConstants.statusPrepared) return 'READY';
     if (status == AppConstants.statusServed) return 'SERVED';
@@ -318,8 +320,9 @@ class KDSGridTile extends StatelessWidget {
 
   Color _statusAccentColor(String status) {
     if (status == AppConstants.statusPending ||
-        status == AppConstants.statusNeedsAssignment)
+        status == AppConstants.statusNeedsAssignment) {
       return const Color(0xFF2196F3);
+    }
     if (status == AppConstants.statusPreparing) return const Color(0xFFF57C00);
     if (status == AppConstants.statusPrepared) return const Color(0xFF4CAF50);
     if (status == AppConstants.statusServed) return const Color(0xFF7C4DFF);

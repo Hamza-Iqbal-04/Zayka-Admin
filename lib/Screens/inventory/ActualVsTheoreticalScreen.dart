@@ -82,9 +82,9 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+            color: isDark ? const Color(0xFF3C4043) : Colors.white,
             border: Border(bottom: BorderSide(
-              color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
             )),
           ),
           child: Row(
@@ -94,10 +94,10 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
                   border: Border.all(
-                    color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                    color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
                   ),
                   borderRadius: BorderRadius.circular(16),
-                  color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+                  color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
@@ -240,8 +240,8 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
 
   Widget _summaryCard(String label, String value, IconData icon, Color color, ThemeData theme) {
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Expanded(
       child: Container(
         padding: const EdgeInsets.all(20),
@@ -251,7 +251,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           border: Border.all(color: isDark ? glassBorder : color.withOpacity(0.15), width: 1),
           boxShadow: [
             BoxShadow(
-              color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
               blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
             ),
           ],

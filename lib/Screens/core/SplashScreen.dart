@@ -116,7 +116,7 @@ class _SplashScreenState extends State<SplashScreen>
                                 child: const Icon(
                                   Icons.restaurant_menu,
                                   size: 70,
-                                  color: Colors.deepPurple,
+                                  color: Color(0xFF8AB4F8),
                                 ),
                               );
                             },

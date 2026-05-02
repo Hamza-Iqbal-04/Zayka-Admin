@@ -278,14 +278,14 @@ class _OrdersScreenState extends State<OrdersScreen>
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withOpacity(0.1),
+            color: const Color(0xFF8AB4F8).withOpacity(0.1),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.deepPurple.withOpacity(0.3)),
+            border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.store, size: 18, color: Colors.deepPurple),
+              Icon(Icons.store, size: 18, color: const Color(0xFF8AB4F8)),
               const SizedBox(width: 6),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 100),
@@ -295,7 +295,7 @@ class _OrdersScreenState extends State<OrdersScreen>
                       : branchFilter
                           .getBranchName(branchFilter.selectedBranchId!),
                   style: const TextStyle(
-                    color: Colors.deepPurple,
+                    color: Color(0xFF8AB4F8),
                     fontWeight: FontWeight.w600,
                     fontSize: 13,
                   ),
@@ -303,7 +303,7 @@ class _OrdersScreenState extends State<OrdersScreen>
                 ),
               ),
               const SizedBox(width: 4),
-              Icon(Icons.arrow_drop_down, color: Colors.deepPurple, size: 20),
+              Icon(Icons.arrow_drop_down, color: const Color(0xFF8AB4F8), size: 20),
             ],
           ),
         ),
@@ -317,7 +317,7 @@ class _OrdersScreenState extends State<OrdersScreen>
                       : Icons.circle_outlined,
                   size: 18,
                   color: branchFilter.selectedBranchId == null
-                      ? Colors.deepPurple
+                      ? const Color(0xFF8AB4F8)
                       : Colors.grey),
               const SizedBox(width: 10),
               const Text('All Branches'),
@@ -333,7 +333,7 @@ class _OrdersScreenState extends State<OrdersScreen>
                           : Icons.circle_outlined,
                       size: 18,
                       color: branchFilter.selectedBranchId == branchId
-                          ? Colors.deepPurple
+                          ? const Color(0xFF8AB4F8)
                           : Colors.grey),
                   const SizedBox(width: 10),
                   Flexible(
@@ -349,7 +349,7 @@ class _OrdersScreenState extends State<OrdersScreen>
 
   Widget _buildOrderTypeTabs() {
     return Container(
-      color: Theme.of(context).cardColor,
+      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       child: TabBar(
         controller: _tabController,
         indicatorSize: TabBarIndicatorSize.tab,
@@ -368,7 +368,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     return Container(
       margin: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -403,7 +403,7 @@ class _OrdersScreenState extends State<OrdersScreen>
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: Colors.deepPurple,
+                    color: Color(0xFF8AB4F8),
                   ),
                 ),
               ],
@@ -549,7 +549,7 @@ class _OrdersScreenState extends State<OrdersScreen>
         // Small delay to show refresh indicator
         await Future.delayed(const Duration(milliseconds: 300));
       },
-      color: Colors.deepPurple,
+      color: const Color(0xFF8AB4F8),
       // ✅ FIX: Use getOrdersStreamMerged to handle both branchId and branchIds fields
       child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
         stream: _orderService.getOrdersStreamMerged(
@@ -565,7 +565,7 @@ class _OrdersScreenState extends State<OrdersScreen>
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   const CircularProgressIndicator(
-                    valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                    valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
                   ),
                   const SizedBox(height: 16),
                   Text('Loading orders...',
@@ -1094,11 +1094,11 @@ class _OrderCardState extends State<_OrderCard> {
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(
-                      strokeWidth: 2, color: Colors.deepPurple)),
+                      strokeWidth: 2, color: Color(0xFF8AB4F8))),
               SizedBox(width: 10),
               Text("Updating...",
                   style: TextStyle(
-                      color: Colors.deepPurple, fontWeight: FontWeight.bold)),
+                      color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold)),
             ],
           ),
         ),
@@ -1344,7 +1344,7 @@ class _OrderCardState extends State<_OrderCard> {
             await PrintingService.printReceipt(context, widget.order);
           },
           style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.deepPurple,
+            foregroundColor: const Color(0xFF8AB4F8),
             side: BorderSide(color: Colors.deepPurple.shade300),
             padding: btnPadding,
             minimumSize: btnMinSize,
@@ -1574,13 +1574,13 @@ class _OrderCardState extends State<_OrderCard> {
   Widget _buildSectionHeader(String title, IconData icon) {
     return Row(
       children: [
-        Icon(icon, color: Colors.deepPurple, size: 18),
+        Icon(icon, color: const Color(0xFF8AB4F8), size: 18),
         const SizedBox(width: 8),
         Text(title,
             style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 15,
-                color: Colors.deepPurple)),
+                color: Color(0xFF8AB4F8))),
       ],
     );
   }
@@ -1758,7 +1758,7 @@ class _OrderCardState extends State<_OrderCard> {
                     child: Row(
                       children: [
                         const Icon(Icons.subdirectory_arrow_right,
-                            size: 14, color: Colors.deepPurple),
+                            size: 14, color: Color(0xFF8AB4F8)),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
@@ -1923,7 +1923,7 @@ class _OrderCardState extends State<_OrderCard> {
       clipBehavior:
           Clip.antiAlias, // Ensure banner doesn't overflow rounded corners
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -2067,7 +2067,7 @@ class _OrderCardState extends State<_OrderCard> {
                                       final branchFilter =
                                           context.watch<BranchFilterService>();
                                       return Text(
-                                        branchFilter.getBranchName(branchId!),
+                                        branchFilter.getBranchName(branchId),
                                         style: TextStyle(
                                           color: Colors.grey[800],
                                           fontSize: 10,
@@ -2642,7 +2642,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         padding: EdgeInsets.all(16.0),
         child: Center(
           child: CircularProgressIndicator(
-            valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+            valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
           ),
         ),
       );
@@ -2681,7 +2681,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
             );
           },
           style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.deepPurple,
+            foregroundColor: const Color(0xFF8AB4F8),
             side: BorderSide(color: Colors.deepPurple.shade300),
             padding: btnPadding,
             minimumSize: btnMinSize,
@@ -2949,14 +2949,14 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
   Widget _buildSectionHeader(String title, IconData icon) {
     return Row(
       children: [
-        Icon(icon, color: Colors.deepPurple, size: 20),
+        Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
         const SizedBox(width: 8),
         Text(
           title,
           style: const TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 16,
-            color: Colors.deepPurple,
+            color: Color(0xFF8AB4F8),
           ),
         ),
       ],
@@ -3132,7 +3132,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                     child: Row(
                       children: [
                         const Icon(Icons.subdirectory_arrow_right,
-                            size: 14, color: Colors.deepPurple),
+                            size: 14, color: Color(0xFF8AB4F8)),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
@@ -3204,7 +3204,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         child: Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-              color: Theme.of(context).cardColor, borderRadius: BorderRadius.circular(20)),
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white, borderRadius: BorderRadius.circular(20)),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3375,7 +3375,7 @@ class _RiderSelectionDialog extends StatelessWidget {
     return AlertDialog(
       title: const Row(
         children: [
-          Icon(Icons.delivery_dining, color: Colors.deepPurple),
+          Icon(Icons.delivery_dining, color: Color(0xFF8AB4F8)),
           SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -3396,7 +3396,7 @@ class _RiderSelectionDialog extends StatelessWidget {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(
                 child: CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+                  valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
                 ),
               );
             }
@@ -3537,7 +3537,7 @@ class _RiderSelectionDialog extends StatelessWidget {
 }
 
 class _ReturnOptionsDialog extends StatefulWidget {
-  const _ReturnOptionsDialog({super.key});
+  const _ReturnOptionsDialog();
 
   @override
   State<_ReturnOptionsDialog> createState() => _ReturnOptionsDialogState();

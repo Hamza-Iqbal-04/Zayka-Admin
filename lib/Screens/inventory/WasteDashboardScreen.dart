@@ -13,7 +13,7 @@ import '../../utils/currency_formatter.dart';
 // ─── Theme Colors (deepPurple-based to match app theme) ─────────────────────
 class _WColors {
   static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
-  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor;
+  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
   static Color primary(BuildContext context) => const Color(0xFF4A148C);
   static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
@@ -219,10 +219,10 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   width: 170,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
                     ),
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -249,7 +249,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   Text(
                     '${_range!.start.toLocal().toString().split(' ').first}\n${_range!.end.toLocal().toString().split(' ').first}',
                     textAlign: TextAlign.right,
-                    style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.bold, fontSize: 12),
+                    style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 12),
                   ),
                 ],
               ],
@@ -311,7 +311,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               Expanded(
                                 flex: 1,
                                 child: Text(
-                                  '${qty.toStringAsFixed(1)}',
+                                  qty.toStringAsFixed(1),
                                   style: TextStyle(fontSize: 13, color: _WColors.textMain(context)),
                                 ),
                               ),
@@ -479,7 +479,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                 ),
                               ),
                               Text(
-                                '${e.quantity.toStringAsFixed(1)}',
+                                e.quantity.toStringAsFixed(1),
                                 style: TextStyle(fontSize: 12, color: _WColors.textMuted(context)),
                               ),
                               const SizedBox(width: 14),
@@ -705,11 +705,11 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required IconData icon,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
-        color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
         blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
       ),
     ];
@@ -757,8 +757,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     Widget? trailing,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = isDark ? const Color(0xFF3C4043) : Colors.white;
+    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -767,7 +767,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
           BoxShadow(
-            color: isDark ? const Color(0xFF4A148C).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
             blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
           ),
         ],

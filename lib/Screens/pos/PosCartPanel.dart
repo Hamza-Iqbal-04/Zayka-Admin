@@ -10,7 +10,6 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../Widgets/PrintingService.dart';
-import 'TableOrdersDialog.dart';
 import 'pos_payment_dialog.dart';
 import 'components/BulkOrderDialog.dart';
 
@@ -77,11 +76,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
         if (widget.isSubmittingOrder || _isProcessingDeletion)
           Positioned.fill(
             child: Container(
-              color: Theme.of(context).cardColor.withValues(alpha: 0.7),
+              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white.withValues(alpha: 0.7),
               child: Center(
                 child: CircularProgressIndicator(
                   color:
-                      widget.isSubmittingOrder ? Colors.deepPurple : Colors.red,
+                      widget.isSubmittingOrder ? const Color(0xFF8AB4F8) : Colors.red,
                 ),
               ),
             ),
@@ -196,7 +195,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withValues(alpha: 0.1),
+                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
@@ -204,7 +203,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   style: const TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    color: Colors.deepPurple,
+                    color: Color(0xFF8AB4F8),
                   ),
                 ),
               ),
@@ -283,7 +282,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   borderRadius: BorderRadius.circular(10)),
             ),
             child:
-                Text('Clear All', style: TextStyle(color: Theme.of(context).cardColor)),
+                Text('Clear All', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
           ),
         ],
       ),
@@ -470,12 +469,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 );
               }).toList(),
             );
-          }).toList(),
+          }),
           const Divider(height: 24, indent: 16, endIndent: 16),
         ],
         if (!pos.isEmpty) ...[
           _buildSectionHeader('In Cart (New Items)',
-              Icons.shopping_cart_outlined, Colors.deepPurple),
+              Icons.shopping_cart_outlined, const Color(0xFF8AB4F8)),
           _buildCartItemsList(context, pos),
         ],
       ],
@@ -571,7 +570,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
-                  color: Colors.deepPurple,
+                  color: Color(0xFF8AB4F8),
                 ),
               ),
             ],
@@ -614,7 +613,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).cardColor,
+        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
@@ -695,7 +694,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor:
-                          needsTable ? Colors.orange : Colors.deepPurple,
+                          needsTable ? Colors.orange : const Color(0xFF8AB4F8),
                       foregroundColor: Colors.white,
                       disabledBackgroundColor: Colors.grey[300],
                       disabledForegroundColor: Colors.grey[600],
@@ -759,10 +758,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.withValues(alpha: 0.1),
+                color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: const Icon(Icons.person, color: Colors.deepPurple),
+              child: const Icon(Icons.person, color: Color(0xFF8AB4F8)),
             ),
             const SizedBox(width: 12),
             const Text('Customer Info'),
@@ -810,11 +809,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
               Navigator.pop(ctx);
             },
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('Save', style: TextStyle(color: Theme.of(context).cardColor)),
+            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
           ),
         ],
       ),
@@ -897,7 +896,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                           child: const Text('Cancel')),
                       ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.deepPurple,
+                            backgroundColor: const Color(0xFF8AB4F8),
                             foregroundColor: Colors.white),
                         onPressed: () => Navigator.pop(ctx, true),
                         child: const Text('Proceed'),
@@ -950,7 +949,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
       context: context,
       barrierDismissible: false,
       builder: (_) => const Center(
-        child: CircularProgressIndicator(color: Colors.deepPurple),
+        child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
       ),
     );
 
@@ -1062,7 +1061,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       barrierDismissible: false,
                       builder: (_) => const Center(
                         child: CircularProgressIndicator(
-                            color: Colors.deepPurple),
+                            color: Color(0xFF8AB4F8)),
                       ),
                     );
 
@@ -1193,7 +1192,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
             children: branchIds.map((branchId) {
               return ListTile(
                 leading: const Icon(Icons.storefront_outlined,
-                    color: Colors.deepPurple),
+                    color: Color(0xFF8AB4F8)),
                 title: Text(branchFilter.getBranchName(branchId)),
                 onTap: () => Navigator.pop(dialogContext, branchId),
               );
@@ -1309,11 +1308,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('OK', style: TextStyle(color: Theme.of(context).cardColor)),
+            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
           ),
         ],
       ),
@@ -1342,13 +1341,13 @@ class _OrderTypeChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
           color: isSelected
-              ? Colors.deepPurple
-              : Colors.deepPurple.withValues(alpha: 0.05),
+              ? const Color(0xFF8AB4F8)
+              : const Color(0xFF8AB4F8).withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: isSelected
-                ? Colors.deepPurple
-                : Colors.deepPurple.withValues(alpha: 0.15),
+                ? const Color(0xFF8AB4F8)
+                : const Color(0xFF8AB4F8).withValues(alpha: 0.15),
           ),
         ),
         child: Center(
@@ -1357,7 +1356,7 @@ class _OrderTypeChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
-              color: isSelected ? Colors.white : Colors.deepPurple,
+              color: isSelected ? Colors.white : const Color(0xFF8AB4F8),
             ),
           ),
         ),
@@ -1554,7 +1553,7 @@ class _CartItemTile extends StatelessWidget {
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         color: Colors.red,
-        child: Icon(Icons.delete_outline, color: Theme.of(context).cardColor),
+        child: Icon(Icons.delete_outline, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1601,7 +1600,7 @@ class _CartItemTile extends StatelessWidget {
                                       width: 4,
                                       height: 4,
                                       decoration: const BoxDecoration(
-                                        color: Colors.deepPurple,
+                                        color: Color(0xFF8AB4F8),
                                         shape: BoxShape.circle,
                                       ),
                                     ),
@@ -1683,7 +1682,7 @@ class _CartItemTile extends StatelessWidget {
                     style: const TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
+                      color: Color(0xFF8AB4F8),
                     ),
                   ),
                 ),
@@ -1737,10 +1736,10 @@ class _CartItemTile extends StatelessWidget {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: Colors.deepPurple.withOpacity(0.08),
+                          color: const Color(0xFF8AB4F8).withOpacity(0.08),
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
-                            color: Colors.deepPurple.withOpacity(0.2),
+                            color: const Color(0xFF8AB4F8).withOpacity(0.2),
                           ),
                         ),
                         child: Row(
@@ -1803,11 +1802,11 @@ class _CartItemTile extends StatelessWidget {
               Navigator.pop(ctx);
             },
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('Save', style: TextStyle(color: Theme.of(context).cardColor)),
+            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white)),
           ),
         ],
       ),
@@ -1880,11 +1879,11 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.deepPurple.withValues(alpha: 0.1),
+                    color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: const Icon(Icons.map_outlined,
-                      color: Colors.deepPurple, size: 24),
+                      color: Color(0xFF8AB4F8), size: 24),
                 ),
                 const SizedBox(width: 14),
                 const Column(
@@ -1937,7 +1936,7 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                           !snapshot.hasData) {
                         return const Center(
                             child: CircularProgressIndicator(
-                                color: Colors.deepPurple));
+                                color: Color(0xFF8AB4F8)));
                       }
 
                       if (!snapshot.hasData || snapshot.data == null) {
@@ -2026,7 +2025,7 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                                       showCheckmark: false,
                                       label: Text(zone),
                                       selected: isSelected,
-                                      selectedColor: Colors.deepPurple,
+                                      selectedColor: const Color(0xFF8AB4F8),
                                       labelStyle: TextStyle(
                                         color: isSelected
                                             ? Colors.white
@@ -2335,7 +2334,7 @@ class _FloorPlanTable extends StatelessWidget {
                             barrierDismissible: false,
                             builder: (_) => const Center(
                               child: CircularProgressIndicator(
-                                  color: Colors.deepPurple),
+                                  color: Color(0xFF8AB4F8)),
                             ),
                           );
 
@@ -2364,12 +2363,14 @@ class _FloorPlanTable extends StatelessWidget {
                             debugPrint(
                                 'Error fetching orders for quick pay: $e');
                           } finally {
-                            if (context.mounted)
+                            if (context.mounted) {
                               Navigator.pop(context); // Close loading
+                            }
                           }
 
-                          if (existingOrders.isEmpty || !context.mounted)
+                          if (existingOrders.isEmpty || !context.mounted) {
                             return;
+                          }
                           if (existingTableTotal <= 0.001) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
@@ -2441,7 +2442,7 @@ class _FloorPlanTable extends StatelessWidget {
                                             label: const Text('Print Receipt'),
                                             style: ElevatedButton.styleFrom(
                                               backgroundColor:
-                                                  Colors.deepPurple,
+                                                  const Color(0xFF8AB4F8),
                                               foregroundColor: Colors.white,
                                               shape: RoundedRectangleBorder(
                                                   borderRadius:

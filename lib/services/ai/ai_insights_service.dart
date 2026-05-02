@@ -105,8 +105,9 @@ class AIInsightsService extends ChangeNotifier {
   /// Unified call to get both Briefing and Anomalies in one API hit.
   Future<void> fetchUnifiedDailyInsights(List<String> branchIds) async {
     if (branchIds.isEmpty) return;
-    if (isBriefingLoading || isAnomalyLoading)
+    if (isBriefingLoading || isAnomalyLoading) {
       return; // Prevent concurrent calls
+    }
 
     // Daily cache guard: skip if already fetched today (unless force-refreshing)
     if (_isSameDay(briefingLastUpdated) && !_forceRefreshBriefing) {
@@ -317,7 +318,7 @@ Rules:
         final daysLeft = rate > 0 ? (current / rate).floor() : 999;
 
         promptBuf.writeln(
-            '- $id | ${item['name']} | Days Left: $daysLeft (${current} ${item['unit']} left)');
+            '- $id | ${item['name']} | Days Left: $daysLeft ($current ${item['unit']} left)');
       }
 
       promptBuf.writeln(
@@ -1279,7 +1280,9 @@ Return ONLY a single JSON object with no text outside it:
         v1[j + 1] =
             math.min(math.min(v1[j] + 1, v0[j + 1] + 1), v0[j] + cost);
       }
-      for (int j = 0; j <= n; j++) v0[j] = v1[j];
+      for (int j = 0; j <= n; j++) {
+        v0[j] = v1[j];
+      }
     }
     return v1[n];
   }

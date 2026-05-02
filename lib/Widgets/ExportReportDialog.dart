@@ -180,11 +180,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: Colors.deepPurple.withOpacity(0.1),
+                          color: const Color(0xFF8AB4F8).withOpacity(0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: const Icon(Icons.file_download_outlined,
-                            color: Colors.deepPurple),
+                            color: Color(0xFF8AB4F8)),
                       ),
                       const SizedBox(width: 14),
                       const Expanded(
@@ -204,20 +204,20 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withOpacity(0.05),
+                      color: const Color(0xFF8AB4F8).withOpacity(0.05),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Icon(Icons.store,
-                            size: 16, color: Colors.deepPurple),
+                            size: 16, color: Color(0xFF8AB4F8)),
                         const SizedBox(width: 8),
                         Text(branchLabel,
                             style: const TextStyle(
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13,
-                                color: Colors.deepPurple)),
+                                color: Color(0xFF8AB4F8))),
                       ],
                     ),
                   ),
@@ -261,8 +261,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                               lastDate: DateTime.now(),
                               initialDateRange: _customRange,
                             );
-                            if (range != null)
+                            if (range != null) {
                               setState(() => _customRange = range);
+                            }
                           },
                           icon: const Icon(Icons.calendar_today, size: 16),
                           label: Text(
@@ -293,7 +294,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                             style: const TextStyle(fontSize: 12),
                           ),
                           style: TextButton.styleFrom(
-                            foregroundColor: Colors.deepPurple,
+                            foregroundColor: const Color(0xFF8AB4F8),
                             padding: const EdgeInsets.symmetric(horizontal: 8),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -358,7 +359,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                           ? null
                           : _generate,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         disabledBackgroundColor: Colors.grey[300],
                         shape: RoundedRectangleBorder(
@@ -414,12 +415,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             color: isSelected
-                ? Colors.deepPurple.withOpacity(0.06)
+                ? const Color(0xFF8AB4F8).withOpacity(0.06)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: isSelected
-                  ? Colors.deepPurple.withOpacity(0.3)
+                  ? const Color(0xFF8AB4F8).withOpacity(0.3)
                   : Colors.grey[200]!,
             ),
           ),
@@ -449,7 +450,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
               const SizedBox(width: 12),
               Icon(icon,
                   size: 18,
-                  color: isSelected ? Colors.deepPurple : Colors.grey[600]),
+                  color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[600]),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -460,7 +461,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color:
-                              isSelected ? Colors.deepPurple : Colors.black87,
+                              isSelected ? const Color(0xFF8AB4F8) : Colors.black87,
                         )),
                     Text(desc,
                         style:
@@ -482,10 +483,10 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? Colors.deepPurple : Colors.grey[100],
+          color: selected ? const Color(0xFF8AB4F8) : Colors.grey[100],
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-              color: selected ? Colors.deepPurple : Colors.grey[300]!),
+              color: selected ? const Color(0xFF8AB4F8) : Colors.grey[300]!),
         ),
         child: Text(label,
             style: TextStyle(
@@ -506,10 +507,10 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
             color:
-                selected ? Colors.deepPurple.withOpacity(0.1) : Colors.grey[50],
+                selected ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.grey[50],
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: selected ? Colors.deepPurple : Colors.grey[300]!,
+              color: selected ? const Color(0xFF8AB4F8) : Colors.grey[300]!,
               width: selected ? 2 : 1,
             ),
           ),
@@ -517,12 +518,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon,
-                  size: 18, color: selected ? Colors.deepPurple : Colors.grey),
+                  size: 18, color: selected ? const Color(0xFF8AB4F8) : Colors.grey),
               const SizedBox(width: 8),
               Text(label,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: selected ? Colors.deepPurple : Colors.grey[700],
+                    color: selected ? const Color(0xFF8AB4F8) : Colors.grey[700],
                   )),
             ],
           ),

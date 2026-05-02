@@ -1,17 +1,13 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:google_fonts/google_fonts.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/PurchaseOrderService.dart';
 import '../../services/PurchaseOrderExportService.dart';
-import '../../services/inventory/SupplierImportService.dart';
 import 'CreatePurchaseOrderScreen.dart';
 import 'ReceivePurchaseOrderScreen.dart';
 import 'SuppliersScreen.dart';
-import 'supplier_import_format_dialog.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../services/SinglePurchaseOrderPdfService.dart';
@@ -196,7 +192,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           icon: const Icon(Icons.file_download_outlined, size: 18),
           label: const Text('Export'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: theme.brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+            backgroundColor: theme.brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
             foregroundColor: theme.colorScheme.primary,
             side: BorderSide(color: theme.colorScheme.primary.withOpacity(0.4), width: 1),
             elevation: 0,
@@ -347,10 +343,10 @@ class _SearchField extends StatelessWidget {
     return Container(
       width: 300,
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         ),
       ),
       child: TextField(

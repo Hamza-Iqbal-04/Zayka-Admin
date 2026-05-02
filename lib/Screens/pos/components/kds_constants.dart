@@ -52,7 +52,7 @@ class KDSConfig {
       case 'keeta':
         return const Color(0xFF4CAF50); // Green
       case 'pos':
-        return Colors.deepPurple;
+        return const Color(0xFF8AB4F8);
       case 'app':
       case 'website':
         return Colors.blue;

@@ -522,8 +522,9 @@ class AIDataFetcher {
   Map<String, dynamic> calculateBusinessHealthMetrics(
       Map<String, dynamic> yesterday, Map<String, dynamic> history) {
     final historyMap = history as Map<String, Map<String, dynamic>>;
-    if (historyMap.isEmpty)
+    if (historyMap.isEmpty) {
       return {'trend': 'stable', 'change': 0.0, 'outliers': []};
+    }
 
     double totalRevenue = 0.0;
     int totalOrders = 0;
@@ -689,7 +690,9 @@ class AIDataFetcher {
         final itemCategory = e['category']?.toString().toLowerCase();
         if (itemCategory == null ||
             itemCategory.isEmpty ||
-            itemCategory == 'uncategorized') return false;
+            itemCategory == 'uncategorized') {
+          return false;
+        }
 
         if (kDebugMode) {
           print("Comparing '$category' with '$itemCategory'");
@@ -699,8 +702,9 @@ class AIDataFetcher {
         if (itemCategory == category) return true;
 
         // Contains match (both directions)
-        if (itemCategory.contains(category) || category.contains(itemCategory))
+        if (itemCategory.contains(category) || category.contains(itemCategory)) {
           return true;
+        }
 
         // Handle common category synonyms
         final categoryMappings = {

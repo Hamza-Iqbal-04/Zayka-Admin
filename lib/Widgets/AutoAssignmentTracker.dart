@@ -24,11 +24,11 @@ class AutoAssignmentTracker extends StatelessWidget {
   final bool compact;
 
   const AutoAssignmentTracker({
-    Key? key,
+    super.key,
     required this.orderId,
     required this.onManualAssign,
     this.compact = false,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

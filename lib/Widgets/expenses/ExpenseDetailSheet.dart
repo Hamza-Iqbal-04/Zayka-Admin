@@ -127,7 +127,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
       canPop: !_isDeleting,
       child: Drawer(
       width: isDesktop ? 600 : MediaQuery.of(context).size.width,
-      backgroundColor: theme.cardColor,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
       child: SafeArea(
         child: Column(
@@ -140,17 +140,17 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: isDark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50, 
+                      color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50, 
                       borderRadius: BorderRadius.circular(12)
                     ),
-                    child: const Icon(Icons.receipt_long, color: Colors.deepPurple, size: 28),
+                    child: const Icon(Icons.receipt_long, color: Color(0xFF8AB4F8), size: 28),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(expense.title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.deepPurple), maxLines: 2, overflow: TextOverflow.ellipsis),
+                        Text(expense.title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFF8AB4F8)), maxLines: 2, overflow: TextOverflow.ellipsis),
                         const SizedBox(height: 4),
                         Text('Created by ${expense.createdByName} on ${DateFormat('MMM dd, yyyy').format(expense.createdAt)}', style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 13)),
                       ],
@@ -286,7 +286,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                       margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: theme.cardColor,
+                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: theme.dividerColor),
                       ),
@@ -375,9 +375,9 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
       child: Container(
         padding: EdgeInsets.symmetric(horizontal: isSmall ? 8 : 12, vertical: isSmall ? 4 : 8),
         decoration: BoxDecoration(
-          color: isDark ? Colors.deepPurple.withOpacity(0.1) : Colors.deepPurple.shade50,
+          color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: isDark ? Colors.deepPurple.withOpacity(0.2) : Colors.deepPurple.shade100),
+          border: Border.all(color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.2) : Colors.deepPurple.shade100),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -385,7 +385,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
             Icon(
               isImage ? Icons.image : (ext == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
               size: isSmall ? 14 : 18,
-              color: Colors.deepPurple,
+              color: const Color(0xFF8AB4F8),
             ),
             const SizedBox(width: 8),
             Text(

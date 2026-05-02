@@ -5,7 +5,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 
 class AnomalyAlertsBanner extends StatefulWidget {
-  const AnomalyAlertsBanner({Key? key}) : super(key: key);
+  const AnomalyAlertsBanner({super.key});
 
   @override
   State<AnomalyAlertsBanner> createState() => _AnomalyAlertsBannerState();
@@ -163,7 +163,7 @@ class _AnomalyAlertsBannerState extends State<AnomalyAlertsBanner> {
                   ),
                 ),
               );
-              }).toList(),
+              }),
             ],
           ),
         );

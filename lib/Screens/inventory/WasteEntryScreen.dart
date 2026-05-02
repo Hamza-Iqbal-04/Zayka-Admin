@@ -125,8 +125,9 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
                               // Provide empty map instead of empty set to prevent type error
                               orElse: () => <String, dynamic>{},
                             );
-                            if (selected.isNotEmpty)
+                            if (selected.isNotEmpty) {
                               _autoCalculateLoss(selected);
+                            }
                           }
                         },
                       ),
@@ -219,7 +220,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
                           ),
                           trailing: IconButton(
                             icon: const Icon(Icons.edit_calendar_outlined,
-                                color: Colors.deepPurple),
+                                color: Color(0xFF8AB4F8)),
                             onPressed: _pickDateTime,
                           ),
                         ),
@@ -405,7 +406,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5),
+          borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
         ),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
@@ -462,7 +463,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Colors.deepPurple, width: 1.5),
+            borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
           ),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -531,25 +532,25 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: selected
-                              ? Colors.deepPurple.withOpacity(0.3)
+                              ? const Color(0xFF8AB4F8).withOpacity(0.3)
                               : Colors.grey.shade200,
                         ),
                       ),
                       child: Icon(itemIcon,
                           size: 18,
                           color:
-                              selected ? Colors.deepPurple : Colors.grey[600]),
+                              selected ? const Color(0xFF8AB4F8) : Colors.grey[600]),
                     ),
                     title: Text(labelFn(item),
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight:
                               selected ? FontWeight.bold : FontWeight.normal,
-                          color: selected ? Colors.deepPurple : Colors.black87,
+                          color: selected ? const Color(0xFF8AB4F8) : Colors.black87,
                         )),
                     trailing: selected
                         ? const Icon(Icons.check_circle,
-                            color: Colors.deepPurple, size: 20)
+                            color: Color(0xFF8AB4F8), size: 20)
                         : null,
                   );
                 },
@@ -596,7 +597,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
                 borderSide:
-                    const BorderSide(color: Colors.deepPurple, width: 1.5),
+                    const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
               ),
               errorText: state.errorText,
               contentPadding:
@@ -647,7 +648,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.deepPurple.withOpacity(0.05),
+            color: const Color(0xFF8AB4F8).withOpacity(0.05),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -871,7 +872,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
                               color: selected
-                                  ? Colors.deepPurple.withOpacity(0.3)
+                                  ? const Color(0xFF8AB4F8).withOpacity(0.3)
                                   : Colors.grey.shade200,
                             ),
                           ),
@@ -881,7 +882,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                                 : Icons.restaurant_menu_outlined,
                             size: 18,
                             color:
-                                selected ? Colors.deepPurple : Colors.grey[500],
+                                selected ? const Color(0xFF8AB4F8) : Colors.grey[500],
                           ),
                         ),
                         title: Text(name,
@@ -891,7 +892,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                                   ? FontWeight.bold
                                   : FontWeight.normal,
                               color:
-                                  selected ? Colors.deepPurple : Colors.black87,
+                                  selected ? const Color(0xFF8AB4F8) : Colors.black87,
                             )),
                         subtitle: item['category'] != null
                             ? Text(item['category'],
@@ -899,7 +900,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                             : null,
                         trailing: selected
                             ? const Icon(Icons.check_circle,
-                                color: Colors.deepPurple, size: 20)
+                                color: Color(0xFF8AB4F8), size: 20)
                             : null,
                       );
                     },

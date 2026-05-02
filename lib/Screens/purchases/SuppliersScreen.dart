@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/PurchaseOrderService.dart';
@@ -9,7 +8,6 @@ import '../../services/inventory/SupplierImportService.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/IngredientService.dart';
-import 'supplier_import_format_dialog.dart';
 import 'components/supplier_card.dart';
 import 'components/supplier_form_sheet.dart';
 import '../../Widgets/AppScreenHeader.dart';
@@ -261,10 +259,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     return Container(
       width: 280,
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+        color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
         ),
       ),
       child: TextField(
@@ -313,12 +311,12 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         decoration: BoxDecoration(
           color: isSelected
               ? theme.colorScheme.primary.withOpacity(isDark ? 0.18 : 0.1)
-              : (isDark ? const Color(0xFF1D1B26).withOpacity(0.5) : Colors.white),
+              : (isDark ? const Color(0xFF3C4043) : Colors.white),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: isSelected
                 ? theme.colorScheme.primary.withOpacity(0.4)
-                : (isDark ? const Color(0xFF4A4452).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+                : (isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
           ),
           boxShadow: isSelected ? [] : [
             BoxShadow(
@@ -402,7 +400,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             isDense: true,
             contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             filled: true,
-            fillColor: theme.brightness == Brightness.dark ? const Color(0xFF13111C) : const Color(0xFFF9FAFB),
+            fillColor: theme.brightness == Brightness.dark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
             prefixIcon: Icon(Icons.eco_outlined, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
             suffixIcon: _selectedIngredientFilter != null || textEditingController.text.isNotEmpty
                 ? IconButton(
@@ -423,7 +421,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               borderRadius: BorderRadius.circular(16),
               borderSide: BorderSide(
                 color: theme.brightness == Brightness.dark
-                    ? const Color(0xFF4A4452).withOpacity(0.15)
+                    ? const Color(0xFF3C4043).withOpacity(0.15)
                     : Colors.black.withOpacity(0.06),
               ),
             ),

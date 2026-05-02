@@ -108,7 +108,7 @@ class _BranchSelectorDialogState extends State<BranchSelectorDialog> {
                         },
                       );
                     }
-                  }).toList(),
+                  }),
                 ],
               ),
             ),

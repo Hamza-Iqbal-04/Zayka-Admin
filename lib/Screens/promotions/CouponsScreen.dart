@@ -1,16 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../utils/responsive_helper.dart'; // ✅ Added
 import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/BranchSelectorDialog.dart';
 import '../large/promotions_screen_large.dart';
 
 class CouponManagementScreen extends StatelessWidget {
-  const CouponManagementScreen({Key? key}) : super(key: key);
+  const CouponManagementScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -38,12 +36,12 @@ class CouponManagementScreen extends StatelessWidget {
         elevation: 0,
         backgroundColor: Colors.white,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Colors.deepPurple),
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: Text(
           'Manage Coupons',
           style: GoogleFonts.outfit(
             fontWeight: FontWeight.bold,
-            color: Colors.deepPurple,
+            color: const Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -54,10 +52,10 @@ class CouponManagementScreen extends StatelessWidget {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.withOpacity(0.1),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.add, color: Colors.deepPurple),
+                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
               ),
               onPressed: () {
                 Navigator.of(context).push(
@@ -253,7 +251,7 @@ class _CouponCard extends StatelessWidget {
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [Colors.deepPurple, Colors.deepPurple.shade300],
+                      colors: [const Color(0xFF8AB4F8), Colors.deepPurple.shade300],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
@@ -405,7 +403,7 @@ class _CouponCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.deepPurple.withOpacity(0.1),
+                          color: const Color(0xFF8AB4F8).withOpacity(0.1),
                           blurRadius: 8,
                           offset: const Offset(0, 2),
                         ),
@@ -426,7 +424,7 @@ class _CouponCard extends StatelessWidget {
                         );
                       },
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.deepPurple,
+                        backgroundColor: const Color(0xFF8AB4F8),
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
@@ -578,8 +576,7 @@ class CouponAddEditScreen extends StatefulWidget {
   final String? docId;
   final Map? initialData;
 
-  const CouponAddEditScreen({this.docId, this.initialData, Key? key})
-      : super(key: key);
+  const CouponAddEditScreen({this.docId, this.initialData, super.key});
 
   @override
   State<CouponAddEditScreen> createState() => _CouponAddEditScreenState();
@@ -753,7 +750,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
             title: Text('Active', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
             value: _isActive,
             onChanged: (v) => setState(() => _isActive = v),
-            activeColor: Colors.deepPurple,
+            activeThumbColor: Theme.of(context).colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),
@@ -762,7 +759,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         const SizedBox(height: 24),
         _sectionHeader('Discount Value', Icons.sell_outlined),
         DropdownButtonFormField<String>(
-          value: _typeCtrl.text.isEmpty ? 'percentage' : _typeCtrl.text,
+          initialValue: _typeCtrl.text.isEmpty ? 'percentage' : _typeCtrl.text,
           style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
           decoration: InputDecoration(
             labelText: 'Type',
@@ -803,7 +800,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
           child: ElevatedButton(
             onPressed: _loading ? null : (widget.docId != null ? _editCoupon : _addCoupon),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.deepPurple,
+              backgroundColor: const Color(0xFF8AB4F8),
               foregroundColor: Colors.white,
               elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -820,7 +817,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
         children: [
-          Icon(icon, size: 20, color: Colors.deepPurple),
+          Icon(icon, size: 20, color: const Color(0xFF8AB4F8)),
           const SizedBox(width: 8),
           Text(title, style: GoogleFonts.outfit(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black87)),
         ],
@@ -843,7 +840,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         fillColor: Colors.white,
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey[200]!)),
         enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey[200]!)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.deepPurple, width: 2)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2)),
       ),
       validator: validator,
     );
@@ -861,7 +858,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
             return FilterChip(
               label: Text(entry.value, style: const TextStyle(fontSize: 11)),
               selected: isSelected,
-              selectedColor: Colors.deepPurple,
+              selectedColor: const Color(0xFF8AB4F8),
               onSelected: (val) => setState(() => val ? _selectedBranchIds.add(entry.key) : _selectedBranchIds.remove(entry.key)),
             );
           }).toList(),
@@ -881,10 +878,16 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         final d = await showDatePicker(context: context, initialDate: date ?? DateTime.now(), firstDate: DateTime(2022), lastDate: DateTime(2100));
         if (d != null) {
           final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(date ?? DateTime.now()));
-          if (t != null) setState(() {
+          if (t != null) {
+            setState(() {
             final next = DateTime(d.year, d.month, d.day, t.hour, t.minute);
-            if (isStart) _validFrom = next; else _validUntil = next;
+            if (isStart) {
+              _validFrom = next;
+            } else {
+              _validUntil = next;
+            }
           });
+          }
         }
       },
       child: Container(
@@ -892,7 +895,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey[300]!)),
         child: Row(
           children: [
-            Icon(Icons.calendar_today, size: 16, color: Colors.deepPurple),
+            Icon(Icons.calendar_today, size: 16, color: const Color(0xFF8AB4F8)),
             const SizedBox(width: 8),
             Text(label, style: const TextStyle(fontSize: 12)),
             const Spacer(),

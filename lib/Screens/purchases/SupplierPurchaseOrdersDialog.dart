@@ -12,10 +12,10 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
   final List<String> currentBranchIds;
 
   const SupplierPurchaseOrdersDialog({
-    Key? key,
+    super.key,
     required this.supplier,
     required this.currentBranchIds,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +44,7 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                       style: const TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.bold,
-                        color: Colors.deepPurple,
+                        color: Color(0xFF8AB4F8),
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -66,7 +66,7 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                 ),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator(color: Colors.deepPurple));
+                    return const Center(child: CircularProgressIndicator(color: Color(0xFF8AB4F8)));
                   }
                   if (snapshot.hasError) {
                     return Center(child: Text('Error: ${snapshot.error}', style: const TextStyle(color: Colors.red)));

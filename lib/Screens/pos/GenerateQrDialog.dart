@@ -164,12 +164,12 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF1D1B26).withOpacity(0.85) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043) : Colors.white,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
           side: BorderSide(
             color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF4A4452).withOpacity(0.15)
+                ? const Color(0xFF3C4043).withOpacity(0.15)
                 : Colors.black.withOpacity(0.06),
           )),
       child: ConstrainedBox(
@@ -291,7 +291,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                                     Border.all(color: Colors.grey[300]!, width: 2),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.deepPurple.withOpacity(0.1),
+                                    color: const Color(0xFF8AB4F8).withOpacity(0.1),
                                     blurRadius: 20,
                                     offset: const Offset(0, 8),
                                   ),
@@ -456,7 +456,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                                         : const Icon(Icons.autorenew, size: 18),
                                     label: const Text('Regenerate'),
                                     style: ElevatedButton.styleFrom(
-                                      backgroundColor: Colors.deepPurple,
+                                      backgroundColor: const Color(0xFF8AB4F8),
                                       foregroundColor: Colors.white,
                                       padding: const EdgeInsets.symmetric(
                                           vertical: 14),
@@ -524,7 +524,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
                                           ? 'Generating...'
                                           : 'Generate QR Code'),
                                       style: ElevatedButton.styleFrom(
-                                        backgroundColor: Colors.deepPurple,
+                                        backgroundColor: const Color(0xFF8AB4F8),
                                         foregroundColor: Colors.white,
                                         padding: const EdgeInsets.symmetric(
                                             vertical: 16),
