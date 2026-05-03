@@ -10,8 +10,8 @@ import '../../services/staff/staff_service.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import 'full_attendance_page.dart';
 import '../../utils/currency_formatter.dart';
-import '../../services/core/GlobalSearchService.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../services/core/global_search_service.dart';
+import '../../services/core/screen_action_service.dart';
 
 class StaffManagementScreenLarge extends StatefulWidget {
   const StaffManagementScreenLarge({super.key});
@@ -2876,7 +2876,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                         const SizedBox(height: 16),
                         // --- Role ---
                         DropdownButtonFormField<String>(
-                            initialValue: _role,
+                            value: _role,
                             decoration: _dec('Role', Icons.work),
                             items: const [
                               DropdownMenuItem(
@@ -2915,7 +2915,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                             const SizedBox(width: 16),
                             Expanded(
                                 child: DropdownButtonFormField<String>(
-                                    initialValue: _vehicleType,
+                                    value: _vehicleType,
                                     decoration: _dec(
                                         'Vehicle Type', Icons.local_shipping),
                                     items: const [
@@ -3258,7 +3258,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
             SizedBox(
               width: 170,
               child: DropdownButtonFormField<String>(
-                initialValue: _employmentType,
+                value: _employmentType,
                 decoration: _dec('Type', Icons.work_outline),
                 items: const [
                   DropdownMenuItem(
@@ -3685,7 +3685,7 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                             decoration: const InputDecoration(
                                 labelText: 'Select Staff Member',
                                 isDense: true),
-                            initialValue: staffList
+                            value: staffList
                                     .any((s) => s['id'] == _selectedStaffId)
                                 ? _selectedStaffId
                                 : null,
@@ -3715,7 +3715,7 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                       const SizedBox(height: 12),
                     ],
                     DropdownButtonFormField<int>(
-                      initialValue: _dayOfWeek,
+                      value: _dayOfWeek,
                       decoration: const InputDecoration(
                           labelText: 'Day of Week', isDense: true),
                       items: List.generate(
@@ -3759,7 +3759,7 @@ class _ShiftFormDialogState extends State<_ShiftFormDialog> {
                       ]),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                          initialValue: _shiftType,
+                          value: _shiftType,
                           decoration: const InputDecoration(
                               labelText: 'Shift Type', isDense: true),
                           items: _shiftTypes

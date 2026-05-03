@@ -1498,7 +1498,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
             children: [
               _label('Status'),
               DropdownButtonFormField<String>(
-                initialValue: _validStatuses.contains(_newStatus)
+                value: _validStatuses.contains(_newStatus)
                     ? _newStatus
                     : 'regularized',
                 decoration: const InputDecoration(isDense: true),
@@ -2329,7 +2329,7 @@ class _ConfigTabState extends State<_ConfigTab> {
                     value: _allowUnscheduled,
                     onChanged: (v) =>
                         setState(() => _allowUnscheduled = v),
-                    activeThumbColor: primaryColor,
+                    activeColor: primaryColor,
                   ),
                 ],
               ),

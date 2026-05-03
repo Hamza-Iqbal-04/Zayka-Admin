@@ -5,8 +5,8 @@ import 'package:provider/provider.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/InventoryService.dart';
-import '../../services/CsvExportService.dart';
+import '../../services/inventory/inventory_service.dart';
+import '../../services/export/csv_export_service.dart';
 import '../../utils/responsive_helper.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
@@ -16,10 +16,10 @@ import 'StocktakeScreen.dart';
 import 'WasteDashboardScreen.dart';
 import 'WasteEntryScreenLarge.dart';
 import '../../Widgets/IngredientFormSheet.dart';
-import '../../services/ingredients/IngredientService.dart';
-import '../../services/inventory/ExcelImportService.dart';
+import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/excel_import_service.dart';
 import '../settings/RecipesScreen.dart';
-import '../../services/ExportReportService.dart';
+import '../../services/export/export_report_service.dart';
 import 'ingredient_import_format_dialog.dart';
 import 'QuickStockInScreen.dart';
 
@@ -28,8 +28,8 @@ import 'ActualVsTheoreticalScreen.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/AppScreenHeader.dart';
-import '../../services/core/GlobalSearchService.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../services/core/global_search_service.dart';
+import '../../services/core/screen_action_service.dart';
 
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {

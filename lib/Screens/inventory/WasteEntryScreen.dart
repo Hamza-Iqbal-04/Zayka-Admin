@@ -7,7 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/WasteService.dart';
+import '../../services/inventory/waste_service.dart';
 
 class WasteEntryScreen extends StatefulWidget {
   const WasteEntryScreen({super.key});

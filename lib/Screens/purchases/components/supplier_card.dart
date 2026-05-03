@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../Models/inventory/supplier.dart';
-import '../../../services/inventory/PurchaseOrderService.dart';
+import '../../../services/inventory/purchase_order_service.dart';
 import 'package:provider/provider.dart';
 import 'supplier_purchase_orders_list.dart';
 

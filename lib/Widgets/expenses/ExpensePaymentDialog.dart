@@ -4,7 +4,7 @@ import '../../Models/expense_model.dart';
 import '../../services/expenses/expense_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
-import '../../services/document_upload_service.dart';
+import '../../services/upload/document_upload_service.dart';
 
 class ExpensePaymentDialog extends StatefulWidget {
   final ExpenseModel expense;

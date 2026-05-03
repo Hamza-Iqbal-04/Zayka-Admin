@@ -26,7 +26,7 @@ class PurchaseOrderService {
     if (isActive != null) {
       q = q.where('isActive', isEqualTo: isActive);
     }
-    return q.snapshots().map(
+    return q.limit(200).snapshots().map(
       (snap) {
         final suppliers = snap.docs
             .map((d) => Supplier.fromMap(d.id, d.data()))
@@ -73,7 +73,7 @@ class PurchaseOrderService {
       q = q.where('supplierId', isEqualTo: supplierId);
     }
 
-    return q.snapshots().map(
+    return q.limit(200).snapshots().map(
       (snap) {
         final orders = snap.docs
             .map((d) => PurchaseOrder.fromMap(d.id, d.data()))

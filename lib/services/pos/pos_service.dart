@@ -6,8 +6,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../constants.dart';
 import '../../main.dart';
-import '../inventory/InventoryService.dart';
-import '../ingredients/IngredientService.dart';
+import '../inventory/inventory_service.dart';
+import '../ingredients/ingredient_service.dart';
 import 'pos_order_lifecycle.dart';
 import 'pos_models.dart';
 

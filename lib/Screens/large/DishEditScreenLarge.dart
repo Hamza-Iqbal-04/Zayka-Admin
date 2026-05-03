@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,11 +12,11 @@ import '../../main.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../management/BranchManagement.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../services/ingredients/RecipeService.dart';
+import '../../services/ingredients/recipe_service.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
-import '../../services/ingredients/IngredientService.dart';
-import '../../services/inventory/InventoryService.dart';
+import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -140,6 +141,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   List<IngredientModel> _allIngredients = [];
   bool _loadingIngredients = true;
   final Map<int, TextEditingController> _ingredientQtyControllers = {};
+  StreamSubscription? _ingredientStreamSub; // ✅ FIX: Track subscription to prevent leak
 
   bool get _isEdit => widget.doc != null;
 
@@ -160,6 +162,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           .collection('orders')
           .where('timestamp',
               isGreaterThanOrEqualTo: Timestamp.fromDate(weekAgo))
+          .limit(2000) // Safety net: cap weekly sales query
           .get();
 
       final sales = List.filled(7, 0.0);
@@ -289,8 +292,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final userScope = context.read<UserScopeService>();
     final branchIds = userScope.branchIds;
     
-    // Industry Grade: Use InventoryService to get real-time merged reservations
-    _inventoryService.streamIngredients(branchIds, isSuperAdmin: userScope.isSuperAdmin).listen((snap) {
+    // ✅ FIX: Store subscription to cancel in dispose()
+    _ingredientStreamSub?.cancel();
+    _ingredientStreamSub = _inventoryService.streamIngredients(branchIds, isSuperAdmin: userScope.isSuperAdmin).listen((snap) {
       if (mounted) {
         setState(() {
           _allIngredients = snap;
@@ -382,6 +386,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
   @override
   void dispose() {
+    _ingredientStreamSub?.cancel(); // ✅ FIX: Cancel ingredient stream to prevent leak
     _nameController.dispose();
     _nameArController.dispose();
     _descController.dispose();
@@ -1359,7 +1364,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<int>(
-                  initialValue: _preparationTime,
+                  value: _preparationTime,
                   dropdownColor: _surface,
                   style: TextStyle(color: _text),
                   decoration: InputDecoration(
@@ -2293,7 +2298,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Expanded(
             flex: 3,
             child: DropdownButtonFormField<String>(
-              initialValue: line.ingredientId.isNotEmpty ? line.ingredientId : null,
+              value: line.ingredientId.isNotEmpty ? line.ingredientId : null,
               hint: const Text('Select Ingredient',
                   style: TextStyle(fontSize: 13)),
               isExpanded: true,
@@ -2360,7 +2365,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           SizedBox(
             width: 90,
             child: DropdownButtonFormField<String>(
-              initialValue: _standardUnits.any((u) => u.toLowerCase() == line.unit.toLowerCase())
+              value: _standardUnits.any((u) => u.toLowerCase() == line.unit.toLowerCase())
                   ? _standardUnits.firstWhere((u) => u.toLowerCase() == line.unit.toLowerCase())
                   : (line.unit.isEmpty ? _standardUnits[5] : null), // Default to Pcs if empty
               dropdownColor: _surface,

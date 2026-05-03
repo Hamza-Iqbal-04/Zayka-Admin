@@ -28,7 +28,7 @@ class StaffService {
       query = query.orderBy('name');
     }
 
-    return query.snapshots();
+    return query.limit(200).snapshots();
   }
 
   Future<void> addStaff(Map<String, dynamic> data, String createdBy) async {

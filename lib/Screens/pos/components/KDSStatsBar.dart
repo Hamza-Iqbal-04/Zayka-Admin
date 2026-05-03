@@ -4,6 +4,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../../../../constants.dart';
+import '../../../../../Widgets/TimeUtils.dart';
 import 'kds_constants.dart';
 
 class KDSStatsBar extends StatelessWidget {
@@ -39,7 +40,7 @@ class KDSStatsBar extends StatelessWidget {
       // Elapsed time
       final ts = data['timestamp'] as Timestamp?;
       if (ts != null) {
-        final elapsed = DateTime.now().difference(ts.toDate()).inMinutes;
+        final elapsed = TimeUtils.nowQatar().difference(ts.toDate()).inMinutes;
         if (elapsed >= KDSConfig.lateMinutes) delayed++;
         if (status == AppConstants.statusPreparing) {
           totalPrepMinutes += elapsed;

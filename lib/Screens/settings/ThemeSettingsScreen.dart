@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../services/DashboardThemeService.dart';
+import '../../services/core/dashboard_theme_service.dart';
 // UserScopeService
 
 class ThemeSettingsScreen extends StatefulWidget {

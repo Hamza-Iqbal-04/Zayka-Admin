@@ -2,7 +2,7 @@
 // Unit tests for IngredientService static utilities and IngredientModel parsing
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mdd/services/ingredients/IngredientService.dart';
+import 'package:mdd/services/ingredients/ingredient_service.dart';
 
 void main() {
   group('IngredientService — Unit Conversion', () {

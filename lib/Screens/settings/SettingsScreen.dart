@@ -10,8 +10,8 @@ import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/BugReportDialog.dart'; // ✅ Bug Reporting
 import '../../utils/responsive_helper.dart'; // ✅ Added
 import '../../main.dart';
-import '../../services/DashboardThemeService.dart'; // ✅ Added
-import '../../services/app_update_service.dart'; // ✅ Force Update
+import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
+import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../analytics/AnalyticsScreen.dart';
 import '../management/BranchManagement.dart';
 import '../promotions/PromoSettingsScreen.dart';
@@ -324,7 +324,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (value) {
                         context.read<DashboardThemeService>().toggleDarkMode();
                       },
-                      activeThumbColor: Theme.of(context).colorScheme.primary,
+                      activeColor: Theme.of(context).colorScheme.primary,
                       activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
                       inactiveTrackColor: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
                       trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
@@ -1046,7 +1046,7 @@ class _NotificationSettingItem extends StatelessWidget {
       trailing: Switch(
         value: value,
         onChanged: onChanged,
-        activeThumbColor: Theme.of(context).colorScheme.primary,
+        activeColor: Theme.of(context).colorScheme.primary,
       ),
     );
   }
@@ -1411,7 +1411,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                     : Switch(
                         value: _isOpen,
                         onChanged: _toggleStatus,
-                        activeThumbColor: Colors.green,
+                        activeColor: Colors.green,
                         inactiveThumbColor: Colors.red,
                       ),
               ],

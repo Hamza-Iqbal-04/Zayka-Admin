@@ -9,7 +9,7 @@ import 'TimeUtils.dart';
 import '../Widgets/RiderAssignment.dart';
 import '../constants.dart';
 import '../utils/security_utils.dart';
-import '../services/inventory/InventoryService.dart';
+import '../services/inventory/inventory_service.dart';
 import '../services/pos/pos_models.dart';
 import '../services/pos/pos_service.dart';
 
@@ -85,7 +85,8 @@ class OrderService {
         AppConstants.statusNeedsAssignment,
         AppConstants.statusRiderAssigned,
         AppConstants.statusPickedUp,
-      ]).orderBy('timestamp', descending: false); // Oldest first for KDS
+      ]).orderBy('timestamp', descending: false) // Oldest first for KDS
+       .limit(200); // Safety net: prevent stuck orders from flooding KDS
       
       return arrayQuery.snapshots().map((snapshot) => snapshot.docs);
     } else {
@@ -98,7 +99,8 @@ class OrderService {
       arrayQuery = arrayQuery
           .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
           .where('timestamp', isLessThan: endOfBusinessDay)
-          .orderBy('timestamp', descending: true);
+          .orderBy('timestamp', descending: true)
+          .limit(500); // Safety net: cap reads per business day
 
       return arrayQuery.snapshots().map((snapshot) {
         if (status != 'all') {
@@ -124,6 +126,7 @@ class OrderService {
     return query
         .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
         .orderBy('timestamp', descending: true)
+        .limit(500) // Safety net: prevent bad timestamps from pulling unbounded docs
         .snapshots();
   }
 

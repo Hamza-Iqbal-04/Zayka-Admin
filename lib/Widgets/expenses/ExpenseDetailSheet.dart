@@ -4,7 +4,7 @@ import '../../Models/expense_model.dart';
 import '../../utils/responsive_helper.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:provider/provider.dart';
-import '../../services/DashboardThemeService.dart';
+import '../../services/core/dashboard_theme_service.dart';
 import '../../services/expenses/expense_service.dart';
 
 class ExpenseDetailSheet extends StatefulWidget {

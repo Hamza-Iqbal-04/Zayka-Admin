@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../../services/inventory/CentralKitchenService.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/inventory/central_kitchen_service.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import 'package:provider/provider.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/ReplenishmentService.dart';
+import '../../services/inventory/replenishment_service.dart';
 import '../../constants.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 
@@ -905,7 +905,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
               _buildLabel(theme, 'DESTINATION BRANCH (RECEIVER)'),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                initialValue: _destBranchId,
+                value: _destBranchId,
                 hint: const Text('Select receiving branch'),
                 items: _branches
                     .where((b) => b['id'] != _sourceBranchId)
@@ -923,7 +923,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
               _buildLabel(theme, 'SOURCE BRANCH (PROVIDER)'),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                initialValue: _sourceBranchId,
+                value: _sourceBranchId,
                 hint: const Text('Select source kitchen'),
                 items: _branches
                     .where((b) => b['isCentralKitchen'] == true)

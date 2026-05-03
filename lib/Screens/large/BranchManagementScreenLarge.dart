@@ -5,7 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../utils/responsive_helper.dart';
 import '../management/BranchManagement.dart'; // For BranchDialog
-import '../../services/branch_metrics_service.dart';
+import '../../services/branch/branch_metrics_service.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/BranchFilterService.dart';
 import '../analytics/AnalyticsScreen.dart';

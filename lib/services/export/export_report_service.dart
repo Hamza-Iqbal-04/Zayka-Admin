@@ -10,10 +10,10 @@ import 'package:printing/printing.dart';
 import 'package:excel/excel.dart' as xl;
 import 'package:flutter/services.dart';
 import 'package:file_saver/file_saver.dart';
-import '../constants.dart';
-import '../main.dart';
-import '../Widgets/BranchFilterService.dart';
-import '../services/inventory/CentralKitchenService.dart';
+import '../../constants.dart';
+import '../../main.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../services/inventory/central_kitchen_service.dart';
 
 class ExportReportService {
   static Future<void> generateReport({

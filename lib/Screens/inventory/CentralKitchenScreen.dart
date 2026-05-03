@@ -3,12 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../constants.dart';
 import '../../main.dart';
-import '../../services/inventory/CentralKitchenService.dart';
+import '../../services/inventory/central_kitchen_service.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../utils/currency_formatter.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../services/core/screen_action_service.dart';
 import '../../utils/responsive_helper.dart';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/global_search_service.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CENTRAL KITCHEN DASHBOARD
@@ -1452,7 +1452,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                       letterSpacing: 1)),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                initialValue: _transferType,
+                value: _transferType,
                 onChanged: (v) => setState(() => _transferType = v!),
                 decoration: InputDecoration(
                   border: OutlineInputBorder(
@@ -1501,7 +1501,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                               letterSpacing: 1)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        initialValue: _sourceBranchId,
+                        value: _sourceBranchId,
                         hint: const Text('Select source'),
                         items: _branches
                             .map((b) => DropdownMenuItem<String>(
@@ -1552,7 +1552,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                               letterSpacing: 1)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        initialValue: _destBranchId,
+                        value: _destBranchId,
                         hint: const Text('Select destination'),
                         items: _branches
                             .where((b) => b['id'] != _sourceBranchId)
@@ -1689,7 +1689,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                             flex: 3,
                             child: isDish
                                 ? DropdownButtonFormField<String>(
-                                    initialValue: item.menuItemId,
+                                    value: item.menuItemId,
                                     hint: const Text('Select dish',
                                         style: TextStyle(fontSize: 12)),
                                     items: _menuItems
@@ -1729,7 +1729,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                     ),
                                   )
                                 : DropdownButtonFormField<String>(
-                                    initialValue: item.ingredientId,
+                                    value: item.ingredientId,
                                     hint: const Text('Select ingredient',
                                         style: TextStyle(fontSize: 12)),
                                     items: _ingredients

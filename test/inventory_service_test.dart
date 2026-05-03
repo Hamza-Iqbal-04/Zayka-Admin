@@ -2,7 +2,7 @@
 // Unit tests for InventoryService conversion logic via IngredientService
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mdd/services/ingredients/IngredientService.dart';
+import 'package:mdd/services/ingredients/ingredient_service.dart';
 
 /// InventoryService delegates all unit conversion to IngredientService.convertUnit.
 /// These tests verify the conversion pipeline used during stock deductions.

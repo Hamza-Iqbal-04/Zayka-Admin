@@ -12,11 +12,11 @@ import '../../Widgets/expenses/ExpensePaymentDialog.dart';
 import '../../Widgets/expenses/ExpenseDetailSheet.dart';
 import '../../utils/responsive_helper.dart';
 import '../../services/expenses/expense_export_service.dart';
-import '../../services/DashboardThemeService.dart';
+import '../../services/core/dashboard_theme_service.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../utils/currency_formatter.dart';
-import '../../services/core/ScreenActionService.dart';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/screen_action_service.dart';
+import '../../services/core/global_search_service.dart';
 
 enum ExpenseSortOption {
   dateAddedDesc,

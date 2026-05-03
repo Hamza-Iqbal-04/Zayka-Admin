@@ -8,7 +8,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../utils/web_download.dart';
 import 'dart:convert';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/global_search_service.dart';
 
 class OrderHistoryScreen extends StatefulWidget {
   const OrderHistoryScreen({super.key});

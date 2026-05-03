@@ -3,20 +3,20 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/PurchaseOrderService.dart';
-import '../../services/PurchaseOrderExportService.dart';
+import '../../services/inventory/purchase_order_service.dart';
+import '../../services/inventory/purchase_order_export_service.dart';
 import 'CreatePurchaseOrderScreen.dart';
 import 'ReceivePurchaseOrderScreen.dart';
 import 'SuppliersScreen.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
-import '../../services/SinglePurchaseOrderPdfService.dart';
+import '../../services/inventory/single_purchase_order_pdf_service.dart';
 import 'components/purchase_order_table.dart';
 import 'components/supplier_quick_grid.dart';
 import 'components/purchase_order_filters.dart';
 import '../../Widgets/AppScreenHeader.dart';
-import '../../services/core/GlobalSearchService.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../services/core/global_search_service.dart';
+import '../../services/core/screen_action_service.dart';
 
 class PurchaseOrdersScreen extends StatefulWidget {
   const PurchaseOrdersScreen({super.key});

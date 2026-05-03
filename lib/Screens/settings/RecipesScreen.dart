@@ -8,8 +8,8 @@ import 'package:firebase_storage/firebase_storage.dart';
 import '../../main.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
-import '../../services/ingredients/RecipeService.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/ingredients/recipe_service.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -935,7 +935,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                               style: TextStyle(
                                   fontSize: 14, fontWeight: FontWeight.w600)),
                           value: _isActive,
-                          activeThumbColor: Theme.of(context).colorScheme.primary,
+                          activeColor: Theme.of(context).colorScheme.primary,
                           onChanged: (v) => setState(() => _isActive = v),
                         ),
                       ),
@@ -1165,7 +1165,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
           Expanded(
             flex: 3,
             child: DropdownButtonFormField<String>(
-              initialValue: line.ingredientId.isNotEmpty ? line.ingredientId : null,
+              value: line.ingredientId.isNotEmpty ? line.ingredientId : null,
               hint: Text('Ingredient',
                   style: TextStyle(fontSize: 13, color: Colors.grey[500])),
               isExpanded: true,

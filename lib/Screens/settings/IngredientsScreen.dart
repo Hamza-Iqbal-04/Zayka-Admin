@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../Models/IngredientModel.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import '../../main.dart'; // UserScopeService is defined here
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';

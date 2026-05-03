@@ -928,7 +928,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                       // Discount Scope
                       _sectionHeader('Discount Scope', Icons.ads_click),
                       DropdownButtonFormField<String>(
-                        initialValue: _targetType,
+                        value: _targetType,
                         style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
                         decoration: InputDecoration(
                           labelText: 'Apply Discount To',
@@ -1050,7 +1050,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
               ),
               child: Icon(_isActive ? Icons.check_circle : Icons.cancel, color: _isActive ? Colors.green : Colors.red, size: 20),
             ),
-            activeThumbColor: Theme.of(context).colorScheme.primary,
+            activeColor: Theme.of(context).colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),
@@ -1093,7 +1093,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
 
         _sectionHeader('Discount Configuration', Icons.percent),
         DropdownButtonFormField<String>(
-          initialValue: _discountType,
+          value: _discountType,
           style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
           decoration: InputDecoration(
             labelText: 'Type',
@@ -1151,7 +1151,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
           child: SwitchListTile(
             title: Text('Stackable', style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13)),
             value: _stackableWithCoupons,
-            activeThumbColor: Theme.of(context).colorScheme.primary,
+            activeColor: Theme.of(context).colorScheme.primary,
             onChanged: (v) => setState(() => _stackableWithCoupons = v),
           ),
         ),

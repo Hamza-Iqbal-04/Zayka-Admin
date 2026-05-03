@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../../../Widgets/BranchFilterService.dart';
+import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../services/qr/qr_token_service.dart';
 import '../../services/pos/pos_order_lifecycle.dart';
@@ -705,7 +706,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                         final tableName = data['tableName'] ?? 'Table';
                         final createdAt =
                             (data['createdAt'] as Timestamp?)?.toDate() ??
-                                DateTime.now();
+                                TimeUtils.nowQatar();
 
                         IconData icon;
                         String label;
@@ -752,7 +753,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                             fontSize: 15)),
                                     const SizedBox(height: 2),
                                     Text(
-                                        'Requested ${DateTime.now().difference(createdAt).inMinutes}m ago',
+                                        'Requested ${TimeUtils.nowQatar().difference(createdAt).inMinutes}m ago',
                                         style: TextStyle(
                                             color: Colors.grey[600],
                                             fontSize: 12)),

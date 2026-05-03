@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/WasteService.dart';
+import '../../services/inventory/waste_service.dart';
 import 'WasteEntryScreenLarge.dart';
 import 'WasteHistoryScreen.dart';
 import 'WasteLoggingScannerScreen.dart';

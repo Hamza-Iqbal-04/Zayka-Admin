@@ -129,7 +129,7 @@ class CategoryCard extends StatelessWidget {
                                     );
                                   }
                                 },
-                                activeThumbColor: Colors.green,
+                                activeColor: Colors.green,
                                 inactiveThumbColor: Colors.red,
                                 inactiveTrackColor: Colors.red.withOpacity(0.5),
                               ),
@@ -1123,7 +1123,7 @@ class MenuItemCard extends StatelessWidget {
                             value: isAvailable,
                             onChanged:
                                 (v) {}, // Dummy callback for size matching
-                            activeThumbColor: Colors.transparent,
+                            activeColor: Colors.transparent,
                             inactiveThumbColor: Colors.transparent,
                             inactiveTrackColor: Colors.transparent,
                           ),
@@ -1188,7 +1188,7 @@ class MenuItemCard extends StatelessWidget {
                             );
                           }
                         },
-                        activeThumbColor: Colors.green,
+                        activeColor: Colors.green,
                         inactiveThumbColor: Colors.red,
                         inactiveTrackColor: Colors.red.withOpacity(0.5),
                       ),
@@ -1856,7 +1856,7 @@ class CategoryDropdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Query query;
+    Query<Map<String, dynamic>> query;
     if (userScope.isSuperAdmin) {
       query = FirebaseFirestore.instance.collection('menu_categories');
     } else {
@@ -1865,8 +1865,8 @@ class CategoryDropdown extends StatelessWidget {
           .where('branchIds', arrayContainsAny: userScope.branchIds);
     }
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: query.snapshots() as Stream<QuerySnapshot<Map<String, dynamic>>>,
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const LinearProgressIndicator();
 
@@ -1879,7 +1879,7 @@ class CategoryDropdown extends StatelessWidget {
         }).toList();
 
         return DropdownButtonFormField<String>(
-          initialValue: selectedId,
+          value: selectedId,
           items: [
             const DropdownMenuItem(value: null, child: Text('Select Category')),
             ...items
@@ -2670,7 +2670,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: DropdownButtonFormField<int>(
-                            initialValue: _preparationTime,
+                            value: _preparationTime,
                             decoration: const InputDecoration(
                               labelText: 'Prep Time *',
                               border: OutlineInputBorder(),

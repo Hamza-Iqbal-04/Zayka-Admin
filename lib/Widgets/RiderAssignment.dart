@@ -241,6 +241,7 @@ class RiderAssignmentService {
     return _firestore
         .collection(AppConstants.collectionOrders)
         .where('status', isEqualTo: AppConstants.statusNeedsAssignment)
+        .limit(100) // Safety net: prevent stuck orders from overwhelming assignment workflow
         .snapshots();
   }
 

@@ -13,8 +13,9 @@ import '../../main.dart'; // UserScopeService
 import '../management/BranchManagement.dart'; // MultiBranchSelector
 import '../../constants.dart'; // OrderNumberHelper
 import '../../utils/currency_formatter.dart';
-import '../../services/core/GlobalSearchService.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../services/core/global_search_service.dart';
+import '../../services/core/screen_action_service.dart';
 
 class RidersScreenLarge extends StatefulWidget {
   const RidersScreenLarge({super.key});
@@ -172,6 +173,10 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     _deliveredOrdersSub?.cancel();
     _incidentsSub?.cancel();
 
+    // Business day boundaries — consistent with the rest of the app
+    final startOfBusinessDay = TimeUtils.getBusinessStartTimestamp();
+    final endOfBusinessDay = TimeUtils.getBusinessEndTimestamp();
+
     // 1. Active riders
     Query<Map<String, dynamic>> ridersQuery = FirebaseFirestore.instance
         .collection('staff')
@@ -194,16 +199,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
     });
 
-    // 2. Today's orders
-    final today = DateTime.now();
-    final startOfDay = DateTime(today.year, today.month, today.day);
-    final endOfDay = startOfDay.add(const Duration(days: 1));
-
+    // 2. Today's orders — scoped to business day with safety limit
     Query<Map<String, dynamic>> ordersQuery = FirebaseFirestore.instance
         .collection('Orders')
-        .where('timestamp',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
-        .where('timestamp', isLessThan: Timestamp.fromDate(endOfDay));
+        .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
+        .where('timestamp', isLessThan: endOfBusinessDay);
 
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
@@ -215,16 +215,18 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
     }
 
-    _todayOrdersSub = ordersQuery.snapshots().listen((snapshot) {
+    _todayOrdersSub = ordersQuery.limit(500).snapshots().listen((snapshot) {
       if (mounted) {
         setState(() => _totalOrdersToday = snapshot.docs.length);
       }
     });
 
-    // 3. Delivered orders
+    // 3. Delivered orders — SCOPED TO TODAY (was unbounded ALL-TIME listener)
     Query<Map<String, dynamic>> deliveredQuery = FirebaseFirestore.instance
         .collection('Orders')
-        .where('status', isEqualTo: 'delivered');
+        .where('status', isEqualTo: 'delivered')
+        .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
+        .where('timestamp', isLessThan: endOfBusinessDay);
 
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
@@ -236,7 +238,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
     }
 
-    _deliveredOrdersSub = deliveredQuery.snapshots().listen((snapshot) {
+    _deliveredOrdersSub = deliveredQuery.limit(500).snapshots().listen((snapshot) {
       double totalRating = 0;
       int ratedCount = 0;
       double totalDuration = 0;
@@ -272,10 +274,12 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
     });
 
-    // 4. Active incidents
+    // 4. Active incidents — SCOPED TO TODAY (was unbounded ALL-TIME listener)
     Query<Map<String, dynamic>> incidentsQuery = FirebaseFirestore.instance
         .collection('Orders')
-        .where('status', whereIn: ['issue', 'cancelled']);
+        .where('status', whereIn: ['issue', 'cancelled'])
+        .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
+        .where('timestamp', isLessThan: endOfBusinessDay);
 
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
@@ -287,7 +291,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
     }
 
-    _incidentsSub = incidentsQuery.snapshots().listen((snapshot) {
+    _incidentsSub = incidentsQuery.limit(200).snapshots().listen((snapshot) {
       if (mounted) {
         setState(() => _activeIncidents = snapshot.docs.length);
       }
@@ -2508,7 +2512,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                       _SectionTitle('Status & Availability'),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                        initialValue: _status,
+                        value: _status,
                         decoration: inputDecoration.copyWith(
                           labelText: 'Status',
                           prefixIcon:

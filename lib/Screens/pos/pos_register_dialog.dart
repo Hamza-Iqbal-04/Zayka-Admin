@@ -3,8 +3,10 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import '../../../../services/pos/pos_register_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/TimeUtils.dart';
 
 /// Dialog shown when POS starts for the day — cashier enters opening balance
 class PosRegisterOpeningDialog extends StatefulWidget {
@@ -206,7 +208,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'A register from ${_staleSession!.openedAt.toLocal().toString().split(' ')[0]} was never closed. Force-close it now to ensure session analytics remain accurate.',
+                                'A register from ${DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(_staleSession!.openedAt))} was never closed. Force-close it now to ensure session analytics remain accurate.',
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
@@ -692,7 +694,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     }
 
     final openedAt = widget.session.openedAt;
-    final duration = DateTime.now().difference(openedAt);
+    final duration = TimeUtils.nowQatar().difference(openedAt);
     final hoursOpen =
         '${duration.inHours}h ${duration.inMinutes.remainder(60)}m';
     final m = widget.metrics ?? RegisterSessionMetrics.empty();
@@ -1144,7 +1146,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
     setState(() => _isClosing = true);
     final durationMinutes =
-        DateTime.now().difference(widget.session.openedAt).inMinutes;
+        TimeUtils.nowQatar().difference(widget.session.openedAt).inMinutes;
 
     try {
       await widget.registerService.closeRegister(

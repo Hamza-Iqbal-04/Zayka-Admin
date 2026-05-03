@@ -1108,7 +1108,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
               ),
               child: Icon(_isActive ? Icons.check_circle : Icons.cancel, color: _isActive ? Colors.green : Colors.red, size: 20),
             ),
-            activeThumbColor: Theme.of(context).colorScheme.primary,
+            activeColor: Theme.of(context).colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),
@@ -1186,7 +1186,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
               SwitchListTile(
                 title: Text('Limited Time', style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13)),
                 value: _isLimitedTime,
-                activeThumbColor: Theme.of(context).colorScheme.primary,
+                activeColor: Theme.of(context).colorScheme.primary,
                 onChanged: (v) => setState(() => _isLimitedTime = v),
               ),
               if (_isLimitedTime)

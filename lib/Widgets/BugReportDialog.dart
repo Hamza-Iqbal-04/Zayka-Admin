@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../main.dart';
-import '../services/bug_report_service.dart';
+import '../services/bug_report/bug_report_service.dart';
 
 /// A premium-styled dialog for reporting bugs.
 ///

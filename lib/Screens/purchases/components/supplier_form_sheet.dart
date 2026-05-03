@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../../Models/inventory/supplier.dart';
 import '../../../Models/IngredientModel.dart';
-import '../../../services/ingredients/IngredientService.dart';
-import '../../../services/inventory/PurchaseOrderService.dart';
+import '../../../services/ingredients/ingredient_service.dart';
+import '../../../services/inventory/purchase_order_service.dart';
 import 'package:provider/provider.dart';
 
 class SupplierFormSheet extends StatefulWidget {
@@ -283,7 +283,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                 subtitle: Text(_isActive ? 'Supplier is active' : 'Supplier is inactive'),
                 value: _isActive,
                 onChanged: (val) => setState(() => _isActive = val),
-                activeThumbColor: Theme.of(context).colorScheme.primary,
+                activeColor: Theme.of(context).colorScheme.primary,
               ),
               const SizedBox(height: 32),
               SizedBox(

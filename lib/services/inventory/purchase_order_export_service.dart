@@ -7,8 +7,8 @@ import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
-import 'CsvExportService.dart';
-import '../Models/inventory/purchase_order.dart';
+import '../export/csv_export_service.dart';
+import '../../Models/inventory/purchase_order.dart';
 
 class PurchaseOrderExportService {
   static Future<void> exportOrders(

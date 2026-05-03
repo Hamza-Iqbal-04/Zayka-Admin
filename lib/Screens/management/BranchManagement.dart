@@ -2208,7 +2208,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                 value: _isOpen,
                                 onChanged: (value) =>
                                     setState(() => _isOpen = value),
-                                activeThumbColor: Colors.green,
+                                activeColor: Colors.green,
                                 inactiveTrackColor: Colors.red.withOpacity(0.5),
                                 inactiveThumbColor: Colors.red,
                                 secondary: Icon(
@@ -2226,7 +2226,7 @@ class _BranchDialogState extends State<BranchDialog> {
                                 value: _isCentralKitchen,
                                 onChanged: (value) =>
                                     setState(() => _isCentralKitchen = value),
-                                activeThumbColor: Theme.of(context).colorScheme.primary,
+                                activeColor: Theme.of(context).colorScheme.primary,
                                 inactiveTrackColor: Colors.grey.withOpacity(0.3),
                                 inactiveThumbColor: Colors.grey,
                                 secondary: Icon(
@@ -2528,7 +2528,7 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
       child: Switch(
         value: _isOpen,
         onChanged: _onToggle,
-        activeThumbColor: Colors.green,
+        activeColor: Colors.green,
         inactiveThumbColor: Colors.red,
         inactiveTrackColor: Colors.red.withOpacity(0.5),
       ),

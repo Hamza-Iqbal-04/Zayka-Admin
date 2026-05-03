@@ -16,7 +16,7 @@ import '../../constants.dart';
 import '../pos/pos_payment_dialog.dart';
 import '../../services/pos/pos_models.dart';
 import '../../utils/responsive_helper.dart';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/global_search_service.dart';
 
 class OrdersScreenLarge extends StatefulWidget {
   final String? initialOrderType;

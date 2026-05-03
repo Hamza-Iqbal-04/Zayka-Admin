@@ -7,7 +7,7 @@ import 'package:rxdart/rxdart.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../constants.dart';
-import '../ingredients/IngredientService.dart';
+import '../ingredients/ingredient_service.dart';
 
 enum MenuItemStockSeverity { ok, low, out }
 

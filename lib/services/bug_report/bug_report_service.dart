@@ -4,7 +4,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 // Conditional imports for web device info
 import 'bug_report_web_stub.dart'
-    if (dart.library.html) 'bug_report_web_impl.dart' as web_info;
+    if (dart.library.js_interop) 'bug_report_web_impl.dart' as web_info;
 
 /// Service for submitting and managing bug reports via Firestore.
 class BugReportService {

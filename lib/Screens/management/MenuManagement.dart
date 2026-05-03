@@ -12,8 +12,8 @@ import '../large/MenuManagementScreenLarge.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
-import '../../services/ingredients/RecipeService.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/ingredients/recipe_service.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import '../../utils/currency_formatter.dart';
 
 class InventoryScreen extends StatefulWidget {

@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 // Conditional imports for web-only APIs
 import 'app_update_web_stub.dart'
-    if (dart.library.html) 'app_update_web_impl.dart' as web_update;
+    if (dart.library.js_interop) 'app_update_web_impl.dart' as web_update;
 
 /// Service that listens for remote "force update" signals from Firestore
 /// and clears the browser cache + hard-reloads for all active web clients.

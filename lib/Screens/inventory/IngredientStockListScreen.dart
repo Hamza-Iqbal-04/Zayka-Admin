@@ -8,8 +8,8 @@ import '../../Models/RecipeModel.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../main.dart';
-import '../../services/ingredients/IngredientService.dart';
-import '../../services/inventory/InventoryService.dart';
+import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/inventory_service.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -2055,7 +2055,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
-                    initialValue: reason,
+                    value: reason,
                     items: const [
                       DropdownMenuItem(
                           value: 'correction', child: Text('Correction')),

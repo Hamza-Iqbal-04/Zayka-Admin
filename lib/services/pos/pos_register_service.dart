@@ -4,6 +4,7 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
+import '../../Widgets/TimeUtils.dart';
 
 class PosRegisterSession {
   final String id;
@@ -234,7 +235,7 @@ class PosRegisterService {
 
     final today = _todayString();
     final docRef = _db.collection('pos_registers').doc();
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
 
     // INDUSTRY GRADE: Use a transaction to atomically check + create.
     // This prevents the race condition where two devices both pass the
@@ -299,7 +300,8 @@ class PosRegisterService {
         .collection(AppConstants.collectionOrders)
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
-            isGreaterThan: DateTime.now().subtract(const Duration(hours: 24)))
+            isGreaterThan: Timestamp.fromDate(
+                TimeUtils.nowQatar().subtract(const Duration(hours: 24))))
         .where('status', whereIn: [
           AppConstants.statusPending,
           AppConstants.statusPreparing,
@@ -330,6 +332,7 @@ class PosRegisterService {
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(openedAt))
+        .limit(2000)
         .get();
 
     int totalOrders = 0;
@@ -533,7 +536,7 @@ class PosRegisterService {
   }
 
   String _todayString() {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 

@@ -18,29 +18,29 @@ import 'Widgets/Authorization.dart';
 import 'Widgets/RestaurantStatusService.dart';
 import 'Widgets/notification.dart';
 import 'Widgets/FCM_Service.dart';
-import 'services/ingredients/IngredientService.dart';
-import 'services/ingredients/RecipeService.dart';
-import 'services/inventory/InventoryService.dart';
-import 'services/inventory/PurchaseOrderService.dart';
-import 'services/inventory/WasteService.dart';
+import 'services/ingredients/ingredient_service.dart';
+import 'services/ingredients/recipe_service.dart';
+import 'services/inventory/inventory_service.dart';
+import 'services/inventory/purchase_order_service.dart';
+import 'services/inventory/waste_service.dart';
 import 'firebase_options.dart';
 import 'constants.dart'; // ✅ Added
 import 'Widgets/AccessDeniedWidget.dart'; // ✅ Added
 import 'Widgets/BranchFilterService.dart'; // ✅ Branch filter for multi-branch users
-import 'services/DashboardThemeService.dart'; // ✅ Added for Dashboard Dark/Light Theme
+import 'services/core/dashboard_theme_service.dart'; // ✅ Added for Dashboard Dark/Light Theme
 import 'services/pos/pos_service.dart';
 import 'services/staff/staff_service.dart';
 import 'services/ai/ai_cache_service.dart';
-import 'services/app_update_service.dart'; // ✅ Force cache clear & reload
+import 'services/app/app_update_service.dart'; // ✅ Force cache clear & reload
 import 'services/ai/gemini_service.dart';
 import 'services/ai/ai_data_fetcher.dart';
 import 'services/ai/ai_insights_service.dart';
 import 'services/expenses/expense_service.dart'; // ✅ Added
-import 'services/inventory/CKAlertService.dart'; // ✅ CK Alerts
+import 'services/inventory/ck_alert_service.dart'; // ✅ CK Alerts
 import 'services/staff/attendance_config_service.dart'; // ✅ Attendance Config
 import 'services/staff/attendance_auto_absent_service.dart'; // ✅ Auto-Absent Timer
-import 'services/core/GlobalSearchService.dart';
-import 'services/core/ScreenActionService.dart';
+import 'services/core/global_search_service.dart';
+import 'services/core/screen_action_service.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 

@@ -40,7 +40,7 @@ class BusinessPerformancePanel extends StatelessWidget {
     }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: ordersQuery.snapshots(),
+      stream: ordersQuery.limit(500).snapshots(),
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return Center(child: CircularProgressIndicator(color: primaryColor));

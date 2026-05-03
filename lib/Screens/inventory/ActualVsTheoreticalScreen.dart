@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/VarianceAnalysisService.dart';
-import '../../services/inventory/ReplenishmentService.dart';
+import '../../services/inventory/variance_analysis_service.dart';
+import '../../services/inventory/replenishment_service.dart';
 import '../../Models/inventory/stock_status.dart';
 
 /// Actual vs Theoretical Stock Variance Analysis Screen.

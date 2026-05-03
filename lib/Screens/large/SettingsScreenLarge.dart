@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/global_search_service.dart';
 
 import '../../Widgets/Authorization.dart'; // For AuthService
 import '../../Widgets/Permissions.dart'; // For permission constants
 import '../../Widgets/BugReportDialog.dart'; // ✅ Bug Reporting
 import '../../main.dart'; // UserScopeService
-import '../../services/DashboardThemeService.dart'; // ✅ Added
-import '../../services/app_update_service.dart'; // ✅ Force Update
+import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
+import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../../Widgets/notification.dart'; // ✅ Added
 
 import 'analytics_screen_large.dart';

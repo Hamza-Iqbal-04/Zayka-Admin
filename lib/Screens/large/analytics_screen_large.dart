@@ -11,6 +11,7 @@ import '../../main.dart'; // UserScopeService
 import '../../constants.dart';
 import '../../services/staff/staff_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/TimeUtils.dart';
 
 class AnalyticsScreenLarge extends StatefulWidget {
   const AnalyticsScreenLarge({super.key});
@@ -1912,13 +1913,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       Color appTextVariant,
       Color chartLabelColor,
       Color chartGridColor) {
-    // Last 7 days
-    final now = DateTime.now();
+    // Last 7 days using Qatar Time to prevent timezone offset mismatches
+    final now = TimeUtils.nowQatar();
     final sevenDaysAgo = now.subtract(const Duration(days: 6));
-    final startStr =
-        '${sevenDaysAgo.year}-${sevenDaysAgo.month.toString().padLeft(2, '0')}-${sevenDaysAgo.day.toString().padLeft(2, '0')}';
-    final endStr =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final startStr = '${sevenDaysAgo.year}-${sevenDaysAgo.month.toString().padLeft(2, '0')}-${sevenDaysAgo.day.toString().padLeft(2, '0')}';
+    final endStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
     Query query = FirebaseFirestore.instance
         .collection('attendance')
@@ -1988,7 +1987,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         // ── Compute KPIs ────────────────────────────────────────────────────
         int totalRecords = records.length;
         int presentCount = records
-            .where((r) => ['present', 'early', 'regularized', 'overtime']
+            .where((r) => ['present', 'early', 'regularized', 'overtime', 'unscheduled_present']
                 .contains(r['status']))
             .length;
         int lateCount = records
@@ -2027,7 +2026,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           final label = '$m/$day';
           if (!dayData.containsKey(label)) continue;
           final status = r['status'] as String? ?? '';
-          if (['present', 'early', 'regularized', 'overtime']
+          if (['present', 'early', 'regularized', 'overtime', 'unscheduled_present']
               .contains(status)) {
             dayData[label]!['present'] = (dayData[label]!['present'] ?? 0) + 1;
           } else if (['late', 'very_late', 'partial_shift'].contains(status)) {
@@ -2166,7 +2165,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             const SizedBox(height: 24),
 
             // Charts row
-            IntrinsicHeight(
+            SizedBox(
+              height: 380, // Fixed height allows Expanded charts to render
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2385,7 +2385,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 isVisible: true,
                 textStyle: TextStyle(color: appText, fontSize: 11),
               ),
-              tooltipBehavior: TooltipBehavior(enable: true),
+              tooltipBehavior: TooltipBehavior(enable: false),
               series: <CartesianSeries<Map<String, dynamic>, String>>[
                 StackedColumnSeries<Map<String, dynamic>, String>(
                   name: 'Present',
@@ -2463,7 +2463,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 textStyle: TextStyle(color: appText, fontSize: 11),
                 overflowMode: LegendItemOverflowMode.wrap,
               ),
-              tooltipBehavior: TooltipBehavior(enable: true),
+              tooltipBehavior: TooltipBehavior(enable: false),
               series: <CircularSeries>[
                 DoughnutSeries<Map<String, dynamic>, String>(
                   dataSource: donutData,

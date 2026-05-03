@@ -1,6 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
-import '../ingredients/IngredientService.dart';
+import '../ingredients/ingredient_service.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;

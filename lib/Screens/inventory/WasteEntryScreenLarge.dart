@@ -7,7 +7,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart' as intl;
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/WasteService.dart';
+import '../../services/inventory/waste_service.dart';
 
 class WasteEntryScreenLarge extends StatefulWidget {
   const WasteEntryScreenLarge({super.key});

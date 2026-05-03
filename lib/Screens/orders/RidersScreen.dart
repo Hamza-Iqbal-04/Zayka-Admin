@@ -2268,7 +2268,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               color: Colors.grey[700])),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
-                        initialValue: _status,
+                        value: _status,
                         decoration: inputDecoration.copyWith(
                           labelText: 'Status',
                           prefixIcon: const Icon(Icons.signal_wifi_4_bar,
@@ -2317,7 +2317,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                               contentPadding: EdgeInsets.zero,
                               title: const Text('Is Active Account'),
                               value: _isActive,
-                              activeThumbColor: Theme.of(context).colorScheme.primary,
+                              activeColor: Theme.of(context).colorScheme.primary,
                               onChanged: (v) => setState(() => _isActive = v),
                             ),
                             const Divider(height: 1),
@@ -2331,7 +2331,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                                   style: TextStyle(
                                       color: Colors.grey[600], fontSize: 12)),
                               value: _isAvailable,
-                              activeThumbColor: Theme.of(context).colorScheme.primary,
+                              activeColor: Theme.of(context).colorScheme.primary,
                               onChanged: (v) => setState(() => _isAvailable = v),
                             ),
                           ],

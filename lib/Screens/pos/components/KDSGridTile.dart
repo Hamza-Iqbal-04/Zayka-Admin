@@ -4,6 +4,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../../../../constants.dart';
+import '../../../../../Widgets/TimeUtils.dart';
 import 'kds_constants.dart';
 
 class KDSGridTile extends StatelessWidget {
@@ -29,7 +30,7 @@ class KDSGridTile extends StatelessWidget {
     final items = (data['items'] ?? []) as List<dynamic>;
     final timestamp = data['timestamp'] as Timestamp?;
     final elapsed = timestamp != null
-        ? DateTime.now().difference(timestamp.toDate()).inMinutes
+        ? TimeUtils.nowQatar().difference(timestamp.toDate()).inMinutes
         : 0;
 
     final orderNum = OrderNumberHelper.getDisplayNumber(

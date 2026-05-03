@@ -3,16 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/PurchaseOrderService.dart';
-import '../../services/inventory/SupplierImportService.dart';
+import '../../services/inventory/purchase_order_service.dart';
+import '../../services/inventory/supplier_import_service.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/IngredientModel.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import 'components/supplier_card.dart';
 import 'components/supplier_form_sheet.dart';
 import '../../Widgets/AppScreenHeader.dart';
-import '../../services/core/GlobalSearchService.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../services/core/global_search_service.dart';
+import '../../services/core/screen_action_service.dart';
 
 class SuppliersScreen extends StatefulWidget {
   const SuppliersScreen({

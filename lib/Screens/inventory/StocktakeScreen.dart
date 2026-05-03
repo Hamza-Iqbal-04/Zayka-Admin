@@ -11,8 +11,8 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
-import '../../services/inventory/InventoryService.dart';
-import '../../services/CsvExportService.dart';
+import '../../services/inventory/inventory_service.dart';
+import '../../services/export/csv_export_service.dart';
 import '../../utils/currency_formatter.dart';
 
 
@@ -749,7 +749,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           Switch(
             value: _blindCountMode,
             onChanged: (v) => setState(() => _blindCountMode = v),
-            activeThumbColor: Theme.of(context).colorScheme.primary,
+            activeColor: Theme.of(context).colorScheme.primary,
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
         ],

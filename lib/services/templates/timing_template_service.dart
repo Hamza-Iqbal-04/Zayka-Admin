@@ -1,6 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import '../Models/timing_template.dart';
-import '../constants.dart';
+import '../../Models/timing_template.dart';
+import '../../constants.dart';
 
 class TimingTemplateService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;

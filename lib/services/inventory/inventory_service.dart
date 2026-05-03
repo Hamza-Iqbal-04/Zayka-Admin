@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
-import '../ingredients/IngredientService.dart';
+import '../ingredients/ingredient_service.dart';
 import '../ingredients/ingredient_usage_history_service.dart';
 
 import '../pos/bulk_order_service.dart';

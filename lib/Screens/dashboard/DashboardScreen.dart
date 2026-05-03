@@ -13,7 +13,7 @@ import '../../Widgets/BranchFilterService.dart'; // ✅ Branch filter
 import '../../Widgets/OrderUIComponents.dart'; // ✅ Shared UI components
 import '../../Widgets/CancellationDialog.dart'; // ✅ Shared cancellation dialog
 import '../../utils/responsive_helper.dart'; // ✅ Responsive utility
-import '../../services/DashboardThemeService.dart';
+import '../../services/core/dashboard_theme_service.dart';
 import '../../services/pos/pos_register_service.dart'; // ✅ Added for Dark/Light Theme
 import '../large/DashboardScreenLarge.dart'; // ✅ Large Screen Implementation
 import '../../Widgets/BusinessPerformancePanel.dart';

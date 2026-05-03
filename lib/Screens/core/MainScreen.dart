@@ -24,13 +24,14 @@ import '../../Widgets/ai/ask_qore_chat_sheet.dart';
 import '../expenses/ExpensesScreen.dart';
 import '../../Widgets/Authorization.dart';
 import '../inventory/CentralKitchenScreen.dart';
-import '../../services/inventory/CKAlertService.dart';
+import '../../services/inventory/ck_alert_service.dart';
 import '../../services/staff/attendance_config_service.dart';
 import '../../services/staff/attendance_auto_absent_service.dart';
 import '../attendance/AttendanceScreen.dart';
-import '../../services/core/GlobalSearchService.dart';
-import '../../services/core/ScreenActionService.dart';
+import '../../services/core/global_search_service.dart';
+import '../../services/core/screen_action_service.dart';
 import '../large/analytics_screen_large.dart';
+import '../../Widgets/HelpCenterDialog.dart';
 
 // ── NEW: Helper class for Submenus ──
 class SidebarSection {
@@ -476,7 +477,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onChanged: (newValue) {
               _showStatusChangeConfirmation(newValue);
             },
-            activeThumbColor: Colors.green,
+            activeColor: Colors.green,
             activeTrackColor: Colors.green[100],
             inactiveThumbColor: Colors.red,
             inactiveTrackColor: Colors.red[100],
@@ -2070,7 +2071,7 @@ class _HomeScreenState extends State<HomeScreen> {
               color: Colors.transparent,
               child: InkWell(
                 onTap: () {
-                  // Navigate to help/support
+                  HelpCenterDialog.show(context);
                 },
                 borderRadius: BorderRadius.circular(12),
                 child: Container(
@@ -3038,7 +3039,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                               value: isOpen,
                               onChanged: (val) =>
                                   _toggleBranch(branch['id'], val),
-                              activeThumbColor: Colors.green,
+                              activeColor: Colors.green,
                               inactiveThumbColor: Colors.red,
                             ),
                     ),

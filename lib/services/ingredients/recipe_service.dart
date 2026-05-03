@@ -1,7 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Models/RecipeModel.dart';
-import 'IngredientService.dart';
+import 'ingredient_service.dart';
 
 class RecipeService {
   final _db = FirebaseFirestore.instance;

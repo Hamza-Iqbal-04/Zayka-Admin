@@ -12,7 +12,7 @@ import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../utils/currency_formatter.dart';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/global_search_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Date Preset Enum

@@ -5,8 +5,8 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../services/expenses/expense_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
-import '../../services/document_upload_service.dart';
-import '../../services/DashboardThemeService.dart';
+import '../../services/upload/document_upload_service.dart';
+import '../../services/core/dashboard_theme_service.dart';
 
 class ExpenseFormSheet extends StatefulWidget {
   final ExpenseModel? expenseToEdit;
@@ -227,7 +227,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
         : null;
 
     return DropdownButtonFormField<String>(
-      initialValue: selectedValue,
+      value: selectedValue,
       decoration: const InputDecoration(labelText: 'Branch *'),
       items: branchIds
           .map(
@@ -427,7 +427,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           const SizedBox(width: 16),
                           Expanded(
                             child: DropdownButtonFormField<ExpenseFrequency>(
-                              initialValue: _frequency,
+                              value: _frequency,
                               decoration:
                                   const InputDecoration(labelText: 'Frequency'),
                               items: ExpenseFrequency.values
@@ -445,7 +445,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<ExpenseCategory>(
-                              initialValue: _category,
+                              value: _category,
                               decoration:
                                   const InputDecoration(labelText: 'Category'),
                               items: ExpenseCategory.values
@@ -473,7 +473,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                       const SizedBox(height: 16),
                       if (widget.expenseToEdit != null) ...[
                         DropdownButtonFormField<ExpenseStatus>(
-                          initialValue: _status,
+                          value: _status,
                           decoration:
                               const InputDecoration(labelText: 'Status'),
                           items: ExpenseStatus.values

@@ -5,7 +5,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
-import '../ingredients/IngredientService.dart';
+import '../ingredients/ingredient_service.dart';
 import 'bulk_order_model.dart';
 
 class BulkOrderService {

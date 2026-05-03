@@ -82,7 +82,7 @@ class PurchaseOrderFilters extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     DropdownButtonFormField<String>(
-                      initialValue: tempStatus,
+                      value: tempStatus,
                       decoration: const InputDecoration(labelText: 'Order Status', border: OutlineInputBorder()),
                       items: const [
                         DropdownMenuItem(value: 'all', child: Text('All Statuses')),
@@ -96,7 +96,7 @@ class PurchaseOrderFilters extends StatelessWidget {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String?>(
-                      initialValue: tempSupplierId,
+                      value: tempSupplierId,
                       decoration: const InputDecoration(labelText: 'Supplier', border: OutlineInputBorder()),
                       items: [
                         const DropdownMenuItem(value: null, child: Text('All Suppliers')),

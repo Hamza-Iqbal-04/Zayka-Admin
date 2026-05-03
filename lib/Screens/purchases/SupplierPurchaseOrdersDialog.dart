@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import '../../services/inventory/PurchaseOrderService.dart';
+import '../../services/inventory/purchase_order_service.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';

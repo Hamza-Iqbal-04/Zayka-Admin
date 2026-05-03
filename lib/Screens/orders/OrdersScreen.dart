@@ -18,7 +18,7 @@ import '../../Widgets/OrderUIComponents.dart'; // ✅ Shared UI components
 import '../../utils/responsive_helper.dart'; // ✅ Responsive utility
 import '../large/OrdersScreenLarge.dart'; // ✅ Large Screen Implementation
 import '../../utils/currency_formatter.dart';
-import '../../services/core/GlobalSearchService.dart';
+import '../../services/core/global_search_service.dart';
 
 // Service for handling cross-screen order selection/highlighting
 class OrderSelectionService {

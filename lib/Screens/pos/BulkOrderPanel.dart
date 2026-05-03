@@ -14,7 +14,7 @@ import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
-import '../../services/inventory/InventoryService.dart';
+import '../../services/inventory/inventory_service.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 
@@ -1269,7 +1269,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           .compareTo((b.value['name'] ?? b.key).toString()));
 
     return DropdownButtonFormField<String>(
-      initialValue: _selectedTableId,
+      value: _selectedTableId,
       decoration: _inputDeco(
           hint: 'Select a table (optional)',
           icon: Icons.table_bar_rounded),

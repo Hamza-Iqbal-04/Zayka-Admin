@@ -5,10 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../Models/IngredientModel.dart';
-import '../services/ingredients/IngredientService.dart';
+import '../services/ingredients/ingredient_service.dart';
 import 'package:provider/provider.dart';
 import '../Models/inventory/supplier.dart';
-import '../services/inventory/PurchaseOrderService.dart';
+import '../services/inventory/purchase_order_service.dart';
 import 'BarcodeScannerListener.dart';
 
 class IngredientFormSheet extends StatefulWidget {
@@ -337,7 +337,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     title: const Text('Active Ingredient',
                         style: TextStyle(fontWeight: FontWeight.w600)),
                     value: _isActive,
-                    activeThumbColor: Theme.of(context).colorScheme.primary,
+                    activeColor: Theme.of(context).colorScheme.primary,
                     onChanged: (v) => setState(() => _isActive = v),
                   ),
 
@@ -437,7 +437,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                   children: [
                     Expanded(
                       child: DropdownButtonFormField<String>(
-                        initialValue: _category,
+                        value: _category,
                         decoration: InputDecoration(
                           labelText: 'Category *',
                           prefixIcon: const Icon(Icons.category_outlined),
@@ -456,7 +456,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     const SizedBox(width: 16),
                     Expanded(
                       child: DropdownButtonFormField<String>(
-                        initialValue: _unit,
+                        value: _unit,
                         decoration: InputDecoration(
                           labelText: 'Unit *',
                           prefixIcon: const Icon(Icons.scale_outlined),
@@ -540,7 +540,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       style: TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: const Text('Requires expiration tracking (FIFO)'),
                   value: _isPerishable,
-                  activeThumbColor: Theme.of(context).colorScheme.primary,
+                  activeColor: Theme.of(context).colorScheme.primary,
                   onChanged: (v) {
                     setState(() {
                       _isPerishable = v;

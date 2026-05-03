@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
-import '../services/ExportReportService.dart';
+import '../services/export/export_report_service.dart';
 
 class ExportReportDialog extends StatefulWidget {
   /// Pre-selected sections based on the context screen

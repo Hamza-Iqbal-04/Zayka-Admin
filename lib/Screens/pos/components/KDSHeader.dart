@@ -2,6 +2,7 @@
 // Clean, industry-grade KDS header with date filter and layout toggle
 
 import 'package:flutter/material.dart';
+import '../../../../../Widgets/TimeUtils.dart';
 
 class KDSHeader extends StatelessWidget {
   final bool isDark;
@@ -154,7 +155,7 @@ class KDSHeader extends StatelessWidget {
     return StreamBuilder(
       stream: Stream.periodic(const Duration(seconds: 1)),
       builder: (context, _) {
-        final now = DateTime.now();
+        final now = TimeUtils.nowQatar();
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(

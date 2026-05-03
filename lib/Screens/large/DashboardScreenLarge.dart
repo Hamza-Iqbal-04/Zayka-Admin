@@ -8,13 +8,13 @@ import '../../Widgets/BranchFilterService.dart';
 
 import '../../constants.dart';
 import '../../main.dart';
-import '../../services/DashboardThemeService.dart';
+import '../../services/core/dashboard_theme_service.dart';
 import '../../Widgets/BusinessPerformancePanel.dart';
-import '../../services/inventory/InventoryService.dart';
+import '../../services/inventory/inventory_service.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Widgets/ai/morning_briefing_card.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
-import '../../services/analytics/ProfitLossService.dart';
+import '../../services/analytics/profit_loss_service.dart';
 import '../../services/staff/staff_service.dart';
 import '../management/StaffManagementScreen.dart';
 import '../analytics/AnalyticsScreen.dart';
@@ -111,70 +111,78 @@ class DashboardScreenLarge extends StatelessWidget {
       )
     ];
 
-    return Scaffold(
-      backgroundColor:
-          Colors.transparent, // ✅ Let MainScreen canvas show through
-      body: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1400),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // 1. AI Alerts & Briefing
-                      _buildPremiumWrapper(
-                          const AnomalyAlertsBanner(), premiumShadow, 24),
-                      const SizedBox(height: 16),
-                      _buildPremiumWrapper(
-                          MorningBriefingCard(
+    // ✅ CONSOLIDATED STREAM: Single StreamProvider for today's orders
+    // This replaces 3 separate Firestore listeners with 1, cutting read costs by ~66%
+    final todayOrdersStream = _getTodayOrdersStream(context);
+
+    return StreamProvider<QuerySnapshot<Map<String, dynamic>>?>.value(
+      value: todayOrdersStream,
+      initialData: null,
+      child: Scaffold(
+        backgroundColor:
+            Colors.transparent, // ✅ Let MainScreen canvas show through
+        body: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(32),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1400),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 1. AI Alerts & Briefing
+                        _buildPremiumWrapper(
+                            const AnomalyAlertsBanner(), premiumShadow, 24),
+                        const SizedBox(height: 16),
+                        _buildPremiumWrapper(
+                            MorningBriefingCard(
+                                branchIds: branchFilter
+                                    .getFilterBranchIds(userScope.branchIds)),
+                            premiumShadow,
+                            24),
+                        const SizedBox(height: 32),
+
+                        // 2. Live Order Flow (Moved up as requested)
+                        _buildChartSection(context, primary, isDark, cardBg,
+                            glassBorder, premiumShadow),
+                        const SizedBox(height: 40),
+
+                        // 3. Grouped KPIs
+                        _buildSectionTitle('Key Performance Indicators', isDark),
+                        const SizedBox(height: 16),
+                        _buildKpiCardsRow(context, primary, isDark, cardBg,
+                            glassBorder, premiumShadow),
+                        const SizedBox(height: 40),
+
+                        // 4. Business Performance & Tables
+                        _buildPremiumWrapper(
+                            BusinessPerformancePanel(
                               branchIds: branchFilter
-                                  .getFilterBranchIds(userScope.branchIds)),
-                          premiumShadow,
-                          24),
-                      const SizedBox(height: 32),
+                                  .getFilterBranchIds(userScope.branchIds),
+                              primaryColor: primary,
+                              surfaceColor: cardBg,
+                              textColor: theme.textTheme.bodyLarge?.color ??
+                                  Colors.black,
+                            ),
+                            premiumShadow,
+                            24),
+                        const SizedBox(height: 32),
 
-                      // 2. Live Order Flow (Moved up as requested)
-                      _buildChartSection(context, primary, isDark, cardBg,
-                          glassBorder, premiumShadow),
-                      const SizedBox(height: 40),
-
-                      // 3. Grouped KPIs
-                      _buildSectionTitle('Key Performance Indicators', isDark),
-                      const SizedBox(height: 16),
-                      _buildKpiCardsRow(context, primary, isDark, cardBg,
-                          glassBorder, premiumShadow),
-                      const SizedBox(height: 40),
-
-                      // 4. Business Performance & Tables
-                      _buildPremiumWrapper(
-                          BusinessPerformancePanel(
-                            branchIds: branchFilter
-                                .getFilterBranchIds(userScope.branchIds),
-                            primaryColor: primary,
-                            surfaceColor: cardBg,
-                            textColor: theme.textTheme.bodyLarge?.color ??
-                                Colors.black,
-                          ),
-                          premiumShadow,
-                          24),
-                      const SizedBox(height: 32),
-
-                      _buildSectionTitle('Live Operations', isDark),
-                      const SizedBox(height: 16),
-                      _buildRecentOrdersTable(context, primary, isDark, cardBg,
-                          glassBorder, premiumShadow),
-                      const SizedBox(height: 40),
-                    ],
+                        _buildSectionTitle('Live Operations', isDark),
+                        const SizedBox(height: 16),
+                        _buildRecentOrdersTable(context, primary, isDark, cardBg,
+                            glassBorder, premiumShadow),
+                        const SizedBox(height: 40),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -217,27 +225,37 @@ class DashboardScreenLarge extends StatelessWidget {
     final ridersStream = _getActiveRidersStream(context);
     final ingredientsStream = _getIngredientsStream(context);
     final clockedInStream = _getClockedInStaffStream(context);
-    final ckTransfersStream = FirebaseFirestore.instance
-        .collection(AppConstants.collectionStockTransfers)
-        .where('status', isEqualTo: AppConstants.transferStatusPending)
-        .snapshots();
-
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
+
+    final ckTransfersStream = () {
+      Query<Map<String, dynamic>> ckQuery = FirebaseFirestore.instance
+          .collection(AppConstants.collectionStockTransfers)
+          .where('status', isEqualTo: AppConstants.transferStatusPending);
+      // ✅ BRANCH FILTER: Non-SuperAdmin users should only see their own transfers
+      final filterIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+      if (filterIds.isNotEmpty && !userScope.isSuperAdmin) {
+        if (filterIds.length == 1) {
+          ckQuery = ckQuery.where('branchIds', arrayContains: filterIds.first);
+        } else {
+          ckQuery = ckQuery.where('branchIds', arrayContainsAny: filterIds.take(10).toList());
+        }
+      }
+      return ckQuery.limit(100).snapshots();
+    }();
+
     final pnlFuture = ProfitLossService().getPnLSnapshot(
         branchFilter.getFilterBranchIds(userScope.branchIds),
         DateTime(DateTime.now().year, DateTime.now().month, 1),
         DateTime.now());
 
-    return StreamProvider<QuerySnapshot<Map<String, dynamic>>?>.value(
-      value: _getTodayOrdersStream(context),
-      initialData: null,
-      child: Builder(
-        builder: (context) {
-          final snap = context.watch<QuerySnapshot<Map<String, dynamic>>?>();
-          final docs = snap?.docs ?? [];
-          final isLoading = snap == null;
+    // ✅ CONSOLIDATED: Use the shared StreamProvider instead of creating a new listener
+    return Builder(
+      builder: (context) {
+        final snap = context.watch<QuerySnapshot<Map<String, dynamic>>?>();
+        final docs = snap?.docs ?? [];
+        final isLoading = snap == null;
 
           final totalOrders = docs.length;
           final revenue =
@@ -463,8 +481,7 @@ class DashboardScreenLarge extends StatelessWidget {
             },
           );
         },
-      ),
-    );
+      );
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -480,16 +497,17 @@ class DashboardScreenLarge extends StatelessWidget {
         boxShadow: premiumShadow,
       ),
       padding: const EdgeInsets.all(32),
-      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: _getTodayOrdersStream(context),
-        builder: (context, snapshot) {
+      // ✅ CONSOLIDATED: Uses shared StreamProvider instead of separate listener
+      child: Builder(
+        builder: (context) {
+          final snapshot = context.watch<QuerySnapshot<Map<String, dynamic>>?>();
           List<_HourlyOrderData> hourlyData = [];
           double totalRevenue = 0;
           int totalOrders = 0;
           Map<int, int> hourlyCount = {};
 
-          if (snapshot.hasData) {
-            final docs = snapshot.data!.docs;
+          if (snapshot != null) {
+            final docs = snapshot.docs;
             totalOrders = docs.length;
             totalRevenue = OrderService.calculateRevenue(docs);
 
@@ -569,7 +587,7 @@ class DashboardScreenLarge extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        snapshot.hasData
+                        snapshot != null
                             ? CurrencyFormatter.format(totalRevenue)
                             : '...',
                         style: TextStyle(
@@ -721,10 +739,11 @@ class DashboardScreenLarge extends StatelessWidget {
         boxShadow: premiumShadow,
       ),
       clipBehavior: Clip.antiAlias,
-      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: _getTodayOrdersStream(context),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) {
+      // ✅ CONSOLIDATED: Uses shared StreamProvider instead of separate listener
+      child: Builder(
+        builder: (context) {
+          final snapshot = context.watch<QuerySnapshot<Map<String, dynamic>>?>();
+          if (snapshot == null) {
             return Padding(
               padding: const EdgeInsets.all(48),
               child: Center(
@@ -735,7 +754,7 @@ class DashboardScreenLarge extends StatelessWidget {
             );
           }
 
-          final orders = snapshot.data!.docs.take(8).toList();
+          final orders = snapshot.docs.take(8).toList();
           if (orders.isEmpty) {
             return Padding(
               padding: const EdgeInsets.all(48),
@@ -803,7 +822,7 @@ class DashboardScreenLarge extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Showing ${orders.length} of ${snapshot.data!.docs.length} orders',
+                      'Showing ${orders.length} of ${snapshot.docs.length} orders',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w500,

@@ -839,7 +839,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 const SizedBox(height: 16),
 
                 DropdownButtonFormField<String>(
-                  initialValue: _selectedRole,
+                  value: _selectedRole,
                   decoration: _buildInputDecoration('Role', Icons.work),
                   items: const [
                     DropdownMenuItem(
@@ -875,7 +875,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                       const SizedBox(width: 16),
                       Expanded(
                         child: DropdownButtonFormField<String>(
-                          initialValue: _vehicleType,
+                          value: _vehicleType,
                           decoration: _buildInputDecoration('Vehicle Type', Icons.local_shipping),
                           items: const [
                             DropdownMenuItem(value: 'car', child: Text('Car')),
@@ -900,7 +900,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     title: const Text('Active Account'),
                     subtitle: const Text('Allow this user to sign in'),
                     value: _isActive,
-                    activeThumbColor: Theme.of(context).colorScheme.primary,
+                    activeColor: Theme.of(context).colorScheme.primary,
                     contentPadding: EdgeInsets.zero,
                     onChanged: (val) => setState(() => _isActive = val),
                   ),

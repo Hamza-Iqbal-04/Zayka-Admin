@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../Models/timing_template.dart';
-import '../../services/timing_template_service.dart';
+import '../../services/templates/timing_template_service.dart';
 
 class TimingTemplatesManagement extends StatefulWidget {
   const TimingTemplatesManagement({super.key});

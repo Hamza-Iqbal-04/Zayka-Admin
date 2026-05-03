@@ -7,9 +7,9 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
-import '../../services/inventory/InventoryService.dart';
-import '../../services/inventory/PurchaseOrderService.dart';
-import '../../services/SinglePurchaseOrderPdfService.dart';
+import '../../services/inventory/inventory_service.dart';
+import '../../services/inventory/purchase_order_service.dart';
+import '../../services/inventory/single_purchase_order_pdf_service.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../utils/currency_formatter.dart';
 

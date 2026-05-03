@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
@@ -2183,7 +2184,7 @@ class _OccupancyDurationWidget extends StatelessWidget {
     return StreamBuilder(
       stream: Stream.periodic(const Duration(seconds: 30)),
       builder: (context, _) {
-        final duration = DateTime.now().difference(occupiedAt);
+        final duration = TimeUtils.nowQatar().difference(occupiedAt);
         final minutes = duration.inMinutes;
         final hours = duration.inHours;
         final remainingMinutes = minutes % 60;

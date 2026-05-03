@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/reservation_model.dart';
 import '../../services/pos/reservation_service.dart';
@@ -35,7 +36,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   final _phoneCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   int _partySize = 2;
-  DateTime _selectedDate = DateTime.now();
+  DateTime _selectedDate = TimeUtils.nowQatar();
   DateTime? _selectedTimeSlot;
   String? _selectedTableId;
   String? _selectedTableName;
@@ -60,7 +61,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       }
     });
     // Set default time slot to next full hour
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     _selectedTimeSlot = DateTime(now.year, now.month, now.day,
         now.hour + 1 > 23 ? 11 : now.hour + 1, 0);
   }
@@ -196,7 +197,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       _partySize = 2;
       _selectedTableId = null;
       _selectedTableName = null;
-      _selectedDate = DateTime.now();
+      _selectedDate = TimeUtils.nowQatar();
     });
   }
 
@@ -338,7 +339,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   }
 
   String _todayDateString() {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     const months = [
       '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
@@ -597,7 +598,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   }
 
   Widget _buildDatePicker(bool isDark) {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     return SizedBox(
       height: 44,
       child: ListView.builder(
@@ -742,7 +743,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
           .compareTo((b.value['name'] ?? b.key).toString()));
 
     return DropdownButtonFormField<String>(
-      initialValue: _selectedTableId,
+      value: _selectedTableId,
       decoration: _inputDecoration(
         hint: 'Select a table',
         icon: Icons.table_bar_rounded,

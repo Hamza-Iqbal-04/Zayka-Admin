@@ -191,6 +191,7 @@ class ExpenseService extends ChangeNotifier {
         .collection(AppConstants.collectionExpenses)
         .where('branchIds', arrayContainsAny: branchIds.take(10).toList())
         .orderBy('createdAt', descending: true)
+        .limit(500) // Safety net: cap expense document retrieval
         .snapshots()
         .map((snapshot) => snapshot.docs
             .map((doc) => ExpenseModel.fromFirestore(doc))

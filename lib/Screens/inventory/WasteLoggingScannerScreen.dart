@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Models/IngredientModel.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
 
 class WasteLoggingScannerScreen extends StatefulWidget {

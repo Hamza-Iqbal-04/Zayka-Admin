@@ -3,8 +3,8 @@ import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../../main.dart';
-import '../../services/inventory/PurchaseOrderService.dart';
-import '../../services/ingredients/IngredientService.dart';
+import '../../services/inventory/purchase_order_service.dart';
+import '../../services/ingredients/ingredient_service.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
 
 class ReceivePurchaseOrderScreen extends StatefulWidget {
@@ -526,7 +526,7 @@ class _ReceivePurchaseOrderScreenState
                 size: 20,
               ),
             ),
-            activeThumbColor: Theme.of(context).colorScheme.primary,
+            activeColor: Theme.of(context).colorScheme.primary,
           ),
           const Divider(height: 1, indent: 16, endIndent: 16),
           ListTile(

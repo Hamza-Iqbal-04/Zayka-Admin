@@ -750,7 +750,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
             title: Text('Active', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
             value: _isActive,
             onChanged: (v) => setState(() => _isActive = v),
-            activeThumbColor: Theme.of(context).colorScheme.primary,
+            activeColor: Theme.of(context).colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),
@@ -759,7 +759,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         const SizedBox(height: 24),
         _sectionHeader('Discount Value', Icons.sell_outlined),
         DropdownButtonFormField<String>(
-          initialValue: _typeCtrl.text.isEmpty ? 'percentage' : _typeCtrl.text,
+          value: _typeCtrl.text.isEmpty ? 'percentage' : _typeCtrl.text,
           style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
           decoration: InputDecoration(
             labelText: 'Type',

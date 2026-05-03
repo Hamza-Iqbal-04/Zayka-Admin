@@ -2,8 +2,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../services/inventory/WasteService.dart';
-import '../../services/CsvExportService.dart';
+import '../../services/inventory/waste_service.dart';
+import '../../services/export/csv_export_service.dart';
 import '../../main.dart';
 
 class WasteHistoryScreen extends StatefulWidget {
@@ -181,7 +181,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  initialValue: _reason,
+                  value: _reason,
                   decoration: const InputDecoration(labelText: 'Reason'),
                   items: const [
                     DropdownMenuItem(value: 'all', child: Text('All')),
@@ -203,7 +203,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  initialValue: _datePreset,
+                  value: _datePreset,
                   decoration: const InputDecoration(labelText: 'Date Range'),
                   items: const [
                     DropdownMenuItem(value: 'all', child: Text('All Time')),

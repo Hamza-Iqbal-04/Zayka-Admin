@@ -12,6 +12,7 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/CancellationDialog.dart';
+import '../../../../Widgets/TimeUtils.dart';
 import 'components/kds_constants.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../Widgets/PrintingService.dart';
@@ -107,7 +108,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   DateTime get _dateStart {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final today = DateTime(now.year, now.month, now.day);
     switch (_dateRange) {
       case 'yesterday':
@@ -147,7 +148,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }
     // Client-side sort: oldest first (most urgent at top-left)
     // Applied in the StreamBuilder after snapshot arrives.
-    return query.snapshots();
+    return query.limit(200).snapshots();
   }
 
   @override
@@ -184,7 +185,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     final cancelledAt = (data['cancelledAt'] as Timestamp?)?.toDate() ??
         (data['timestamp'] as Timestamp?)?.toDate();
     if (cancelledAt == null) return true;
-    return DateTime.now().difference(cancelledAt).inMinutes < 10;
+    return TimeUtils.nowQatar().difference(cancelledAt).inMinutes < 10;
   }
 
   void _handleSnapshotEffects(
@@ -1018,7 +1019,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     for (final doc in docs) {
       final ts = doc.data()['timestamp'] as Timestamp?;
       if (ts == null) continue;
-      final elapsed = DateTime.now().difference(ts.toDate()).inMinutes;
+      final elapsed = TimeUtils.nowQatar().difference(ts.toDate()).inMinutes;
       if (elapsed >= KDSConfig.delayedAlertMinutes &&
           !_alertedOrderIds.contains(doc.id)) {
         _alertedOrderIds.add(doc.id);
@@ -1236,10 +1237,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
     int elapsed;
     if (widget.isRecall && servedAt != null) {
-      elapsed = DateTime.now().difference(servedAt.toDate()).inMinutes;
+      elapsed = TimeUtils.nowQatar().difference(servedAt.toDate()).inMinutes;
     } else {
       elapsed = timestamp != null
-          ? DateTime.now().difference(timestamp.toDate()).inMinutes
+          ? TimeUtils.nowQatar().difference(timestamp.toDate()).inMinutes
           : 0;
     }
 

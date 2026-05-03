@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
+import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_order_lifecycle.dart';
@@ -933,7 +934,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
   Widget _buildTimeBadge(dynamic timestamp) {
     try {
       final orderTime = (timestamp as Timestamp).toDate();
-      final elapsed = DateTime.now().difference(orderTime);
+      final elapsed = TimeUtils.nowQatar().difference(orderTime);
       final minutes = elapsed.inMinutes;
       final color = minutes < 10
           ? Colors.green
