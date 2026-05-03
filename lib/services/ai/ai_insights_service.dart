@@ -304,25 +304,31 @@ Rules:
 
       final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
 
-      // Build AI prompt
       final promptBuf = StringBuffer();
-      promptBuf.writeln('Persona: Qatar Restaurant Inventory Manager.');
-      promptBuf.writeln(
-          'Task: Suggest reorder quantities and explain why warm/helpfully.');
-      promptBuf.writeln('Data:');
+      promptBuf.writeln('You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
+      promptBuf.writeln('For each item below, calculate the reorder quantity using this logic:');
+      promptBuf.writeln('  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2× minStock.');
+      promptBuf.writeln('  - If daily usage is unknown: order 3× minStock (safety buffer).');
+      promptBuf.writeln('  - Always round up to a sensible whole number.');
+      promptBuf.writeln('  - Consider cost per unit — avoid over-ordering expensive items.');
+      promptBuf.writeln('Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
 
       for (var item in lowStock) {
         final id = item['ingredientId'];
         final rate = rates[item['name']] ?? 0.0;
         final current = item['currentStock'] as double;
+        final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
+        final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
         final daysLeft = rate > 0 ? (current / rate).floor() : 999;
+        final usageStr = rate > 0 ? rate.toStringAsFixed(2) : 'unknown';
 
         promptBuf.writeln(
-            '- $id | ${item['name']} | Days Left: $daysLeft ($current ${item['unit']} left)');
+            '- $id | ${item['name']} | ${current.toStringAsFixed(1)} | ${minStock.toStringAsFixed(1)} | $usageStr | $daysLeft | ${item['unit']} | QAR ${costPerUnit.toStringAsFixed(2)}');
       }
 
       promptBuf.writeln(
-          '\nRule: Output natural text list. Format: - [ID] | [Qty] | [Urgency] | [Reasoning]');
+          '\nOutput format (one line per item, no extra text):');
+      promptBuf.writeln('- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
 
       final responseText = await geminiService.callGemini(promptBuf.toString(),
           priority: GeminiPriority.medium);
@@ -347,22 +353,24 @@ Rules:
           final Map<String, double> breakdown = rawBreakdown is Map
               ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
               : {};
+          final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
+          final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+
+          final suggestedQty = _smartFallbackQty(current, rate, minStock, costPerUnit);
 
           parsed.add(ReorderPrediction(
             ingredientId: id,
             ingredientName: item['name']?.toString() ?? 'Unknown',
             ingredientUnit: item['unit']?.toString() ?? 'pcs',
-            costPerUnit: (item['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+            costPerUnit: costPerUnit,
             supplierName: item['defaultSupplierName']?.toString() ?? 'No Supplier',
             supplierId: item['defaultSupplierId']?.toString() ?? '',
             currentStock: current,
             avgDailyConsumption: rate,
-            suggestedOrderQty: rate > 0 ? (rate * 7).ceilToDouble() : 10.0,
+            suggestedOrderQty: suggestedQty,
             daysUntilStockout: _calculateStockout(current, rate),
             urgency: current <= 0 ? 'critical' : 'urgent',
-            aiRecommendation: current <= 0
-                ? 'Out of stock — immediate restocking required.'
-                : 'Running low — consider restocking soon.',
+            aiRecommendation: _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
             branchStockBreakdown: breakdown,
           ));
         }
@@ -410,32 +418,39 @@ Rules:
               orElse: () => <String, dynamic>{});
 
           if (lowStockItem.isNotEmpty) {
-            // Extract per-branch breakdown if available
             final rawBreakdown = lowStockItem['branchStockBreakdown'];
             final Map<String, double> breakdown = rawBreakdown is Map
                 ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
                 : {};
 
+            final current = (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
+            final rate = rates[lowStockItem['name']] ?? 0.0;
+            final minStock = (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
+            final costPerUnit = (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+
+            final aiQty = double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
+            final suggestedQty = aiQty > 0
+                ? aiQty
+                : _smartFallbackQty(current, rate, minStock, costPerUnit);
+            final aiReason = seg[3].isNotEmpty
+                ? seg[3]
+                : _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, lowStockItem['unit']?.toString() ?? '');
+
             parsed.add(ReorderPrediction(
               ingredientId: id,
               ingredientName: lowStockItem['name'] ?? 'Unknown',
               ingredientUnit: lowStockItem['unit'] ?? 'pcs',
-              costPerUnit: (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              costPerUnit: costPerUnit,
+
               supplierName: lowStockItem['defaultSupplierName']?.toString() ??
                   'No Supplier',
               supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
-              currentStock:
-                  (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0,
-              avgDailyConsumption: rates[lowStockItem['name']] ?? 0.0,
-              suggestedOrderQty:
-                  double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
-                      0.0,
-              daysUntilStockout: _calculateStockout(
-                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0,
-                rates[lowStockItem['name']] ?? 0.0,
-              ),
+              currentStock: current,
+              avgDailyConsumption: rate,
+              suggestedOrderQty: suggestedQty,
+              daysUntilStockout: _calculateStockout(current, rate),
               urgency: seg[2],
-              aiRecommendation: seg[3],
+              aiRecommendation: aiReason,
               branchStockBreakdown: breakdown,
             ));
           }
@@ -444,6 +459,45 @@ Rules:
       return parsed;
     } catch (e) {
       return [];
+    }
+  }
+
+  /// Smart fallback quantity: rate-based → minStock-based → cost-based → 5.
+  double _smartFallbackQty(double current, double rate, double minStock, [double costPerUnit = 0.0]) {
+    if (rate > 0) {
+      // Cover 14 days of usage, minus what's already in stock, plus 2× minStock buffer
+      final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
+      return needed > 0 ? needed.ceilToDouble() : math.max(rate * 7, 1).ceilToDouble();
+    } else if (minStock > 0) {
+      // No usage history — order 3× the configured minimum threshold
+      return (minStock * 3).ceilToDouble();
+    } else if (costPerUnit > 0) {
+      // No rate or threshold — suggest ~500 QAR worth, clamped between 5 and 100
+      final byValue = (500 / costPerUnit).ceilToDouble();
+      return byValue.clamp(5, 100).toDouble();
+    } else {
+      return 5.0;
+    }
+  }
+
+  /// Human-readable explanation for why a specific quantity was suggested.
+  String _buildFallbackReason(double current, double rate, double minStock,
+      double costPerUnit, double qty, String unit) {
+    if (rate > 0) {
+      final days = (qty / rate).round();
+      return 'Avg usage: ${rate.toStringAsFixed(1)} $unit/day. '
+          'Ordering ${qty.toInt()} $unit covers ~$days days + safety buffer.';
+    } else if (minStock > 0) {
+      return 'No usage history recorded. '
+          '${qty.toInt()} $unit = 3× your minimum threshold (${minStock.toInt()} $unit).';
+    } else if (costPerUnit > 0) {
+      final totalCost = (qty * costPerUnit).toStringAsFixed(0);
+      return 'No usage data or threshold set. '
+          'Suggesting ~QAR $totalCost worth (${qty.toInt()} × QAR ${costPerUnit.toStringAsFixed(2)}) as a starter order.';
+    } else {
+      return current <= 0
+          ? 'Out of stock — immediate restocking required.'
+          : 'No usage data available. Conservative starting order — set a minimum threshold for smarter suggestions.';
     }
   }
 

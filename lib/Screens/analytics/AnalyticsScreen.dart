@@ -2155,7 +2155,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           ],
         ),
         indicatorSize: TabBarIndicatorSize.tab,
-        labelColor: const Color(0xFF4A148C),
+        labelColor: Theme.of(context).colorScheme.primary,
         unselectedLabelColor: Colors.white.withOpacity(0.85),
         labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
         unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),

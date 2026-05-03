@@ -833,9 +833,6 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
           child: TabBar(
             controller: _tabController,
-            labelColor: const Color(0xFF8AB4F8),
-            unselectedLabelColor: Colors.grey[600],
-            indicatorColor: const Color(0xFF8AB4F8),
             indicatorWeight: 2.5,
             labelStyle:
                 GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.bold),

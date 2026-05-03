@@ -324,6 +324,11 @@ class MyApp extends StatelessWidget {
               unselectedItemColor: Colors.grey,
               elevation: 10,
             ),
+            tabBarTheme: TabBarThemeData(
+              labelColor: themeService.primaryColor,
+              unselectedLabelColor: Colors.grey,
+              indicatorColor: themeService.primaryColor,
+            ),
             drawerTheme: const DrawerThemeData(
               backgroundColor: Colors.white,
               surfaceTintColor: Colors.transparent,
@@ -430,12 +435,13 @@ class MyApp extends StatelessWidget {
                 fontWeight: FontWeight.bold,
               ),
             ),
-            bottomNavigationBarTheme: BottomNavigationBarThemeData(
+            bottomNavigationBarTheme: const BottomNavigationBarThemeData(
               backgroundColor: _darkNavBar,
               selectedItemColor: _darkAccent,
               unselectedItemColor: _darkSecondaryText,
               elevation: 10,
             ),
+
             drawerTheme: const DrawerThemeData(
               backgroundColor: _darkSurface,
               surfaceTintColor: Colors.transparent,

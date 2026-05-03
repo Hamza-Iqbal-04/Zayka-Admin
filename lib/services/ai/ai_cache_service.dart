@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class AICacheService {
   static const String _briefingPrefix = 'ai_briefing_';
-  static const String _reorderPrefix = 'ai_reorder_';
+  static const String _reorderPrefix = 'ai_reorder_v3_';
   static const String _trendingPrefix = 'ai_trending_';
   static const String _anomalyPrefix = 'ai_anomaly_';
 

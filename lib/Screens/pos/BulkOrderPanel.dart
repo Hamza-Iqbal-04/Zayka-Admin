@@ -457,9 +457,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       ),
       child: TabBar(
         controller: _tabController,
-        indicatorColor: const Color(0xFF8AB4F8),
         indicatorWeight: 3,
-        labelColor: const Color(0xFF8AB4F8),
         unselectedLabelColor: Colors.grey[500],
         labelStyle:
             GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),

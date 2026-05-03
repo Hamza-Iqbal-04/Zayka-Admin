@@ -1706,8 +1706,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       colors: isDark
                           ? [const Color(0xFF8AB4F8), const Color(0xFF4285F4)]
                           : [
-                              Colors.deepPurple.shade300,
-                              Colors.deepPurple.shade700
+                              Theme.of(context).colorScheme.primary.withOpacity(0.7),
+                              Theme.of(context).colorScheme.primary
                             ],
                     ),
                     boxShadow: [
@@ -1767,8 +1767,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         colors: isDark
                             ? [const Color(0xFF8AB4F8), const Color(0xFF4285F4)]
                             : [
-                                Colors.deepPurple.shade300,
-                                Colors.deepPurple.shade700
+                                Theme.of(context).colorScheme.primary.withOpacity(0.7),
+                                Theme.of(context).colorScheme.primary
                               ],
                       ),
                     ),
@@ -1828,7 +1828,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final Color parentColor = hasActiveChild
-        ? (isDark ? const Color(0xFF8AB4F8) : Colors.deepPurple)
+        ? (isDark ? const Color(0xFF8AB4F8) : Theme.of(context).colorScheme.primary)
         : (isDark ? Colors.white : Colors.black87);
 
     return Column(
@@ -1908,7 +1908,7 @@ class _HomeScreenState extends State<HomeScreen> {
       BottomNavigationBarItem item, bool isSelected, int index, bool isDark,
       {bool isSubmenuItem = false}) {
     final Color activeColor =
-        isDark ? const Color(0xFF8AB4F8) : Colors.deepPurple;
+        isDark ? const Color(0xFF8AB4F8) : Theme.of(context).colorScheme.primary;
     final Color inactiveColor =
         isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
 

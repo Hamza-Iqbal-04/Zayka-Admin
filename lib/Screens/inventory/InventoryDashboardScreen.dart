@@ -25,6 +25,7 @@ import 'QuickStockInScreen.dart';
 
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
+import '../../Widgets/ai/reorder_predictions_panel.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/AppScreenHeader.dart';
@@ -33,12 +34,21 @@ import '../../services/core/screen_action_service.dart';
 
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {
-  static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
-  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
+  static Color background(BuildContext context) =>
+      Theme.of(context).scaffoldBackgroundColor;
+  static Color surface(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? Colors.white.withOpacity(0.02)
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
   static Color primary(BuildContext context) => const Color(0xFF4A148C);
-  static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
-  static Color textMuted(BuildContext context) => Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6) ?? const Color(0xFF64748B);
+  static Color textMain(BuildContext context) =>
+      Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
+  static Color textMuted(BuildContext context) =>
+      Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6) ??
+      const Color(0xFF64748B);
 }
 
 class InventoryDashboardScreen extends StatefulWidget {
@@ -380,13 +390,15 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         children: [
           // ─── Tab Bar ───
           Container(
-            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
             child: TabBar(
               controller: _tabController,
               isScrollable: false,
-              labelColor: const Color(0xFF4A148C),
+              labelColor: Theme.of(context).colorScheme.primary,
               unselectedLabelColor: Colors.grey,
-              indicatorColor: const Color(0xFF4A148C),
+              indicatorColor: Theme.of(context).colorScheme.primary,
               tabs: List.generate(
                 _tabLabels.length,
                 (i) => Tab(
@@ -490,8 +502,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
             children: List.generate(_tabLabels.length, (i) {
               final selected = _tabController.index == i;
               return Padding(
-                padding: EdgeInsets.only(
-                    right: i == _tabLabels.length - 1 ? 0 : 12),
+                padding:
+                    EdgeInsets.only(right: i == _tabLabels.length - 1 ? 0 : 12),
                 child: InkWell(
                   onTap: () => _tabController.animateTo(i),
                   borderRadius: BorderRadius.circular(12),
@@ -502,18 +514,27 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                     decoration: BoxDecoration(
                       color: selected
                           ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.primary.withOpacity(0.08),
+                          : Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.08),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: selected
                             ? Theme.of(context).colorScheme.primary
-                            : Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                            : Theme.of(context)
+                                .colorScheme
+                                .primary
+                                .withOpacity(0.2),
                         width: 1.2,
                       ),
                       boxShadow: selected
                           ? [
                               BoxShadow(
-                                color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .primary
+                                    .withOpacity(0.2),
                                 blurRadius: 8,
                                 offset: const Offset(0, 4),
                               )
@@ -535,9 +556,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                           _tabLabels[i],
                           style: GoogleFonts.outfit(
                             fontSize: 13,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w600,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w600,
                             color: selected
                                 ? Colors.white
                                 : Theme.of(context).colorScheme.primary,
@@ -556,7 +576,6 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   }
 
   Widget _headerButton({
-
     required IconData icon,
     required String label,
     required VoidCallback onTap,
@@ -570,13 +589,22 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: filled ? const Color(0xFF4A148C) : (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : const Color(0xFFF1F5F9)),
+            color: filled
+                ? const Color(0xFF4A148C)
+                : (Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white.withOpacity(0.02)
+                    : const Color(0xFFF1F5F9)),
             borderRadius: BorderRadius.circular(10),
-            border: filled ? null : Border.all(color: Colors.black.withOpacity(0.4)),
+            border: filled
+                ? null
+                : Border.all(color: Colors.black.withOpacity(0.4)),
             boxShadow: filled
                 ? [
                     BoxShadow(
-                        color: Theme.of(context).colorScheme.primary.withOpacity(0.25),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.25),
                         blurRadius: 12)
                   ]
                 : null,
@@ -716,20 +744,68 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                 ),
                 const SizedBox(height: 24),
                 // ─── AI Reorder + Stock Movement Side-by-Side ──
-                IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-
-                      Expanded(
-                        flex: 2,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 580),
+                        child: _card(
+                          title: 'AI Smart Reorder',
+                          fillContent: true,
+                          trailing: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: [
+                                  Theme.of(context)
+                                      .colorScheme
+                                      .primary
+                                      .withOpacity(0.8),
+                                  Theme.of(context).colorScheme.primary,
+                                ],
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: const [
+                                Icon(Icons.auto_awesome,
+                                    color: Colors.white, size: 12),
+                                SizedBox(width: 4),
+                                Text('AI Powered',
+                                    style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600)),
+                              ],
+                            ),
+                          ),
+                          child: const ReorderPredictionsPanel(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 20),
+                    Expanded(
+                      flex: 2,
+                      child: SizedBox(
+                        height: 580,
                         child: GestureDetector(
-                          onTap: () => _showMovementHistoryDialog(context, ranged),
+                          onTap: () =>
+                              _showMovementHistoryDialog(context, ranged),
                           child: MouseRegion(
                             cursor: SystemMouseCursors.click,
                             child: _card(
                               title: 'Stock Movement Summary',
-                              trailing: Icon(Icons.open_in_new, size: 14, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                              trailing: Icon(Icons.open_in_new,
+                                  size: 14,
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.color
+                                      ?.withOpacity(0.6)),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -739,112 +815,171 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                       const SizedBox(width: 8),
                                       Expanded(child: _rangeChip('7 Days', 7)),
                                       const SizedBox(width: 8),
-                                      Expanded(child: _rangeChip('30 Days', 30)),
+                                      Expanded(
+                                          child: _rangeChip('30 Days', 30)),
                                     ],
                                   ),
                                   const SizedBox(height: 14),
                                   // Side-by-side count tiles
                                   Row(
                                     children: [
-                                      Expanded(child: _countTile('Received', received, Colors.green)),
+                                      Expanded(
+                                          child: _countTile('Received',
+                                              received, Colors.green)),
                                       const SizedBox(width: 10),
-                                      Expanded(child: _countTile('Deducted', deducted, Colors.red)),
+                                      Expanded(
+                                          child: _countTile('Deducted',
+                                              deducted, Colors.red)),
                                       const SizedBox(width: 10),
-                                      Expanded(child: _countTile('Adjusted', adjusted, Colors.orange)),
+                                      Expanded(
+                                          child: _countTile('Adjusted',
+                                              adjusted, Colors.orange)),
                                     ],
                                   ),
-                              if (movements.isNotEmpty) ...[
-                                const SizedBox(height: 18),
-                                Divider(color: Theme.of(context).dividerColor, height: 1),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'Recent Activity',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
-                                    letterSpacing: 0.4,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                ...ranged.take(5).map((m) {
-                                  final qty = (m['quantity'] as num?)?.toDouble() ?? 0.0;
-                                  final isPositive = qty >= 0;
-                                                  final name = (m['ingredientName'] ?? '').toString();
-                                                  final type = (m['movementType'] ?? '').toString().replaceAll('_', ' ');
-                                                  final source = m['sourceBranch'] ?? m['supplierName'] ?? m['reference'] ?? m['notes'];
-                                                  final sourceText = source != null && source.toString().isNotEmpty ? ' • $source' : '';
-                                                  final dt = (m['createdAt'] as Timestamp?)?.toDate();
-                                                  return Padding(
-                                                    padding: const EdgeInsets.only(bottom: 10),
-                                                    child: Row(
-                                                      children: [
-                                                        Container(
-                                                          width: 30,
-                                                          height: 30,
-                                                          decoration: BoxDecoration(
-                                                            color: (isPositive ? Colors.green : Colors.red).withOpacity(0.1),
-                                                            borderRadius: BorderRadius.circular(8),
-                                                          ),
-                                                          child: Icon(
-                                                            isPositive ? Icons.add_rounded : Icons.remove_rounded,
-                                                            size: 14,
-                                                            color: isPositive ? Colors.green.shade600 : Colors.red.shade600,
-                                                          ),
-                                                        ),
-                                                        const SizedBox(width: 10),
-                                                        Expanded(
-                                                          child: Column(
-                                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                                            children: [
-                                                              Text(
-                                                                name,
-                                                                style: TextStyle(
-                                                                  fontSize: 12,
-                                                                  fontWeight: FontWeight.w600,
-                                                                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                                                                ),
-                                                                maxLines: 1,
-                                                                overflow: TextOverflow.ellipsis,
-                                                              ),
-                                                              Text(
-                                                                '$type$sourceText',
-                                                                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
-                                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
+                                  if (movements.isNotEmpty) ...[
+                                    const SizedBox(height: 18),
+                                    Divider(
+                                        color: Theme.of(context).dividerColor,
+                                        height: 1),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'Recent Activity',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withOpacity(0.6),
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    ...ranged.take(5).map((m) {
+                                      final qty =
+                                          (m['quantity'] as num?)?.toDouble() ??
+                                              0.0;
+                                      final isPositive = qty >= 0;
+                                      final name = (m['ingredientName'] ?? '')
+                                          .toString();
+                                      final type = (m['movementType'] ?? '')
+                                          .toString()
+                                          .replaceAll('_', ' ');
+                                      final source = m['sourceBranch'] ??
+                                          m['supplierName'] ??
+                                          m['reference'] ??
+                                          m['notes'];
+                                      final sourceText = source != null &&
+                                              source.toString().isNotEmpty
+                                          ? ' • $source'
+                                          : '';
+                                      final dt = (m['createdAt'] as Timestamp?)
+                                          ?.toDate();
+                                      return Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 10),
+                                        child: Row(
                                           children: [
-                                            Text(
-                                              '${isPositive ? '+' : ''}${qty.toStringAsFixed(1)}',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                                color: isPositive ? Colors.green.shade600 : Colors.red.shade600,
+                                            Container(
+                                              width: 30,
+                                              height: 30,
+                                              decoration: BoxDecoration(
+                                                color: (isPositive
+                                                        ? Colors.green
+                                                        : Colors.red)
+                                                    .withOpacity(0.1),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Icon(
+                                                isPositive
+                                                    ? Icons.add_rounded
+                                                    : Icons.remove_rounded,
+                                                size: 14,
+                                                color: isPositive
+                                                    ? Colors.green.shade600
+                                                    : Colors.red.shade600,
                                               ),
                                             ),
-                                            if (dt != null)
-                                              Text(
-                                                dt.toLocal().toString().split(' ').first,
-                                                style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    name,
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: Theme.of(context)
+                                                          .textTheme
+                                                          .bodyLarge
+                                                          ?.color,
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                  Text(
+                                                    '$type$sourceText',
+                                                    style: TextStyle(
+                                                        fontSize: 12,
+                                                        color: Theme.of(context)
+                                                            .textTheme
+                                                            .bodyMedium
+                                                            ?.color
+                                                            ?.withOpacity(0.6)),
+                                                  ),
+                                                ],
                                               ),
+                                            ),
+                                            Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              children: [
+                                                Text(
+                                                  '${isPositive ? '+' : ''}${qty.toStringAsFixed(1)}',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: isPositive
+                                                        ? Colors.green.shade600
+                                                        : Colors.red.shade600,
+                                                  ),
+                                                ),
+                                                if (dt != null)
+                                                  Text(
+                                                    dt
+                                                        .toLocal()
+                                                        .toString()
+                                                        .split(' ')
+                                                        .first,
+                                                    style: TextStyle(
+                                                        fontSize: 12,
+                                                        color: Theme.of(context)
+                                                            .textTheme
+                                                            .bodyMedium
+                                                            ?.color
+                                                            ?.withOpacity(0.6)),
+                                                  ),
+                                              ],
+                                            ),
                                           ],
                                         ),
-                                      ],
-                                    ),
-                                  );
-                                }),
-                              ],
-                            ],
+                                      );
+                                    }),
+                                  ],
+                                ],
+                              ),
+                            ),
                           ),
                         ),
-                        ),
                       ),
-                      ),
-                    ],
-                  ),
+                    )
+                  ],
                 ),
                 const SizedBox(height: 20),
                 // ─── Quick Actions ─────────────────────────────
@@ -904,7 +1039,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
             color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+              color: isDark
+                  ? const Color(0xFF3C4043).withOpacity(0.15)
+                  : Colors.black.withOpacity(0.06),
             ),
           ),
           child: Row(
@@ -927,7 +1064,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
   Widget _buildNoBranchState(String message) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     return Center(
       child: Container(
         constraints: const BoxConstraints(maxWidth: 420),
@@ -938,7 +1077,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           border: Border.all(color: glassBorder),
           boxShadow: [
             BoxShadow(
-              color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+              color: isDark
+                  ? Colors.black.withOpacity(0.25)
+                  : Colors.black.withOpacity(0.06),
               blurRadius: 32,
               spreadRadius: -4,
               offset: const Offset(0, 12),
@@ -991,7 +1132,13 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? Theme.of(context).colorScheme.primary : Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+              color: selected
+                  ? Theme.of(context).colorScheme.primary
+                  : Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.6),
               fontWeight: selected ? FontWeight.bold : FontWeight.w500,
               fontSize: 12,
             ),
@@ -1015,14 +1162,21 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           Text(
             value.toString(),
             style: TextStyle(
-                color: color, fontWeight: FontWeight.w900, fontSize: 28, letterSpacing: -1.0),
+                color: color,
+                fontWeight: FontWeight.w900,
+                fontSize: 28,
+                letterSpacing: -1.0),
           ),
           const SizedBox(height: 4),
           Text(
             label,
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.color
+                  ?.withOpacity(0.6),
               fontSize: 11,
               fontWeight: FontWeight.w800,
               letterSpacing: 0.5,
@@ -1101,10 +1255,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
-        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+        color: isDark
+            ? Colors.black.withOpacity(0.25)
+            : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -1145,7 +1303,11 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
               Text(
                 title,
                 style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.6),
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.5,
@@ -1155,7 +1317,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
               Text(
                 value,
                 style: TextStyle(
-                  color: isAlert ? Colors.red : Theme.of(context).textTheme.bodyLarge?.color,
+                  color: isAlert
+                      ? Colors.red
+                      : Theme.of(context).textTheme.bodyLarge?.color,
                   fontSize: 26,
                   fontWeight: FontWeight.w900,
                   letterSpacing: -1.0,
@@ -1177,10 +1341,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
-        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+        color: isDark
+            ? Colors.black.withOpacity(0.25)
+            : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -1221,36 +1389,47 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     );
   }
 
-  void _showMovementHistoryDialog(BuildContext context, List<Map<String, dynamic>> movements) {
+  void _showMovementHistoryDialog(
+      BuildContext context, List<Map<String, dynamic>> movements) {
     showDialog(
       context: context,
       builder: (context) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-        final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+        final glassBorder = isDark
+            ? const Color(0xFF3C4043).withOpacity(0.15)
+            : Colors.black.withOpacity(0.06);
         return Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Container(
             width: 700,
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.8),
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.8),
             decoration: BoxDecoration(
               color: cardBg,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(color: glassBorder),
               boxShadow: [
                 BoxShadow(
-                  color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-                  blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+                  color: isDark
+                      ? Colors.black.withOpacity(0.25)
+                      : Colors.black.withOpacity(0.06),
+                  blurRadius: 32,
+                  spreadRadius: -4,
+                  offset: const Offset(0, 12),
                 ),
               ],
             ),
             child: Column(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
                   decoration: BoxDecoration(
                     color: cardBg,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                    borderRadius:
+                        const BorderRadius.vertical(top: Radius.circular(24)),
                     border: Border(bottom: BorderSide(color: glassBorder)),
                   ),
                   child: Row(
@@ -1258,118 +1437,241 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                     children: [
                       Text(
                         'Detailed Stock Movement',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyLarge?.color),
+                        style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color:
+                                Theme.of(context).textTheme.bodyLarge?.color),
                       ),
                       IconButton(
                         onPressed: () => Navigator.pop(context),
-                        icon: Icon(Icons.close, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                        icon: Icon(Icons.close,
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.6)),
                       ),
                     ],
                   ),
                 ),
                 Expanded(
                   child: movements.isEmpty
-                      ? Center(child: Text('No movements to show.', style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))))
+                      ? Center(
+                          child: Text('No movements to show.',
+                              style: TextStyle(
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.color
+                                      ?.withOpacity(0.6))))
                       : ListView.separated(
                           padding: const EdgeInsets.all(24),
                           itemCount: movements.length,
-                          separatorBuilder: (_, __) => Divider(color: Theme.of(context).dividerColor, height: 24),
+                          separatorBuilder: (_, __) => Divider(
+                              color: Theme.of(context).dividerColor,
+                              height: 24),
                           itemBuilder: (context, index) {
                             final m = movements[index];
-                            final qty = (m['quantity'] as num?)?.toDouble() ?? 0.0;
+                            final qty =
+                                (m['quantity'] as num?)?.toDouble() ?? 0.0;
                             final isPositive = qty >= 0;
                             final name = (m['ingredientName'] ?? '').toString();
-                            final type = (m['movementType'] ?? '').toString().replaceAll('_', ' ');
-                            final user = (m['userEmail'] ?? m['userName'] ?? 'System').toString();
+                            final type = (m['movementType'] ?? '')
+                                .toString()
+                                .replaceAll('_', ' ');
+                            final user =
+                                (m['userEmail'] ?? m['userName'] ?? 'System')
+                                    .toString();
                             final dt = (m['createdAt'] as Timestamp?)?.toDate();
-                            final notes = (m['notes'] ?? m['reason'] ?? '').toString();
+                            final notes =
+                                (m['notes'] ?? m['reason'] ?? '').toString();
                             final poNumber = m['poNumber']?.toString();
 
-                            final bBefore = (m['balanceBefore'] as num?)?.toDouble();
-                            final bAfter = (m['balanceAfter'] as num?)?.toDouble();
+                            final bBefore =
+                                (m['balanceBefore'] as num?)?.toDouble();
+                            final bAfter =
+                                (m['balanceAfter'] as num?)?.toDouble();
                             final warning = (m['warning'] ?? '').toString();
                             final refId = m['referenceId']?.toString();
                             final displayRef = poNumber ?? refId;
 
-                            final branchFilter = context.read<BranchFilterService>();
-                            final branchIdsRaw = m['branchIds'] as List<dynamic>? ?? [];
-                            final memBranchIds = branchIdsRaw.map((e) => e.toString()).toList();
+                            final branchFilter =
+                                context.read<BranchFilterService>();
+                            final branchIdsRaw =
+                                m['branchIds'] as List<dynamic>? ?? [];
+                            final memBranchIds =
+                                branchIdsRaw.map((e) => e.toString()).toList();
                             String branchLabel = '';
                             if (memBranchIds.isNotEmpty) {
-                              branchLabel = branchFilter.getBranchName(memBranchIds.first);
+                              branchLabel = branchFilter
+                                  .getBranchName(memBranchIds.first);
                               if (memBranchIds.length > 1) {
-                                branchLabel += ' (+${memBranchIds.length - 1} more)';
+                                branchLabel +=
+                                    ' (+${memBranchIds.length - 1} more)';
                               }
                             }
 
-                            final isDarkRow = Theme.of(context).brightness == Brightness.dark;
+                            final isDarkRow =
+                                Theme.of(context).brightness == Brightness.dark;
                             return Container(
                               margin: const EdgeInsets.only(bottom: 12),
                               padding: const EdgeInsets.all(16),
                               decoration: BoxDecoration(
-                                color: isDarkRow ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+                                color: isDarkRow
+                                    ? const Color(0xFF202124)
+                                    : const Color(0xFFF9FAFB),
                                 borderRadius: BorderRadius.circular(16),
                                 border: Border.all(
-                                  color: isDarkRow ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                                  color: isDarkRow
+                                      ? const Color(0xFF3C4043)
+                                          .withOpacity(0.15)
+                                      : Colors.black.withOpacity(0.06),
                                 ),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Container(
                                         width: 42,
                                         height: 42,
                                         decoration: BoxDecoration(
-                                          color: (isPositive ? Colors.green : Colors.red).withOpacity(0.1),
-                                          borderRadius: BorderRadius.circular(12),
+                                          color: (isPositive
+                                                  ? Colors.green
+                                                  : Colors.red)
+                                              .withOpacity(0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
                                         ),
                                         child: Icon(
-                                          isPositive ? Icons.add_rounded : Icons.remove_rounded,
+                                          isPositive
+                                              ? Icons.add_rounded
+                                              : Icons.remove_rounded,
                                           size: 20,
-                                          color: isPositive ? Colors.green.shade600 : Colors.red.shade600,
+                                          color: isPositive
+                                              ? Colors.green.shade600
+                                              : Colors.red.shade600,
                                         ),
                                       ),
                                       const SizedBox(width: 16),
                                       Expanded(
                                         child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
-                                            Text(name, style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                                            Text(name,
+                                                style: TextStyle(
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyLarge
+                                                        ?.color)),
                                             const SizedBox(height: 6),
                                             Row(
                                               children: [
                                                 Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3),
                                                   decoration: BoxDecoration(
-                                                    color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
-                                                    borderRadius: BorderRadius.circular(6),
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .primary
+                                                        .withOpacity(0.1),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            6),
                                                   ),
-                                                  child: Text(type.toUpperCase(), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.primary)),
+                                                  child: Text(
+                                                      type.toUpperCase(),
+                                                      style: TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color:
+                                                              Theme.of(context)
+                                                                  .colorScheme
+                                                                  .primary)),
                                                 ),
                                                 if (displayRef != null) ...[
                                                   const SizedBox(width: 10),
-                                                  Text('REF: $displayRef', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                                  Text('REF: $displayRef',
+                                                      style: TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color:
+                                                              Theme.of(context)
+                                                                  .textTheme
+                                                                  .bodyMedium
+                                                                  ?.color
+                                                                  ?.withOpacity(
+                                                                      0.6))),
                                                 ],
                                               ],
                                             ),
-                                            if ((user.isNotEmpty && user != 'null') || branchLabel.isNotEmpty) ...[
+                                            if ((user.isNotEmpty &&
+                                                    user != 'null') ||
+                                                branchLabel.isNotEmpty) ...[
                                               const SizedBox(height: 8),
                                               Row(
                                                 children: [
-                                                  if (user.isNotEmpty && user != 'null') ...[
-                                                    Icon(Icons.person_outline, size: 14, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                  if (user.isNotEmpty &&
+                                                      user != 'null') ...[
+                                                    Icon(Icons.person_outline,
+                                                        size: 14,
+                                                        color: Theme.of(context)
+                                                            .textTheme
+                                                            .bodyMedium
+                                                            ?.color
+                                                            ?.withOpacity(0.6)),
                                                     const SizedBox(width: 4),
-                                                    Text(user, style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                                    Text(user,
+                                                        style: TextStyle(
+                                                            fontSize: 12,
+                                                            color: Theme.of(
+                                                                    context)
+                                                                .textTheme
+                                                                .bodyMedium
+                                                                ?.color
+                                                                ?.withOpacity(
+                                                                    0.6))),
                                                   ],
-                                                  if (branchLabel.isNotEmpty) ...[
-                                                    if (user.isNotEmpty && user != 'null')
+                                                  if (branchLabel
+                                                      .isNotEmpty) ...[
+                                                    if (user.isNotEmpty &&
+                                                        user != 'null')
                                                       const SizedBox(width: 12),
-                                                    Icon(Icons.storefront_rounded, size: 14, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                    Icon(
+                                                        Icons
+                                                            .storefront_rounded,
+                                                        size: 14,
+                                                        color: Theme.of(context)
+                                                            .textTheme
+                                                            .bodyMedium
+                                                            ?.color
+                                                            ?.withOpacity(0.6)),
                                                     const SizedBox(width: 4),
-                                                    Flexible(child: Text(branchLabel, style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)), overflow: TextOverflow.ellipsis)),
+                                                    Flexible(
+                                                        child: Text(branchLabel,
+                                                            style: TextStyle(
+                                                                fontSize: 12,
+                                                                color: Theme.of(
+                                                                        context)
+                                                                    .textTheme
+                                                                    .bodyMedium
+                                                                    ?.color
+                                                                    ?.withOpacity(
+                                                                        0.6)),
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis)),
                                                   ]
                                                 ],
                                               )
@@ -1378,76 +1680,204 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                         ),
                                       ),
                                       Column(
-                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.end,
                                         children: [
                                           Text(
                                             '${isPositive ? '+' : ''}${qty.toStringAsFixed(2)}',
-                                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: isPositive ? Colors.green.shade600 : Colors.red.shade600),
+                                            style: TextStyle(
+                                                fontSize: 18,
+                                                fontWeight: FontWeight.w900,
+                                                color: isPositive
+                                                    ? Colors.green.shade600
+                                                    : Colors.red.shade600),
                                           ),
                                           if (dt != null) ...[
                                             const SizedBox(height: 6),
-                                            Text(dt.toLocal().toString().split(' ').first, style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
-                                            Text(dt.toLocal().toString().split(' ')[1].substring(0, 5), style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                            Text(
+                                                dt
+                                                    .toLocal()
+                                                    .toString()
+                                                    .split(' ')
+                                                    .first,
+                                                style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyMedium
+                                                        ?.color
+                                                        ?.withOpacity(0.6))),
+                                            Text(
+                                                dt
+                                                    .toLocal()
+                                                    .toString()
+                                                    .split(' ')[1]
+                                                    .substring(0, 5),
+                                                style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyMedium
+                                                        ?.color
+                                                        ?.withOpacity(0.6))),
                                           ],
                                         ],
                                       ),
                                     ],
                                   ),
-                                  if ((bBefore != null && bAfter != null) || notes.isNotEmpty || warning.isNotEmpty) ...[
+                                  if ((bBefore != null && bAfter != null) ||
+                                      notes.isNotEmpty ||
+                                      warning.isNotEmpty) ...[
                                     Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      child: Divider(height: 1, color: Theme.of(context).dividerColor),
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 12),
+                                      child: Divider(
+                                          height: 1,
+                                          color:
+                                              Theme.of(context).dividerColor),
                                     ),
                                     Row(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        if (bBefore != null && bAfter != null)
-                                          Expanded(
-                                            flex: 1,
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text('Balance Shift', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
-                                                const SizedBox(height: 6),
-                                                Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          if (bBefore != null && bAfter != null)
+                                            Expanded(
+                                              flex: 1,
+                                              child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
                                                   children: [
-                                                    Text(bBefore.toStringAsFixed(2), style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontWeight: FontWeight.w600)),
-                                                    Padding(
-                                                      padding: EdgeInsets.symmetric(horizontal: 6),
-                                                      child: Icon(Icons.arrow_forward_rounded, size: 14, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                    Text('Balance Shift',
+                                                        style: TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                            color: Theme.of(
+                                                                    context)
+                                                                .textTheme
+                                                                .bodyMedium
+                                                                ?.color
+                                                                ?.withOpacity(
+                                                                    0.6))),
+                                                    const SizedBox(height: 6),
+                                                    Row(
+                                                      children: [
+                                                        Text(
+                                                            bBefore
+                                                                .toStringAsFixed(
+                                                                    2),
+                                                            style: TextStyle(
+                                                                fontSize: 13,
+                                                                color: Theme.of(
+                                                                        context)
+                                                                    .textTheme
+                                                                    .bodyMedium
+                                                                    ?.color
+                                                                    ?.withOpacity(
+                                                                        0.6),
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600)),
+                                                        Padding(
+                                                          padding: EdgeInsets
+                                                              .symmetric(
+                                                                  horizontal:
+                                                                      6),
+                                                          child: Icon(
+                                                              Icons
+                                                                  .arrow_forward_rounded,
+                                                              size: 14,
+                                                              color: Theme.of(
+                                                                      context)
+                                                                  .textTheme
+                                                                  .bodyMedium
+                                                                  ?.color
+                                                                  ?.withOpacity(
+                                                                      0.6)),
+                                                        ),
+                                                        Text(
+                                                            bAfter
+                                                                .toStringAsFixed(
+                                                                    2),
+                                                            style: TextStyle(
+                                                                fontSize: 14,
+                                                                color: Theme.of(
+                                                                        context)
+                                                                    .textTheme
+                                                                    .bodyLarge
+                                                                    ?.color,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w900)),
+                                                      ],
                                                     ),
-                                                    Text(bAfter.toStringAsFixed(2), style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodyLarge?.color, fontWeight: FontWeight.w900)),
-                                                  ],
-                                                ),
-                                              ]
+                                                  ]),
                                             ),
-                                          ),
-                                        if (notes.isNotEmpty || warning.isNotEmpty)
-                                          Expanded(
-                                            flex: 2,
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                if (notes.isNotEmpty) ...[
-                                                  Text('Notes', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
-                                                  const SizedBox(height: 4),
-                                                  Text(notes, style: TextStyle(fontSize: 12, color: Theme.of(context).textTheme.bodyLarge?.color)),
-                                                ],
-                                                if (warning.isNotEmpty) ...[
-                                                  if (notes.isNotEmpty) const SizedBox(height: 10),
-                                                  Row(
+                                          if (notes.isNotEmpty ||
+                                              warning.isNotEmpty)
+                                            Expanded(
+                                                flex: 2,
+                                                child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
                                                     children: [
-                                                      Icon(Icons.warning_amber_rounded, size: 14, color: Colors.orange.shade700),
-                                                      const SizedBox(width: 4),
-                                                      Flexible(child: Text(warning, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.orange.shade700))),
-                                                    ]
-                                                  )
-                                                ]
-                                              ]
-                                            )
-                                          )
-                                      ]
-                                    )
+                                                      if (notes.isNotEmpty) ...[
+                                                        Text('Notes',
+                                                            style: TextStyle(
+                                                                fontSize: 12,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .bold,
+                                                                color: Theme.of(
+                                                                        context)
+                                                                    .textTheme
+                                                                    .bodyMedium
+                                                                    ?.color
+                                                                    ?.withOpacity(
+                                                                        0.6))),
+                                                        const SizedBox(
+                                                            height: 4),
+                                                        Text(notes,
+                                                            style: TextStyle(
+                                                                fontSize: 12,
+                                                                color: Theme.of(
+                                                                        context)
+                                                                    .textTheme
+                                                                    .bodyLarge
+                                                                    ?.color)),
+                                                      ],
+                                                      if (warning
+                                                          .isNotEmpty) ...[
+                                                        if (notes.isNotEmpty)
+                                                          const SizedBox(
+                                                              height: 10),
+                                                        Row(children: [
+                                                          Icon(
+                                                              Icons
+                                                                  .warning_amber_rounded,
+                                                              size: 14,
+                                                              color: Colors
+                                                                  .orange
+                                                                  .shade700),
+                                                          const SizedBox(
+                                                              width: 4),
+                                                          Flexible(
+                                                              child: Text(
+                                                                  warning,
+                                                                  style: TextStyle(
+                                                                      fontSize:
+                                                                          12,
+                                                                      fontWeight:
+                                                                          FontWeight
+                                                                              .w600,
+                                                                      color: Colors
+                                                                          .orange
+                                                                          .shade700))),
+                                                        ])
+                                                      ]
+                                                    ]))
+                                        ])
                                   ]
                                 ],
                               ),
@@ -1518,7 +1948,8 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return Center(
-                child: CircularProgressIndicator(color: Theme.of(context).colorScheme.primary),
+                child: CircularProgressIndicator(
+                    color: Theme.of(context).colorScheme.primary),
               );
             }
             if (snapshot.hasError) {
@@ -1544,15 +1975,23 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                   widget.searchQuery.isNotEmpty
                       ? 'No categories match your search.'
                       : 'No categories found.',
-                  style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                  style: TextStyle(
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.color
+                          ?.withOpacity(0.6)),
                 ),
               );
             }
 
             // ─── Table layout ─────────────────────────────────────────
             final isDarkCat = Theme.of(context).brightness == Brightness.dark;
-            final catCardBg = isDarkCat ? const Color(0xFF303134) : Colors.white;
-            final catGlassBorder = isDarkCat ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+            final catCardBg =
+                isDarkCat ? const Color(0xFF303134) : Colors.white;
+            final catGlassBorder = isDarkCat
+                ? const Color(0xFF3C4043).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06);
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Container(
@@ -1562,8 +2001,12 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                   border: Border.all(color: catGlassBorder, width: 1),
                   boxShadow: [
                     BoxShadow(
-                      color: isDarkCat ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-                      blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+                      color: isDarkCat
+                          ? Colors.black.withOpacity(0.25)
+                          : Colors.black.withOpacity(0.06),
+                      blurRadius: 32,
+                      spreadRadius: -4,
+                      offset: const Offset(0, 12),
                     ),
                   ],
                 ),
@@ -1574,7 +2017,10 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 14),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.05),
                         borderRadius: const BorderRadius.vertical(
                             top: Radius.circular(24)),
                       ),
@@ -1586,7 +2032,11 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         Expanded(
                             flex: 1,
@@ -1594,7 +2044,11 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         Expanded(
                             flex: 1,
@@ -1602,7 +2056,11 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         Expanded(
                             flex: 1,
@@ -1610,7 +2068,11 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         SizedBox(
                             width: 100,
@@ -1619,7 +2081,11 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                       ]),
                     ),
@@ -1638,7 +2104,8 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                         decoration: BoxDecoration(
                           border: Border(
                               top: BorderSide(
-                                  color: Theme.of(context).dividerColor, width: 0.5)),
+                                  color: Theme.of(context).dividerColor,
+                                  width: 0.5)),
                         ),
                         child: Material(
                           color: Colors.transparent,
@@ -1657,7 +2124,8 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                   margin: const EdgeInsets.only(right: 12),
                                   decoration: BoxDecoration(
                                     borderRadius: BorderRadius.circular(8),
-                                    color: const Color(0xFF8AB4F8).withOpacity(0.08),
+                                    color: const Color(0xFF8AB4F8)
+                                        .withOpacity(0.08),
                                   ),
                                   child: imageUrl.isNotEmpty
                                       ? ClipRRect(
@@ -1685,14 +2153,21 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                             style: TextStyle(
                                                 fontWeight: FontWeight.w600,
                                                 fontSize: 14,
-                                                color: Theme.of(context).textTheme.bodyLarge?.color),
+                                                color: Theme.of(context)
+                                                    .textTheme
+                                                    .bodyLarge
+                                                    ?.color),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis),
                                         if (nameAr.isNotEmpty)
                                           Text(nameAr,
                                               style: TextStyle(
                                                   fontSize: 12,
-                                                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                  color: Theme.of(context)
+                                                      .textTheme
+                                                      .bodyMedium
+                                                      ?.color
+                                                      ?.withOpacity(0.6)),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               textDirection: TextDirection.rtl),
@@ -1704,14 +2179,22 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                                     child: Text('$sortOrder',
                                         style: TextStyle(
                                             fontSize: 13,
-                                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)))),
+                                            color: Theme.of(context)
+                                                .textTheme
+                                                .bodyMedium
+                                                ?.color
+                                                ?.withOpacity(0.6)))),
                                 // Branches
                                 Expanded(
                                     flex: 1,
                                     child: Text('${branchIds.length}',
                                         style: TextStyle(
                                             fontSize: 13,
-                                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)))),
+                                            color: Theme.of(context)
+                                                .textTheme
+                                                .bodyMedium
+                                                ?.color
+                                                ?.withOpacity(0.6)))),
                                 // Status
                                 Expanded(
                                     flex: 1,
@@ -1852,7 +2335,8 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return Center(
-                child: CircularProgressIndicator(color: Theme.of(context).colorScheme.primary),
+                child: CircularProgressIndicator(
+                    color: Theme.of(context).colorScheme.primary),
               );
             }
             if (snapshot.hasError) {
@@ -1878,15 +2362,23 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                   widget.searchQuery.isNotEmpty
                       ? 'No menu items match your search.'
                       : 'No menu items found.',
-                  style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                  style: TextStyle(
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.color
+                          ?.withOpacity(0.6)),
                 ),
               );
             }
 
             // ─── Table layout ─────────────────────────────────────────
             final isDarkMenu = Theme.of(context).brightness == Brightness.dark;
-            final menuCardBg = isDarkMenu ? const Color(0xFF303134) : Colors.white;
-            final menuGlassBorder = isDarkMenu ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+            final menuCardBg =
+                isDarkMenu ? const Color(0xFF303134) : Colors.white;
+            final menuGlassBorder = isDarkMenu
+                ? const Color(0xFF3C4043).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06);
             return SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Container(
@@ -1896,8 +2388,12 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                   border: Border.all(color: menuGlassBorder, width: 1),
                   boxShadow: [
                     BoxShadow(
-                      color: isDarkMenu ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-                      blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+                      color: isDarkMenu
+                          ? Colors.black.withOpacity(0.25)
+                          : Colors.black.withOpacity(0.06),
+                      blurRadius: 32,
+                      spreadRadius: -4,
+                      offset: const Offset(0, 12),
                     ),
                   ],
                 ),
@@ -1908,7 +2404,10 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 14),
                       decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.05),
                         borderRadius: const BorderRadius.vertical(
                             top: Radius.circular(24)),
                       ),
@@ -1920,7 +2419,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         Expanded(
                             flex: 2,
@@ -1928,7 +2431,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         Expanded(
                             flex: 1,
@@ -1936,7 +2443,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         Expanded(
                             flex: 1,
@@ -1944,7 +2455,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                         SizedBox(
                             width: 100,
@@ -1953,7 +2468,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
                                     letterSpacing: 0.8))),
                       ]),
                     ),
@@ -1977,7 +2496,8 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                         decoration: BoxDecoration(
                           border: Border(
                               top: BorderSide(
-                                  color: Theme.of(context).dividerColor, width: 0.5)),
+                                  color: Theme.of(context).dividerColor,
+                                  width: 0.5)),
                         ),
                         child: Material(
                           color: Colors.transparent,
@@ -2031,7 +2551,10 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                                       fontWeight:
                                                           FontWeight.w600,
                                                       fontSize: 14,
-                                                      color: Theme.of(context).textTheme.bodyLarge?.color),
+                                                      color: Theme.of(context)
+                                                          .textTheme
+                                                          .bodyLarge
+                                                          ?.color),
                                                   maxLines: 1,
                                                   overflow:
                                                       TextOverflow.ellipsis)),
@@ -2071,7 +2594,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                           Text(nameAr,
                                               style: TextStyle(
                                                   fontSize: 12,
-                                                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                                                  color: Theme.of(context)
+                                                      .textTheme
+                                                      .bodyMedium
+                                                      ?.color
+                                                      ?.withOpacity(0.6)),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               textDirection: TextDirection.rtl),
@@ -2100,7 +2627,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                         )
                                       : Text('—',
                                           style: TextStyle(
-                                              color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6))),
+                                              color: Theme.of(context)
+                                                  .textTheme
+                                                  .bodyMedium
+                                                  ?.color
+                                                  ?.withOpacity(0.6))),
                                 ),
                                 // Price
                                 Expanded(
@@ -2110,20 +2641,28 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          CurrencyFormatter.format((hasDiscount ? discountedPrice : price)),
+                                          CurrencyFormatter.format((hasDiscount
+                                              ? discountedPrice
+                                              : price)),
                                           style: TextStyle(
                                               fontSize: 13,
                                               fontWeight: FontWeight.w600,
                                               color: hasDiscount
                                                   ? Colors.green.shade700
-                                                  : Theme.of(context).textTheme.bodyLarge?.color),
+                                                  : Theme.of(context)
+                                                      .textTheme
+                                                      .bodyLarge
+                                                      ?.color),
                                         ),
                                         if (hasDiscount)
-                                          Text(
-                                              CurrencyFormatter.format(price),
+                                          Text(CurrencyFormatter.format(price),
                                               style: TextStyle(
                                                   fontSize: 12,
-                                                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                                  color: Theme.of(context)
+                                                      .textTheme
+                                                      .bodyMedium
+                                                      ?.color
+                                                      ?.withOpacity(0.6),
                                                   decoration: TextDecoration
                                                       .lineThrough)),
                                       ],
