@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 
 import '../../Widgets/OrderService.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
@@ -18,7 +19,9 @@ import '../../Widgets/OrderUIComponents.dart'; // ✅ Shared UI components
 import '../../utils/responsive_helper.dart'; // ✅ Responsive utility
 import '../large/OrdersScreenLarge.dart'; // ✅ Large Screen Implementation
 import '../../utils/currency_formatter.dart';
+import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
+import '../../services/aggregators/aggregator_service.dart';
 
 // Service for handling cross-screen order selection/highlighting
 class OrderSelectionService {
@@ -214,11 +217,9 @@ class _OrdersScreenState extends State<OrdersScreen>
     } catch (e) {
       if (mounted) {
         // ✅ User-friendly error message
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(NetworkUtils.getUserFriendlyError(e)),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception(NetworkUtils.getUserFriendlyError(e)),
         );
       }
     } finally {
@@ -303,7 +304,8 @@ class _OrdersScreenState extends State<OrdersScreen>
                 ),
               ),
               const SizedBox(width: 4),
-              Icon(Icons.arrow_drop_down, color: const Color(0xFF8AB4F8), size: 20),
+              Icon(Icons.arrow_drop_down,
+                  color: const Color(0xFF8AB4F8), size: 20),
             ],
           ),
         ),
@@ -349,7 +351,9 @@ class _OrdersScreenState extends State<OrdersScreen>
 
   Widget _buildOrderTypeTabs() {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      color: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
       child: TabBar(
         controller: _tabController,
         indicatorSize: TabBarIndicatorSize.tab,
@@ -368,7 +372,9 @@ class _OrdersScreenState extends State<OrdersScreen>
     return Container(
       margin: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -388,7 +394,8 @@ class _OrdersScreenState extends State<OrdersScreen>
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                    color:
+                        Theme.of(context).colorScheme.primary.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
@@ -569,7 +576,8 @@ class _OrdersScreenState extends State<OrdersScreen>
                   ),
                   const SizedBox(height: 16),
                   Text('Loading orders...',
-                      style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color)),
+                      style: TextStyle(
+                          color: Theme.of(context).textTheme.bodySmall?.color)),
                 ],
               ),
             );
@@ -586,12 +594,16 @@ class _OrdersScreenState extends State<OrdersScreen>
                   const SizedBox(height: 16),
                   Text(
                     'Unable to load orders',
-                    style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color, fontSize: 18),
+                    style: TextStyle(
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        fontSize: 18),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Pull down to refresh',
-                    style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 14),
+                    style: TextStyle(
+                        color: Theme.of(context).textTheme.bodySmall?.color,
+                        fontSize: 14),
                   ),
                 ],
               ),
@@ -604,15 +616,17 @@ class _OrdersScreenState extends State<OrdersScreen>
           if (currentSearchQuery.isNotEmpty) {
             docs = docs.where((doc) {
               final d = doc.data();
-              final orderNum = (d['dailyOrderNumber'] ?? doc.id).toString().toLowerCase();
-              final customer = (d['customerName'] ?? '').toString().toLowerCase();
+              final orderNum =
+                  (d['dailyOrderNumber'] ?? doc.id).toString().toLowerCase();
+              final customer =
+                  (d['customerName'] ?? '').toString().toLowerCase();
               final phone = (d['customerPhone'] ?? '').toString().toLowerCase();
               final table = (d['tableNumber'] ?? '').toString().toLowerCase();
-              
+
               return orderNum.contains(currentSearchQuery) ||
-                     customer.contains(currentSearchQuery) ||
-                     phone.contains(currentSearchQuery) ||
-                     table.contains(currentSearchQuery);
+                  customer.contains(currentSearchQuery) ||
+                  phone.contains(currentSearchQuery) ||
+                  table.contains(currentSearchQuery);
             }).toList();
           }
 
@@ -628,15 +642,27 @@ class _OrdersScreenState extends State<OrdersScreen>
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(Icons.receipt_long_outlined,
-                            size: 64, color: Theme.of(context).iconTheme.color?.withOpacity(0.3)),
+                            size: 64,
+                            color: Theme.of(context)
+                                .iconTheme
+                                .color
+                                ?.withOpacity(0.3)),
                         const SizedBox(height: 16),
                         Text('No orders found.',
                             style: TextStyle(
-                                color: Theme.of(context).textTheme.bodyLarge?.color, fontSize: 18)),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color,
+                                fontSize: 18)),
                         const SizedBox(height: 8),
                         Text('Pull down to refresh.',
                             style: TextStyle(
-                                color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 14)),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color,
+                                fontSize: 14)),
                       ],
                     ),
                   ),
@@ -845,11 +871,9 @@ class _OrderCardState extends State<_OrderCard> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error handling refund: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Error handling refund: $e'),
         );
       }
     } finally {
@@ -999,11 +1023,9 @@ class _OrderCardState extends State<_OrderCard> {
     // ✅ Use NetworkUtils which handles web platform properly
     if (!await NetworkUtils.hasConnectivity()) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("⚠️ Internet connection required to cancel orders."),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Internet connection required to cancel orders.'),
         );
       }
       return;
@@ -1027,21 +1049,11 @@ class _OrderCardState extends State<_OrderCard> {
 
     // data is not available here, accessing widget.order.data()
     final data = widget.order.data();
-    // Try top-level branchIds[0] -> items[0].branchId
+    // Orders must carry canonical branchIds.
     String? orderBranchId;
 
     if (data['branchIds'] is List && (data['branchIds'] as List).isNotEmpty) {
       orderBranchId = data['branchIds'][0].toString();
-    }
-
-    // Fallback: Check items for Pickup/Dine-in orders
-    if (orderBranchId == null &&
-        data['items'] is List &&
-        (data['items'] as List).isNotEmpty) {
-      final firstItem = data['items'][0];
-      if (firstItem is Map && firstItem['branchId'] != null) {
-        orderBranchId = firstItem['branchId'].toString();
-      }
     }
 
     // Final Fallback for SuperAdmin or malformed data: Use current user's first branch
@@ -1109,6 +1121,10 @@ class _OrderCardState extends State<_OrderCard> {
     final data = widget.order.data();
     final String orderType = widget.orderType;
     final String? riderId = data['riderId'];
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
+    final bool isAggregatorOrder = aggregatorCharge.isAggregator;
+    final bool requiresOwnRider = aggregatorCharge.requiresOwnRider;
+    final bool usesAggregatorRider = aggregatorCharge.isThirdPartyRiderFlow;
 
     // Get branch info (Moved here for access in buttons)
 
@@ -1118,7 +1134,7 @@ class _OrderCardState extends State<_OrderCard> {
     // Note: Pickup/Takeaway handled via !isDelivery && !isDineIn check
 
     final bool isAutoAssigning =
-        data.containsKey('autoAssignStarted') && isDelivery;
+        data.containsKey('autoAssignStarted') && isDelivery && requiresOwnRider;
     final bool needsManualAssignment =
         status == AppConstants.statusNeedsAssignment;
 
@@ -1138,7 +1154,7 @@ class _OrderCardState extends State<_OrderCard> {
 
             // ✅ FIX: Explicitly start auto-assignment for delivery orders
             // This ensures the workflow is triggered immediately
-            if (isDelivery) {
+            if (isDelivery && requiresOwnRider) {
               await RiderAssignmentService.autoAssignRider(
                 orderId: widget.order.id,
               );
@@ -1356,65 +1372,111 @@ class _OrderCardState extends State<_OrderCard> {
     }
 
     // 4. Order Completion and Assignment Logic (ONLY for delivery orders)
-    if (isDelivery) {
+    if (isDelivery && usesAggregatorRider) {
+      if (status == AppConstants.statusPreparing || needsManualAssignment) {
+        buttons.add(
+          ElevatedButton.icon(
+            icon: const Icon(Icons.handshake_outlined, size: 16),
+            label: Text('Handed to ${aggregatorCharge.displayName}'),
+            onPressed: () => widget.onStatusChange(
+                widget.order.id, AppConstants.statusPrepared),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.teal.shade700,
+              foregroundColor: Colors.white,
+              padding: btnPadding,
+              minimumSize: btnMinSize,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        );
+      }
+
+      if (status == AppConstants.statusPrepared ||
+          status == AppConstants.statusRiderAssigned ||
+          status == AppConstants.statusPickedUp) {
+        buttons.add(
+          ElevatedButton.icon(
+            icon: const Icon(Icons.done_all, size: 16),
+            label: const Text('Mark Delivered'),
+            onPressed: () => widget.onStatusChange(
+                widget.order.id, AppConstants.statusDelivered),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green.shade700,
+              foregroundColor: Colors.white,
+              padding: btnPadding,
+              minimumSize: btnMinSize,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        );
+      }
+    } else if (isDelivery) {
       final bool canAssign =
           (status == AppConstants.statusPreparing || needsManualAssignment);
 
       // Only show assignment buttons if no rider is currently assigned
       if (canAssign &&
           !isAutoAssigning &&
-          (riderId == null || riderId.isEmpty)) {
+          (riderId == null || riderId.isEmpty) &&
+          requiresOwnRider) {
         buttons.add(
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               // 1. Auto Assign Button (New)
-              ElevatedButton.icon(
-                icon: const Icon(Icons.autorenew, size: 16),
-                label: const Text('Auto Assign'),
-                onPressed: () async {
-                  // Trigger auto-assignment
-                  final success = await RiderAssignmentService.autoAssignRider(
-                    orderId: widget.order.id,
-                  );
+              if (requiresOwnRider) ...[
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.autorenew, size: 16),
+                  label: const Text('Auto Assign'),
+                  onPressed: () async {
+                    // Trigger auto-assignment
+                    final success =
+                        await RiderAssignmentService.autoAssignRider(
+                      orderId: widget.order.id,
+                    );
 
-                  if (mounted) {
-                    if (success) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                              'Auto-assignment started! Finding nearest rider...'),
-                          backgroundColor: Colors.blue,
-                        ),
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                              'Could not start auto-assignment. Check conditions.'),
-                          backgroundColor: Colors.red,
-                        ),
-                      );
+                    if (mounted) {
+                      if (success) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Auto-assignment started! Finding nearest rider...'),
+                            backgroundColor: Colors.blue,
+                          ),
+                        );
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Could not start auto-assignment. Check conditions.'),
+                            backgroundColor: Colors.red,
+                          ),
+                        );
+                      }
                     }
-                  }
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.purple.shade600,
-                  foregroundColor: Colors.white,
-                  padding: btnPadding,
-                  minimumSize: btnMinSize,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.purple.shade600,
+                    foregroundColor: Colors.white,
+                    padding: btnPadding,
+                    minimumSize: btnMinSize,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
+                const SizedBox(width: 8),
+              ],
 
               // 2. Manual Assignment Button
               ElevatedButton.icon(
                 icon: const Icon(Icons.person_add, size: 16),
                 label: Text(needsManualAssignment
-                    ? 'Assign Manually'
-                    : 'Manual Assign'),
+                    ? 'Assign Own Rider'
+                    : (isAggregatorOrder
+                        ? 'Assign Own Rider'
+                        : 'Manual Assign')),
                 onPressed: () => _assignRiderManually(context),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: needsManualAssignment
@@ -1601,7 +1663,9 @@ class _OrderCardState extends State<_OrderCard> {
           Expanded(
               flex: 3,
               child: Text(value,
-                  style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodyLarge?.color))),
+                  style: TextStyle(
+                      fontSize: 13,
+                      color: Theme.of(context).textTheme.bodyLarge?.color))),
         ],
       ),
     );
@@ -1649,22 +1713,30 @@ class _OrderCardState extends State<_OrderCard> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary.withOpacity(0.12),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.12),
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
-                              color: Theme.of(context).colorScheme.primary.withOpacity(0.3)),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withOpacity(0.3)),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.restaurant_menu,
-                                size: 10, color: Theme.of(context).colorScheme.primary),
+                                size: 10,
+                                color: Theme.of(context).colorScheme.primary),
                             const SizedBox(width: 3),
                             Text('COMBO',
                                 style: TextStyle(
                                     fontSize: 9,
                                     fontWeight: FontWeight.bold,
-                                    color: Theme.of(context).colorScheme.primary)),
+                                    color:
+                                        Theme.of(context).colorScheme.primary)),
                           ],
                         ),
                       ),
@@ -1704,7 +1776,10 @@ class _OrderCardState extends State<_OrderCard> {
                             style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.normal,
-                                color: Theme.of(context).textTheme.bodySmall?.color),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color),
                           ),
                         ],
                       ),
@@ -1734,8 +1809,9 @@ class _OrderCardState extends State<_OrderCard> {
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color:
-                            hasDiscount ? Colors.green.shade700 : Theme.of(context).textTheme.bodyLarge?.color,
+                        color: hasDiscount
+                            ? Colors.green.shade700
+                            : Theme.of(context).textTheme.bodyLarge?.color,
                       ),
                     ),
                   ],
@@ -1764,7 +1840,11 @@ class _OrderCardState extends State<_OrderCard> {
                           child: Text(
                             subQty > 1 ? '$subName (x$subQty)' : subName,
                             style: TextStyle(
-                                fontSize: 12, color: Theme.of(context).textTheme.bodySmall?.color),
+                                fontSize: 12,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color),
                           ),
                         ),
                       ],
@@ -1789,12 +1869,16 @@ class _OrderCardState extends State<_OrderCard> {
               style: TextStyle(
                   fontSize: isTotal ? 15 : 13,
                   fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
-                  color: isTotal ? Theme.of(context).textTheme.bodyLarge?.color : Theme.of(context).textTheme.bodySmall?.color)),
+                  color: isTotal
+                      ? Theme.of(context).textTheme.bodyLarge?.color
+                      : Theme.of(context).textTheme.bodySmall?.color)),
           Text(CurrencyFormatter.format(amount),
               style: TextStyle(
                   fontSize: isTotal ? 15 : 13,
                   fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
-                  color: isTotal ? Theme.of(context).textTheme.bodyLarge?.color : Theme.of(context).textTheme.bodySmall?.color)),
+                  color: isTotal
+                      ? Theme.of(context).textTheme.bodyLarge?.color
+                      : Theme.of(context).textTheme.bodySmall?.color)),
         ],
       ),
     );
@@ -1820,9 +1904,11 @@ class _OrderCardState extends State<_OrderCard> {
             0.0)
         .toDouble();
     final double totalAmount = (data['totalAmount'] as num? ?? 0.0).toDouble();
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
 
-    final bool isAutoAssigning =
-        data.containsKey('autoAssignStarted') && orderTypeLower == 'delivery';
+    final bool isAutoAssigning = data.containsKey('autoAssignStarted') &&
+        orderTypeLower == 'delivery' &&
+        aggregatorCharge.requiresOwnRider;
     final bool isDineIn = AppConstants.isDineInOrder(orderTypeLower);
     final bool isTakeaway = AppConstants.isTakeawayOrder(orderTypeLower);
     final bool needsManualAssignment =
@@ -1885,7 +1971,8 @@ class _OrderCardState extends State<_OrderCard> {
       showBanner = true;
     }
     // Priority 4: Ongoing Dine-in/Takeaway (New Requirement)
-    else if ((isDineIn || isTakeaway) && !AppConstants.isTerminalStatus(status)) {
+    else if ((isDineIn || isTakeaway) &&
+        !AppConstants.isTerminalStatus(status)) {
       bannerColor = Colors.blue.shade700;
       bannerText = 'ON-GOING';
       bannerIcon = Icons.hourglass_top_rounded;
@@ -1923,7 +2010,9 @@ class _OrderCardState extends State<_OrderCard> {
       clipBehavior:
           Clip.antiAlias, // Ensure banner doesn't overflow rounded corners
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -2031,7 +2120,10 @@ class _OrderCardState extends State<_OrderCard> {
                                 fontSize: 16,
                                 color: widget.isHighlighted
                                     ? Colors.blue.shade800
-                                    : Theme.of(context).textTheme.bodyLarge?.color)),
+                                    : Theme.of(context)
+                                        .textTheme
+                                        .bodyLarge
+                                        ?.color)),
                         const SizedBox(height: 4),
                         Text(
                             timestamp != null
@@ -2041,7 +2133,10 @@ class _OrderCardState extends State<_OrderCard> {
                             style: TextStyle(
                                 color: widget.isHighlighted
                                     ? Colors.blue.shade600
-                                    : Theme.of(context).textTheme.bodySmall?.color,
+                                    : Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.color,
                                 fontSize: 12)),
                         if (showBranchBadge) ...[
                           const SizedBox(height: 4),
@@ -2179,7 +2274,8 @@ class _OrderCardState extends State<_OrderCard> {
                         ],
                         // Only show "needs manual assignment" badge for delivery orders
                         if (needsManualAssignment &&
-                            orderTypeLower == 'delivery') ...[
+                            orderTypeLower == 'delivery' &&
+                            aggregatorCharge.requiresOwnRider) ...[
                           const SizedBox(height: 4),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -2282,10 +2378,37 @@ class _OrderCardState extends State<_OrderCard> {
                             data['customerName'] ?? 'N/A'),
                         _buildDetailRow(Icons.phone, 'Phone:',
                             data['customerPhone'] ?? 'N/A'),
-                        _buildDetailRow(Icons.location_on, 'Address:',
-                            '${data['deliveryAddress']?['street'] ?? ''}, ${data['deliveryAddress']?['city'] ?? ''}'),
-                        if (data['source'] != null && data['source'].toString().toLowerCase() != 'pos')
-                          _buildDetailRow(Icons.info_outline, 'Source:', data['source'].toString().toUpperCase()),
+                        _buildDetailRow(
+                            Icons.location_on,
+                            'Address:',
+                            OrderAddressFormatter.fromOrder(data,
+                                emptyFallback: 'N/A')),
+                        if (aggregatorCharge.isAggregator ||
+                            (data['source'] != null &&
+                                data['source'].toString().toLowerCase() !=
+                                    'pos'))
+                          _buildDetailRow(
+                            Icons.info_outline,
+                            'Source:',
+                            aggregatorCharge.isAggregator
+                                ? aggregatorCharge.displayName
+                                : data['source'].toString().toUpperCase(),
+                          ),
+                        if (aggregatorCharge.isAggregator) ...[
+                          _buildDetailRow(
+                            Icons.receipt_long_outlined,
+                            'Aggregator Fee:',
+                            CurrencyFormatter.format(
+                                aggregatorCharge.totalAggregatorDeduction),
+                          ),
+                          _buildDetailRow(
+                            Icons.delivery_dining,
+                            'Rider Mode:',
+                            aggregatorCharge.usesAggregatorRider
+                                ? 'Aggregator rider'
+                                : 'Own rider',
+                          ),
+                        ],
                         if (data['riderId']?.isNotEmpty == true)
                           _buildDetailRow(
                               Icons.delivery_dining, 'Rider:', data['riderId']),
@@ -2576,11 +2699,9 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to update: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to update: $e'),
         );
       }
     } finally {
@@ -2598,39 +2719,48 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
 
-    final userScope = context.read<UserScopeService>();
-    final currentBranchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
+    // ✅ Bug #3 fix: Use the order's own branchId, not user's first branch.
+    // This ensures the dialog prioritises riders assigned to the correct branch.
+    final data = widget.order.data() as Map<String, dynamic>? ?? {};
+    final String orderBranchId;
+    if (data['branchIds'] is List && (data['branchIds'] as List).isNotEmpty) {
+      orderBranchId = data['branchIds'][0].toString();
+    } else {
+      final userScope = context.read<UserScopeService>();
+      orderBranchId =
+          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
+    }
 
-    final riderId = await showDialog<String>(
+    // ✅ Bug #1 (mobile): dialog returns (riderId, forceAssign) record
+    final result = await showDialog<(String, bool)>(
       context: context,
       builder: (dialogContext) =>
-          _RiderSelectionDialog(currentBranchId: currentBranchId),
+          _RiderSelectionDialog(currentBranchId: orderBranchId),
     );
 
-    if (riderId != null && riderId.isNotEmpty) {
-      setState(() {
-        _isLoading = true;
-      });
+    if (result != null && result.$1.isNotEmpty) {
+      final riderId = result.$1;
+      final forceAssign = result.$2;
+      // ✅ Bug #4 fix: guard against disposed widget after async gap
+      if (!mounted) return;
+      setState(() => _isLoading = true);
 
-      // ✅ FIX: Uses Transaction-based assignment to prevent Double-Assign bug
-      final result = await RiderAssignmentService.manualAssignRider(
+      final assignResult = await RiderAssignmentService.manualAssignRider(
         orderId: orderId,
         riderId: riderId,
+        forceAssign: forceAssign,
       );
 
       if (mounted) {
         setState(() => _isLoading = false);
-
-        // Use pre-captured ScaffoldMessengerState (safe across async gaps)
         scaffoldMessenger.showSnackBar(
           SnackBar(
-            content: Text(result.message),
-            backgroundColor: result.backgroundColor,
+            content: Text(assignResult.message),
+            backgroundColor: assignResult.backgroundColor,
           ),
         );
-
-        if (result.isSuccess) {
-          navigator.pop(); // Close popup only on success
+        if (assignResult.isSuccess) {
+          navigator.pop();
         }
       }
     }
@@ -2651,13 +2781,17 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     final List<Widget> buttons = [];
     final data = widget.order.data() as Map<String, dynamic>? ?? {};
     final String riderId = data['riderId']?.toString() ?? '';
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
+    final bool isAggregatorOrder = aggregatorCharge.isAggregator;
+    final bool requiresOwnRider = aggregatorCharge.requiresOwnRider;
+    final bool usesAggregatorRider = aggregatorCharge.isThirdPartyRiderFlow;
 
     // Use normalized order type for consistent comparison
     final bool isDelivery = AppConstants.isDeliveryOrder(orderType);
     final bool isDineIn = AppConstants.isDineInOrder(orderType);
 
     final bool isAutoAssigning =
-        data.containsKey('autoAssignStarted') && isDelivery;
+        data.containsKey('autoAssignStarted') && isDelivery && requiresOwnRider;
     final bool needsManualAssignment =
         status == AppConstants.statusNeedsAssignment;
 
@@ -2697,8 +2831,13 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         ElevatedButton.icon(
           icon: const Icon(Icons.check, size: 16),
           label: const Text('Accept Order'),
-          onPressed: () =>
-              updateOrderStatus(orderId, AppConstants.statusPreparing),
+          onPressed: () async {
+            // ✅ Bug #13 fix: trigger auto-assignment after accepting delivery orders
+            await updateOrderStatus(orderId, AppConstants.statusPreparing);
+            if (isDelivery && requiresOwnRider && mounted) {
+              await RiderAssignmentService.autoAssignRider(orderId: orderId);
+            }
+          },
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.green,
             foregroundColor: Colors.white,
@@ -2734,14 +2873,58 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     }
 
     // Rider assignment logic (ONLY for delivery orders)
-    if (isDelivery && !ResponsiveHelper.isMobile(context)) {
+    if (isDelivery &&
+        usesAggregatorRider &&
+        !ResponsiveHelper.isMobile(context)) {
+      if (status == AppConstants.statusPreparing || needsManualAssignment) {
+        buttons.add(
+          ElevatedButton.icon(
+            icon: const Icon(Icons.handshake_outlined, size: 16),
+            label: Text('Handed to ${aggregatorCharge.displayName}'),
+            onPressed: () =>
+                updateOrderStatus(orderId, AppConstants.statusPrepared),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.teal.shade700,
+              foregroundColor: Colors.white,
+              padding: btnPadding,
+              minimumSize: btnMinSize,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        );
+      }
+
+      if (status == AppConstants.statusPrepared ||
+          status == AppConstants.statusRiderAssigned ||
+          status == AppConstants.statusPickedUp) {
+        buttons.add(
+          ElevatedButton.icon(
+            icon: const Icon(Icons.done_all, size: 16),
+            label: const Text('Mark Delivered'),
+            onPressed: () =>
+                updateOrderStatus(orderId, AppConstants.statusDelivered),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green.shade700,
+              foregroundColor: Colors.white,
+              padding: btnPadding,
+              minimumSize: btnMinSize,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        );
+      }
+    } else if (isDelivery && !ResponsiveHelper.isMobile(context)) {
       if ((status == AppConstants.statusPreparing || needsManualAssignment) &&
-          !isAutoAssigning) {
+          !isAutoAssigning &&
+          requiresOwnRider) {
         buttons.add(
           ElevatedButton.icon(
             icon: const Icon(Icons.delivery_dining, size: 16),
-            label: Text(
-                needsManualAssignment ? 'Assign Manually' : 'Assign Rider'),
+            label: Text(isAggregatorOrder
+                ? 'Assign Own Rider'
+                : (needsManualAssignment ? 'Assign Manually' : 'Assign Rider')),
             onPressed: () => _assignRider(orderId),
             style: ElevatedButton.styleFrom(
               backgroundColor:
@@ -2860,7 +3043,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
       }
 
       // Show "Restart Auto-Assignment" for orders that need assignment but aren't auto-assigning
-      if (needsManualAssignment && !isAutoAssigning && riderId.isEmpty) {
+      if (needsManualAssignment &&
+          requiresOwnRider &&
+          !isAutoAssigning &&
+          riderId.isEmpty) {
         buttons.add(
           OutlinedButton.icon(
             icon: const Icon(Icons.refresh, size: 16),
@@ -3026,22 +3212,30 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary.withOpacity(0.12),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.12),
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
-                              color: Theme.of(context).colorScheme.primary.withOpacity(0.3)),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withOpacity(0.3)),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.restaurant_menu,
-                                size: 10, color: Theme.of(context).colorScheme.primary),
+                                size: 10,
+                                color: Theme.of(context).colorScheme.primary),
                             SizedBox(width: 3),
                             Text('COMBO',
                                 style: TextStyle(
                                     fontSize: 9,
                                     fontWeight: FontWeight.bold,
-                                    color: Theme.of(context).colorScheme.primary)),
+                                    color:
+                                        Theme.of(context).colorScheme.primary)),
                           ],
                         ),
                       ),
@@ -3080,7 +3274,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                             style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.normal,
-                                color: Theme.of(context).textTheme.bodySmall?.color),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color),
                           ),
                         ],
                       ),
@@ -3109,8 +3306,9 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color:
-                            hasDiscount ? Colors.green.shade700 : Theme.of(context).textTheme.bodyLarge?.color,
+                        color: hasDiscount
+                            ? Colors.green.shade700
+                            : Theme.of(context).textTheme.bodyLarge?.color,
                       ),
                     ),
                   ],
@@ -3138,7 +3336,11 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                           child: Text(
                             subQty > 1 ? '$subName (x$subQty)' : subName,
                             style: TextStyle(
-                                fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color),
+                                fontSize: 13,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color),
                           ),
                         ),
                       ],
@@ -3164,7 +3366,9 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
             style: TextStyle(
               fontSize: isTotal ? 16 : 14,
               fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
-              color: isTotal ? Theme.of(context).textTheme.bodyLarge?.color : Theme.of(context).textTheme.bodySmall?.color,
+              color: isTotal
+                  ? Theme.of(context).textTheme.bodyLarge?.color
+                  : Theme.of(context).textTheme.bodySmall?.color,
             ),
           ),
           Text(
@@ -3172,7 +3376,9 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
             style: TextStyle(
               fontSize: isTotal ? 16 : 14,
               fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
-              color: isTotal ? Theme.of(context).textTheme.bodyLarge?.color : Theme.of(context).textTheme.bodySmall?.color,
+              color: isTotal
+                  ? Theme.of(context).textTheme.bodyLarge?.color
+                  : Theme.of(context).textTheme.bodySmall?.color,
             ),
           ),
         ],
@@ -3196,6 +3402,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         .toDouble();
     final double totalAmount = (data['totalAmount'] as num? ?? 0.0).toDouble();
     final String orderType = data['Order_type'] as String? ?? 'delivery';
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
 
     return Dialog(
       insetPadding: const EdgeInsets.all(20),
@@ -3204,7 +3411,10 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         child: Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, borderRadius: BorderRadius.circular(20)),
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
+              borderRadius: BorderRadius.circular(20)),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3228,7 +3438,11 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                                     .format(timestamp)
                                 : 'No date',
                             style: TextStyle(
-                                color: Theme.of(context).textTheme.bodySmall?.color, fontSize: 14)),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color,
+                                fontSize: 14)),
                       ],
                     ),
                   ),
@@ -3278,8 +3492,36 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                           data['customerName'] ?? 'N/A'),
                       _buildDetailRow(Icons.phone, 'Phone:',
                           data['customerPhone'] ?? 'N/A'),
-                      _buildDetailRow(Icons.location_on, 'Address:',
-                          '${data['deliveryAddress']?['street'] ?? ''}, ${data['deliveryAddress']?['city'] ?? ''}'),
+                      _buildDetailRow(
+                          Icons.location_on,
+                          'Address:',
+                          OrderAddressFormatter.fromOrder(data,
+                              emptyFallback: 'N/A')),
+                      if (aggregatorCharge.isAggregator ||
+                          (data['source'] != null &&
+                              data['source'].toString().toLowerCase() != 'pos'))
+                        _buildDetailRow(
+                          Icons.info_outline,
+                          'Source:',
+                          aggregatorCharge.isAggregator
+                              ? aggregatorCharge.displayName
+                              : data['source'].toString().toUpperCase(),
+                        ),
+                      if (aggregatorCharge.isAggregator) ...[
+                        _buildDetailRow(
+                          Icons.receipt_long_outlined,
+                          'Aggregator Fee:',
+                          CurrencyFormatter.format(
+                              aggregatorCharge.totalAggregatorDeduction),
+                        ),
+                        _buildDetailRow(
+                          Icons.delivery_dining,
+                          'Rider Mode:',
+                          aggregatorCharge.usesAggregatorRider
+                              ? 'Aggregator rider'
+                              : 'Own rider',
+                        ),
+                      ],
                       if (data['riderId']?.isNotEmpty == true)
                         _buildDetailRow(
                             Icons.delivery_dining, 'Rider:', data['riderId']),
@@ -3319,6 +3561,18 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                     _buildSummaryRow('Subtotal', subtotal),
                     if (deliveryFee > 0)
                       _buildSummaryRow('Delivery Fee', deliveryFee),
+                    if (aggregatorCharge.isAggregator &&
+                        aggregatorCharge.totalAggregatorDeduction > 0)
+                      _buildSummaryRow(
+                        'Aggregator Deduction',
+                        aggregatorCharge.totalAggregatorDeduction,
+                      ),
+                    if (aggregatorCharge.isAggregator &&
+                        aggregatorCharge.ownRiderCost > 0)
+                      _buildSummaryRow(
+                        'Own Rider Cost',
+                        aggregatorCharge.ownRiderCost,
+                      ),
                     const Divider(height: 20),
                     _buildSummaryRow('Total Amount', totalAmount,
                         isTotal: true),
@@ -3356,169 +3610,338 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
 
 // CancellationReasonDialog is now imported from '../Widgets/CancellationDialog.dart'
 
-class _RiderSelectionDialog extends StatelessWidget {
+// ✅ Edge #9 fix: Robust rider dialog for mobile — shows ALL riders with real
+// status badges, blocks offline riders, and shows busy-rider override dialog.
+// Returns a (riderId, forceAssign) record so caller knows when to force-assign.
+class _RiderSelectionDialog extends StatefulWidget {
   final String? currentBranchId;
-
   const _RiderSelectionDialog({required this.currentBranchId});
+  @override
+  State<_RiderSelectionDialog> createState() => _RiderSelectionDialogState();
+}
+
+class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
+  String _searchQuery = '';
+
+  String _getRiderStatus(Map<String, dynamic> d) {
+    final status = (d['status'] ?? '').toString().toLowerCase();
+    final isActive = d['isActive'] != false;
+    final isAvailable = d['isAvailable'] == true;
+    final assignedOrder = (d['assignedOrderId'] ?? '').toString();
+    if (!isActive || status == 'offline' || status.isEmpty) return 'offline';
+    if (assignedOrder.isNotEmpty || !isAvailable || status == 'on_delivery')
+      return 'busy';
+    return 'available';
+  }
+
+  void _handleTap(
+      BuildContext ctx, String riderId, String name, String riderStatus,
+      {String assignedOrder = ''}) {
+    if (riderStatus == 'offline') {
+      ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
+        content: Text('Cannot assign an offline rider.'),
+        backgroundColor: Colors.red,
+      ));
+      return;
+    }
+    if (riderStatus == 'busy') {
+      showDialog<bool>(
+        context: ctx,
+        builder: (c) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange),
+            SizedBox(width: 8),
+            Expanded(
+                child: Text('Reassign Busy Rider?',
+                    style:
+                        TextStyle(fontSize: 15, fontWeight: FontWeight.bold))),
+          ]),
+          content: Text(
+            '$name is on another delivery. Reassigning will override it.\nContinue?',
+            style: const TextStyle(fontSize: 13, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange,
+                  foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Force Assign',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      ).then((confirmed) {
+        if (confirmed == true && ctx.mounted)
+          Navigator.pop(ctx, (riderId, true));
+      });
+      return;
+    }
+    Navigator.pop(ctx, (riderId, false));
+  }
 
   @override
   Widget build(BuildContext context) {
-    Query query = FirebaseFirestore.instance
-        .collection(AppConstants.collectionStaff).where('staffType', isEqualTo: 'driver')
-        .where('isAvailable', isEqualTo: true)
-        .where('status', isEqualTo: 'online');
+    final primary = Theme.of(context).colorScheme.primary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    if (currentBranchId != null && currentBranchId!.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: currentBranchId);
-    }
+    // Single-index query to avoid composite-index requirement
+    final query = FirebaseFirestore.instance
+        .collection(AppConstants.collectionStaff)
+        .where('staffType', isEqualTo: 'driver')
+        .orderBy('name');
 
     return AlertDialog(
-      title: const Row(
-        children: [
-          Icon(Icons.delivery_dining, color: Color(0xFF8AB4F8)),
-          SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Select Available Rider',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      titlePadding: EdgeInsets.zero,
+      contentPadding: EdgeInsets.zero,
+      actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      title: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+        decoration: BoxDecoration(
+            border: Border(
+                bottom: BorderSide(color: Theme.of(context).dividerColor))),
+        child: Column(children: [
+          Row(children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                  color: primary.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(10)),
+              child: Icon(Icons.delivery_dining, color: primary, size: 22),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+                child: Text('Assign Rider',
+                    style:
+                        TextStyle(fontSize: 17, fontWeight: FontWeight.w800))),
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: Icon(Icons.close,
+                  size: 20, color: Theme.of(context).disabledColor),
+            ),
+          ]),
+          const SizedBox(height: 10),
+          TextField(
+            onChanged: (v) =>
+                setState(() => _searchQuery = v.trim().toLowerCase()),
+            decoration: InputDecoration(
+              hintText: 'Search by name or phone...',
+              prefixIcon: Icon(Icons.search,
+                  size: 18, color: Theme.of(context).hintColor),
+              filled: true,
+              fillColor: isDark
+                  ? Colors.white.withOpacity(0.05)
+                  : const Color(0xFFF1F5F9),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none),
+              contentPadding:
+                  const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+              isDense: true,
             ),
           ),
-        ],
+        ]),
       ),
       content: SizedBox(
         width: double.maxFinite,
+        height: 360,
         child: StreamBuilder<QuerySnapshot>(
           stream: query.snapshots(),
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(
-                child: CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
-                ),
-              );
+              return Center(child: CircularProgressIndicator(color: primary));
             }
             if (snapshot.hasError) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+              return Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Error loading riders: ${snapshot.error}',
-                    style: const TextStyle(color: Colors.red),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
+                  const SizedBox(height: 12),
+                  Text('Error: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red, fontSize: 13)),
+                ]),
               );
             }
-            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+
+            var riders = snapshot.data?.docs ?? [];
+
+            // Client-side branch filter (prioritise, not exclude)
+            // Client-side search
+            if (_searchQuery.isNotEmpty) {
+              riders = riders.where((doc) {
+                final d = doc.data() as Map<String, dynamic>;
+                final n = (d['name'] ?? '').toString().toLowerCase();
+                final p = (d['phone'] ?? '').toString().toLowerCase();
+                return n.contains(_searchQuery) || p.contains(_searchQuery);
+              }).toList();
+            }
+
+            // Sort: available first, then busy, then offline
+            riders.sort((a, b) {
+              final dA = a.data() as Map<String, dynamic>;
+              final dB = b.data() as Map<String, dynamic>;
+              const order = {'available': 0, 'busy': 1, 'offline': 2};
+              final sA = order[_getRiderStatus(dA)] ?? 2;
+              final sB = order[_getRiderStatus(dB)] ?? 2;
+              if (sA != sB) return sA.compareTo(sB);
+              // Branch match first within same status
+              final brId = widget.currentBranchId ?? '';
+              bool brA = false, brB = false;
+              if (brId.isNotEmpty) {
+                final bidsA = dA['branchIds'];
+                final bidsB = dB['branchIds'];
+                if (bidsA is List) brA = bidsA.contains(brId);
+                if (bidsB is List) brB = bidsB.contains(brId);
+              }
+              if (brA != brB) return brA ? -1 : 1;
+              return (dA['name'] ?? '')
+                  .toString()
+                  .compareTo((dB['name'] ?? '').toString());
+            });
+
+            if (riders.isEmpty) {
+              return Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.person_off_outlined,
-                      size: 48, color: Theme.of(context).disabledColor),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'No available riders found',
-                    style: TextStyle(color: Colors.grey),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  // ✅ FIXED: textAlign moved to Text widget
+                      size: 48, color: Colors.grey.shade400),
+                  const SizedBox(height: 12),
                   Text(
-                    'All riders are currently busy or offline.',
-                    style: TextStyle(
-                      color: Theme.of(context).textTheme.bodySmall?.color,
-                      fontSize: 12,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
+                      _searchQuery.isEmpty
+                          ? 'No riders in system.'
+                          : 'No riders match search.',
+                      style: TextStyle(color: Colors.grey.shade600)),
+                ]),
               );
             }
 
-            final drivers = snapshot.data!.docs;
             return ListView.builder(
-              shrinkWrap: true,
-              itemCount: drivers.length,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: riders.length,
               itemBuilder: (context, index) {
-                final driverDoc = drivers[index];
-                final data = driverDoc.data() as Map<String, dynamic>;
-                final String name = data['name'] ?? 'Unnamed Driver';
-                final String phone = data['phone']?.toString() ?? 'No phone';
-                final String vehicle = data['vehicle']?['type'] ?? 'No vehicle';
+                final doc = riders[index];
+                final d = doc.data() as Map<String, dynamic>;
+                final name = d['name']?.toString() ?? 'Unnamed';
+                final phone = d['phone']?.toString() ?? '';
+                final riderStatus = _getRiderStatus(d);
+                final assignedOrder = d['assignedOrderId']?.toString() ?? '';
+                final isActive = d['isActive'] != false;
 
-                return Card(
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  elevation: 1,
-                  child: ListTile(
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        Icons.person,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                    ),
-                    title: Text(
-                      name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(phone),
-                        Text(
-                          vehicle,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context).textTheme.bodySmall?.color,
-                          ),
+                Color statusColor;
+                String statusLabel;
+                IconData statusIcon;
+                switch (riderStatus) {
+                  case 'available':
+                    statusColor = Colors.green;
+                    statusLabel = 'Available';
+                    statusIcon = Icons.check_circle;
+                    break;
+                  case 'busy':
+                    statusColor = Colors.orange;
+                    statusLabel = 'Busy';
+                    statusIcon = Icons.delivery_dining;
+                    break;
+                  default:
+                    statusColor = Colors.grey;
+                    statusLabel = 'Offline';
+                    statusIcon = Icons.cloud_off;
+                }
+                if (!isActive) {
+                  statusColor = Colors.red;
+                  statusLabel = 'Inactive';
+                  statusIcon = Icons.block;
+                }
+
+                return Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                  child: Material(
+                    color:
+                        isDark ? Colors.white.withOpacity(0.03) : Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: !isActive
+                          ? null
+                          : () => _handleTap(context, doc.id, name, riderStatus,
+                              assignedOrder: assignedOrder),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          border:
+                              Border.all(color: Theme.of(context).dividerColor),
                         ),
-                      ],
-                    ),
-                    trailing: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.green.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
+                        child: Row(children: [
                           Container(
-                            width: 6,
-                            height: 6,
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Colors.green,
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: statusColor.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Center(
+                              child: Text(
+                                name.isNotEmpty ? name[0].toUpperCase() : '?',
+                                style: TextStyle(
+                                    color: statusColor,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15),
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 4),
-                          const Text(
-                            'Available',
-                            style: TextStyle(
-                              color: Colors.green,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(name,
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyLarge
+                                            ?.color),
+                                    overflow: TextOverflow.ellipsis),
+                                if (phone.isNotEmpty)
+                                  Text(phone,
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          color: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall
+                                              ?.color)),
+                              ],
                             ),
                           ),
-                        ],
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: statusColor.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child:
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(statusIcon, size: 11, color: statusColor),
+                              const SizedBox(width: 4),
+                              Text(statusLabel,
+                                  style: TextStyle(
+                                      color: statusColor,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold)),
+                            ]),
+                          ),
+                        ]),
                       ),
                     ),
-                    onTap: () {
-                      Navigator.of(context).pop(driverDoc.id);
-                    },
                   ),
                 );
               },
@@ -3528,8 +3951,10 @@ class _RiderSelectionDialog extends StatelessWidget {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel',
+              style: TextStyle(
+                  color: Theme.of(context).textTheme.bodySmall?.color)),
         ),
       ],
     );

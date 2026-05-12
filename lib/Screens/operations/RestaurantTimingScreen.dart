@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/BranchSelectorDialog.dart';
 import '../../Widgets/timings/working_hours_utils.dart';
@@ -333,11 +334,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   Future<void> _saveTimings() async {
     if (_selectedBranchId == null || _selectedBranchId!.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('❌ Error: No Branch selected'),
-            backgroundColor: Colors.red),
-      );
+      showAppErrorDialog(context, Exception('No Branch selected'));
       return;
     }
 
@@ -349,11 +346,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     try {
       final validation = WorkingHoursUtils.validateWorkingHours(_workingHours);
       if (!validation.isValid) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(validation.firstErrorMessage ?? 'Invalid schedule'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception(validation.firstErrorMessage ?? 'Invalid schedule'),
         );
         setState(() => _isSaving = false);
         return;
@@ -384,10 +379,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('❌ Error saving: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Error saving: $e'));
         setState(() => _isSaving = false);
       }
     }
@@ -497,24 +489,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     if (!hasConnection) {
       if (mounted) {
         setState(() => _preparationTime = _lastSavedPrepTime);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Row(
-              children: [
-                Icon(Icons.wifi_off, color: Colors.white, size: 18),
-                SizedBox(width: 8),
-                Text('No internet connection. Please try again.'),
-              ],
-            ),
-            backgroundColor: Colors.red,
-            behavior: SnackBarBehavior.floating,
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: () =>
-                  _updatePreparationTime(clampedValue, skipConfirmation: true),
-            ),
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('No internet connection. Please try again.'),
         );
       }
       return;
@@ -581,20 +558,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         // Haptic feedback for error
         HapticFeedback.heavyImpact();
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '❌ Failed after $_maxRetries retries. Reverted to $_lastSavedPrepTime mins.'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 5),
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: () {
-                _retryCount = 0;
-                _updatePreparationTime(clampedValue, skipConfirmation: true);
-              },
-            ),
+        showAppErrorDialog(
+          context,
+          Exception(
+            'Failed after $_maxRetries retries. Reverted to $_lastSavedPrepTime mins.',
           ),
         );
       }
@@ -1366,7 +1333,8 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
           TextButton.icon(
             icon: const Icon(Icons.copy_all, size: 18),
             label: const Text("Apply Monday to All"),
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFF8AB4F8)),
+            style:
+                TextButton.styleFrom(foregroundColor: const Color(0xFF8AB4F8)),
             onPressed: _copyMondayToAll,
           ),
         ],
@@ -1432,8 +1400,11 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
           trailing: Switch.adaptive(
             value: isOpen,
             activeColor: Colors.green,
-            activeTrackColor: Colors.green.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
-            inactiveTrackColor: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
+            activeTrackColor: Colors.green.withOpacity(
+                Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
+            inactiveTrackColor: Theme.of(context).brightness == Brightness.dark
+                ? Colors.white10
+                : Colors.grey[200],
             trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
             onChanged: (val) {
               setState(() {

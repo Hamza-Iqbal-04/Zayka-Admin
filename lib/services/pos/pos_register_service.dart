@@ -5,6 +5,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 
 class PosRegisterSession {
   final String id;
@@ -70,14 +71,12 @@ class PosRegisterSession {
     final data = doc.data() as Map<String, dynamic>;
     return PosRegisterSession(
       id: doc.id,
-      branchIds: data['branchIds'] is List 
-          ? List<String>.from(data['branchIds']) 
-          : (data['branchId'] is String && (data['branchId'] as String).isNotEmpty 
-              ? [data['branchId'] as String] 
-              : []),
+      branchIds:
+          data['branchIds'] is List ? List<String>.from(data['branchIds']) : [],
       openedBy: data['openedBy'] ?? '',
       openingBalance: (data['openingBalance'] as num?)?.toDouble() ?? 0.0,
-      openedAt: (data['openedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      openedAt:
+          (data['openedAt'] as Timestamp?)?.toDate() ?? TimeUtils.nowQatar(),
       closedAt: (data['closedAt'] as Timestamp?)?.toDate(),
       closingBalance: (data['closingBalance'] as num?)?.toDouble(),
       expectedBalance: (data['expectedBalance'] as num?)?.toDouble(),
@@ -173,6 +172,7 @@ class PosRegisterService {
   /// Force-close a stale session from a previous day.
   Future<void> forceCloseStaleSession(PosRegisterSession staleSession) async {
     if (staleSession.id.isEmpty) return;
+    await ConnectionUtils.requireOnline(action: 'force-close POS registers');
     await _db.collection('pos_registers').doc(staleSession.id).update({
       'closedAt': FieldValue.serverTimestamp(),
       'closedBy': 'system_auto_close',
@@ -222,6 +222,7 @@ class PosRegisterService {
     required double openingBalance,
     String? notes,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'open POS registers');
     // Validate inputs
     if (branchId.isEmpty) {
       throw Exception('Branch ID is required to open a register.');
@@ -325,15 +326,41 @@ class PosRegisterService {
 
   /// Compute session metrics: order count, cash/card/online breakdown, cancellations
   Future<RegisterSessionMetrics> computeSessionMetrics(
-      String branchId, DateTime openedAt) async {
-    // Fetch all orders placed during this session
-    final snap = await _db
+    String branchId,
+    DateTime openedAt, {
+    String? sessionId,
+  }) async {
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+    if (sessionId != null && sessionId.isNotEmpty) {
+      final sessionSnap = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('registerSessionId', isEqualTo: sessionId)
+          .limit(2000)
+          .get();
+      for (final doc in sessionSnap.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+
+    final fallbackSnap = await _db
         .collection(AppConstants.collectionOrders)
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(openedAt))
         .limit(2000)
         .get();
+    for (final doc in fallbackSnap.docs) {
+      final data = doc.data();
+      final orderSessionId = data['registerSessionId']?.toString();
+      if (sessionId != null &&
+          sessionId.isNotEmpty &&
+          orderSessionId != null &&
+          orderSessionId != sessionId) {
+        continue;
+      }
+      docsById[doc.id] = doc;
+    }
 
     int totalOrders = 0;
     int totalCancelled = 0;
@@ -342,7 +369,7 @@ class PosRegisterService {
     double totalOnline = 0;
     double totalRefunds = 0;
 
-    for (final doc in snap.docs) {
+    for (final doc in docsById.values) {
       final data = doc.data();
       totalOrders++;
 
@@ -439,19 +466,20 @@ class PosRegisterService {
     int activeOrdersAtClose = 0,
     int sessionDurationMinutes = 0,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'close POS registers');
     final docRef = _db.collection('pos_registers').doc(sessionId);
 
     await _db.runTransaction<void>((transaction) async {
       // GUARD: Read the doc first to verify it's still open
       final snap = await transaction.get(docRef);
       if (!snap.exists) {
-        throw Exception('Register session not found. It may have been deleted.');
+        throw Exception(
+            'Register session not found. It may have been deleted.');
       }
       final data = snap.data()!;
       if (data['closedAt'] != null) {
         final closedBy = data['closedBy']?.toString() ?? 'another user';
-        throw Exception(
-            'This register was already closed by $closedBy. '
+        throw Exception('This register was already closed by $closedBy. '
             'Refresh the POS to see the latest state.');
       }
 
@@ -493,17 +521,47 @@ class PosRegisterService {
   }
 
   /// Calculate total sales for a session (Paid orders only) — legacy method
-  Future<double> getSessionSales(String branchId, DateTime openedAt) async {
-    final snap = await _db
+  Future<double> getSessionSales(
+    String branchId,
+    DateTime openedAt, {
+    String? sessionId,
+  }) async {
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+    if (sessionId != null && sessionId.isNotEmpty) {
+      final sessionSnap = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('registerSessionId', isEqualTo: sessionId)
+          .limit(2000)
+          .get();
+      for (final doc in sessionSnap.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+
+    final fallbackSnap = await _db
         .collection(AppConstants.collectionOrders)
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(openedAt))
         .where('status', whereIn: ['paid', 'delivered', 'collected']).get();
+    for (final doc in fallbackSnap.docs) {
+      final data = doc.data();
+      final orderSessionId = data['registerSessionId']?.toString();
+      if (sessionId != null &&
+          sessionId.isNotEmpty &&
+          orderSessionId != null &&
+          orderSessionId != sessionId) {
+        continue;
+      }
+      docsById[doc.id] = doc;
+    }
 
     double total = 0;
-    for (final doc in snap.docs) {
+    for (final doc in docsById.values) {
       final data = doc.data();
+      final status = (data['status'] ?? '').toString().toLowerCase();
+      if (!['paid', 'delivered', 'collected'].contains(status)) continue;
       total += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
     }
     return double.parse(total.toStringAsFixed(2));
@@ -547,9 +605,8 @@ class PosRegisterService {
     if (error == null) return 'Unknown error';
     final raw = error.toString().trim();
     const prefix = 'Exception: ';
-    final message = raw.startsWith(prefix)
-        ? raw.substring(prefix.length).trim()
-        : raw;
+    final message =
+        raw.startsWith(prefix) ? raw.substring(prefix.length).trim() : raw;
     final normalized = message.toLowerCase();
 
     if (normalized.contains('already open') ||
@@ -559,6 +616,15 @@ class PosRegisterService {
     if (normalized.contains('permission-denied') ||
         normalized.contains('missing or insufficient permissions')) {
       return 'Permission denied. Please contact your administrator.';
+    }
+    if (normalized.contains('failed-precondition') ||
+        normalized.contains('requires an index') ||
+        normalized.contains('index')) {
+      return 'Register lookup is not ready yet. Please wait a moment and try again. If it continues, deploy the Firestore indexes.';
+    }
+    if (normalized.contains('unavailable') ||
+        normalized.contains('deadline-exceeded')) {
+      return 'Firestore is temporarily unavailable. Please check the connection and try again.';
     }
     if (normalized.contains('not found') ||
         normalized.contains('no document to update')) {

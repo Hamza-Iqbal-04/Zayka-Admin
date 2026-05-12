@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import 'payroll_config_service.dart';
 
 double _payrollDoubleFromValue(dynamic value) {
@@ -26,7 +27,10 @@ DateTime _payrollDateFromValue(dynamic value) {
 }
 
 List<String> _payrollBranchIdsFromValue(dynamic value) {
-  if (value is! List) return [];
+  if (value is! Iterable) {
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
+  }
   return value
       .map((id) => id.toString().trim())
       .where((id) => id.isNotEmpty)
@@ -52,6 +56,7 @@ class HRAnalyticsSnapshot {
   final int month;
   final int year;
   final bool hasData;
+  final bool isProjected;
   // Leave Management fields
   final int approvedLeaveDays; // paid leave days taken in this month
   final int unpaidLeaveDays; // unpaid leave days taken
@@ -65,6 +70,7 @@ class HRAnalyticsSnapshot {
     required this.month,
     required this.year,
     this.hasData = true,
+    this.isProjected = false,
     this.approvedLeaveDays = 0,
     this.unpaidLeaveDays = 0,
     this.pendingLeaveCount = 0,
@@ -372,6 +378,7 @@ class PayrollService {
   static const Set<String> _presentStatuses = {
     'present', 'early', 'late', 'very_late', 'overtime', 'regularized',
     'unscheduled_present',
+    'auto_closed',
     'approved_leave', // Paid leave — treated as present, no deduction
   };
   static const Set<String> _lateStatuses = {'late', 'very_late'};
@@ -396,6 +403,77 @@ class PayrollService {
     }).toList();
   }
 
+  Future<PayrollConfigData> resolveConfigForPeriod({
+    required PayrollConfigService config,
+    required DateTime periodEnd,
+    String? branchId,
+  }) async {
+    final defaultConfig = await _defaultConfigForPeriod(config, periodEnd);
+    final normalizedBranchId = branchId?.trim() ?? '';
+    if (normalizedBranchId.isEmpty) return defaultConfig;
+
+    final branchHistory = await _latestConfigHistoryForPeriod(
+      branchId: normalizedBranchId,
+      periodEnd: periodEnd,
+    );
+    if (branchHistory != null) {
+      if (branchHistory['overrideDeleted'] == true) return defaultConfig;
+      return PayrollConfigData.fromMap(branchHistory);
+    }
+
+    final liveBranchConfig = await _fetchPayrollConfigDoc(normalizedBranchId);
+    if (liveBranchConfig != null &&
+        (liveBranchConfig.updatedAt == null ||
+            !liveBranchConfig.updatedAt!.isAfter(periodEnd))) {
+      return liveBranchConfig;
+    }
+
+    if (config.hasBranchOverride(normalizedBranchId)) {
+      final cached = config.getConfigForBranch(normalizedBranchId);
+      if (cached.updatedAt == null || !cached.updatedAt!.isAfter(periodEnd)) {
+        return cached;
+      }
+    }
+    return defaultConfig;
+  }
+
+  Future<double> resolveSalaryForPeriod({
+    required String staffId,
+    required double currentSalary,
+    required DateTime periodEnd,
+  }) async {
+    if (staffId.trim().isEmpty) return currentSalary;
+    try {
+      final snap = await _db
+          .collection('staff_compensation_history')
+          .where('staffId', isEqualTo: staffId)
+          .limit(250)
+          .get();
+      Map<String, dynamic>? latest;
+      DateTime? latestAt;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final effectiveAt = _nullableDateFromValue(data['effective_at']) ??
+            _nullableDateFromValue(data['created_at']);
+        if (effectiveAt == null || effectiveAt.isAfter(periodEnd)) continue;
+        if (latestAt == null || effectiveAt.isAfter(latestAt)) {
+          latest = data;
+          latestAt = effectiveAt;
+        }
+      }
+      final snapshot = latest;
+      if (snapshot != null &&
+          (snapshot.containsKey('salary') ||
+              snapshot.containsKey('monthlySalary'))) {
+        return _doubleFromValue(
+            snapshot['salary'] ?? snapshot['monthlySalary']);
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Payroll] salary history fallback for $staffId: $e');
+    }
+    return currentSalary;
+  }
+
   Future<PayrollSummary> computeForStaff({
     required String staffId,
     required String staffName,
@@ -408,16 +486,21 @@ class PayrollService {
   }) async {
     final startDate = DateTime(year, month, 1);
     final endDate = DateTime(year, month + 1, 0);
+    final periodEnd = _payrollPeriodEnd(month, year);
     final snap = await _db
         .collection('attendance')
         .where('staffId', isEqualTo: staffId)
         .where('date', isGreaterThanOrEqualTo: _dateStr(startDate))
         .where('date', isLessThanOrEqualTo: _dateStr(endDate))
         .get();
+    final records = snap.docs.map((d) => d.data()).toList();
     List<String> staffBranchIds = [];
-    if (snap.docs.isNotEmpty) {
-      staffBranchIds =
-          _payrollBranchIdsFromValue(snap.docs.first.data()['branchIds']);
+    if (records.isNotEmpty) {
+      staffBranchIds = _normalizeBranchIds(
+        records.expand((record) => _payrollBranchIdsFromValue(
+              record['branchIds'],
+            )),
+      );
     } else {
       final staffDoc = await _db.collection('staff').doc(staffId).get();
       if (staffDoc.exists) {
@@ -427,15 +510,24 @@ class PayrollService {
     }
     final staffPrimaryBranch =
         staffBranchIds.isNotEmpty ? staffBranchIds.first : null;
-    final staffConfig = config.getConfigForBranch(staffPrimaryBranch);
+    final staffConfig = await resolveConfigForPeriod(
+      config: config,
+      branchId: staffPrimaryBranch,
+      periodEnd: periodEnd,
+    );
+    final periodSalary = await resolveSalaryForPeriod(
+      staffId: staffId,
+      currentSalary: salary,
+      periodEnd: periodEnd,
+    );
 
     return _compute(
       staffId: staffId,
       staffName: staffName,
       staffEmail: staffEmail,
-      salary: salary,
+      salary: periodSalary,
       staffRole: staffRole,
-      records: snap.docs.map((d) => d.data()).toList(),
+      records: records,
       month: month,
       year: year,
       config: staffConfig,
@@ -450,6 +542,7 @@ class PayrollService {
     required List<String> branchIds,
   }) async {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
+    final periodEnd = _payrollPeriodEnd(month, year);
     // EC-5: chunk staff query for >10 branches
     List<QueryDocumentSnapshot> allStaffDocs = [];
     if (normalizedBranchIds.isEmpty) {
@@ -504,27 +597,53 @@ class PayrollService {
       (byStaff[sid] ??= []).add(data);
     }
 
+    final Map<String, DocumentSnapshot> staffDocsById = {
+      for (final doc in allStaffDocs) doc.id: doc,
+    };
+    for (final sid in byStaff.keys) {
+      if (staffDocsById.containsKey(sid)) continue;
+      final staffDoc = await _db.collection('staff').doc(sid).get();
+      if (staffDoc.exists) staffDocsById[sid] = staffDoc;
+    }
+
     final summaries = <PayrollSummary>[];
-    for (final staffDoc in allStaffDocs) {
-      final sd = staffDoc.data() as Map<String, dynamic>;
-      if (sd['isActive'] == false) continue;
+    for (final staffDoc in staffDocsById.values) {
+      final sd = staffDoc.data() as Map<String, dynamic>? ?? {};
       final sid = staffDoc.id;
+      final staffRecords = byStaff[sid] ?? const <Map<String, dynamic>>[];
+      if (sd['isActive'] == false && staffRecords.isEmpty) continue;
       final staffBranchIds = _payrollBranchIdsFromValue(sd['branchIds']);
+      final recordBranchIds = _normalizeBranchIds(
+        staffRecords.expand((record) => _payrollBranchIdsFromValue(
+              record['branchIds'],
+            )),
+      );
+      final payrollBranchIds =
+          _normalizeBranchIds([...staffBranchIds, ...recordBranchIds]);
       final staffPrimaryBranch =
-          staffBranchIds.isNotEmpty ? staffBranchIds.first : null;
-      final staffConfig = config.getConfigForBranch(staffPrimaryBranch);
+          payrollBranchIds.isNotEmpty ? payrollBranchIds.first : null;
+      final staffConfig = await resolveConfigForPeriod(
+        config: config,
+        branchId: staffPrimaryBranch,
+        periodEnd: periodEnd,
+      );
+      final salary = await resolveSalaryForPeriod(
+        staffId: sid,
+        currentSalary: _doubleFromValue(sd['salary']),
+        periodEnd: periodEnd,
+      );
 
       summaries.add(_compute(
         staffId: sid,
         staffName: sd['name'] as String? ?? sid,
         staffEmail: sd['email'] as String? ?? sid,
         staffRole: sd['role'] as String? ?? '',
-        salary: _doubleFromValue(sd['salary']),
-        records: byStaff[sid] ?? [],
+        salary: salary,
+        records: staffRecords,
         month: month,
         year: year,
         config: staffConfig,
-        branchIds: staffBranchIds,
+        branchIds: payrollBranchIds,
       ));
     }
     summaries.sort((a, b) => a.staffName.compareTo(b.staffName));
@@ -540,6 +659,7 @@ class PayrollService {
     required PayrollConfigService config,
     String? existingRunId,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'save payroll runs');
     final requestedBranchIds = _normalizeBranchIds(branchIds);
     final normalizedBranchIds = requestedBranchIds.isNotEmpty
         ? requestedBranchIds
@@ -553,6 +673,12 @@ class PayrollService {
         summaries.fold<double>(0, (a, s) => a + s.totalGrossEarnings);
     final totalDeductions =
         summaries.fold<double>(0, (a, s) => a + s.totalDeductions);
+    final totalBasePay =
+        summaries.fold<double>(0, (a, s) => a + s.grossBasePay);
+    final totalAllowancePay = summaries.fold<double>(
+        0, (a, s) => a + s.housingAllowance + s.transportAllowance);
+    final totalOvertimePay =
+        summaries.fold<double>(0, (a, s) => a + s.overtimePay);
     final periodStr = DateFormat('MMMM yyyy').format(DateTime(year, month));
 
     final batch = _db.batch();
@@ -577,7 +703,21 @@ class PayrollService {
             ? (existingRunData!['linkedExpenseId'] as String).trim()
             : 'payroll_$runDocId';
     final expenseRef = _db.collection('expenses').doc(linkedExpenseId);
-    final payrollPeriodEnd = DateTime(year, month + 1, 0, 12);
+    final payrollPeriodEnd = _payrollPeriodEnd(month, year);
+    final defaultConfigSnapshot = (await resolveConfigForPeriod(
+      config: config,
+      periodEnd: payrollPeriodEnd,
+    ))
+        .toMap();
+    final configSnapshotsByBranch = <String, dynamic>{};
+    for (final branchId in normalizedBranchIds) {
+      configSnapshotsByBranch[branchId] = (await resolveConfigForPeriod(
+        config: config,
+        branchId: branchId,
+        periodEnd: payrollPeriodEnd,
+      ))
+          .toMap();
+    }
 
     final runData = <String, dynamic>{
       'month': month,
@@ -591,13 +731,13 @@ class PayrollService {
       'adjustedTotalNetPay': adjustedTotalNetPay,
       'totalGrossPay': totalGrossPay,
       'totalDeductions': totalDeductions,
+      'totalBasePay': totalBasePay,
+      'totalAllowancePay': totalAllowancePay,
+      'totalOvertimePay': totalOvertimePay,
       'summaries': summaries.map((s) => s.toMap()).toList(),
       'status': 'approved',
-      'configSnapshot': config.toConfigSnapshot(),
-      'configSnapshotsByBranch': {
-        for (final branchId in normalizedBranchIds)
-          branchId: config.toConfigSnapshot(branchId),
-      },
+      'configSnapshot': defaultConfigSnapshot,
+      'configSnapshotsByBranch': configSnapshotsByBranch,
       'linkedExpenseId': linkedExpenseId,
       'updatedAt': FieldValue.serverTimestamp(),
     };
@@ -611,6 +751,12 @@ class PayrollService {
       runBy: runBy,
       amount: adjustedTotalNetPay,
       baseAmount: totalNetPay,
+      grossAmount: totalGrossPay,
+      deductionsAmount: totalDeductions,
+      basePayAmount: totalBasePay,
+      allowanceAmount: totalAllowancePay,
+      overtimeAmount: totalOvertimePay,
+      staffCount: summaries.length,
       branchIds: normalizedBranchIds,
       payrollPeriodEnd: payrollPeriodEnd,
       month: month,
@@ -636,6 +782,7 @@ class PayrollService {
     required double amount,
     required String addedBy,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'add payroll adjustments');
     if (amount <= 0 || amount.isNaN || amount.isInfinite) {
       throw Exception('Adjustment amount must be greater than zero.');
     }
@@ -697,6 +844,9 @@ class PayrollService {
         if (expSnap != null && expSnap.exists && expRef != null) {
           tx.update(expRef, {
             'amount': adjustedTotal,
+            'basePayrollAmount': _doubleFromValue(data['totalNetPay']),
+            'payrollBreakdown.adjustedNetPay': adjustedTotal,
+            'payrollBreakdown.netPay': _doubleFromValue(data['totalNetPay']),
             'status': 'completed',
             'frequency': 'oneTime',
             'lastPaidDate':
@@ -731,6 +881,7 @@ class PayrollService {
     required String staffId,
     required Map<String, dynamic> adjustment,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'remove payroll adjustments');
     final docRef = _db.collection('payroll_runs').doc(runId);
     await _db.runTransaction((tx) async {
       try {
@@ -787,6 +938,9 @@ class PayrollService {
         if (expSnap != null && expSnap.exists && expRef != null) {
           tx.update(expRef, {
             'amount': adjustedTotal,
+            'basePayrollAmount': _doubleFromValue(data['totalNetPay']),
+            'payrollBreakdown.adjustedNetPay': adjustedTotal,
+            'payrollBreakdown.netPay': _doubleFromValue(data['totalNetPay']),
             'status': 'completed',
             'frequency': 'oneTime',
             'lastPaidDate':
@@ -870,6 +1024,7 @@ class PayrollService {
   }
 
   Future<void> deletePayrollRun(String runId) async {
+    await ConnectionUtils.requireOnline(action: 'delete payroll runs');
     final docRef = _db.collection('payroll_runs').doc(runId);
     final docSnap = await docRef.get();
     if (!docSnap.exists) return;
@@ -927,9 +1082,9 @@ class PayrollService {
 
       // ── Leave Management: aggregate leave_requests for this month ──────────
       final monthEnd = DateTime(year, month + 1, 0);
-      final monthStartStr = '${year}-${month.toString().padLeft(2, '0')}-01';
+      final monthStartStr = '$year-${month.toString().padLeft(2, '0')}-01';
       final monthEndStr =
-          '${year}-${month.toString().padLeft(2, '0')}-${monthEnd.day.toString().padLeft(2, '0')}';
+          '$year-${month.toString().padLeft(2, '0')}-${monthEnd.day.toString().padLeft(2, '0')}';
 
       int approvedLeaveDays = 0;
       int unpaidLeaveDays = 0;
@@ -946,15 +1101,19 @@ class PayrollService {
         for (final doc in leaveSnap.docs) {
           final ld = doc.data() as Map<String, dynamic>;
           if (normalizedBranchIds.isNotEmpty) {
-            final docBranches = _payrollBranchIdsFromValue(ld['branchIds']);
+            final docBranches = _normalizeBranchIds([
+              ..._payrollBranchIdsFromValue(ld['branchIds']),
+            ]);
             if (docBranches.isEmpty ||
                 !docBranches.any(normalizedBranchIds.contains)) {
               continue;
             }
           }
           final status = ld['status'] as String? ?? '';
-          final startDate = ld['startDate'] as String? ?? '';
-          final endDate = ld['endDate'] as String? ?? '';
+          final start = _nullableDateFromValue(ld['startDate']);
+          final end = _nullableDateFromValue(ld['endDate']);
+          final startDate = start == null ? '' : _dateStr(start);
+          final endDate = end == null ? '' : _dateStr(end);
           // Check if this leave overlaps with the target month
           if (startDate.isEmpty || endDate.isEmpty) continue;
           if (startDate.compareTo(monthEndStr) > 0) continue;
@@ -964,17 +1123,59 @@ class PayrollService {
           if (status == 'pending') {
             pendingLeaveCount++;
           } else if (status == 'approved') {
-            if (isPaid)
+            if (isPaid) {
               approvedLeaveDays += days;
-            else
+            } else {
               unpaidLeaveDays += days;
+            }
           }
         }
       } catch (_) {}
       // ─────────────────────────────────────────────────────────────────────
 
       if (run == null) {
-        // Still return leave data even without a payroll run
+        final projectedSummaries = await computeForBranch(
+          month: month,
+          year: year,
+          config: PayrollConfigService(),
+          branchIds: normalizedBranchIds,
+        );
+        final payableSummaries = projectedSummaries.where((summary) {
+          final trackedDays = summary.presentDays +
+              summary.absentDays +
+              summary.partialDays +
+              summary.approvedLeaveDays +
+              summary.unpaidLeaveDays;
+          return summary.netPay > 0 || trackedDays > 0;
+        }).toList();
+        if (payableSummaries.isNotEmpty) {
+          final totalNetPay =
+              payableSummaries.fold<double>(0, (a, s) => a + s.netPay);
+          final avgNetPay = totalNetPay / payableSummaries.length;
+          final totalPresent =
+              payableSummaries.fold<int>(0, (a, s) => a + s.presentDays);
+          final totalAbsent =
+              payableSummaries.fold<int>(0, (a, s) => a + s.absentDays);
+          final totalDays = totalPresent + totalAbsent;
+          final attendanceRate = totalDays > 0 ? totalPresent / totalDays : 0.0;
+          final absenteeRate = totalDays > 0 ? totalAbsent / totalDays : 0.0;
+
+          return HRAnalyticsSnapshot(
+            staffCount: payableSummaries.length,
+            totalPayrollCost: totalNetPay,
+            avgNetPay: avgNetPay.toDouble(),
+            attendanceRate: attendanceRate,
+            absenteeRate: absenteeRate,
+            month: month,
+            year: year,
+            hasData: true,
+            isProjected: true,
+            approvedLeaveDays: approvedLeaveDays,
+            unpaidLeaveDays: unpaidLeaveDays,
+            pendingLeaveCount: pendingLeaveCount,
+          );
+        }
+
         return HRAnalyticsSnapshot(
           staffCount: staffCount,
           totalPayrollCost: 0,
@@ -1063,8 +1264,9 @@ class PayrollService {
       String bestStatus = 'absent';
       int statusPriority(String s) {
         if (_presentStatuses.contains(s)) return 5;
-        if (s == 'unpaid_leave')
+        if (s == 'unpaid_leave') {
           return 5; // treat same priority as absent for selection
+        }
         if (s == 'suspicious') return 4;
         if (_partialStatuses.contains(s)) return 3;
         if (s == 'absent') return 2;
@@ -1123,8 +1325,11 @@ class PayrollService {
     // We include absentDays so that when absentDeduction is applied,
     // the employee is not double-penalized.
     final grossBasePay = (presentDays + absentDays) * dailyRate;
-    final overtimePay =
-        (totalOvertimeMinutes / 60.0) * hourlyRate * config.overtimeMultiplier;
+    final payableOvertimeMinutes =
+        config.enableOvertime ? totalOvertimeMinutes : 0;
+    final overtimePay = (payableOvertimeMinutes / 60.0) *
+        hourlyRate *
+        config.overtimeMultiplier;
 
     // Dynamically calculate the proration factor for allowances and minimum wage based on attendance
     // Use actual presentDays so partial month attendance accurately scales allowances.
@@ -1257,6 +1462,64 @@ class PayrollService {
     );
   }
 
+  Future<PayrollConfigData> _defaultConfigForPeriod(
+    PayrollConfigService config,
+    DateTime periodEnd,
+  ) async {
+    final history = await _latestConfigHistoryForPeriod(periodEnd: periodEnd);
+    if (history != null) return PayrollConfigData.fromMap(history);
+
+    final liveDefault = await _fetchPayrollConfigDoc('default');
+    if (liveDefault != null) return liveDefault;
+    return config.getConfigForBranch(null);
+  }
+
+  Future<Map<String, dynamic>?> _latestConfigHistoryForPeriod({
+    String? branchId,
+    required DateTime periodEnd,
+  }) async {
+    try {
+      Query<Map<String, dynamic>> query =
+          _db.collection('payroll_config_history');
+      final normalizedBranchId = branchId?.trim() ?? '';
+      if (normalizedBranchId.isNotEmpty) {
+        query = query.where('branchIds', arrayContains: normalizedBranchId);
+      } else {
+        query = query.where('scope', isEqualTo: 'default');
+      }
+      final snap = await query.limit(500).get();
+
+      Map<String, dynamic>? latest;
+      DateTime? latestAt;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final effectiveAt = _nullableDateFromValue(data['effective_at']) ??
+            _nullableDateFromValue(data['created_at']) ??
+            _nullableDateFromValue(data['updated_at']);
+        if (effectiveAt == null || effectiveAt.isAfter(periodEnd)) continue;
+        if (latestAt == null || effectiveAt.isAfter(latestAt)) {
+          latest = data;
+          latestAt = effectiveAt;
+        }
+      }
+      return latest;
+    } catch (e) {
+      debugPrint('⚠️ [Payroll] config history fallback: $e');
+      return null;
+    }
+  }
+
+  Future<PayrollConfigData?> _fetchPayrollConfigDoc(String docId) async {
+    try {
+      final snap = await _db.collection('payroll_config').doc(docId).get();
+      final data = snap.data();
+      if (!snap.exists || data == null) return null;
+      return PayrollConfigData.fromMap(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<QueryDocumentSnapshot>> _fetchActiveStaffDocs(
       List<String> branchIds) async {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
@@ -1292,6 +1555,12 @@ class PayrollService {
     required String runBy,
     required double amount,
     required double baseAmount,
+    required double grossAmount,
+    required double deductionsAmount,
+    required double basePayAmount,
+    required double allowanceAmount,
+    required double overtimeAmount,
+    required int staffCount,
     required List<String> branchIds,
     required DateTime payrollPeriodEnd,
     required int month,
@@ -1308,6 +1577,22 @@ class PayrollService {
       'frequency': 'oneTime',
       'amount': amount,
       'basePayrollAmount': baseAmount,
+      'grossPayrollAmount': grossAmount,
+      'payrollDeductionsAmount': deductionsAmount,
+      'payrollBasePayAmount': basePayAmount,
+      'payrollAllowanceAmount': allowanceAmount,
+      'payrollOvertimeAmount': overtimeAmount,
+      'payrollStaffCount': staffCount,
+      'payrollBreakdown': {
+        'staffCount': staffCount,
+        'grossPay': grossAmount,
+        'netPay': baseAmount,
+        'adjustedNetPay': amount,
+        'basePay': basePayAmount,
+        'allowances': allowanceAmount,
+        'overtimePay': overtimeAmount,
+        'deductions': deductionsAmount,
+      },
       'status': 'completed',
       'startDate': Timestamp.fromDate(payrollPeriodEnd),
       'endDate': null,
@@ -1350,6 +1635,18 @@ class PayrollService {
     final month = (data['month'] as num?)?.toInt() ?? DateTime.now().month;
     final year = (data['year'] as num?)?.toInt() ?? DateTime.now().year;
     return DateTime(year, month + 1, 0, 12);
+  }
+
+  static DateTime _payrollPeriodEnd(int month, int year) {
+    return DateTime(year, month + 1, 0, 23, 59, 59, 999);
+  }
+
+  static DateTime? _nullableDateFromValue(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) return DateTime.tryParse(value);
+    return null;
   }
 
   static Map<String, List<Map<String, dynamic>>> _parseAdjustments(

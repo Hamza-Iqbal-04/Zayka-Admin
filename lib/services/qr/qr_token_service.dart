@@ -21,12 +21,13 @@ class QrTokenService {
     String? tableName,
   }) async {
     try {
+      _validateTableScope(branchId: branchId, tableId: tableId);
       final result = await _functions.httpsCallable('generateQrToken').call({
-        'branchId': branchId,
+        'branchIds': [branchId],
         'tableId': tableId,
         'tableName': tableName ?? tableId,
       });
-      return Map<String, dynamic>.from(result.data as Map);
+      return _mapResult(result.data);
     } catch (e) {
       debugPrint('🔴 QrTokenService.generateQrToken error: $e');
       rethrow;
@@ -39,11 +40,12 @@ class QrTokenService {
     required String tableId,
   }) async {
     try {
+      _validateTableScope(branchId: branchId, tableId: tableId);
       final result = await _functions.httpsCallable('rotateQrToken').call({
-        'branchId': branchId,
+        'branchIds': [branchId],
         'tableId': tableId,
       });
-      return Map<String, dynamic>.from(result.data as Map);
+      return _mapResult(result.data);
     } catch (e) {
       debugPrint('🔴 QrTokenService.rotateQrToken error: $e');
       rethrow;
@@ -53,9 +55,15 @@ class QrTokenService {
   /// Close a QR session (called after payment).
   Future<void> closeSession(String sessionId) async {
     try {
+      if (sessionId.trim().isEmpty) return;
       await _functions.httpsCallable('closeQrSession').call({
         'sessionId': sessionId,
       });
+      await resolveServiceRequestsForSession(
+        sessionId: sessionId,
+        staffEmail: 'system',
+        resolution: 'session_closed',
+      );
     } catch (e) {
       debugPrint('🔴 QrTokenService.closeSession error: $e');
       rethrow;
@@ -68,9 +76,10 @@ class QrTokenService {
     required String tableId,
   }) async {
     try {
+      _validateTableScope(branchId: branchId, tableId: tableId);
       final snap = await _firestore
           .collection('qr_tokens')
-          .where('restaurantId', isEqualTo: branchId)
+          .where('branchIds', arrayContains: branchId)
           .where('tableId', isEqualTo: tableId)
           .where('isActive', isEqualTo: true)
           .limit(1)
@@ -90,9 +99,10 @@ class QrTokenService {
     required String tableId,
   }) async {
     try {
+      _validateTableScope(branchId: branchId, tableId: tableId);
       final snap = await _firestore
           .collection('qr_sessions')
-          .where('restaurantId', isEqualTo: branchId)
+          .where('branchIds', arrayContains: branchId)
           .where('tableId', isEqualTo: tableId)
           .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
           .limit(1)
@@ -109,21 +119,33 @@ class QrTokenService {
   /// Stream of active QR sessions for a branch (for floor plan badges).
   Stream<QuerySnapshot<Map<String, dynamic>>> activeSessionsStream(
       String branchId) {
+    if (branchId.trim().isEmpty) return const Stream.empty();
     return _firestore
         .collection('qr_sessions')
-        .where('restaurantId', isEqualTo: branchId)
-        .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
-        .snapshots();
+        .where('branchIds', arrayContains: branchId)
+        .where('status',
+            whereIn: ['open', 'ordering', 'waiting_payment']).snapshots();
   }
 
   /// Stream of pending service requests for a branch.
   Stream<QuerySnapshot<Map<String, dynamic>>> pendingServiceRequestsStream(
       String branchId) {
-    return _firestore
+    return serviceRequestsStream(branchId, status: 'pending');
+  }
+
+  /// Stream service requests for a branch by lifecycle status.
+  Stream<QuerySnapshot<Map<String, dynamic>>> serviceRequestsStream(
+    String branchId, {
+    String? status,
+  }) {
+    if (branchId.trim().isEmpty) return const Stream.empty();
+    Query<Map<String, dynamic>> query = _firestore
         .collection('qr_service_requests')
-        .where('restaurantId', isEqualTo: branchId)
-        .where('status', isEqualTo: 'pending')
-        .snapshots();
+        .where('branchIds', arrayContains: branchId);
+    if (status != null && status.trim().isNotEmpty) {
+      query = query.where('status', isEqualTo: status.trim());
+    }
+    return query.snapshots();
   }
 
   /// Acknowledge a service request.
@@ -131,6 +153,7 @@ class QrTokenService {
     required String requestId,
     required String staffEmail,
   }) async {
+    if (requestId.trim().isEmpty) return;
     await _firestore.collection('qr_service_requests').doc(requestId).update({
       'status': 'acknowledged',
       'acknowledgedAt': FieldValue.serverTimestamp(),
@@ -139,9 +162,90 @@ class QrTokenService {
   }
 
   /// Resolve a service request.
-  Future<void> resolveServiceRequest(String requestId) async {
+  Future<void> resolveServiceRequest({
+    required String requestId,
+    required String staffEmail,
+    String resolution = 'resolved_by_staff',
+  }) async {
+    if (requestId.trim().isEmpty) return;
     await _firestore.collection('qr_service_requests').doc(requestId).update({
       'status': 'resolved',
+      'resolvedAt': FieldValue.serverTimestamp(),
+      'resolvedBy': staffEmail.trim().isEmpty ? 'system' : staffEmail.trim(),
+      'resolution': resolution,
     });
+  }
+
+  /// Resolve all non-terminal requests attached to a QR session.
+  Future<void> resolveServiceRequestsForSession({
+    required String sessionId,
+    required String staffEmail,
+    String resolution = 'session_closed',
+  }) async {
+    final cleanSessionId = sessionId.trim();
+    if (cleanSessionId.isEmpty) return;
+    final snap = await _firestore
+        .collection('qr_service_requests')
+        .where('sessionId', isEqualTo: cleanSessionId)
+        .where('status', whereIn: ['pending', 'acknowledged']).get();
+    await _resolveRequestDocs(
+      snap.docs,
+      staffEmail: staffEmail,
+      resolution: resolution,
+    );
+  }
+
+  /// Resolve all non-terminal requests for a table in one branch.
+  Future<void> resolveServiceRequestsForTable({
+    required String branchId,
+    required String tableId,
+    required String staffEmail,
+    String resolution = 'table_closed',
+  }) async {
+    final cleanBranchId = branchId.trim();
+    final cleanTableId = tableId.trim();
+    if (cleanBranchId.isEmpty || cleanTableId.isEmpty) return;
+    final snap = await _firestore
+        .collection('qr_service_requests')
+        .where('branchIds', arrayContains: cleanBranchId)
+        .where('tableId', isEqualTo: cleanTableId)
+        .where('status', whereIn: ['pending', 'acknowledged']).get();
+    await _resolveRequestDocs(
+      snap.docs,
+      staffEmail: staffEmail,
+      resolution: resolution,
+    );
+  }
+
+  Future<void> _resolveRequestDocs(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, {
+    required String staffEmail,
+    required String resolution,
+  }) async {
+    if (docs.isEmpty) return;
+    final batch = _firestore.batch();
+    final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
+    for (final doc in docs) {
+      batch.update(doc.reference, {
+        'status': 'resolved',
+        'resolvedAt': FieldValue.serverTimestamp(),
+        'resolvedBy': actor,
+        'resolution': resolution,
+      });
+    }
+    await batch.commit();
+  }
+
+  void _validateTableScope({
+    required String branchId,
+    required String tableId,
+  }) {
+    if (branchId.trim().isEmpty) throw ArgumentError('Branch is required.');
+    if (tableId.trim().isEmpty) throw ArgumentError('Table is required.');
+  }
+
+  Map<String, dynamic> _mapResult(dynamic data) {
+    if (data is Map) return Map<String, dynamic>.from(data);
+    throw StateError('QR function returned an invalid response.');
   }
 }

@@ -5,11 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../Models/IngredientModel.dart';
+import 'AppErrorDialog.dart';
 import '../services/ingredients/ingredient_service.dart';
 import 'package:provider/provider.dart';
 import '../Models/inventory/supplier.dart';
 import '../services/inventory/purchase_order_service.dart';
 import 'BarcodeScannerListener.dart';
+import 'SafeDropdown.dart';
+import '../theme/app_theme_tokens.dart';
 
 class IngredientFormSheet extends StatefulWidget {
   final IngredientModel? existing;
@@ -44,6 +47,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   late List<String> _allergenTags;
   late bool _isPerishable;
   late bool _isActive;
+  late bool _isGlobal; // ✅ Apply to All Branches
   File? _pickedImage;
   String? _existingImageUrl;
   bool _isLoading = false;
@@ -82,10 +86,11 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     _allergenTags = List.from(e?.allergenTags ?? []);
     _isPerishable = e?.isPerishable ?? false;
     _isActive = e?.isActive ?? true;
+    _isGlobal = e?.isGlobal ?? true;
     _existingImageUrl = e?.imageUrl;
     _supplierIds = List.from(e?.supplierIds ?? []);
     _previousSupplierIds = List.from(e?.supplierIds ?? []);
-    
+
     if (widget.existing == null) {
       _loadMasterIngredients();
     }
@@ -112,19 +117,20 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       _costCtr.text = master.costPerUnit.toString();
       _skuCtr.text = master.sku ?? '';
       _barcodeCtr.text = master.barcode ?? '';
-      
+
       final catValue = master.category;
-      _category = IngredientModel.categories.contains(catValue) ? catValue : 'other';
-      
+      _category =
+          IngredientModel.categories.contains(catValue) ? catValue : 'other';
+
       final unitValue = master.unit;
       _unit = IngredientModel.units.contains(unitValue) ? unitValue : 'pieces';
-      
+
       _allergenTags = List.from(master.allergenTags);
       _isPerishable = master.isPerishable;
       _shelfLifeCtr.text = master.shelfLifeDays?.toString() ?? '';
       _existingImageUrl = master.imageUrl;
       _supplierIds = List.from(master.supplierIds);
-      
+
       // Note: branchStocks and branchMinThresholds are NOT copied fully,
       // as they are branch-specific. We only care about linking the ID.
     });
@@ -162,8 +168,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     setState(() => _isLoading = true);
 
     try {
-      final String docId = widget.existing?.id ?? _selectedMasterId ?? _nameCtr.text.trim();
-      
+      final String docId =
+          widget.existing?.id ?? _selectedMasterId ?? _nameCtr.text.trim();
+
       // If we are "creating" but actually linking to a master, fetch its latest state first
       // to ensure we don't overwrite other branches' data.
       IngredientModel? baseIngredient = widget.existing;
@@ -171,13 +178,31 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         baseIngredient = await widget.service.getIngredient(_selectedMasterId!);
       }
 
+      final barcode = _barcodeCtr.text.trim();
+      if (barcode.isNotEmpty) {
+        final existingBarcodeOwner =
+            await widget.service.findByBarcode(barcode, widget.branchIds);
+        if (existingBarcodeOwner != null &&
+            existingBarcodeOwner.id != widget.existing?.id &&
+            existingBarcodeOwner.id != baseIngredient?.id) {
+          throw Exception(
+              'Barcode already assigned to ${existingBarcodeOwner.name}.');
+        }
+      }
+
       final String? finalImageUrl = await _uploadImage(docId);
       final now = DateTime.now();
 
       final targetBranch =
           widget.branchIds.isNotEmpty ? widget.branchIds.first : "default";
-      final parsedStock = double.parse(_stockCtr.text.trim());
-      final parsedMin = double.parse(_minThresholdCtr.text.trim());
+      final parsedStock = _parseNonNegativeDouble(_stockCtr.text);
+      final parsedMin = _parseNonNegativeDouble(_minThresholdCtr.text);
+      final parsedCost = _parseNonNegativeDouble(_costCtr.text);
+      final parsedShelfLife =
+          _isPerishable ? int.tryParse(_shelfLifeCtr.text.trim()) : null;
+      if (_isPerishable && (parsedShelfLife == null || parsedShelfLife <= 0)) {
+        throw Exception('Shelf life must be a positive number of days.');
+      }
 
       final existingStocks =
           Map<String, double>.from(baseIngredient?.branchStocks ?? {});
@@ -186,8 +211,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       final existingMins =
           Map<String, double>.from(baseIngredient?.branchMinThresholds ?? {});
       existingMins[targetBranch] = parsedMin;
-      
-      final Set<String> allBranchIds = Set.from(baseIngredient?.branchIds ?? []);
+
+      final Set<String> allBranchIds =
+          Set.from(baseIngredient?.branchIds ?? []);
       allBranchIds.addAll(widget.branchIds);
 
       final i = IngredientModel(
@@ -195,25 +221,25 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         name: _nameCtr.text.trim(),
         category: _category,
         unit: _unit,
-        costPerUnit: double.parse(_costCtr.text.trim()),
+        costPerUnit: parsedCost,
         branchStocks: existingStocks,
         branchMinThresholds: existingMins,
         isPerishable: _isPerishable,
-        shelfLifeDays: _isPerishable && _shelfLifeCtr.text.isNotEmpty
-            ? int.parse(_shelfLifeCtr.text.trim())
-            : null,
+        shelfLifeDays: parsedShelfLife,
         allergenTags: _allergenTags,
         supplierIds: _supplierIds,
         branchIds: allBranchIds.toList(),
         imageUrl: finalImageUrl,
         isActive: _isActive,
+        isGlobal: _isGlobal, // ✅ persist isGlobal
         sku: _skuCtr.text.trim(),
-        barcode: _barcodeCtr.text.trim(),
-        createdAt: widget.existing?.createdAt ?? now,
+        barcode: barcode,
+        createdAt:
+            baseIngredient?.createdAt ?? widget.existing?.createdAt ?? now,
         updatedAt: now,
       );
 
-      if (widget.existing == null) {
+      if (widget.existing == null && baseIngredient == null) {
         await widget.service.addIngredient(i);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -224,6 +250,15 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         }
       } else {
         await widget.service.updateIngredient(i, _previousSupplierIds);
+        // Propagate unit change to all linked recipes
+        final oldUnit = widget.existing!.unit;
+        if (oldUnit != _unit) {
+          await widget.service.propagateUnitChange(
+            ingredientId: widget.existing!.id,
+            oldUnit: oldUnit,
+            newUnit: _unit,
+          );
+        }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -235,31 +270,36 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Error saving: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Error saving: $e'));
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
+  double _parseNonNegativeDouble(String value) {
+    final parsed = double.tryParse(value.trim());
+    if (parsed == null || parsed.isNaN || parsed.isInfinite || parsed < 0) {
+      throw Exception('Please enter valid non-negative numbers.');
+    }
+    return parsed;
+  }
+
   Widget _buildPhotoField() {
+    final colors = context.appColors;
     return GestureDetector(
       onTap: _pickImage,
       child: Center(
         child: CircleAvatar(
           radius: 40,
-          backgroundColor: Colors.deepPurple.shade50,
+          backgroundColor: colors.primary.withValues(alpha: 0.1),
           backgroundImage: _pickedImage != null
               ? FileImage(_pickedImage!)
               : (_existingImageUrl != null
                   ? NetworkImage(_existingImageUrl!)
                   : null) as ImageProvider?,
           child: _pickedImage == null && _existingImageUrl == null
-              ? Icon(Icons.add_a_photo,
-                  size: 30, color: Colors.deepPurple.shade300)
+              ? Icon(Icons.add_a_photo, size: 30, color: colors.primary)
               : null,
         ),
       ),
@@ -341,6 +381,72 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     onChanged: (v) => setState(() => _isActive = v),
                   ),
 
+                // ✅ Apply to All Branches toggle
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(
+                    color: _isGlobal
+                        ? Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.06)
+                        : Colors.grey.withOpacity(0.04),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _isGlobal
+                          ? Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.25)
+                          : Colors.grey.withOpacity(0.15),
+                    ),
+                  ),
+                  child: SwitchListTile(
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                    secondary: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: (_isGlobal
+                                ? Theme.of(context).colorScheme.primary
+                                : Colors.grey)
+                            .withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        _isGlobal ? Icons.public : Icons.store_outlined,
+                        color: _isGlobal
+                            ? Theme.of(context).colorScheme.primary
+                            : Colors.grey,
+                        size: 20,
+                      ),
+                    ),
+                    title: Text(
+                      _isGlobal ? 'All Branches' : 'Branch-Specific',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                        color: _isGlobal
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _isGlobal
+                          ? 'This ingredient is shared across all branches. New branches will inherit it automatically.'
+                          : 'Only available to the current branch.',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: _isGlobal
+                              ? Theme.of(context).colorScheme.primary
+                              : Colors.grey.shade600),
+                    ),
+                    value: _isGlobal,
+                    activeColor: Theme.of(context).colorScheme.primary,
+                    onChanged: (v) => setState(() => _isGlobal = v),
+                  ),
+                ),
+
                 // Name with Autocomplete
                 Autocomplete<IngredientModel>(
                   displayStringForOption: (option) => option.name,
@@ -356,15 +462,18 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     });
                   },
                   onSelected: _onMasterIngredientSelected,
-                  fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
+                  fieldViewBuilder:
+                      (context, controller, focusNode, onFieldSubmitted) {
                     // Sync our controller with the autocomplete controller
-                    if (_nameCtr.text != controller.text && _nameCtr.text.isNotEmpty && controller.text.isEmpty) {
-                       controller.text = _nameCtr.text;
+                    if (_nameCtr.text != controller.text &&
+                        _nameCtr.text.isNotEmpty &&
+                        controller.text.isEmpty) {
+                      controller.text = _nameCtr.text;
                     }
                     controller.addListener(() {
                       _nameCtr.text = controller.text;
                     });
-                    
+
                     return TextFormField(
                       controller: controller,
                       focusNode: focusNode,
@@ -372,27 +481,30 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                         labelText: 'Ingredient Name *',
                         hintText: 'Search or enter new name...',
                         prefixIcon: const Icon(Icons.egg_alt_outlined),
-                        suffixIcon: _isExistingFromMaster 
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, color: Colors.orange),
-                              onPressed: () {
-                                setState(() {
-                                  _isExistingFromMaster = false;
-                                  _selectedMasterId = null;
-                                  controller.clear();
-                                  _nameCtr.clear();
-                                });
-                              },
-                              tooltip: 'Clear Selection',
-                            )
-                          : null,
+                        suffixIcon: _isExistingFromMaster
+                            ? IconButton(
+                                icon: const Icon(Icons.clear,
+                                    color: Colors.orange),
+                                onPressed: () {
+                                  setState(() {
+                                    _isExistingFromMaster = false;
+                                    _selectedMasterId = null;
+                                    controller.clear();
+                                    _nameCtr.clear();
+                                  });
+                                },
+                                tooltip: 'Clear Selection',
+                              )
+                            : null,
                         border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12)),
-                        helperText: _isExistingFromMaster 
-                          ? 'Linked to existing database item' 
-                          : 'New ingredient will be added to catalog',
+                        helperText: _isExistingFromMaster
+                            ? 'Linked to existing database item'
+                            : 'New ingredient will be added to catalog',
                         helperStyle: TextStyle(
-                          color: _isExistingFromMaster ? Colors.orange.shade700 : Colors.blue.shade700,
+                          color: _isExistingFromMaster
+                              ? Colors.orange.shade700
+                              : Theme.of(context).colorScheme.primary,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -433,44 +545,60 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 const SizedBox(height: 16),
 
                 // Category & Unit Row
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: _category,
-                        decoration: InputDecoration(
-                          labelText: 'Category *',
-                          prefixIcon: const Icon(Icons.category_outlined),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                        ),
-                        items: IngredientModel.categories.map((c) {
-                          return DropdownMenuItem(
-                            value: c,
-                            child: Text(IngredientModel.categoryLabel(c)),
-                          );
-                        }).toList(),
-                        onChanged: (v) => setState(() => _category = v!),
+                Builder(builder: (context) {
+                  final categoryItems = SafeDropdown.uniqueItems(
+                    IngredientModel.categories.map(
+                      (c) => DropdownMenuItem<String>(
+                        value: c,
+                        child: Text(IngredientModel.categoryLabel(c)),
                       ),
                     ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: _unit,
-                        decoration: InputDecoration(
-                          labelText: 'Unit *',
-                          prefixIcon: const Icon(Icons.scale_outlined),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                        ),
-                        items: IngredientModel.units.map((u) {
-                          return DropdownMenuItem(value: u, child: Text(u));
-                        }).toList(),
-                        onChanged: (v) => setState(() => _unit = v!),
-                      ),
+                  );
+                  final unitItems = SafeDropdown.uniqueItems(
+                    IngredientModel.units.map(
+                      (u) => DropdownMenuItem<String>(value: u, child: Text(u)),
                     ),
-                  ],
-                ),
+                  );
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: SafeDropdown.value(
+                            _category,
+                            categoryItems,
+                            fallback: SafeDropdown.fallbackValue(categoryItems),
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'Category *',
+                            prefixIcon: const Icon(Icons.category_outlined),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                          items: categoryItems,
+                          onChanged: (v) => setState(() => _category = v!),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: SafeDropdown.value(
+                            _unit,
+                            unitItems,
+                            fallback: SafeDropdown.fallbackValue(unitItems),
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'Unit *',
+                            prefixIcon: const Icon(Icons.scale_outlined),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                          items: unitItems,
+                          onChanged: (v) => setState(() => _unit = v!),
+                        ),
+                      ),
+                    ],
+                  );
+                }),
                 const SizedBox(height: 16),
 
                 // Cost & Initial Stock & Min Threshold
@@ -569,22 +697,26 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                   ),
                 ],
                 const SizedBox(height: 24),
-                
+
                 // Preferred Suppliers Selection
                 const Text('Preferred Suppliers',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 StreamBuilder<List<Supplier>>(
-                  stream: Provider.of<PurchaseOrderService>(context, listen: false)
-                      .streamSuppliers([], isActive: true),
+                  stream:
+                      Provider.of<PurchaseOrderService>(context, listen: false)
+                          .streamSuppliers([], isActive: true),
                   builder: (context, snapshot) {
                     if (!snapshot.hasData) {
                       return const Text('Loading suppliers...');
                     }
                     final suppliers = snapshot.data!;
                     if (suppliers.isEmpty) {
-                      return const Text('No active suppliers found. Add them in the Purchases section.',
-                          style: TextStyle(color: Colors.grey, fontStyle: FontStyle.italic));
+                      return const Text(
+                          'No active suppliers found. Add them in Procurement.',
+                          style: TextStyle(
+                              color: Colors.grey, fontStyle: FontStyle.italic));
                     }
                     return Wrap(
                       spacing: 8,
@@ -603,10 +735,17 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                               }
                             });
                           },
-                          selectedColor: Colors.deepPurple.shade100,
+                          selectedColor: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.18),
                           labelStyle: TextStyle(
-                            color: isSelected ? Colors.deepPurple.shade900 : Colors.black87,
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                            color: isSelected
+                                ? Theme.of(context).colorScheme.primary
+                                : Theme.of(context).textTheme.bodyLarge?.color,
+                            fontWeight: isSelected
+                                ? FontWeight.bold
+                                : FontWeight.normal,
                           ),
                         );
                       }).toList(),
@@ -664,7 +803,10 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                             child: ElevatedButton(
                               onPressed: _save,
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF8AB4F8),
+                                backgroundColor:
+                                    Theme.of(context).colorScheme.primary,
+                                foregroundColor:
+                                    Theme.of(context).colorScheme.onPrimary,
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 16),
                                 shape: RoundedRectangleBorder(

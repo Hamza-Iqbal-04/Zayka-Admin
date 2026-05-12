@@ -8,10 +8,12 @@ import '../management/BranchManagement.dart'; // For BranchDialog
 import '../../services/branch/branch_metrics_service.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../analytics/AnalyticsScreen.dart';
 import 'analytics_screen_large.dart';
 import 'package:provider/provider.dart';
 import '../../constants.dart';
+import '../../Widgets/SafeDropdown.dart';
 
 class BranchManagementScreenLarge extends StatefulWidget {
   const BranchManagementScreenLarge({super.key});
@@ -338,6 +340,18 @@ class _BranchManagementScreenLargeState
   Widget _buildDropdown(String label, List<String> items,
       ValueChanged<String?> onChanged, Color innerBoxBg, Color glassBorder) {
     final theme = Theme.of(context);
+    final safeItems = SafeDropdown.uniqueItems<String>(
+      items.map((String value) {
+        return DropdownMenuItem<String>(
+          value: value,
+          child: Text(value),
+        );
+      }),
+    );
+    final selectedValue =
+        items.contains(label.split(': ').last) ? label.split(': ').last : null;
+    final safeValue = SafeDropdown.value<String>(selectedValue, safeItems) ??
+        SafeDropdown.fallbackValue(safeItems);
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -348,22 +362,15 @@ class _BranchManagementScreenLargeState
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
-          value: items.contains(label.split(': ').last)
-              ? label.split(': ').last
-              : items.first,
+          value: safeValue,
           dropdownColor: theme.cardColor,
           icon: Icon(Icons.expand_more, color: theme.hintColor, size: 18),
           style: TextStyle(
               color: theme.textTheme.bodyLarge?.color,
               fontSize: 13,
               fontWeight: FontWeight.w600),
-          items: items.map((String value) {
-            return DropdownMenuItem<String>(
-              value: value,
-              child: Text(value),
-            );
-          }).toList(),
-          onChanged: onChanged,
+          items: safeItems,
+          onChanged: safeItems.isEmpty ? null : onChanged,
         ),
       ),
     );
@@ -1157,8 +1164,9 @@ class _BranchManagementScreenLargeState
               stream: FirebaseFirestore.instance
                   .collection(AppConstants.collectionOrders)
                   .where('timestamp',
-                      isGreaterThanOrEqualTo:
-                          DateTime.now().subtract(const Duration(hours: 24)))
+                      isGreaterThanOrEqualTo: Timestamp.fromDate(
+                          TimeUtils.nowQatar()
+                              .subtract(const Duration(hours: 24))))
                   .snapshots(),
               builder: (context, snapshot) {
                 final orders = snapshot.data?.docs ?? [];
@@ -1170,7 +1178,7 @@ class _BranchManagementScreenLargeState
                   final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
                   if (timestamp == null) return false;
 
-                  final duration = DateTime.now().difference(timestamp);
+                  final duration = TimeUtils.nowQatar().difference(timestamp);
                   return duration.inMinutes >
                       30; // 30 min threshold for anomaly
                 }).toList();
@@ -1198,9 +1206,11 @@ class _BranchManagementScreenLargeState
                         anomalies[index].data() as Map<String, dynamic>;
                     final orderId =
                         anomalies[index].id.substring(0, 8).toUpperCase();
-                    final timestamp = (data['timestamp'] as Timestamp).toDate();
+                    final timestamp =
+                        (data['timestamp'] as Timestamp?)?.toDate();
+                    if (timestamp == null) return const SizedBox.shrink();
                     final duration =
-                        DateTime.now().difference(timestamp).inMinutes;
+                        TimeUtils.nowQatar().difference(timestamp).inMinutes;
 
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 16),

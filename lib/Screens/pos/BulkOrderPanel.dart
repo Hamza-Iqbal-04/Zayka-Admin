@@ -9,7 +9,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../constants.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/SafeDropdown.dart';
 import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
 import '../../services/pos/pos_service.dart';
@@ -17,7 +19,6 @@ import '../../services/pos/pos_models.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
-
 
 class BulkOrderPanel extends StatefulWidget {
   const BulkOrderPanel({super.key});
@@ -91,7 +92,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       // Auto-release past-due bulk order reservations
       _service.releaseExpiredReservations(branchId).then((count) {
         if (count > 0 && mounted) {
-          _showSnack('Auto-released $count expired event reservation${count == 1 ? '' : 's'}.');
+          _showSnack(
+              'Auto-released $count expired event reservation${count == 1 ? '' : 's'}.');
         }
       });
     }
@@ -114,15 +116,14 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           .doc(branchId)
           .get();
       final data = snap.data() ?? {};
-      final tables =
-          (data['Tables'] as Map?)?.cast<String, dynamic>() ??
+      final tables = (data['Tables'] as Map?)?.cast<String, dynamic>() ??
           (data['tables'] as Map?)?.cast<String, dynamic>() ??
           <String, dynamic>{};
       if (mounted) {
         setState(() {
-        _availableTables = tables;
-        _isLoadingTables = false;
-      });
+          _availableTables = tables;
+          _isLoadingTables = false;
+        });
       }
     } catch (_) {
       if (mounted) setState(() => _isLoadingTables = false);
@@ -163,8 +164,11 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
         branchId: _activeBranchId!,
         lineItems: List.from(_lineItems),
         eventDate: DateTime(
-          _eventDate.year, _eventDate.month, _eventDate.day,
-          _eventTime.hour, _eventTime.minute,
+          _eventDate.year,
+          _eventDate.month,
+          _eventDate.day,
+          _eventTime.hour,
+          _eventTime.minute,
         ),
       );
       if (mounted) setState(() => _previewReservations = res);
@@ -190,8 +194,11 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
     final userScope = context.read<UserScopeService>();
     final eventDateTime = DateTime(
-      _eventDate.year, _eventDate.month, _eventDate.day,
-      _eventTime.hour, _eventTime.minute,
+      _eventDate.year,
+      _eventDate.month,
+      _eventDate.day,
+      _eventTime.hour,
+      _eventTime.minute,
     );
 
     setState(() => _isSubmitting = true);
@@ -306,20 +313,23 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
+    if (isError) {
+      showAppErrorDialog(context, Exception(msg));
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Row(children: [
         Icon(
-          isError ? Icons.error_outline : Icons.check_circle_rounded,
+          Icons.check_circle_rounded,
           color: Colors.white,
           size: 18,
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(msg,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
+          child: Text(msg, style: const TextStyle(fontWeight: FontWeight.w600)),
         ),
       ]),
-      backgroundColor: isError ? Colors.red[700] : Colors.green[700],
+      backgroundColor: Colors.green[700],
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       duration: const Duration(seconds: 4),
@@ -398,8 +408,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               ],
             ),
           ),
-          if (_activeBranchId != null)
-            _buildReservationSummaryBadge(),
+          if (_activeBranchId != null) _buildReservationSummaryBadge(),
         ],
       ),
     );
@@ -446,7 +455,9 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.03)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            : Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -466,7 +477,9 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
         tabs: const [
           Tab(icon: Icon(Icons.upcoming_rounded, size: 18), text: 'Upcoming'),
           Tab(icon: Icon(Icons.history_rounded, size: 18), text: 'All Orders'),
-          Tab(icon: Icon(Icons.add_circle_outline_rounded, size: 18), text: 'New Booking'),
+          Tab(
+              icon: Icon(Icons.add_circle_outline_rounded, size: 18),
+              text: 'New Booking'),
         ],
       ),
     );
@@ -524,8 +537,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(Icons.event_busy_rounded,
-                    size: 64,
-                    color: Colors.grey[300]),
+                    size: 64, color: Colors.grey[300]),
                 const SizedBox(height: 16),
                 Text(
                   upcomingOnly
@@ -555,7 +567,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             service: _service,
             branchId: _activeBranchId!,
             onEdit: _editOrder,
-            onCancelled: () => _showSnack('Bulk order cancelled & stock released.'),
+            onCancelled: () =>
+                _showSnack('Bulk order cancelled & stock released.'),
             onError: (e) => _showSnack(e, isError: true),
           ),
         );
@@ -599,8 +612,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               decoration: _inputDeco(
                   hint: 'e.g. Birthday Party - Ahmed',
                   icon: Icons.celebration_rounded),
-              validator: (v) =>
-                  (v?.trim().isEmpty ?? true) ? 'Required' : null,
+              validator: (v) => (v?.trim().isEmpty ?? true) ? 'Required' : null,
               textCapitalization: TextCapitalization.words,
             ),
             const SizedBox(height: 14),
@@ -635,8 +647,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       TextFormField(
                         controller: _phoneCtrl,
                         decoration: _inputDeco(
-                            hint: 'Required',
-                            icon: Icons.phone_outlined),
+                            hint: 'Required', icon: Icons.phone_outlined),
                         keyboardType: TextInputType.phone,
                         validator: (v) =>
                             (v?.trim().isEmpty ?? true) ? 'Required' : null,
@@ -663,8 +674,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 14, vertical: 13),
                           decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .scaffoldBackgroundColor,
+                            color: Theme.of(context).scaffoldBackgroundColor,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                                 color: Theme.of(context).dividerColor),
@@ -672,14 +682,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                           child: Row(
                             children: [
                               Icon(Icons.calendar_today_rounded,
-                                  size: 16,
-                                  color: const Color(0xFF8AB4F8)),
+                                  size: 16, color: const Color(0xFF8AB4F8)),
                               const SizedBox(width: 8),
                               Text(
                                 _formatDate(_eventDate),
                                 style: GoogleFonts.outfit(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13),
+                                    fontWeight: FontWeight.w600, fontSize: 13),
                               ),
                             ],
                           ),
@@ -702,8 +710,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 14, vertical: 13),
                           decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .scaffoldBackgroundColor,
+                            color: Theme.of(context).scaffoldBackgroundColor,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                                 color: Theme.of(context).dividerColor),
@@ -711,14 +718,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                           child: Row(
                             children: [
                               Icon(Icons.schedule_rounded,
-                                  size: 16,
-                                  color: const Color(0xFF8AB4F8)),
+                                  size: 16, color: const Color(0xFF8AB4F8)),
                               const SizedBox(width: 8),
                               Text(
                                 _eventTime.format(context),
                                 style: GoogleFonts.outfit(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13),
+                                    fontWeight: FontWeight.w600, fontSize: 13),
                               ),
                             ],
                           ),
@@ -753,8 +758,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       TextFormField(
                         controller: _depositCtrl,
                         decoration: _inputDeco(
-                            hint: '0.00',
-                            icon: Icons.payments_outlined),
+                            hint: '0.00', icon: Icons.payments_outlined),
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true),
                         inputFormatters: [
@@ -836,13 +840,10 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   }
 
   Widget _buildLineItemsSummary(bool isDark) {
-    final total =
-        _lineItems.fold<double>(0, (s, i) => s + i.subtotal);
+    final total = _lineItems.fold<double>(0, (s, i) => s + i.subtotal);
     return Container(
       decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.04)
-            : Colors.grey[50],
+        color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.grey[50],
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -850,8 +851,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
                 Icon(Icons.restaurant_menu_rounded,
@@ -862,8 +862,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   style: GoogleFonts.outfit(
                       fontWeight: FontWeight.bold,
                       fontSize: 14,
-                      color:
-                          Theme.of(context).textTheme.bodyLarge?.color),
+                      color: Theme.of(context).textTheme.bodyLarge?.color),
                 ),
                 const Spacer(),
                 Text(
@@ -889,7 +888,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
                 leading: CircleAvatar(
                   radius: 14,
-                  backgroundColor: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+                  backgroundColor:
+                      const Color(0xFF8AB4F8).withValues(alpha: 0.1),
                   child: Text(
                     '${item.quantity}',
                     style: GoogleFonts.outfit(
@@ -956,36 +956,48 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   child: Row(children: [
-                    const Icon(Icons.lock_rounded, size: 16, color: Colors.amber),
+                    const Icon(Icons.lock_rounded,
+                        size: 16, color: Colors.amber),
                     const SizedBox(width: 8),
                     Text('Immediate Reservations (${immediate.length})',
-                        style: GoogleFonts.outfit(fontWeight: FontWeight.bold,
-                            fontSize: 13, color: Colors.amber[800])),
+                        style: GoogleFonts.outfit(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: Colors.amber[800])),
                     const Spacer(),
-                    Text('Locked in stock now', style: GoogleFonts.inter(
-                        fontSize: 10, color: Colors.amber[600])),
+                    Text('Locked in stock now',
+                        style: GoogleFonts.inter(
+                            fontSize: 10, color: Colors.amber[600])),
                   ]),
                 ),
                 const Divider(height: 1, color: Colors.amber),
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Wrap(
-                    spacing: 8, runSpacing: 8,
-                    children: immediate.map((r) => Chip(
-                      avatar: Icon(Icons.inventory_2_outlined,
-                          size: 14, color: Colors.amber[700]),
-                      label: Text(
-                        '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
-                        style: GoogleFonts.inter(fontSize: 11,
-                            fontWeight: FontWeight.w600, color: Colors.amber[900]),
-                      ),
-                      backgroundColor: Colors.amber.withValues(alpha: 0.1),
-                      side: BorderSide(color: Colors.amber.withValues(alpha: 0.3)),
-                      padding: EdgeInsets.zero,
-                      visualDensity: VisualDensity.compact,
-                    )).toList(),
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: immediate
+                        .map((r) => Chip(
+                              avatar: Icon(Icons.inventory_2_outlined,
+                                  size: 14, color: Colors.amber[700]),
+                              label: Text(
+                                '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
+                                style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.amber[900]),
+                              ),
+                              backgroundColor:
+                                  Colors.amber.withValues(alpha: 0.1),
+                              side: BorderSide(
+                                  color: Colors.amber.withValues(alpha: 0.3)),
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                            ))
+                        .toList(),
                   ),
                 ),
               ],
@@ -1005,14 +1017,19 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   child: Row(children: [
-                    const Icon(Icons.schedule_rounded, size: 16, color: Colors.blue),
+                    const Icon(Icons.schedule_rounded,
+                        size: 16, color: Colors.blue),
                     const SizedBox(width: 8),
-                    Expanded(child: Text(
+                    Expanded(
+                        child: Text(
                       'Perishable — Procurement Schedule (${deferred.length})',
-                      style: GoogleFonts.outfit(fontWeight: FontWeight.bold,
-                          fontSize: 13, color: Colors.blue[800]),
+                      style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: Colors.blue[800]),
                     )),
                   ]),
                 ),
@@ -1021,7 +1038,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   child: Text(
                     'These perishable ingredients will NOT be locked now to prevent spoilage. '
                     'Procurement reminders will be shown before the event.',
-                    style: GoogleFonts.inter(fontSize: 11, color: Colors.blue[600], height: 1.4),
+                    style: GoogleFonts.inter(
+                        fontSize: 11, color: Colors.blue[600], height: 1.4),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1029,19 +1047,27 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Wrap(
-                    spacing: 8, runSpacing: 8,
-                    children: deferred.map((r) => Chip(
-                      avatar: const Icon(Icons.eco_rounded, size: 14, color: Colors.blue),
-                      label: Text(
-                        '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit} · ${r.procurementLabel}',
-                        style: GoogleFonts.inter(fontSize: 11,
-                            fontWeight: FontWeight.w600, color: Colors.blue[900]),
-                      ),
-                      backgroundColor: Colors.blue.withValues(alpha: 0.1),
-                      side: BorderSide(color: Colors.blue.withValues(alpha: 0.3)),
-                      padding: EdgeInsets.zero,
-                      visualDensity: VisualDensity.compact,
-                    )).toList(),
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: deferred
+                        .map((r) => Chip(
+                              avatar: const Icon(Icons.eco_rounded,
+                                  size: 14, color: Colors.blue),
+                              label: Text(
+                                '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit} · ${r.procurementLabel}',
+                                style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.blue[900]),
+                              ),
+                              backgroundColor:
+                                  Colors.blue.withValues(alpha: 0.1),
+                              side: BorderSide(
+                                  color: Colors.blue.withValues(alpha: 0.3)),
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                            ))
+                        .toList(),
                   ),
                 ),
               ],
@@ -1066,12 +1092,11 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             decoration: InputDecoration(
               hintText: 'Search menu items...',
               hintStyle: TextStyle(color: Colors.grey[400], fontSize: 13),
-              prefixIcon: Icon(Icons.search,
-                  color: Colors.grey[400], size: 18),
+              prefixIcon: Icon(Icons.search, color: Colors.grey[400], size: 18),
               suffixIcon: _menuSearchQuery.isNotEmpty
                   ? IconButton(
-                      icon: Icon(Icons.close,
-                          color: Colors.grey[400], size: 16),
+                      icon:
+                          Icon(Icons.close, color: Colors.grey[400], size: 16),
                       onPressed: () {
                         _menuSearchCtrl.clear();
                         setState(() => _menuSearchQuery = '');
@@ -1088,13 +1113,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide:
-                    BorderSide(color: Theme.of(context).dividerColor),
+                borderSide: BorderSide(color: Theme.of(context).dividerColor),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(
-                    color: Color(0xFF8AB4F8), width: 1.5),
+                borderSide:
+                    const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
               ),
               contentPadding: const EdgeInsets.symmetric(vertical: 0),
             ),
@@ -1106,16 +1130,13 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             builder: (context, snap) {
               if (snap.connectionState == ConnectionState.waiting) {
                 return const Center(
-                    child:
-                        CircularProgressIndicator(color: Color(0xFF8AB4F8)));
+                    child: CircularProgressIndicator(color: Color(0xFF8AB4F8)));
               }
               final docs = snap.data?.docs ?? [];
               final filtered = docs.where((d) {
                 final data = d.data() as Map<String, dynamic>;
-                final name =
-                    (data['name'] ?? '').toString().toLowerCase();
-                final cat =
-                    (data['category'] ?? '').toString().toLowerCase();
+                final name = (data['name'] ?? '').toString().toLowerCase();
+                final cat = (data['category'] ?? '').toString().toLowerCase();
                 return _menuSearchQuery.isEmpty ||
                     name.contains(_menuSearchQuery) ||
                     cat.contains(_menuSearchQuery);
@@ -1145,20 +1166,16 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   final d = filtered[i];
                   final data = d.data() as Map<String, dynamic>;
                   final name =
-                      (data['name'] ?? data['itemName'] ?? 'Item')
-                          .toString();
+                      (data['name'] ?? data['itemName'] ?? 'Item').toString();
                   final price = (data['price'] as num?)?.toDouble() ?? 0.0;
-                  final cat =
-                      (data['category'] ?? data['categoryName'] ?? '')
-                          .toString();
-                  final recipeId =
-                      (data['recipeId'] ?? '').toString().trim();
+                  final cat = (data['category'] ?? data['categoryName'] ?? '')
+                      .toString();
+                  final recipeId = (data['recipeId'] ?? '').toString().trim();
 
-                  final existingIdx = _lineItems
-                      .indexWhere((li) => li.menuItemId == d.id);
-                  final existing = existingIdx >= 0
-                      ? _lineItems[existingIdx]
-                      : null;
+                  final existingIdx =
+                      _lineItems.indexWhere((li) => li.menuItemId == d.id);
+                  final existing =
+                      existingIdx >= 0 ? _lineItems[existingIdx] : null;
 
                   return _MenuPickerTile(
                     id: d.id,
@@ -1223,8 +1240,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           const SizedBox(width: 8),
           Text(
             '$_partySize guests',
-            style: GoogleFonts.outfit(
-                fontWeight: FontWeight.bold, fontSize: 14),
+            style:
+                GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 14),
           ),
           const Spacer(),
           _SmallBtn(
@@ -1265,38 +1282,41 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       ..sort((a, b) => (a.value['name'] ?? a.key)
           .toString()
           .compareTo((b.value['name'] ?? b.key).toString()));
-
-    return DropdownButtonFormField<String>(
-      value: _selectedTableId,
-      decoration: _inputDeco(
-          hint: 'Select a table (optional)',
-          icon: Icons.table_bar_rounded),
-      items: [
-        const DropdownMenuItem(
+    final tableItems = SafeDropdown.uniqueItems(
+      <DropdownMenuItem<String>>[
+        const DropdownMenuItem<String>(
             value: null, child: Text('No specific table')),
         ...entries.map((e) {
-          final name =
-              e.value['name']?.toString() ?? 'Table ${e.key}';
+          final name = e.value['name']?.toString() ?? 'Table ${e.key}';
           final seats = e.value['seats']?.toString();
-          return DropdownMenuItem(
+          return DropdownMenuItem<String>(
             value: e.key,
             child: Text('$name${seats != null ? ' ($seats seats)' : ''}'),
           );
         }),
       ],
+    );
+
+    return DropdownButtonFormField<String>(
+      value: SafeDropdown.value(_selectedTableId, tableItems),
+      decoration: _inputDeco(
+          hint: 'Select a table (optional)', icon: Icons.table_bar_rounded),
+      items: tableItems,
       onChanged: (id) {
         setState(() {
           _selectedTableId = id;
           _selectedTableName = id != null
-              ? (_availableTables[id]?['name']?.toString() ??
-                  'Table $id')
+              ? (_availableTables[id]?['name']?.toString() ?? 'Table $id')
               : null;
         });
       },
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
-      dropdownColor:
-          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      dropdownColor: isDark
+          ? const Color(0xFF1E1E2E)
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
     );
   }
 
@@ -1369,8 +1389,19 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
   String _formatDate(DateTime d) {
     const months = [
-      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return '${months[d.month]} ${d.day}, ${d.year}';
   }
@@ -1427,7 +1458,9 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
       decoration: BoxDecoration(
         color: isDark
             ? Colors.white.withValues(alpha: 0.04)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            : Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: _statusColor.withValues(alpha: 0.3),
@@ -1482,8 +1515,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            _StatusChip(
-                                status: o.status, color: _statusColor),
+                            _StatusChip(status: o.status, color: _statusColor),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -1494,16 +1526,14 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                             const SizedBox(width: 4),
                             Text(o.customerName,
                                 style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: Colors.grey[600])),
+                                    fontSize: 12, color: Colors.grey[600])),
                             const SizedBox(width: 12),
                             Icon(Icons.calendar_today_rounded,
                                 size: 13, color: Colors.grey[500]),
                             const SizedBox(width: 4),
                             Text(o.eventDateDisplay,
                                 style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: Colors.grey[600])),
+                                    fontSize: 12, color: Colors.grey[600])),
                           ],
                         ),
                       ],
@@ -1549,13 +1579,12 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // Days countdown
-                  if (o.daysUntilEvent >= 0 &&
-                      !o.isCancelled &&
-                      !o.isFulfilled)
+                  if (o.daysUntilEvent >= 0 && !o.isCancelled && !o.isFulfilled)
                     _buildCountdownBanner(o.daysUntilEvent, isDark),
 
                   // Line items
-                  _buildSectionTitle('Menu Items', Icons.restaurant_menu_rounded),
+                  _buildSectionTitle(
+                      'Menu Items', Icons.restaurant_menu_rounded),
                   const SizedBox(height: 8),
                   ...o.lineItems.map((li) => Padding(
                         padding: const EdgeInsets.only(bottom: 6),
@@ -1565,7 +1594,8 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               width: 28,
                               height: 28,
                               decoration: BoxDecoration(
-                                color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+                                color: const Color(0xFF8AB4F8)
+                                    .withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               alignment: Alignment.center,
@@ -1603,10 +1633,8 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                       runSpacing: 6,
                       children: o.ingredientReservations
                           .map((r) => Chip(
-                                avatar: const Icon(
-                                    Icons.inventory_2_outlined,
-                                    size: 14,
-                                    color: Colors.amber),
+                                avatar: const Icon(Icons.inventory_2_outlined,
+                                    size: 14, color: Colors.amber),
                                 label: Text(
                                   '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
                                   style: GoogleFonts.inter(
@@ -1676,12 +1704,17 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () {
-                               PrintingService.printBulkOrderReceipt(context, o, null);
+                              PrintingService.printBulkOrderReceipt(
+                                  context, o, null);
                             },
-                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                            label: Text('Print Receipt', style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600)),
+                            icon: const Icon(Icons.receipt_long_rounded,
+                                size: 16),
+                            label: Text('Print Receipt',
+                                style: GoogleFonts.outfit(
+                                    fontSize: 13, fontWeight: FontWeight.w600)),
                             style: OutlinedButton.styleFrom(
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10)),
                               padding: const EdgeInsets.symmetric(vertical: 10),
                             ),
                           ),
@@ -1690,12 +1723,15 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () {
-                               PrintingService.printBulkOrderKOT(context, o);
+                              PrintingService.printBulkOrderKOT(context, o);
                             },
                             icon: const Icon(Icons.kitchen_rounded, size: 16),
-                            label: Text('Print KOT', style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600)),
+                            label: Text('Print KOT',
+                                style: GoogleFonts.outfit(
+                                    fontSize: 13, fontWeight: FontWeight.w600)),
                             style: OutlinedButton.styleFrom(
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10)),
                               padding: const EdgeInsets.symmetric(vertical: 10),
                             ),
                           ),
@@ -1715,8 +1751,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: _isBusy ? null : _cancelOrder,
-                              icon: const Icon(Icons.cancel_outlined,
-                                  size: 16),
+                              icon: const Icon(Icons.cancel_outlined, size: 16),
                               label: Text('Cancel',
                                   style: GoogleFonts.outfit(
                                       fontSize: 13,
@@ -1731,16 +1766,23 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               ),
                             ),
                           ),
-                        if (!o.isCancelled && !o.isFulfilled) const SizedBox(width: 12),
+                        if (!o.isCancelled && !o.isFulfilled)
+                          const SizedBox(width: 12),
                         if (!o.isCancelled && !o.isFulfilled)
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: _isBusy ? null : () => widget.onEdit(o),
+                              onPressed:
+                                  _isBusy ? null : () => widget.onEdit(o),
                               icon: const Icon(Icons.edit_rounded, size: 16),
-                              label: Text('Edit', style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600)),
+                              label: Text('Edit',
+                                  style: GoogleFonts.outfit(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
                               style: OutlinedButton.styleFrom(
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 10),
                               ),
                             ),
                           ),
@@ -1755,8 +1797,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               label: Text(
                                 'Mark Fulfilled',
                                 style: GoogleFonts.outfit(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.bold),
+                                    fontSize: 13, fontWeight: FontWeight.bold),
                               ),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: Colors.green[700],
@@ -1837,8 +1878,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Row(
           children: [
             Icon(Icons.cancel_outlined, color: Colors.red),
@@ -1922,15 +1962,20 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         posOrderId: '',
         ingredientReservations: widget.order.ingredientReservations,
         onDeductStock: (txn) async {
-          final itemsMap = widget.order.lineItems.map((li) => {
-            'productId': li.menuItemId,
-            'menuItemId': li.menuItemId,
-            'itemId': li.menuItemId,
-            'quantity': li.quantity,
-          }).toList();
+          final itemsMap = widget.order.lineItems
+              .map((li) => {
+                    'productId': li.menuItemId,
+                    'menuItemId': li.menuItemId,
+                    'itemId': li.menuItemId,
+                    'quantity': li.quantity,
+                  })
+              .toList();
 
-          final userScope = Provider.of<UserScopeService>(context, listen: false);
-          final recordedBy = userScope.userIdentifier.isNotEmpty ? userScope.userIdentifier : 'system';
+          final userScope =
+              Provider.of<UserScopeService>(context, listen: false);
+          final recordedBy = userScope.userIdentifier.isNotEmpty
+              ? userScope.userIdentifier
+              : 'system';
 
           await InventoryService().deductItemsInTransaction(
             transaction: txn,
@@ -2002,7 +2047,9 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
   void didUpdateWidget(_MenuPickerTile old) {
     super.didUpdateWidget(old);
     if (old.existingQty != widget.existingQty && widget.existingQty > 0) {
-      setState(() { _qty = widget.existingQty; });
+      setState(() {
+        _qty = widget.existingQty;
+      });
     }
   }
 
@@ -2063,9 +2110,7 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
             if (_isAdded) ...[
               _SmallBtn(
                 icon: Icons.remove_rounded,
-                onTap: _qty > 1
-                    ? () => setState(() => _qty--)
-                    : null,
+                onTap: _qty > 1 ? () => setState(() => _qty--) : null,
                 color: Colors.red,
                 size: 32,
               ),
@@ -2082,9 +2127,7 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
               const SizedBox(width: 6),
               _SmallBtn(
                 icon: Icons.add_rounded,
-                onTap: _qty < 999
-                    ? () => setState(() => _qty++)
-                    : null,
+                onTap: _qty < 999 ? () => setState(() => _qty++) : null,
                 color: Colors.green,
                 size: 32,
               ),

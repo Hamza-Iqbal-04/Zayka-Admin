@@ -9,12 +9,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
+import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../Widgets/PrintingService.dart';
+import '../core/ConnectionUtils.dart';
 import 'PosProductTile.dart';
 import 'PosCartPanel.dart';
 import 'pos_payment_dialog.dart';
@@ -57,6 +60,7 @@ class _PosScreenState extends State<PosScreen> {
   bool _isRegisterDialogOpen =
       false; // Guard to prevent duplicate register dialogs (open OR close)
   bool _optedOutRegisterOpen = false; // User cancelled register opening
+  Timer? _searchDebounce;
 
   // ── POS ↔ Delivery ↔ Dine In Toggle ──
   PosViewMode _viewMode = PosViewMode.pos;
@@ -68,6 +72,7 @@ class _PosScreenState extends State<PosScreen> {
   /// True until the first register stream event fires — prevents the POS
   /// from briefly flashing before we know whether the register is open.
   bool _isRegisterLoading = true;
+  String? _registerErrorMessage;
   StreamSubscription<PosRegisterSession?>? _registerSubscription;
   String? _activePosRegisterBranchId; // branch the subscription is tied to
 
@@ -80,13 +85,14 @@ class _PosScreenState extends State<PosScreen> {
   String? _lastCategoryId;
 
   // ── Ingredient Stock Stream (real-time out-of-stock detection) ──
-  Stream<Set<String>>? _ingredientStockStream;
+  Stream<Map<String, List<MenuItemStockStatus>>>? _ingredientStockStream;
   String? _lastStockBranchId;
 
   @override
   void dispose() {
     _registerSubscription?.cancel();
     _kitchenCancellationSubscription?.cancel();
+    _searchDebounce?.cancel();
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -100,11 +106,10 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: false);
-    final globalBranchId = branchFilter.selectedBranchId;
-    final isSingleBranch = globalBranchId != null &&
-        globalBranchId != BranchFilterService.allBranchesValue;
+    final branchFilter = Provider.of<BranchFilterService>(context);
+    final userScope = Provider.of<UserScopeService>(context);
+    final globalBranchId = _resolveActiveBranchId(userScope, branchFilter);
+    final isSingleBranch = globalBranchId != null;
 
     if (isSingleBranch) {
       // Sync PosService active branch without a postFrameCallback
@@ -130,6 +135,7 @@ class _PosScreenState extends State<PosScreen> {
     _activePosRegisterBranchId = branchId;
     // Reset state directly (build follows didChangeDependencies so no setState needed)
     _isRegisterLoading = true;
+    _registerErrorMessage = null;
     _optedOutRegisterOpen = false;
     _currentRegisterSession = null;
 
@@ -140,6 +146,7 @@ class _PosScreenState extends State<PosScreen> {
         final sessionIdChanged = _currentRegisterSession?.id != session?.id;
         setState(() {
           _isRegisterLoading = false;
+          _registerErrorMessage = null;
           _currentRegisterSession = session;
         });
         // Sync session ID to PosService
@@ -166,9 +173,26 @@ class _PosScreenState extends State<PosScreen> {
       },
       onError: (error) {
         debugPrint('⚠️ POS: Register stream error: $error');
-        if (mounted) setState(() => _isRegisterLoading = false);
+        if (mounted) {
+          setState(() {
+            _isRegisterLoading = false;
+            _registerErrorMessage = PosRegisterService.displayError(error);
+          });
+        }
       },
     );
+  }
+
+  String? _resolveActiveBranchId(
+    UserScopeService userScope,
+    BranchFilterService branchFilter,
+  ) {
+    final selected =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    if (selected == null || selected == BranchFilterService.allBranchesValue) {
+      return null;
+    }
+    return selected;
   }
 
   void _cancelRegisterSubscription() {
@@ -177,6 +201,7 @@ class _PosScreenState extends State<PosScreen> {
     _activePosRegisterBranchId = null;
     // Direct field mutation is safe here because build() always follows
     _isRegisterLoading = true;
+    _registerErrorMessage = null;
     _currentRegisterSession = null;
     _optedOutRegisterOpen = false;
   }
@@ -187,6 +212,7 @@ class _PosScreenState extends State<PosScreen> {
         context.watch<BranchFilterService>().selectedBranchId;
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final colors = context.appColors;
 
     final watcherBranchId = selectedBranchId != null &&
             selectedBranchId != BranchFilterService.allBranchesValue
@@ -195,7 +221,7 @@ class _PosScreenState extends State<PosScreen> {
     _scheduleKitchenCancellationWatcher(watcherBranchId);
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: colors.pageBackground,
       body: Column(
         children: [
           _buildPosHeader(context),
@@ -419,23 +445,11 @@ class _PosScreenState extends State<PosScreen> {
                       'Category'
           };
 
-          final theme = Theme.of(context);
-          final isDark = theme.brightness == Brightness.dark;
-          final Color cardBg =
-              isDark ? const Color(0xFF303134) : Colors.white;
-          final Color glassBorder = isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : Colors.black.withOpacity(0.06);
-          final List<BoxShadow> premiumShadow = [
-            BoxShadow(
-              color: isDark
-                  ? Colors.black.withOpacity(0.25)
-                  : Colors.black.withOpacity(0.06),
-              blurRadius: 32,
-              spreadRadius: -4,
-              offset: const Offset(0, 12),
-            )
-          ];
+          final colors = context.appColors;
+          final Color cardBg = colors.surface;
+          final Color glassBorder = colors.border;
+          final List<BoxShadow> premiumShadow =
+              colors.panelShadow(blur: 32, y: 12);
 
           return Padding(
             padding: const EdgeInsets.all(24.0),
@@ -503,11 +517,10 @@ class _PosScreenState extends State<PosScreen> {
     BranchFilterService branchFilter,
     Widget Function(String activeBranchId) builder,
   ) {
-    final globalBranchId = branchFilter.selectedBranchId;
+    final effectiveBranchId = _resolveActiveBranchId(userScope, branchFilter);
 
     // ① No specific branch selected — must pick one first
-    if (globalBranchId == null ||
-        globalBranchId == BranchFilterService.allBranchesValue) {
+    if (effectiveBranchId == null) {
       return _buildBranchSelectionRequired();
     }
 
@@ -516,34 +529,111 @@ class _PosScreenState extends State<PosScreen> {
       return _buildRegisterCheckingLoader();
     }
 
+    if (_registerErrorMessage != null) {
+      return _buildRegisterErrorOverlay(effectiveBranchId);
+    }
+
     // ③ Register is closed — show locked overlay
     if (_currentRegisterSession == null) {
       return _buildRegisterClosedOverlay();
     }
 
     // ④ Register is open — show POS
-    return builder(globalBranchId);
+    return builder(effectiveBranchId);
+  }
+
+  Widget _buildRegisterErrorOverlay(String activeBranchId) {
+    final colors = context.appColors;
+    return Container(
+      color: colors.pageBackground,
+      child: Center(
+        child: Container(
+          width: 520,
+          padding: const EdgeInsets.all(36),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 20, y: 10),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.error_outline,
+                    size: 52, color: Colors.red),
+              ),
+              const SizedBox(height: 28),
+              Text(
+                'Could Not Check Register',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 23,
+                  fontWeight: FontWeight.bold,
+                  color: colors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                _registerErrorMessage ??
+                    'Register status could not be loaded. Please try again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 15,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 28),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () =>
+                          _startRegisterSubscription(activeBranchId),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () => _showOpenRegisterDialog(context),
+                      icon: const Icon(Icons.lock_open),
+                      label: const Text('Open Register'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: colors.primary,
+                        foregroundColor: colors.onPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildBranchSelectionRequired() {
+    final colors = context.appColors;
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
+      color: colors.pageBackground,
       child: Center(
         child: Container(
           width: 480,
           padding: const EdgeInsets.all(40),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            color: colors.surface,
             borderRadius: BorderRadius.circular(24),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.05),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
-              ),
-            ],
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 20, y: 10),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -558,37 +648,40 @@ class _PosScreenState extends State<PosScreen> {
                     size: 56, color: Colors.orange),
               ),
               const SizedBox(height: 32),
-              const Text(
+              Text(
                 'Branch Selection Required',
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: colors.textPrimary,
+                ),
               ),
               const SizedBox(height: 16),
               Text(
                 'Point of Sale operations must be tied to a specific location for accurate inventory and reporting.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    color: Colors.grey[600], fontSize: 16, height: 1.4),
+                    color: colors.textSecondary, fontSize: 16, height: 1.4),
               ),
               const SizedBox(height: 32),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.05),
+                  color: colors.primary.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.15)),
+                  border:
+                      Border.all(color: colors.primary.withValues(alpha: 0.18)),
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.arrow_upward,
-                        color: Colors.deepPurple[700], size: 28),
+                    Icon(Icons.arrow_upward, color: colors.primary, size: 28),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Text(
                         'Please select a specific branch from the dropdown in the top App Bar.',
                         style: TextStyle(
-                            color: Colors.deepPurple[800],
+                            color: colors.primary,
                             fontWeight: FontWeight.w600,
                             fontSize: 15),
                       ),
@@ -604,8 +697,9 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   Widget _buildRegisterCheckingLoader() {
+    final colors = context.appColors;
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
+      color: colors.pageBackground,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -614,7 +708,6 @@ class _PosScreenState extends State<PosScreen> {
               width: 40,
               height: 40,
               child: CircularProgressIndicator(
-                color: Color(0xFF8AB4F8),
                 strokeWidth: 3,
               ),
             ),
@@ -622,7 +715,7 @@ class _PosScreenState extends State<PosScreen> {
             Text(
               'Checking register status…',
               style: TextStyle(
-                color: Colors.grey[600],
+                color: colors.textSecondary,
                 fontSize: 15,
                 fontWeight: FontWeight.w500,
               ),
@@ -634,24 +727,18 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   Widget _buildRegisterClosedOverlay() {
+    final colors = context.appColors;
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
+      color: colors.pageBackground,
       child: Center(
         child: Container(
           width: 480,
           padding: const EdgeInsets.all(40),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            color: colors.surface,
             borderRadius: BorderRadius.circular(24),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.05),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
-              ),
-            ],
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 20, y: 10),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -666,16 +753,20 @@ class _PosScreenState extends State<PosScreen> {
                     size: 56, color: Colors.orange),
               ),
               const SizedBox(height: 32),
-              const Text(
+              Text(
                 'Register is Closed',
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: colors.textPrimary,
+                ),
               ),
               const SizedBox(height: 16),
               Text(
                 'You must open the register to start taking orders and managing the POS system.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    color: Colors.grey[600], fontSize: 16, height: 1.4),
+                    color: colors.textSecondary, fontSize: 16, height: 1.4),
               ),
               const SizedBox(height: 32),
               SizedBox(
@@ -686,8 +777,8 @@ class _PosScreenState extends State<PosScreen> {
                   label: const Text('Open Register Now',
                       style: TextStyle(fontWeight: FontWeight.bold)),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF8AB4F8),
-                    foregroundColor: Colors.white,
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.onPrimary,
                     padding: const EdgeInsets.symmetric(vertical: 16),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12)),
@@ -705,6 +796,7 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildPosHeader(BuildContext context) {
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
+    final colors = context.appColors;
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
     final isSpecificBranchSelected = filterBranchIds.length == 1;
@@ -712,16 +804,9 @@ class _PosScreenState extends State<PosScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.border)),
+        boxShadow: colors.panelShadow(blur: 8, y: 2),
       ),
       child: Row(
         children: [
@@ -739,23 +824,22 @@ class _PosScreenState extends State<PosScreen> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.05),
+                      color: colors.primary.withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
-                          color: const Color(0xFF8AB4F8).withValues(alpha: 0.1)),
+                          color: colors.primary.withValues(alpha: 0.18)),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.table_bar,
-                            size: 16, color: Color(0xFF8AB4F8)),
+                        Icon(Icons.table_bar, size: 16, color: colors.primary),
                         const SizedBox(width: 8),
                         Text(
                           pos.selectedTableName ?? 'Table',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
-                            color: Color(0xFF8AB4F8),
+                            color: colors.primary,
                           ),
                         ),
                         if (pos.tableOccupiedAt != null)
@@ -783,7 +867,12 @@ class _PosScreenState extends State<PosScreen> {
                 controller: _searchController,
                 focusNode: _searchFocus,
                 onChanged: (value) {
-                  setState(() => _searchQuery = value.toLowerCase());
+                  _searchDebounce?.cancel();
+                  final nextQuery = value.toLowerCase();
+                  _searchDebounce =
+                      Timer(const Duration(milliseconds: 120), () {
+                    if (mounted) setState(() => _searchQuery = nextQuery);
+                  });
                 },
                 decoration: InputDecoration(
                   hintText: 'Search products...',
@@ -795,6 +884,7 @@ class _PosScreenState extends State<PosScreen> {
                           icon: Icon(Icons.close,
                               color: Colors.grey[400], size: 18),
                           onPressed: () {
+                            _searchDebounce?.cancel();
                             _searchController.clear();
                             setState(() => _searchQuery = '');
                             _searchFocus.unfocus();
@@ -803,8 +893,8 @@ class _PosScreenState extends State<PosScreen> {
                       : null,
                   filled: true,
                   fillColor: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.white.withOpacity(0.05)
-                      : Colors.grey[100],
+                      ? colors.surfaceSubtle
+                      : colors.surfaceSubtle,
                   contentPadding: const EdgeInsets.symmetric(vertical: 0),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -817,8 +907,7 @@ class _PosScreenState extends State<PosScreen> {
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide:
-                        const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
+                    borderSide: BorderSide(color: colors.primary, width: 1.5),
                   ),
                 ),
               ),
@@ -939,14 +1028,16 @@ class _PosScreenState extends State<PosScreen> {
     try {
       final branchFilter = context.read<BranchFilterService>();
       final userScope = context.read<UserScopeService>();
-      final activeBranchId = branchFilter.selectedBranchId ??
-          (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
-      if (activeBranchId.isEmpty) {
-        _isRegisterDialogOpen = false;
+      final activeBranchId = _resolveActiveBranchId(userScope, branchFilter);
+      if (activeBranchId == null || activeBranchId.isEmpty) {
+        _showPosMessage(
+          'Please select a specific branch before opening the register.',
+          isError: true,
+        );
         return;
       }
 
-      final branchName = branchFilter.branchNames[activeBranchId] ?? 'Branch';
+      final branchName = branchFilter.getBranchName(activeBranchId);
       final result = await showDialog<dynamic>(
         context: context,
         barrierDismissible:
@@ -954,7 +1045,9 @@ class _PosScreenState extends State<PosScreen> {
         builder: (_) => PosRegisterOpeningDialog(
           branchId: activeBranchId,
           branchName: branchName,
-          userEmail: userScope.userEmail,
+          userEmail: userScope.userEmail.isNotEmpty
+              ? userScope.userEmail
+              : userScope.userIdentifier,
           registerService: _registerService,
         ),
       );
@@ -976,6 +1069,19 @@ class _PosScreenState extends State<PosScreen> {
         _isRegisterDialogOpen = false;
       }
     }
+  }
+
+  void _showPosMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    if (isError) {
+      showAppErrorDialog(context, Exception(message));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+      ),
+    );
   }
 
   Future<void> _showCloseRegisterDialog(BuildContext context) async {
@@ -1040,9 +1146,15 @@ class _PosScreenState extends State<PosScreen> {
     try {
       final results = await Future.wait([
         _registerService.getSessionSales(
-            session.branchIds.first, session.openedAt),
+          session.branchIds.first,
+          session.openedAt,
+          sessionId: session.id,
+        ),
         _registerService.computeSessionMetrics(
-            session.branchIds.first, session.openedAt),
+          session.branchIds.first,
+          session.openedAt,
+          sessionId: session.id,
+        ),
       ]);
       totalSales = results[0] as double;
       metrics = results[1] as RegisterSessionMetrics;
@@ -1085,11 +1197,12 @@ class _PosScreenState extends State<PosScreen> {
 
   // ── Animated POS / Delivery / Dine In / Reservations Toggle ─────────────────
   Widget _buildViewToggle() {
+    final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.withValues(alpha: 0.15)),
+        border: Border.all(color: colors.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1098,7 +1211,7 @@ class _PosScreenState extends State<PosScreen> {
             label: 'POS',
             icon: Icons.point_of_sale,
             isSelected: _viewMode == PosViewMode.pos,
-            color: const Color(0xFF8AB4F8),
+            color: colors.primary,
             onTap: () => setState(() => _viewMode = PosViewMode.pos),
           ),
           _buildToggleButton(
@@ -1134,6 +1247,7 @@ class _PosScreenState extends State<PosScreen> {
     required Color color,
     required VoidCallback onTap,
   }) {
+    final colors = context.appColors;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1156,7 +1270,7 @@ class _PosScreenState extends State<PosScreen> {
               Icon(
                 icon,
                 size: 18,
-                color: isSelected ? color : Colors.grey[600],
+                color: isSelected ? color : colors.textMuted,
               ),
               const SizedBox(width: 6),
               Text(
@@ -1164,7 +1278,7 @@ class _PosScreenState extends State<PosScreen> {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected ? color : Colors.grey[700],
+                  color: isSelected ? color : colors.textSecondary,
                 ),
               ),
             ],
@@ -1176,7 +1290,7 @@ class _PosScreenState extends State<PosScreen> {
 
   // ── Category Sidebar ────────────────────────────────────────
   Color _getCategoryColor(String? name) {
-    if (name == null) return const Color(0xFF8AB4F8);
+    if (name == null) return context.appColors.primary;
     final normalized = name.toLowerCase();
     if (normalized.contains('drink') ||
         normalized.contains('beverage') ||
@@ -1233,7 +1347,7 @@ class _PosScreenState extends State<PosScreen> {
         children: [
           // "All" category
           _buildCategoryItem(
-              null, 'All Items', Icons.apps_rounded, const Color(0xFF8AB4F8)),
+              null, 'All Items', Icons.apps_rounded, context.appColors.primary),
           const Divider(height: 1),
           // Categories passed from parent
           Expanded(
@@ -1269,6 +1383,7 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildCategoryItem(
       String? id, String name, IconData icon, Color color) {
     final isSelected = _selectedCategoryId == id;
+    final colors = context.appColors;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1312,7 +1427,7 @@ class _PosScreenState extends State<PosScreen> {
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
                   color: isSelected
                       ? color.withValues(alpha: 0.9)
-                      : Colors.grey[800],
+                      : colors.textSecondary,
                 ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -1327,6 +1442,7 @@ class _PosScreenState extends State<PosScreen> {
   // ── Product Grid ──────────────────────────────────────────
   Widget _buildProductGrid(BuildContext context,
       Map<String, String> categoryMap, String activeBranchId) {
+    final colors = context.appColors;
     if (_lastProductBranchId != activeBranchId ||
         _lastCategoryId != _selectedCategoryId ||
         _productStream == null) {
@@ -1346,21 +1462,28 @@ class _PosScreenState extends State<PosScreen> {
       _productStream = query.snapshots();
     }
 
-    // Stream detailed stock status (Map<MenuItemId, List<Issues>>)
-    final ingredientDetailsStream = _stockAssessmentService
-        .streamMenuItemStockDetails(branchId: activeBranchId);
+    // Stream detailed stock status (Map<MenuItemId, List<Issues>>).
+    // Keep the same stream instance per branch so simple UI rebuilds/searches
+    // do not reopen 4 Firestore listeners.
+    if (_lastStockBranchId != activeBranchId ||
+        _ingredientStockStream == null) {
+      _lastStockBranchId = activeBranchId;
+      _ingredientStockStream = _stockAssessmentService
+          .streamMenuItemStockDetails(branchId: activeBranchId);
+    }
+    final ingredientDetailsStream = _ingredientStockStream!;
 
     return StreamBuilder<Map<String, List<MenuItemStockStatus>>>(
       stream: ingredientDetailsStream,
       builder: (context, stockSnapshot) {
         final ingredientStockIssues = stockSnapshot.data ?? {};
-        final ingredientOutOfStockIds = ingredientStockIssues.keys.toSet();
 
         return StreamBuilder<QuerySnapshot>(
           stream: _productStream,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(child: CircularProgressIndicator());
+              return Center(
+                  child: CircularProgressIndicator(color: colors.primary));
             }
 
             if (snapshot.hasError) {
@@ -1374,7 +1497,7 @@ class _PosScreenState extends State<PosScreen> {
                       'Failed to load products',
                       style: TextStyle(
                         fontSize: 14,
-                        color: Colors.grey[600],
+                        color: colors.textSecondary,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -1405,7 +1528,7 @@ class _PosScreenState extends State<PosScreen> {
                       'No products found',
                       style: TextStyle(
                         fontSize: 16,
-                        color: Colors.grey[400],
+                        color: colors.textMuted,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -1443,7 +1566,7 @@ class _PosScreenState extends State<PosScreen> {
                     const SizedBox(height: 16),
                     Text(
                       'No results for "$_searchQuery"',
-                      style: TextStyle(fontSize: 14, color: Colors.grey[400]),
+                      style: TextStyle(fontSize: 14, color: colors.textMuted),
                     ),
                   ],
                 ),
@@ -1466,22 +1589,37 @@ class _PosScreenState extends State<PosScreen> {
                 final price = (data['price'] ?? 0).toDouble();
                 final imageUrl = data['imageUrl']?.toString();
                 final isAvailable = data['isAvailable'] == true;
-                final outOfStockBranches =
-                    List<String>.from(data['outOfStockBranches'] ?? const []);
-                final isMarkedOutOfStock =
-                    outOfStockBranches.contains(activeBranchId);
-                // Check if any ingredient is out of stock for this branch
-                final isIngredientOutOfStock =
-                    ingredientOutOfStockIds.contains(doc.id);
+                final issues = ingredientStockIssues[doc.id] ??
+                    const <MenuItemStockStatus>[];
+                // Low-stock warnings should not block sales. Only hard
+                // out-of-stock issues disable the tile.
+                final isIngredientOutOfStock = issues.any(
+                    (issue) => issue.severity == MenuItemStockSeverity.out);
+                final isPersistedIngredientOutOfStock =
+                    MenuItemStockAssessmentService
+                        .isComputedIngredientOutOfStockForBranch(
+                  data,
+                  activeBranchId,
+                );
+                final hasIngredientWarnings = issues.any(
+                    (issue) => issue.severity == MenuItemStockSeverity.low);
+                final isMarkedOutOfStock = MenuItemStockAssessmentService
+                    .isManuallyOutOfStockForBranch(
+                  data,
+                  activeBranchId,
+                );
 
                 final catId = data['categoryId']?.toString();
                 final catName =
                     categoryMap[catId] ?? data['categoryName']?.toString();
                 final chinColor = _getCategoryColor(catName);
 
-                final issues = ingredientStockIssues[doc.id] ?? [];
                 final reason =
                     issues.map((e) => e.reason).whereType<String>().join('\n');
+                final persistedReason = MenuItemStockAssessmentService
+                    .computedUnavailableReasonForBranch(data, activeBranchId);
+                final ingredientUnavailable =
+                    isIngredientOutOfStock || isPersistedIngredientOutOfStock;
 
                 return PosProductTile(
                   name: name,
@@ -1489,19 +1627,22 @@ class _PosScreenState extends State<PosScreen> {
                   imageUrl: imageUrl,
                   isAvailable: isAvailable &&
                       !isMarkedOutOfStock &&
-                      !isIngredientOutOfStock,
+                      !ingredientUnavailable,
                   disableTapWhenUnavailable: false,
                   unavailableLabel:
-                      (isMarkedOutOfStock || isIngredientOutOfStock)
+                      (isMarkedOutOfStock || ingredientUnavailable)
                           ? 'Out of Stock'
                           : 'Unavailable',
                   unavailableReason: isMarkedOutOfStock
                       ? 'Manually marked as Out of Stock for this branch'
-                      : reason,
+                      : (reason.isNotEmpty
+                          ? reason
+                          : (persistedReason ??
+                              'Ingredient stock is not enough for this branch.')),
                   chinColor: chinColor,
                   onLongPress: (isAvailable &&
                           !isMarkedOutOfStock &&
-                          !isIngredientOutOfStock)
+                          !ingredientUnavailable)
                       ? () async {
                           if (_isProductTapping) return;
                           setState(() => _isProductTapping = true);
@@ -1560,11 +1701,11 @@ class _PosScreenState extends State<PosScreen> {
                         return;
                       }
 
-                      if (isIngredientOutOfStock) {
+                      if (ingredientUnavailable) {
                         await _showMenuItemBlockedDialog(
                           context,
                           title: 'Ingredient Out of Stock',
-                          message:
+                          message: persistedReason ??
                               '"$name" has one or more ingredients that are out of stock for this branch. Please restock the required ingredients before adding this dish.',
                         );
                         return;
@@ -1608,8 +1749,10 @@ class _PosScreenState extends State<PosScreen> {
                           ),
                         );
                         if (proceed != true || !mounted) return;
-                      } else {
-                        // ── Recipe exists: run full stock assessment ──
+                      } else if (hasIngredientWarnings) {
+                        // ── Only run the heavier Firestore assessment when
+                        // live stock data shows a warning that needs cashier
+                        // confirmation. Normal item taps stay instant.
                         final assessment =
                             await _stockAssessmentService.assessMenuItem(
                           menuItemId: doc.id,
@@ -1943,14 +2086,13 @@ class _PosScreenState extends State<PosScreen> {
 
     final pos = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
+    final wasOffline = context.read<ConnectivityService>().isOffline;
 
     if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please select a table for dine-in orders'),
-            backgroundColor: Colors.orange,
-          ),
+        _showPosMessage(
+          'Please select a table for dine-in orders',
+          isError: true,
         );
       }
       return;
@@ -1975,6 +2117,15 @@ class _PosScreenState extends State<PosScreen> {
           _selectedCategoryId = null;
           _searchFocus.unfocus();
         });
+        if (wasOffline) {
+          ScaffoldMessenger.of(this.context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                  'Order saved offline and sent to KDS. It will sync when internet returns.'),
+              backgroundColor: Colors.amber.shade800,
+            ),
+          );
+        }
 
         // User requested: "after placing an order the receipt should not appear"
         // _printReceipt(orderId);
@@ -1982,11 +2133,9 @@ class _PosScreenState extends State<PosScreen> {
     } catch (e) {
       final errorMessage = PosService.displayError(e);
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to submit order: $errorMessage'),
-            backgroundColor: Colors.red,
-          ),
+        _showPosMessage(
+          'Failed to submit order: $errorMessage',
+          isError: true,
         );
       }
     } finally {
@@ -2017,12 +2166,9 @@ class _PosScreenState extends State<PosScreen> {
 
     if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-                'Please select a table for dine-in orders before payment.'),
-            backgroundColor: Colors.orange,
-          ),
+        _showPosMessage(
+          'Please select a table for dine-in orders before payment.',
+          isError: true,
         );
       }
       return;
@@ -2034,12 +2180,9 @@ class _PosScreenState extends State<PosScreen> {
 
     if ((pos.total + existingTableTotal) <= 0.001) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-                'No outstanding balance. Active table orders are already prepaid.'),
-            backgroundColor: Colors.orange,
-          ),
+        _showPosMessage(
+          'No outstanding balance. Active table orders are already prepaid.',
+          isError: true,
         );
       }
       return;

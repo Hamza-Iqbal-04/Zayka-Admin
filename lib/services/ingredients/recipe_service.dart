@@ -1,11 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Models/RecipeModel.dart';
+import '../../Screens/core/ConnectionUtils.dart';
+import '../inventory/offline_inventory_queue.dart';
 import 'ingredient_service.dart';
 
 class RecipeService {
   final _db = FirebaseFirestore.instance;
-  final _ingredientService = IngredientService();
 
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection(AppConstants.collectionRecipes);
@@ -28,17 +29,68 @@ class RecipeService {
   // ─── COST CALCULATION ────────────────────────────────────────────────────
 
   /// Calculates total cost from current ingredient prices (from Firestore).
+  /// ✅ Unit-aware: converts recipe line unit → ingredient base unit before costing.
+  /// e.g. recipe uses 2g but ingredient is priced per kg → converts to 0.002kg first.
   Future<double> calculateCost(List<RecipeIngredientLine> lines) async {
     if (lines.isEmpty) return 0.0;
-    final ids = lines.map((l) => l.ingredientId).toList();
-    final costMap = await _ingredientService.getCostMap(ids);
 
+    final ids = lines
+        .map((l) => l.ingredientId)
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    if (ids.isEmpty) return 0.0;
+
+    final Map<String, Map<String, dynamic>> ingredientData = {};
+    for (final id in ids) {
+      final snap = await _db
+          .collection(AppConstants.collectionIngredients)
+          .doc(id)
+          .get();
+      if (snap.exists) {
+        ingredientData[id] = snap.data()!;
+      }
+    }
+
+    return _computeCostFromData(lines, ingredientData);
+  }
+
+  /// ✅ CORE: Compute cost with full unit-aware conversion.
+  /// Used by both calculateCost() and recalculateAllCosts() to ensure consistency.
+  double _computeCostFromData(
+    List<RecipeIngredientLine> lines,
+    Map<String, Map<String, dynamic>> ingredientData,
+  ) {
     double total = 0.0;
     for (final line in lines) {
-      final baseCost = costMap[line.ingredientId] ?? 0.0;
-      total += baseCost * line.quantity;
+      if (line.ingredientId.trim().isEmpty || line.quantity <= 0) continue;
+      final data = ingredientData[line.ingredientId];
+      if (data == null) continue;
+
+      final costPerUnit = (data['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+      final ingUnit = (data['unit'] ?? '').toString().trim();
+
+      double qty = line.quantity;
+
+      // ✅ Unit-aware conversion: recipe line unit → ingredient base unit
+      // Example: line has 0.002 kg, ingredient unit is kg → no conversion needed.
+      //          line has 2 g, ingredient unit is kg → 2 × 0.001 = 0.002 kg ✅
+      final lineUnit = line.unit.trim();
+      if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
+        final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
+        if (converted == null) {
+          // Do not silently cost an incompatible unit as if it matched the
+          // storage unit; save screens validate this, but old data may exist.
+          continue;
+        }
+        qty = converted;
+      }
+
+      if (qty.isFinite && qty > 0) {
+        total += costPerUnit * qty;
+      }
     }
-    return total;
+    return double.parse(total.toStringAsFixed(4));
   }
 
   Future<List<String>> _collectAllergenTags(
@@ -67,6 +119,20 @@ class RecipeService {
   // ─── CRUD ─────────────────────────────────────────────────────────────────
 
   Future<void> addRecipe(RecipeModel recipe) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'recipe.add',
+        branchIds: recipe.branchIds,
+        description: 'Add recipe ${recipe.name}',
+        idempotencyKey:
+            'recipe_add_${recipe.name}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'id': recipe.id,
+          'data': recipe.toFirestore(),
+        },
+      );
+      return;
+    }
     final cost = await calculateCost(recipe.ingredients);
     final inferredAllergens = await _collectAllergenTags(recipe.ingredients);
     final combinedAllergens = {
@@ -74,7 +140,7 @@ class RecipeService {
       ...inferredAllergens,
     }.toList();
     final now = DateTime.now();
-    final docRef = _col.doc();
+    final docRef = recipe.id.isNotEmpty ? _col.doc(recipe.id) : _col.doc();
 
     final saved = recipe.copyWith(
       id: docRef.id,
@@ -86,12 +152,16 @@ class RecipeService {
     final recipeData = saved.toFirestore();
     await docRef.set(recipeData);
 
-    // Bidirectional: write recipeId back to the linked menu item
+    // Bidirectional: write recipeId + dishCost back to the linked menu item
     if (saved.linkedMenuItemId?.isNotEmpty == true) {
       await _db
           .collection(AppConstants.collectionMenuItems)
           .doc(saved.linkedMenuItemId)
-          .update({'recipeId': docRef.id}).catchError((_) {});
+          .update({
+        'recipeId': docRef.id,
+        // ✅ FIX: propagate dishCost so dashboards & analytics have correct COGS
+        'dishCost': cost,
+      }).catchError((_) {});
     }
   }
 
@@ -99,6 +169,21 @@ class RecipeService {
     RecipeModel recipe, {
     String? previousLinkedMenuItemId,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'recipe.update',
+        branchIds: recipe.branchIds,
+        description: 'Update recipe ${recipe.name}',
+        idempotencyKey:
+            'recipe_update_${recipe.id}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'id': recipe.id,
+          'data': recipe.toFirestore(),
+          'previousLinkedMenuItemId': previousLinkedMenuItemId,
+        },
+      );
+      return;
+    }
     final cost = await calculateCost(recipe.ingredients);
     final inferredAllergens = await _collectAllergenTags(recipe.ingredients);
     final combinedAllergens = {
@@ -124,16 +209,29 @@ class RecipeService {
           .doc(previousLinkedMenuItemId)
           .update({'recipeId': FieldValue.delete()}).catchError((_) {});
     }
-    // Link to new menu item
+
+    // ✅ FIX: write dishCost to the linked menu item so analytics reads correct COGS
     if (recipe.linkedMenuItemId?.isNotEmpty == true) {
       await _db
           .collection(AppConstants.collectionMenuItems)
           .doc(recipe.linkedMenuItemId)
-          .update({'recipeId': recipe.id}).catchError((_) {});
+          .update({
+        'recipeId': recipe.id,
+        'dishCost': cost,
+      }).catchError((_) {});
     }
   }
 
   Future<void> deleteRecipe(String id) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'recipe.delete',
+        description: 'Delete recipe $id',
+        idempotencyKey: 'recipe_delete_$id',
+        payload: {'id': id},
+      );
+      return;
+    }
     await _col.doc(id).update({
       'isActive': false,
       'updatedAt': Timestamp.fromDate(DateTime.now()),
@@ -142,12 +240,14 @@ class RecipeService {
 
   // ─── RECALCULATE ALL COSTS ────────────────────────────────────────────────
 
-  /// Batch-recalculates totalCost for all active recipes in a branch.
+  /// Batch-recalculates totalCost for all active recipes in a branch using
+  /// ✅ unit-aware conversion (e.g. 2g ingredient priced per kg → 0.002 × price).
+  /// Also propagates dishCost to each recipe's linked menu_item.
   /// Returns the count of recipes updated.
   Future<int> recalculateAllCosts(List<String> branchIds) async {
     if (branchIds.isEmpty) return 0;
 
-    // Fetch all active recipes
+    // 1. Fetch all active recipes for these branches
     Query<Map<String, dynamic>> q = _col.where('isActive', isEqualTo: true);
     if (branchIds.length == 1) {
       q = q.where('branchIds', arrayContains: branchIds.first);
@@ -160,17 +260,32 @@ class RecipeService {
 
     if (recipes.isEmpty) return 0;
 
-    // Collect all unique ingredient IDs
+    // 2. Collect all unique ingredient IDs across all recipes
     final allIds = recipes
         .expand((r) => r.ingredients.map((l) => l.ingredientId))
+        .where((id) => id.isNotEmpty)
         .toSet()
         .toList();
 
-    final costMap = await _ingredientService.getCostMap(allIds);
+    // 3. ✅ FIX: Fetch FULL ingredient docs (unit + costPerUnit) for unit conversion
+    final Map<String, Map<String, dynamic>> ingredientData = {};
+    const chunkSize = 30;
+    for (int i = 0; i < allIds.length; i += chunkSize) {
+      final chunk = allIds.sublist(
+          i, i + chunkSize > allIds.length ? allIds.length : i + chunkSize);
+      final snaps = await Future.wait(
+        chunk.map((id) =>
+            _db.collection(AppConstants.collectionIngredients).doc(id).get()),
+      );
+      for (final s in snaps) {
+        if (s.exists) ingredientData[s.id] = s.data()!;
+      }
+    }
 
-    // Write batches (Firestore limit: 500 ops per batch)
-    const batchSize = 400;
+    // 4. Batch write: max 200 recipes × 2 ops (recipe + menu_item) = 400 ops < 500 limit
+    const batchSize = 200;
     int updated = 0;
+    final menuItemsCol = _db.collection(AppConstants.collectionMenuItems);
 
     for (int i = 0; i < recipes.length; i += batchSize) {
       final chunk = recipes.sublist(
@@ -179,20 +294,93 @@ class RecipeService {
       );
       final batch = _db.batch();
       for (final recipe in chunk) {
-        double newCost = 0.0;
-        for (final line in recipe.ingredients) {
-          newCost += (costMap[line.ingredientId] ?? 0.0) * line.quantity;
-        }
+        // ✅ FIX: unit-aware cost
+        final newCost =
+            _computeCostFromData(recipe.ingredients, ingredientData);
+        final now = Timestamp.fromDate(DateTime.now());
+
         batch.update(_col.doc(recipe.id), {
           'totalCost': newCost,
-          'updatedAt': Timestamp.fromDate(DateTime.now()),
+          'updatedAt': now,
         });
+
+        // ✅ FIX: Propagate dishCost to linked menu_item
+        if (recipe.linkedMenuItemId?.isNotEmpty == true) {
+          batch.set(
+              menuItemsCol.doc(recipe.linkedMenuItemId!),
+              {
+                'dishCost': newCost,
+                'recipeId': recipe.id,
+              },
+              SetOptions(merge: true));
+        }
+
         updated++;
       }
       await batch.commit();
     }
 
     return updated;
+  }
+
+  // ─── ONE-TIME REPAIR ──────────────────────────────────────────────────────
+
+  /// Scans all active recipes and writes the correct dishCost to each linked
+  /// menu_item. Idempotent — safe to run multiple times.
+  /// Use this to repair existing data that was saved before this fix.
+  Future<int> syncDishCostToMenuItems() async {
+    final snap = await _col.where('isActive', isEqualTo: true).get();
+    final recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+
+    if (recipes.isEmpty) return 0;
+
+    final allIds = recipes
+        .expand((r) => r.ingredients.map((l) => l.ingredientId))
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    final Map<String, Map<String, dynamic>> ingredientData = {};
+    const chunkSize = 30;
+    for (int i = 0; i < allIds.length; i += chunkSize) {
+      final chunk = allIds.sublist(
+          i, i + chunkSize > allIds.length ? allIds.length : i + chunkSize);
+      final snaps = await Future.wait(
+        chunk.map((id) =>
+            _db.collection(AppConstants.collectionIngredients).doc(id).get()),
+      );
+      for (final s in snaps) {
+        if (s.exists) ingredientData[s.id] = s.data()!;
+      }
+    }
+
+    final menuItemsCol = _db.collection(AppConstants.collectionMenuItems);
+    WriteBatch batch = _db.batch();
+    int batchCount = 0;
+    int synced = 0;
+
+    for (final recipe in recipes) {
+      if (recipe.linkedMenuItemId?.isNotEmpty != true) continue;
+      final newCost = _computeCostFromData(recipe.ingredients, ingredientData);
+      batch.set(
+          menuItemsCol.doc(recipe.linkedMenuItemId!),
+          {
+            'dishCost': newCost,
+            'recipeId': recipe.id,
+          },
+          SetOptions(merge: true));
+      batchCount++;
+      synced++;
+
+      if (batchCount >= 450) {
+        await batch.commit();
+        batch = _db.batch();
+        batchCount = 0;
+      }
+    }
+
+    if (batchCount > 0) await batch.commit();
+    return synced;
   }
 
   // ─── FETCH ────────────────────────────────────────────────────────────────

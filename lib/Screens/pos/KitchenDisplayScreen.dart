@@ -10,17 +10,39 @@ import 'package:provider/provider.dart';
 import 'package:audioplayers/audioplayers.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
+import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/CancellationDialog.dart';
+import '../../../../Widgets/RafeeqDeliveryStatusCard.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import 'components/kds_constants.dart';
+import 'components/kds_utils.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 
 // KDS Tab definition
 enum _KdsTab { all, toCook, ready, recall }
 
 const String _kdsRejectPendingAction = '__kds_reject_pending__';
+const String _kdsCancelOrderAction = '__kds_cancel_order__';
+const String _kdsApproveCancellationAction = '__kds_approve_cancellation__';
+const String _kdsRejectCancellationAction = '__kds_reject_cancellation__';
+
+List<String> _kdsOrderBranchIds(Map<String, dynamic> data) {
+  final ids = KdsData.list(data['branchIds'])
+      .map((id) => id.toString().trim())
+      .where((id) => id.isNotEmpty)
+      .toSet()
+      .toList();
+  if (ids.isNotEmpty) return ids;
+  final legacyBranchId = data['branchId']?.toString().trim();
+  if (legacyBranchId != null && legacyBranchId.isNotEmpty) {
+    return [legacyBranchId];
+  }
+  return <String>[];
+}
 
 class KitchenDisplayScreen extends StatefulWidget {
   const KitchenDisplayScreen({super.key});
@@ -39,6 +61,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   final Map<String, bool> _processingOrders = {};
   final Set<String> _processedOrderIds = {};
   final Set<String> _alertedOrderIds = {};
+  final Set<String> _autoAcceptingOrderIds = {};
 
   // Active top tab
   _KdsTab _activeTab = _KdsTab.toCook;
@@ -72,27 +95,19 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   /// Checks whether the Firestore stream needs to be recreated.
-  /// Safe to call from didChangeDependencies and explicit refresh triggers.
-  /// Must NOT be called from build() to avoid stream mutation during render.
+  /// Safe to call from didChangeDependencies, build, and explicit refresh
+  /// triggers because it only swaps cached stream references when the target
+  /// branch/date key has actually changed.
   void _ensureStreamTarget(
       UserScopeService userScope, BranchFilterService branchFilter) {
-    final selectedBranchId = branchFilter.selectedBranchId;
-    if (selectedBranchId == null ||
-        selectedBranchId == BranchFilterService.allBranchesValue) {
+    final branchIds = _effectiveKitchenBranchIds(userScope, branchFilter);
+    if (branchIds.isEmpty) {
       _ordersStream = null;
       _lastCacheKey = '';
       _processedOrderIds.clear();
       _alertedOrderIds.clear();
-      _previousOrderCount = -1;
-      return;
-    }
-
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    if (branchIds.isEmpty) {
-      _ordersStream = const Stream.empty();
-      _lastCacheKey = '';
-      _processedOrderIds.clear();
-      _alertedOrderIds.clear();
+      _autoAcceptingOrderIds.clear();
+      _processingOrders.clear();
       _previousOrderCount = -1;
       return;
     }
@@ -103,8 +118,37 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       _ordersStream = _buildOrdersStream(branchIds);
       _processedOrderIds.clear();
       _alertedOrderIds.clear();
+      _autoAcceptingOrderIds.clear();
+      _processingOrders.clear();
       _previousOrderCount = -1;
     }
+  }
+
+  List<String> _effectiveKitchenBranchIds(
+    UserScopeService userScope,
+    BranchFilterService branchFilter,
+  ) {
+    final assignedBranchIds = userScope.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final selectedBranchId = branchFilter.selectedBranchId?.trim();
+
+    if (selectedBranchId != null &&
+        selectedBranchId.isNotEmpty &&
+        selectedBranchId != BranchFilterService.allBranchesValue &&
+        assignedBranchIds.contains(selectedBranchId)) {
+      return [selectedBranchId];
+    }
+
+    // The global branch selector is hidden for one-branch users, so KDS must
+    // use that single assigned branch automatically instead of blocking them.
+    if (assignedBranchIds.length == 1) {
+      return [assignedBranchIds.first];
+    }
+
+    return const <String>[];
   }
 
   DateTime get _dateStart {
@@ -130,15 +174,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     Query<Map<String, dynamic>> query = FirebaseFirestore.instance
         .collection(AppConstants.collectionOrders)
         .where('status', whereIn: [
-          AppConstants.statusPending,
-          AppConstants.statusPreparing,
-          AppConstants.statusPrepared,
-          AppConstants.statusServed,
-          AppConstants.statusCancelled,
-          AppConstants.statusNeedsAssignment,
-          'placed',
-        ])
-        .where('timestamp',
+      AppConstants.statusPending,
+      AppConstants.statusPreparing,
+      AppConstants.statusPrepared,
+      AppConstants.statusServed,
+      AppConstants.statusCancelled,
+      AppConstants.statusNeedsAssignment,
+      'placed',
+    ]).where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(_dateStart));
 
     if (branchIds.length == 1) {
@@ -182,8 +225,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
   bool _shouldShowCancelledTicket(Map<String, dynamic> data) {
     if (data['isKdsDismissed'] == true) return false;
-    final cancelledAt = (data['cancelledAt'] as Timestamp?)?.toDate() ??
-        (data['timestamp'] as Timestamp?)?.toDate();
+    final cancelledAt = KdsData.dateTime(data['cancelledAt']) ??
+        KdsData.dateTime(data['timestamp']);
     if (cancelledAt == null) return true;
     return TimeUtils.nowQatar().difference(cancelledAt).inMinutes < 10;
   }
@@ -195,8 +238,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     final currentIds = allDocs.map((doc) => doc.id).toSet();
     _processedOrderIds.removeWhere((id) => !currentIds.contains(id));
     _alertedOrderIds.removeWhere((id) => !currentIds.contains(id));
+    _autoAcceptingOrderIds.removeWhere((id) => !currentIds.contains(id));
 
-    if (_previousOrderCount >= 0 && allDocs.length > _previousOrderCount) {
+    if (_previousOrderCount >= 0) {
       final newIds = currentIds.difference(_processedOrderIds);
       if (newIds.isNotEmpty) {
         _playNewOrderSound();
@@ -205,35 +249,68 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
     _processedOrderIds.addAll(currentIds);
     _previousOrderCount = allDocs.length;
-    _checkDelayedAlerts(toCookDocs);
+    final activeToCookDocs = toCookDocs
+        .where((doc) =>
+            PosService.getOrderStatus(doc.data()) !=
+            AppConstants.statusCancelled)
+        .toList();
+    _checkDelayedAlerts(activeToCookDocs);
+    _autoAcceptDueOrders(activeToCookDocs);
+  }
+
+  void _autoAcceptDueOrders(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    final dueDocs = docs.where((doc) {
+      final data = doc.data();
+      return PosService.shouldAutoAcceptPending(data) &&
+          !_autoAcceptingOrderIds.contains(doc.id);
+    }).toList();
+    if (dueDocs.isEmpty) return;
+    _autoAcceptingOrderIds.addAll(dueDocs.map((doc) => doc.id));
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final posService = context.read<PosService>();
+      final userScope = context.read<UserScopeService>();
+      for (final doc in dueDocs) {
+        if (!mounted) continue;
+        try {
+          await posService.acceptKitchenPendingOrder(
+            orderId: doc.id,
+            userScope: userScope,
+            isAutoAccepted: true,
+          );
+        } catch (e) {
+          debugPrint('KDS: auto-accept failed for ${doc.id}: $e');
+        } finally {
+          _autoAcceptingOrderIds.remove(doc.id);
+        }
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     // Watch for branch/user changes so didChangeDependencies fires
-    context.watch<BranchFilterService>();
-    context.watch<UserScopeService>();
-    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
-    final globalBranchId = branchFilter.selectedBranchId;
+    final branchFilter = context.watch<BranchFilterService>();
+    final userScope = context.watch<UserScopeService>();
+    final effectiveBranchIds =
+        _effectiveKitchenBranchIds(userScope, branchFilter);
 
-    if (globalBranchId == null ||
-        globalBranchId == BranchFilterService.allBranchesValue) {
+    if (effectiveBranchIds.isEmpty) {
       return Scaffold(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        backgroundColor: colors.pageBackground,
         body: Center(
           child: Container(
             width: 480,
             padding: const EdgeInsets.all(40),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+              color: colors.surface,
               borderRadius: BorderRadius.circular(24),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 20,
-                  offset: const Offset(0, 10),
-                ),
-              ],
+              border: Border.all(color: colors.border),
+              boxShadow: colors.panelShadow(blur: 20, y: 10),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -241,44 +318,47 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 Container(
                   padding: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.1),
+                    color: Colors.orange.withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child:
                       const Icon(Icons.kitchen, size: 56, color: Colors.orange),
                 ),
                 const SizedBox(height: 32),
-                const Text(
+                Text(
                   'Branch Selection Required',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: colors.textPrimary,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 Text(
                   'Kitchen Display operations must be tied to a specific location to display correct orders.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                      color: Colors.grey[600], fontSize: 16, height: 1.4),
+                      color: colors.textSecondary, fontSize: 16, height: 1.4),
                 ),
                 const SizedBox(height: 32),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF8AB4F8).withOpacity(0.05),
+                    color: colors.primary.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                        color: const Color(0xFF8AB4F8).withOpacity(0.15)),
+                        color: colors.primary.withValues(alpha: 0.18)),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.arrow_upward,
-                          color: Colors.deepPurple[700], size: 28),
+                      Icon(Icons.arrow_upward, color: colors.primary, size: 28),
                       const SizedBox(width: 16),
                       Expanded(
                         child: Text(
                           'Please select a specific branch from the dropdown in the top App Bar.',
                           style: TextStyle(
-                              color: Colors.deepPurple[800],
+                              color: colors.primary,
                               fontWeight: FontWeight.w600,
                               fontSize: 15),
                         ),
@@ -293,10 +373,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       );
     }
 
+    // Defensive sync: provider changes normally hit didChangeDependencies, but
+    // this prevents a stale stream if the app shell rebuilds KDS out of order.
+    _ensureStreamTarget(userScope, branchFilter);
+
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor, // Odoo medium grey background
+      backgroundColor: colors.pageBackground,
       body: _ordersStream == null
-          ? const Center(child: CircularProgressIndicator(color: Colors.white))
+          ? Center(child: CircularProgressIndicator(color: colors.primary))
           : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: _ordersStream,
               builder: (context, snapshot) {
@@ -305,8 +389,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 }
                 if (snapshot.connectionState == ConnectionState.waiting &&
                     !snapshot.hasData) {
-                  return const Center(
-                    child: CircularProgressIndicator(color: Colors.white),
+                  return Center(
+                    child: CircularProgressIndicator(color: colors.primary),
                   );
                 }
 
@@ -360,8 +444,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                       final data = d.data();
                       final os = PosService.getOrderStatus(data);
 
-                      if (os == 'served') return false;
-                      if (os == 'cancelled') {
+                      if (os == AppConstants.statusServed) return false;
+                      if (os == AppConstants.statusCancelled) {
                         return _shouldShowCancelledTicket(data);
                       }
                       return os != 'completed';
@@ -371,10 +455,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
                 // Sort: oldest first (most urgent → top-left)
                 visibleDocs.sort((a, b) {
-                  final ta = (a.data()['timestamp'] as Timestamp?)?.toDate() ??
-                      DateTime.now();
-                  final tb = (b.data()['timestamp'] as Timestamp?)?.toDate() ??
-                      DateTime.now();
+                  final ta =
+                      KdsData.dateTime(a.data()['timestamp']) ?? DateTime.now();
+                  final tb =
+                      KdsData.dateTime(b.data()['timestamp']) ?? DateTime.now();
                   return ta.compareTo(tb);
                 });
 
@@ -407,13 +491,16 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   Widget _buildStreamError(Object? error) {
+    final colors = context.appColors;
     return Center(
       child: Container(
         width: 420,
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: colors.border),
+          boxShadow: colors.panelShadow(blur: 18, y: 8),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -421,19 +508,31 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             const Icon(Icons.cloud_off_rounded,
                 size: 52, color: Colors.redAccent),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               'Kitchen Display Lost Sync',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: colors.textPrimary),
             ),
             const SizedBox(height: 10),
             Text(
               PosService.displayError(error),
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey[700], height: 1.4),
+              style: TextStyle(color: colors.textSecondary, height: 1.4),
             ),
             const SizedBox(height: 16),
             OutlinedButton.icon(
-              onPressed: () => setState(() => _lastCacheKey = ''),
+              onPressed: () {
+                final branchFilter =
+                    Provider.of<BranchFilterService>(context, listen: false);
+                final userScope =
+                    Provider.of<UserScopeService>(context, listen: false);
+                setState(() {
+                  _lastCacheKey = '';
+                  _ensureStreamTarget(userScope, branchFilter);
+                });
+              },
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Retry Stream'),
             ),
@@ -451,88 +550,100 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     required int readyCount,
     required int totalCount,
   }) {
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Container(
       height: 52,
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-      child: Row(
-        children: [
-          const SizedBox(width: 12),
-          // ── KDS icon / title ──────────────────────────
-          Icon(Icons.restaurant, size: 20, color: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : const Color(0xFF888888)),
-          const SizedBox(width: 8),
-          // ── Tabs ──────────────────────────────────────
-          _buildTab(
-              label: 'All',
-              tab: _KdsTab.all,
-              count: totalCount,
-              countColor: null),
-          _buildTab(
-              label: 'To Cook',
-              tab: _KdsTab.toCook,
-              count: toCookCount,
-              countColor: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : const Color(0xFF888888)),
-          _buildTab(
-              label: 'Ready',
-              tab: _KdsTab.ready,
-              count: readyCount,
-              countColor: const Color(0xFF0099CC)),
-          const Spacer(),
-          // ── Recall button ─────────────────────────────
-          _buildRecallButton(),
-          // ── List / Grid view toggle ───────────────────
-          Tooltip(
-            message:
-                _isListView ? 'Switch to Grid View' : 'Switch to List View',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => setState(() => _isListView = !_isListView),
-              child: Container(
-                height: 32,
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.1) : const Color(0xFFF0F0F0),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Theme.of(context).dividerColor),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                        _isListView
-                            ? Icons.grid_view_rounded
-                            : Icons.view_column_rounded,
-                        size: 16,
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white70 : const Color(0xFF555555)),
-                    const SizedBox(width: 5),
-                    Text(_isListView ? 'Grid' : 'List',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context).brightness == Brightness.dark ? Colors.white70 : const Color(0xFF555555),
-                            fontWeight: FontWeight.w600)),
-                  ],
+      color: colors.surface,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 920;
+          final children = <Widget>[
+            const SizedBox(width: 12),
+            Icon(Icons.restaurant, size: 20, color: colors.textMuted),
+            const SizedBox(width: 8),
+            _buildTab(
+                label: 'All',
+                tab: _KdsTab.all,
+                count: totalCount,
+                countColor: null),
+            _buildTab(
+                label: 'To Cook',
+                tab: _KdsTab.toCook,
+                count: toCookCount,
+                countColor: colors.textMuted),
+            _buildTab(
+                label: 'Ready',
+                tab: _KdsTab.ready,
+                count: readyCount,
+                countColor: colors.info),
+            if (compact) const SizedBox(width: 16) else const Spacer(),
+            _buildRecallButton(),
+            Tooltip(
+              message:
+                  _isListView ? 'Switch to Grid View' : 'Switch to List View',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() => _isListView = !_isListView),
+                child: Container(
+                  height: 32,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.1)
+                        : colors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                          _isListView
+                              ? Icons.grid_view_rounded
+                              : Icons.view_column_rounded,
+                          size: 16,
+                          color: colors.textSecondary),
+                      const SizedBox(width: 5),
+                      Text(_isListView ? 'Grid' : 'List',
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: colors.textSecondary,
+                              fontWeight: FontWeight.w600)),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          // ── Date filter ───────────────────────────────
-          _buildDateDropdown(),
-          // ── Sound toggle ──────────────────────────────
-          IconButton(
-            icon: Icon(
-              _isAudioEnabled ? Icons.volume_up : Icons.volume_off,
-              size: 18,
-              color: _isAudioEnabled
-                  ? const Color(0xFF0099CC)
-                  : const Color(0xFF888888),
+            _buildDateDropdown(),
+            IconButton(
+              icon: Icon(
+                _isAudioEnabled ? Icons.volume_up : Icons.volume_off,
+                size: 18,
+                color: _isAudioEnabled ? colors.primary : colors.textMuted,
+              ),
+              onPressed: () =>
+                  setState(() => _isAudioEnabled = !_isAudioEnabled),
+              tooltip: 'Sound',
             ),
-            onPressed: () => setState(() => _isAudioEnabled = !_isAudioEnabled),
-            tooltip: 'Sound',
-          ),
-          // ── Close/back button ─────────────────────────
-          _buildCloseButton(),
-          const SizedBox(width: 4),
-        ],
+            _buildCloseButton(),
+            const SizedBox(width: 4),
+          ];
+
+          if (!compact) {
+            return Row(children: children);
+          }
+
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              height: 52,
+              child: Row(mainAxisSize: MainAxisSize.min, children: children),
+            ),
+          );
+        },
       ),
     );
   }
@@ -544,16 +655,19 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     required Color? countColor,
   }) {
     final isActive = _activeTab == tab;
+    final colors = context.appColors;
     return GestureDetector(
       onTap: () => setState(() => _activeTab = tab),
       child: Container(
         height: 52,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
-          color: isActive ? (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.1) : const Color(0xFFE8E8E8)) : Colors.transparent,
+          color: isActive
+              ? colors.primary.withValues(alpha: 0.12)
+              : Colors.transparent,
           border: Border(
             bottom: BorderSide(
-              color: isActive ? (Theme.of(context).brightness == Brightness.dark ? Theme.of(context).primaryColor : const Color(0xFF555555)) : Colors.transparent,
+              color: isActive ? colors.primary : Colors.transparent,
               width: 2.5,
             ),
           ),
@@ -566,9 +680,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                color: isActive
-                    ? (Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF222222))
-                    : (Theme.of(context).brightness == Brightness.dark ? Colors.white60 : const Color(0xFF666666)),
+                color: isActive ? colors.primary : colors.textSecondary,
               ),
             ),
             if (countColor != null) ...[
@@ -597,16 +709,19 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
   Widget _buildRecallButton() {
     final isActive = _activeTab == _KdsTab.recall;
+    final colors = context.appColors;
     return GestureDetector(
       onTap: () => setState(() => _activeTab = _KdsTab.recall),
       child: Container(
         height: 52,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
-          color: isActive ? (Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Color(0xFFE8E8E8)) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          color: isActive
+              ? colors.primary.withValues(alpha: 0.12)
+              : Colors.transparent,
           border: Border(
             bottom: BorderSide(
-              color: isActive ? const Color(0xFF555555) : Colors.transparent,
+              color: isActive ? colors.primary : Colors.transparent,
               width: 2.5,
             ),
           ),
@@ -614,16 +729,15 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.history, size: 18, color: Color(0xFF666666)),
+            Icon(Icons.history,
+                size: 18, color: isActive ? colors.primary : colors.textMuted),
             const SizedBox(width: 6),
             Text(
               'Recall',
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                color: isActive
-                    ? const Color(0xFF222222)
-                    : const Color(0xFF666666),
+                color: isActive ? colors.primary : colors.textSecondary,
               ),
             ),
           ],
@@ -633,23 +747,24 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   Widget _buildDateDropdown() {
+    final colors = context.appColors;
     return Container(
       height: 32,
       margin: const EdgeInsets.symmetric(horizontal: 4),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : const Color(0xFFF5F5F5),
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : const Color(0xFFDDDDDD)),
+        border: Border.all(color: colors.border),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _dateRange,
           isDense: true,
-          style: TextStyle(fontSize: 12, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF555555)),
-          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          style: TextStyle(fontSize: 12, color: colors.textPrimary),
+          dropdownColor: colors.surface,
           icon: Icon(Icons.keyboard_arrow_down,
-              size: 16, color: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : const Color(0xFF888888)),
+              size: 16, color: colors.textMuted),
           items: const [
             DropdownMenuItem(value: 'today', child: Text('Today')),
             DropdownMenuItem(value: 'yesterday', child: Text('Yesterday')),
@@ -657,16 +772,17 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           ],
           onChanged: (v) {
             if (v == null) return;
-            setState(() => _dateRange = v);
-            // Explicitly invalidate stream cache and recreate for new date range.
-            // didChangeDependencies won't fire for local state changes, so we
-            // force-refresh the stream here.
-            _lastCacheKey = '';
             final branchFilter =
                 Provider.of<BranchFilterService>(context, listen: false);
             final userScope =
                 Provider.of<UserScopeService>(context, listen: false);
-            _ensureStreamTarget(userScope, branchFilter);
+            setState(() {
+              _dateRange = v;
+              // Explicitly invalidate stream cache and recreate for new date
+              // range. didChangeDependencies won't fire for local state changes.
+              _lastCacheKey = '';
+              _ensureStreamTarget(userScope, branchFilter);
+            });
           },
         ),
       ),
@@ -674,6 +790,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   Widget _buildCloseButton() {
+    final colors = context.appColors;
     return Tooltip(
       message: 'Close KDS',
       child: InkWell(
@@ -683,9 +800,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           height: 36,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : const Color(0xFFF5F5F5),
+            color: colors.surfaceSubtle,
             borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : const Color(0xFFDDDDDD)),
+            border: Border.all(color: colors.border),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -693,10 +810,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               Text('Close',
                   style: TextStyle(
                       fontSize: 13,
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF555555),
+                      color: colors.textPrimary,
                       fontWeight: FontWeight.w500)),
               const SizedBox(width: 6),
-              Icon(Icons.logout, size: 16, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF555555)),
+              Icon(Icons.logout, size: 16, color: colors.textPrimary),
             ],
           ),
         ),
@@ -711,20 +828,21 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
     Set<String> duplicateTableIds,
   ) {
+    final colors = context.appColors;
     if (docs.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.restaurant_menu, size: 64, color: Colors.white54),
+            Icon(Icons.restaurant_menu, size: 64, color: colors.textMuted),
             const SizedBox(height: 16),
             Text(
               _activeTab == _KdsTab.all
                   ? 'No active orders'
                   : 'Nothing to show',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 18,
-                  color: Colors.white70,
+                  color: colors.textSecondary,
                   fontWeight: FontWeight.w500),
             ),
           ],
@@ -737,6 +855,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         int crossAxisCount = 3;
         if (constraints.maxWidth > 1400) {
           crossAxisCount = 4;
+        } else if (constraints.maxWidth < 520) {
+          crossAxisCount = 1;
         } else if (constraints.maxWidth < 700) {
           crossAxisCount = 2;
         }
@@ -755,14 +875,17 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             final tableId = doc.data()['tableId']?.toString() ?? '';
             final isDuplicate =
                 tableId.isNotEmpty && duplicateTableIds.contains(tableId);
-            return OdooKdsCard(
+            return RepaintBoundary(
               key: ValueKey(doc.id),
-              orderDoc: doc,
-              isDuplicate: isDuplicate,
-              isProcessing: _processingOrders[doc.id] ?? false,
-              onStatusUpdate: (newStatus) =>
-                  _updateOrderStatus(doc.id, newStatus, orderData: doc.data()),
-              onTap: () => _showDetailDialog(doc),
+              child: OdooKdsCard(
+                orderDoc: doc,
+                isDuplicate: isDuplicate,
+                isProcessing: _processingOrders[doc.id] ?? false,
+                onStatusUpdate: (newStatus) => _updateOrderStatus(
+                    doc.id, newStatus,
+                    orderData: doc.data()),
+                onTap: () => _showDetailDialog(doc),
+              ),
             );
           },
         );
@@ -804,25 +927,55 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         .where((d) =>
             PosService.getOrderStatus(d.data()) == AppConstants.statusPrepared)
         .toList();
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // If "Ready" tab is active, only show the Ready column
-          if (activeTab == _KdsTab.all || activeTab == _KdsTab.toCook) ...[
-            _listColumn('New Orders', newOrders, const Color(0xFF2196F3),
-                Icons.pending_actions, duplicateTableIds),
-            const SizedBox(width: 12),
-            _listColumn('Preparing', preparing, const Color(0xFFF57C00),
-                Icons.local_fire_department, duplicateTableIds),
-          ],
-          if (activeTab == _KdsTab.all) const SizedBox(width: 12),
-          if (activeTab == _KdsTab.all || activeTab == _KdsTab.ready)
-            _listColumn('Ready to Serve', ready, const Color(0xFF4CAF50),
-                Icons.check_circle_outline, duplicateTableIds),
-        ],
-      ),
+    final columnCount = activeTab == _KdsTab.all
+        ? 3
+        : activeTab == _KdsTab.ready
+            ? 1
+            : 2;
+    final minWidth = columnCount * 300.0 + (columnCount - 1) * 12.0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableWidth =
+            (constraints.maxWidth - 24).clamp(0.0, double.infinity);
+        final contentWidth =
+            availableWidth < minWidth ? minWidth : availableWidth;
+        return Padding(
+          padding: const EdgeInsets.all(12),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: contentWidth,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // If "Ready" tab is active, only show the Ready column
+                  if (activeTab == _KdsTab.all ||
+                      activeTab == _KdsTab.toCook) ...[
+                    _listColumn(
+                        'New Orders',
+                        newOrders,
+                        const Color(0xFF2196F3),
+                        Icons.pending_actions,
+                        duplicateTableIds),
+                    const SizedBox(width: 12),
+                    _listColumn('Preparing', preparing, const Color(0xFFF57C00),
+                        Icons.local_fire_department, duplicateTableIds),
+                  ],
+                  if (activeTab == _KdsTab.all) const SizedBox(width: 12),
+                  if (activeTab == _KdsTab.all || activeTab == _KdsTab.ready)
+                    _listColumn(
+                        'Ready to Serve',
+                        ready,
+                        const Color(0xFF4CAF50),
+                        Icons.check_circle_outline,
+                        duplicateTableIds),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -833,6 +986,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     IconData icon,
     Set<String> duplicateTableIds,
   ) {
+    final colors = context.appColors;
     return Expanded(
       child: Column(
         children: [
@@ -840,9 +994,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+              color: colors.surface,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFDDDDDD)),
+              border: Border.all(color: colors.border),
             ),
             child: Row(
               children: [
@@ -861,7 +1015,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                       color: color, borderRadius: BorderRadius.circular(12)),
                   child: Text(docs.length.toString(),
                       style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                          color: AppThemeColors.readableOn(color),
                           fontWeight: FontWeight.bold,
                           fontSize: 13)),
                 ),
@@ -872,7 +1026,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           // Orders
           Expanded(
             child: docs.isEmpty
-                ? Center(child: Icon(icon, size: 48, color: Colors.white24))
+                ? Center(child: Icon(icon, size: 48, color: colors.textMuted))
                 : ListView.builder(
                     padding: const EdgeInsets.only(bottom: 20),
                     itemCount: docs.length,
@@ -883,16 +1037,18 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                           duplicateTableIds.contains(tableId);
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: OdooKdsCard(
+                        child: RepaintBoundary(
                           key: ValueKey('list_${doc.id}'),
-                          orderDoc: doc,
-                          isDuplicate: isDup,
-                          isProcessing: _processingOrders[doc.id] ?? false,
-                          isGrid:
-                              false, // Fix RenderFlex: let the card shrink-wrap its items
-                          onStatusUpdate: (s) => _updateOrderStatus(doc.id, s,
-                              orderData: doc.data()),
-                          onTap: () => _showDetailDialog(doc),
+                          child: OdooKdsCard(
+                            orderDoc: doc,
+                            isDuplicate: isDup,
+                            isProcessing: _processingOrders[doc.id] ?? false,
+                            isGrid:
+                                false, // Fix RenderFlex: let the card shrink-wrap its items
+                            onStatusUpdate: (s) => _updateOrderStatus(doc.id, s,
+                                orderData: doc.data()),
+                            onTap: () => _showDetailDialog(doc),
+                          ),
                         ),
                       );
                     },
@@ -908,15 +1064,26 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   // ═══════════════════════════════════════════════════════════════
   Widget _buildRecallGrid(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
-    if (docs.isEmpty) {
-      return const Center(
+    final colors = context.appColors;
+    final sortedDocs = [...docs]..sort((a, b) {
+        final aTime = KdsData.dateTime(a.data()['servedAt']) ??
+            KdsData.dateTime(a.data()['timestamp']) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final bTime = KdsData.dateTime(b.data()['servedAt']) ??
+            KdsData.dateTime(b.data()['timestamp']) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return bTime.compareTo(aTime);
+      });
+
+    if (sortedDocs.isEmpty) {
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.history, size: 64, color: Colors.white54),
-            SizedBox(height: 16),
+            Icon(Icons.history, size: 64, color: colors.textMuted),
+            const SizedBox(height: 16),
             Text('No completed orders to recall',
-                style: TextStyle(fontSize: 18, color: Colors.white70)),
+                style: TextStyle(fontSize: 18, color: colors.textSecondary)),
           ],
         ),
       );
@@ -925,22 +1092,26 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     return Column(
       children: [
         Container(
-          color: Colors.white.withOpacity(0.1),
+          color: colors.primary.withValues(alpha: 0.08),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Row(
             children: [
-              const Icon(Icons.info_outline, size: 16, color: Colors.white70),
+              Icon(Icons.info_outline, size: 16, color: colors.primary),
               const SizedBox(width: 8),
               Text(
-                  '${docs.length} served order${docs.length == 1 ? '' : 's'} — tap RECALL TO COOK to send back',
-                  style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                  '${sortedDocs.length} served order${sortedDocs.length == 1 ? '' : 's'} — tap RECALL TO COOK to send back',
+                  style: TextStyle(fontSize: 13, color: colors.textSecondary)),
             ],
           ),
         ),
         Expanded(
           child: LayoutBuilder(builder: (context, constraints) {
             int cols = 3;
-            if (constraints.maxWidth < 700) cols = 2;
+            if (constraints.maxWidth < 520) {
+              cols = 1;
+            } else if (constraints.maxWidth < 700) {
+              cols = 2;
+            }
             return GridView.builder(
               padding: const EdgeInsets.all(12),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -949,19 +1120,21 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 mainAxisSpacing: 10,
                 childAspectRatio: 1.0, // Square tickets
               ),
-              itemCount: docs.length,
+              itemCount: sortedDocs.length,
               itemBuilder: (context, index) {
-                final doc = docs[index];
-                return OdooKdsCard(
+                final doc = sortedDocs[index];
+                return RepaintBoundary(
                   key: ValueKey('recall_${doc.id}'),
-                  orderDoc: doc,
-                  isDuplicate: false,
-                  isProcessing: _processingOrders[doc.id] ?? false,
-                  onStatusUpdate: (newStatus) => _updateOrderStatus(
-                      doc.id, newStatus,
-                      orderData: doc.data()),
-                  onTap: () => _showDetailDialog(doc),
-                  isRecall: true,
+                  child: OdooKdsCard(
+                    orderDoc: doc,
+                    isDuplicate: false,
+                    isProcessing: _processingOrders[doc.id] ?? false,
+                    onStatusUpdate: (newStatus) => _updateOrderStatus(
+                        doc.id, newStatus,
+                        orderData: doc.data()),
+                    onTap: () => _showDetailDialog(doc),
+                    isRecall: true,
+                  ),
                 );
               },
             );
@@ -972,10 +1145,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }
 
   void _showDetailDialog(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+    final colors = context.appColors;
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        backgroundColor: colors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 450, maxHeight: 600),
@@ -1017,9 +1191,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   void _checkDelayedAlerts(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
     for (final doc in docs) {
-      final ts = doc.data()['timestamp'] as Timestamp?;
-      if (ts == null) continue;
-      final elapsed = TimeUtils.nowQatar().difference(ts.toDate()).inMinutes;
+      final elapsed = KdsData.elapsedMinutes(doc.data()['timestamp']);
       if (elapsed >= KDSConfig.delayedAlertMinutes &&
           !_alertedOrderIds.contains(doc.id)) {
         _alertedOrderIds.add(doc.id);
@@ -1029,12 +1201,15 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }
   }
 
-  Future<String?> _promptKitchenCancellationReason() {
+  Future<String?> _promptKitchenCancellationReason({
+    String title = 'Cancel Order?',
+    String confirmText = 'Cancel Order',
+  }) {
     return showDialog<String>(
       context: context,
-      builder: (dialogContext) => const CancellationReasonDialog(
-        title: 'Cancel Order?',
-        confirmText: 'Cancel Order',
+      builder: (dialogContext) => CancellationReasonDialog(
+        title: title,
+        confirmText: confirmText,
         cancelText: 'Keep Order',
         reasons: CancellationReasons.orderReasons,
       ),
@@ -1056,7 +1231,16 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         await FirebaseFirestore.instance
             .collection(AppConstants.collectionOrders)
             .doc(orderId)
-            .update({'isKdsDismissed': true});
+            .update({
+          'isKdsDismissed': true,
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'offlineUpdated': false,
+          'offlineSyncStatus': 'synced',
+          'offlineSyncedAt': FieldValue.serverTimestamp(),
+          'offlineSyncedBy': userScope.userIdentifier.isNotEmpty
+              ? userScope.userIdentifier
+              : userScope.userEmail,
+        });
         successMessage = 'Cancelled ticket dismissed';
       } else {
         final data = orderData != null
@@ -1072,21 +1256,53 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         }
         final currentOS = PosService.getOrderStatus(data);
 
-        if (newStatus == _kdsRejectPendingAction) {
-          final reason = await _promptKitchenCancellationReason();
+        if (newStatus == _kdsRejectPendingAction ||
+            newStatus == _kdsCancelOrderAction) {
+          final canCancelDirectly =
+              PosService.canApproveCancellation(userScope);
+          final reason = await _promptKitchenCancellationReason(
+            title:
+                canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
+            confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
+          );
           if (!mounted) return;
           if (reason == null || reason.trim().isEmpty) return;
-          final branchIds = (data['branchIds'] as List<dynamic>? ?? [])
-              .map((id) => id.toString())
-              .toList();
-          await posService.rejectKitchenPendingOrder(
+          final result = await posService.requestOrCancelOrder(
             orderId: orderId,
-            reason: reason,
+            userScope: userScope,
+            reason: reason.trim(),
+            tableId: data['tableId']?.toString(),
+            branchIds: _kdsOrderBranchIds(data),
+            source: 'kds',
+            cancelledFromKitchen: true,
+            kitchenDecisionStatus: newStatus == _kdsRejectPendingAction
+                ? 'rejected'
+                : data['kitchenDecisionStatus']?.toString(),
+          );
+          successMessage = result.isCancelled
+              ? 'Order cancelled'
+              : 'Cancellation request sent for manager approval';
+        } else if (newStatus == _kdsApproveCancellationAction) {
+          await posService.approveCancellationRequest(
+            orderId: orderId,
             userScope: userScope,
             tableId: data['tableId']?.toString(),
-            branchIds: branchIds,
+            branchIds: _kdsOrderBranchIds(data),
           );
-          successMessage = 'Order cancelled';
+          successMessage = 'Cancellation approved and order cancelled';
+        } else if (newStatus == _kdsRejectCancellationAction) {
+          final reason = await _promptKitchenCancellationReason(
+            title: 'Reject Cancellation Request?',
+            confirmText: 'Reject Request',
+          );
+          if (!mounted) return;
+          if (reason == null || reason.trim().isEmpty) return;
+          await posService.rejectCancellationRequest(
+            orderId: orderId,
+            userScope: userScope,
+            reason: reason.trim(),
+          );
+          successMessage = 'Cancellation request rejected';
         } else if (newStatus == AppConstants.statusPreparing &&
             PosService.requiresKitchenDecision(data)) {
           await posService.acceptKitchenPendingOrder(
@@ -1115,20 +1331,20 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(successMessage),
-          backgroundColor: newStatus == _kdsRejectPendingAction
+          backgroundColor: (newStatus == _kdsRejectPendingAction ||
+                  newStatus == _kdsCancelOrderAction ||
+                  newStatus == _kdsApproveCancellationAction)
               ? Colors.red.shade700
-              : Colors.green.shade700,
+              : newStatus == _kdsRejectCancellationAction
+                  ? Colors.orange.shade700
+                  : Colors.green.shade700,
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 1),
         ));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(PosService.displayError(e)),
-          backgroundColor: Colors.red.shade700,
-          behavior: SnackBarBehavior.floating,
-        ));
+        showAppErrorDialog(context, Exception(PosService.displayError(e)));
       }
     } finally {
       if (mounted) setState(() => _processingOrders.remove(orderId));
@@ -1168,6 +1384,7 @@ class OdooKdsCard extends StatefulWidget {
 class _OdooKdsCardState extends State<OdooKdsCard> {
   late Map<String, dynamic> _data;
   final Set<int> _bumpedItems = {};
+  final Set<int> _syncingItems = {};
   Timer? _timer;
 
   @override
@@ -1195,17 +1412,20 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
   void _loadBumpedItems() {
     _bumpedItems.clear();
-    final completed = _data['completedItems'] as List<dynamic>? ?? [];
+    final completed = KdsData.list(_data['completedItems']);
     for (final idx in completed) {
-      if (idx is int) _bumpedItems.add(idx);
+      final parsed = KdsData.intValue(idx, fallback: -1);
+      if (parsed >= 0) _bumpedItems.add(parsed);
     }
   }
 
   Future<void> _bumpItem(int index) async {
+    if (_syncingItems.contains(index)) return;
     final bool wasBumped = _bumpedItems.contains(index);
 
     // Optimistic UI update
     setState(() {
+      _syncingItems.add(index);
       wasBumped ? _bumpedItems.remove(index) : _bumpedItems.add(index);
     });
 
@@ -1214,7 +1434,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       await widget.orderDoc.reference.update({
         'completedItems': wasBumped
             ? FieldValue.arrayRemove([index])
-            : FieldValue.arrayUnion([index])
+            : FieldValue.arrayUnion([index]),
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
     } catch (e) {
       // Revert on failure
@@ -1222,26 +1443,32 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         setState(() {
           _loadBumpedItems();
         });
+        showAppErrorDialog(
+          context,
+          Exception(
+              'Could not update dish status: ${PosService.displayError(e)}'),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _syncingItems.remove(index));
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final rawStatus = _data['status']?.toString() ?? 'pending';
     final stage = PosService.getOrderStatus(_data);
-    final items = (_data['items'] ?? []) as List<dynamic>;
-    final cancelledItems = (_data['cancelledItems'] ?? []) as List<dynamic>;
-    final timestamp = _data['timestamp'] as Timestamp?;
-    final servedAt = _data['servedAt'] as Timestamp?;
+    final items = KdsData.mapList(_data['items'] ?? _data['orderItems']);
+    final cancelledItems = KdsData.mapList(_data['cancelledItems']);
 
     int elapsed;
-    if (widget.isRecall && servedAt != null) {
-      elapsed = TimeUtils.nowQatar().difference(servedAt.toDate()).inMinutes;
+    if (widget.isRecall && KdsData.dateTime(_data['servedAt']) != null) {
+      elapsed = KdsData.elapsedMinutes(_data['servedAt']);
     } else {
-      elapsed = timestamp != null
-          ? TimeUtils.nowQatar().difference(timestamp.toDate()).inMinutes
-          : 0;
+      elapsed = KdsData.elapsedMinutes(_data['timestamp']);
     }
 
     // Order metadata
@@ -1260,18 +1487,22 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final rawCreatedBy =
         _data['createdBy']?.toString() ?? _data['staffName']?.toString() ?? '';
     final createdBy = _cleanName(rawCreatedBy);
-    final guestCount =
-        (_data['guestCount'] as int?) ?? (_data['numberOfGuests'] as int?) ?? 1;
+    final guestCount = KdsData.intValue(
+      _data['guestCount'] ?? _data['numberOfGuests'],
+      fallback: 1,
+    );
     // Order type + source
     final orderType =
         (_data['Order_type'] ?? _data['orderType'] ?? '').toString();
-    final source = _data['source']?.toString();
+    final source = KdsData.source(_data);
     final orderSource = _data['orderSource']?.toString();
-    final bool isQrOrder = orderSource == 'qr_table';
+    final bool isQrOrder = orderSource == 'qr_table' || source == 'qr_table';
     final hasActiveAddOns = _data['hasActiveAddOns'] == true;
-    final addOnRound = (_data['addOnRound'] as int?) ?? 0;
+    final addOnRound = KdsData.intValue(_data['addOnRound']);
     final previousItemCount =
-        (_data['previousItemCount'] as int?) ?? items.length;
+        KdsData.intValue(_data['previousItemCount'], fallback: items.length);
+    final isOfflineQueued = _data['offlineSyncStatus'] == 'pending_upload' ||
+        _data['requiresOrderNumberReconciliation'] == true;
 
     // Card visual state
     final isCancelled = stage == AppConstants.statusCancelled;
@@ -1298,6 +1529,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     if (isCancelled) {
       borderColor = Colors.red;
       borderWidth = 3.0;
+    } else if (isOfflineQueued) {
+      borderColor = Colors.amber.shade700;
+      borderWidth = 2.5;
     } else if (isNew) {
       borderColor = const Color(0xFF2196F3); // Blue — New order
       borderWidth = 2.5; // Slightly thicker to stand out
@@ -1305,7 +1539,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       borderColor = const Color(0xFFE91E8C); // Magenta/Pink — add-on
       borderWidth = 2.5;
     } else {
-      borderColor = const Color(0xFFDDDDDD);
+      borderColor = colors.border;
       borderWidth = 1;
     }
 
@@ -1313,30 +1547,35 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color headerBg;
     if (isCancelled) {
-      headerBg = isDark ? Colors.red.withOpacity(0.2) : Colors.red.shade50;
+      headerBg =
+          isDark ? Colors.red.withValues(alpha: 0.2) : Colors.red.shade50;
+    } else if (isOfflineQueued) {
+      headerBg = isDark
+          ? Colors.amber.withValues(alpha: 0.18)
+          : const Color(0xFFFFF7E0);
     } else if (isNew) {
-      headerBg = isDark ? Colors.blue.withOpacity(0.2) : const Color(0xFFE3F2FD);
+      headerBg =
+          isDark ? Colors.blue.withValues(alpha: 0.2) : const Color(0xFFE3F2FD);
     } else if (widget.isDuplicate || hasActiveAddOns) {
-      headerBg = isDark ? const Color(0xFFE91E8C).withOpacity(0.2) : const Color(0xFFFCE4F0);
+      headerBg = isDark
+          ? const Color(0xFFE91E8C).withValues(alpha: 0.2)
+          : const Color(0xFFFCE4F0);
     } else if (isFresh) {
-      headerBg = isDark ? Colors.green.withOpacity(0.2) : const Color(0xFFE6F4EA);
+      headerBg = isDark
+          ? Colors.green.withValues(alpha: 0.2)
+          : const Color(0xFFE6F4EA);
     } else {
-      headerBg = isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF8F8F8);
+      headerBg = colors.surfaceSubtle;
     }
 
     return GestureDetector(
       onTap: widget.onTap,
       child: Container(
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: borderColor, width: borderWidth),
-          boxShadow: const [
-            BoxShadow(
-                color: Color(0x18000000), blurRadius: 4, offset: Offset(0, 2))
-          ],
+          boxShadow: colors.panelShadow(blur: 8, y: 3),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1352,7 +1591,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                 ),
                 border: Border(
                     bottom: BorderSide(
-                        color: borderColor.withOpacity(0.4), width: 0.5)),
+                        color: borderColor.withValues(alpha: 0.4), width: 0.5)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1372,138 +1611,20 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                             fontWeight: FontWeight.w800,
                             color: isCancelled
                                 ? Colors.red
-                                : (isNew
-                                    ? const Color(0xFF1976D2)
-                                    : (Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF222222))),
+                                : (isNew ? colors.primary : colors.textPrimary),
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      // NEW Order Badge
-                      if (isNew)
-                        Container(
-                          margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color:
-                                const Color(0xFF2196F3).withOpacity(0.15),
-                            border: Border.all(
-                                color: const Color(0xFF2196F3), width: 1.5),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: const Text(
-                            'NEW ORDER',
-                            style: TextStyle(
-                              color: Color(0xFF1976D2),
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                        ),
-                      // Source badge (Talabat / Keeta / POS / etc)
-                      if (source != null && source.isNotEmpty)
-                        Container(
-                          margin: const EdgeInsets.only(left: 4),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: KDSConfig.getSourceColor(source)
-                                .withOpacity(0.12),
-                            border: Border.all(
-                                color: KDSConfig.getSourceColor(source),
-                                width: 1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            KDSConfig.getSourceLabel(source),
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              color: KDSConfig.getSourceColor(source),
-                            ),
-                          ),
-                        ),
-                      // QR Order badge
-                      if (isQrOrder)
-                        Container(
-                          margin: const EdgeInsets.only(left: 4),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.cyan.withOpacity(0.15),
-                            border: Border.all(color: Colors.cyan, width: 1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.phone_android, size: 9, color: Colors.cyan),
-                              SizedBox(width: 2),
-                              Text(
-                                'QR TABLE',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.cyan,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                       const SizedBox(width: 6),
-                      // Guest count
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.group_outlined,
-                              size: 14,
-                              color: Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? Colors.white54
-                                  : const Color(0xFF888888)),
-                          const SizedBox(width: 2),
-                          Text('$guestCount',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context).brightness ==
-                                          Brightness.dark
-                                      ? Colors.white38
-                                      : const Color(0xFF666666),
-                                  fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                      const SizedBox(width: 8),
-                      // Print KOT icon button
-                      Tooltip(
-                        message: 'Print KOT',
-                        child: InkWell(
-                          onTap: () async {
-                            await PrintingService.printKOT(
-                                context, widget.orderDoc);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('KOT sent to printer'),
-                                  backgroundColor: Colors.green,
-                                  duration: Duration(seconds: 1),
-                                ),
-                              );
-                            }
-                          },
-                          borderRadius: BorderRadius.circular(4),
-                          child: Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: Colors.green.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(
-                                  color: Colors.green.withOpacity(0.2)),
-                            ),
-                            child: const Icon(Icons.print,
-                                size: 16, color: Colors.green),
-                          ),
+                      Flexible(
+                        flex: 2,
+                        child: _buildHeaderBadges(
+                          isNew: isNew,
+                          isOfflineQueued: isOfflineQueued,
+                          source: source,
+                          isQrOrder: isQrOrder,
+                          guestCount: guestCount,
                         ),
                       ),
                     ],
@@ -1513,33 +1634,27 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                   Row(
                     children: [
                       Icon(Icons.person_outline,
-                          size: 12,
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white38
-                              : const Color(0xFF999999)),
+                          size: 12, color: colors.textMuted),
                       const SizedBox(width: 3),
                       Expanded(
                         child: Text(
                           createdBy,
                           style: TextStyle(
-                              fontSize: 11,
-                              color: Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? Colors.white54
-                                  : const Color(0xFF777777)),
+                              fontSize: 11, color: colors.textSecondary),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       if (orderType.isNotEmpty)
-                        Text(
-                          _orderTypeLabel(orderType),
-                          style: TextStyle(
-                              fontSize: 10,
-                              color: Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? Colors.white38
-                                  : const Color(0xFF999999),
-                              fontWeight: FontWeight.w500),
+                        Flexible(
+                          child: Text(
+                            _orderTypeLabel(orderType),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 10,
+                                color: colors.textMuted,
+                                fontWeight: FontWeight.w500),
+                          ),
                         ),
                     ],
                   ),
@@ -1576,39 +1691,63 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               child: Row(
                 children: [
-                  // Status badge + add-on badge
-                  _buildStatusBadge(cardStatus),
-                  if (awaitingChefDecision) ...[
-                    const SizedBox(width: 6),
-                    _buildChefDecisionBadge(decisionSecondsRemaining),
-                  ],
-                  if (hasActiveAddOns && addOnRound > 0) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE91E8C).withOpacity(0.12),
-                        border: Border.all(color: const Color(0xFFE91E8C)),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '+R$addOnRound',
-                        style: const TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFFE91E8C),
-                            fontWeight: FontWeight.w800),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const ClampingScrollPhysics(),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildStatusBadge(cardStatus),
+                          if (awaitingChefDecision) ...[
+                            const SizedBox(width: 6),
+                            _buildChefDecisionBadge(decisionSecondsRemaining),
+                          ],
+                          if (hasActiveAddOns && addOnRound > 0) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE91E8C)
+                                    .withValues(alpha: 0.12),
+                                border:
+                                    Border.all(color: const Color(0xFFE91E8C)),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '+R$addOnRound',
+                                style: const TextStyle(
+                                    fontSize: 10,
+                                    color: Color(0xFFE91E8C),
+                                    fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                  ],
-                  const Spacer(),
+                  ),
+                  const SizedBox(width: 8),
                   _buildTimerBadge(elapsed),
                 ],
               ),
             ),
 
+            if (RafeeqDeliveryService.isRafeeqOrder(_data)) ...[
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: RafeeqDeliveryStatusCard(
+                  orderId: widget.orderDoc.id,
+                  orderData: _data,
+                  compact: true,
+                ),
+              ),
+            ],
+
             // ─── DIVIDER ─────────────────────────────────────────────
-            const Divider(height: 1, thickness: 1, color: Color(0xFFEEEEEE)),
+            Divider(height: 1, thickness: 1, color: colors.border),
 
             // ─── ITEMS LIST ──────────────────────────────────────────
             if (widget.isGrid)
@@ -1631,14 +1770,184 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     );
   }
 
-  Widget _buildItemsList(List<dynamic> items, List<dynamic> cancelledItems,
-      bool hasActiveAddOns, int previousItemCount, String status) {
+  Widget _buildHeaderBadges({
+    required bool isNew,
+    required bool isOfflineQueued,
+    required String source,
+    required bool isQrOrder,
+    required int guestCount,
+  }) {
+    final colors = context.appColors;
+    return Align(
+      alignment: Alignment.centerRight,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        reverse: true,
+        physics: const ClampingScrollPhysics(),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isNew)
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2196F3).withValues(alpha: 0.15),
+                  border:
+                      Border.all(color: const Color(0xFF2196F3), width: 1.5),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text(
+                  'NEW ORDER',
+                  style: TextStyle(
+                    color: Color(0xFF1976D2),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+            if (isOfflineQueued)
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.18),
+                  border: Border.all(color: Colors.amber.shade700, width: 1.3),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.cloud_upload_outlined,
+                        size: 10, color: Colors.amber.shade900),
+                    const SizedBox(width: 3),
+                    Text(
+                      'SYNCING',
+                      style: TextStyle(
+                        color: Colors.amber.shade900,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (source.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(left: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color:
+                      KDSConfig.getSourceColor(source).withValues(alpha: 0.12),
+                  border: Border.all(color: KDSConfig.getSourceColor(source)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  KDSConfig.getSourceLabel(source),
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                    color: KDSConfig.getSourceColor(source),
+                  ),
+                ),
+              ),
+            if (isQrOrder)
+              Container(
+                margin: const EdgeInsets.only(left: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.cyan.withValues(alpha: 0.15),
+                  border: Border.all(color: Colors.cyan),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.phone_android, size: 9, color: Colors.cyan),
+                    SizedBox(width: 2),
+                    Text(
+                      'QR TABLE',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.cyan,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(width: 6),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.group_outlined, size: 14, color: colors.textMuted),
+                const SizedBox(width: 2),
+                Text('$guestCount',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: colors.textSecondary,
+                        fontWeight: FontWeight.w600)),
+              ],
+            ),
+            const SizedBox(width: 8),
+            Tooltip(
+              message: 'Print KOT',
+              child: InkWell(
+                onTap: () async {
+                  try {
+                    await PrintingService.printKOT(context, widget.orderDoc);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('KOT sent to printer'),
+                        backgroundColor: Colors.green,
+                        duration: Duration(seconds: 1),
+                      ),
+                    );
+                  } catch (e) {
+                    if (!mounted) return;
+                    showAppErrorDialog(
+                      context,
+                      Exception(
+                        'Could not print KOT: ${PosService.displayError(e)}',
+                      ),
+                    );
+                  }
+                },
+                borderRadius: BorderRadius.circular(4),
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(4),
+                    border:
+                        Border.all(color: Colors.green.withValues(alpha: 0.2)),
+                  ),
+                  child: const Icon(Icons.print, size: 16, color: Colors.green),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildItemsList(
+      List<Map<String, dynamic>> items,
+      List<Map<String, dynamic>> cancelledItems,
+      bool hasActiveAddOns,
+      int previousItemCount,
+      String status) {
+    final colors = context.appColors;
     final isCancelled = status == AppConstants.statusCancelled;
     final isOrderServed = status == AppConstants.statusServed ||
         status == AppConstants.statusPrepared;
 
     // Combine active and cancelled items for display
-    final allItems = [...items, ...cancelledItems];
+    final allItems = <Map<String, dynamic>>[...items, ...cancelledItems];
 
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1646,16 +1955,20 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       physics: widget.isGrid ? null : const NeverScrollableScrollPhysics(),
       itemCount: allItems.length,
       itemBuilder: (context, idx) {
-        final item = allItems[idx] as Map<String, dynamic>;
+        final item = allItems[idx];
         final name = item['name']?.toString() ?? 'Item';
         final qty = (item['quantity'] ?? 1).toString();
         final bool isItemCancelled = item['isCancelled'] == true;
 
         final isBumped = _bumpedItems.contains(idx);
+        final isSyncingItem = _syncingItems.contains(idx);
         final isCurrentAddOn =
             !isItemCancelled && hasActiveAddOns && idx >= previousItemCount;
         final isCut = isBumped || isOrderServed || isItemCancelled;
-        final canBumpItem = !isItemCancelled && !isCancelled && !isOrderServed;
+        final canBumpItem = !isItemCancelled &&
+            !isCancelled &&
+            !isOrderServed &&
+            !isSyncingItem;
 
         return GestureDetector(
           onTap: canBumpItem ? () => _bumpItem(idx) : null,
@@ -1666,15 +1979,15 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
               children: [
                 // Qty — bigger, bolder
                 SizedBox(
-                  width: 32,
+                  width: 42,
                   child: Text(
                     '${qty}x',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
-                      color: isCut
-                          ? (Theme.of(context).brightness == Brightness.dark ? Colors.white30 : const Color(0xFFBBBBBB))
-                          : (Theme.of(context).brightness == Brightness.dark ? Colors.white70 : const Color(0xFF444444)),
+                      color: isCut ? colors.textMuted : colors.textSecondary,
                     ),
                   ),
                 ),
@@ -1693,10 +2006,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                           color: (isCancelled || isItemCancelled)
                               ? Colors.red.shade400
                               : isCut
-                                  ? (Theme.of(context).brightness == Brightness.dark ? Colors.white30 : const Color(0xFFBBBBBB))
+                                  ? colors.textMuted
                                   : isCurrentAddOn
                                       ? const Color(0xFFE91E8C)
-                                      : (Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF333333)),
+                                      : colors.textPrimary,
                           decoration: (isCut || isCancelled || isItemCancelled)
                               ? TextDecoration.lineThrough
                               : null,
@@ -1717,13 +2030,13 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                           ),
                         ),
                       // ── Add-ons Display ──
-                      if (item['addons'] != null &&
-                          (item['addons'] as List).isNotEmpty)
+                      if (KdsData.addonLabels(item['addons']).isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4, left: 4),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
-                            children: (item['addons'] as List).map((addon) {
+                            children: KdsData.addonLabels(item['addons'])
+                                .map((addon) {
                               return Padding(
                                 padding: const EdgeInsets.only(bottom: 2),
                                 child: Row(
@@ -1732,18 +2045,24 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                                       width: 3,
                                       height: 3,
                                       decoration: BoxDecoration(
-                                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white38 : const Color(0xFF666666),
+                                        color: Theme.of(context).brightness ==
+                                                Brightness.dark
+                                            ? colors.textMuted
+                                            : colors.textSecondary,
                                         shape: BoxShape.circle,
                                       ),
                                     ),
                                     const SizedBox(width: 6),
                                     Expanded(
                                       child: Text(
-                                        addon['name']?.toString() ?? '',
+                                        addon,
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.w600,
-                                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white60 : const Color(0xFF555555),
+                                          color: Theme.of(context).brightness ==
+                                                  Brightness.dark
+                                              ? colors.textSecondary
+                                              : colors.textSecondary,
                                         ),
                                       ),
                                     ),
@@ -1757,7 +2076,17 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                   ),
                 ),
                 // Bumped checkmark
-                if (isBumped) ...[
+                if (isSyncingItem) ...[
+                  const SizedBox(width: 4),
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.primary,
+                    ),
+                  ),
+                ] else if (isBumped) ...[
                   const SizedBox(width: 4),
                   const Icon(Icons.check_circle,
                       size: 16, color: Color(0xFF4CAF50)),
@@ -1769,7 +2098,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFE91E8C).withOpacity(0.1),
+                      color: const Color(0xFFE91E8C).withValues(alpha: 0.1),
                       border: Border.all(color: const Color(0xFFE91E8C)),
                       borderRadius: BorderRadius.circular(4),
                     ),
@@ -1788,6 +2117,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   }
 
   Widget _buildStatusBadge(_KdsCardStatus cs) {
+    final colors = context.appColors;
     String label;
     Color bg;
     switch (cs) {
@@ -1815,7 +2145,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       child: Text(label,
           style: TextStyle(
               fontSize: 12,
-              color: Theme.of(context).brightness == Brightness.dark ? Colors.white70 : const Color(0xFF444444),
+              color: ThemeData.estimateBrightnessForColor(bg) == Brightness.dark
+                  ? Colors.white
+                  : colors.textPrimary,
               fontWeight: FontWeight.w500)),
     );
   }
@@ -1835,7 +2167,11 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
             Text("$elapsed'",
                 style: TextStyle(
                     fontSize: 12,
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white
+                        : Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFF303134)
+                            : Colors.white,
                     fontWeight: FontWeight.bold)),
           ],
         ),
@@ -1863,18 +2199,19 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final label = secondsRemaining == null
         ? 'AWAITING CHEF'
         : 'AUTO IN ${secondsRemaining.clamp(0, 999)}s';
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: const Color(0xFF2196F3).withOpacity(0.12),
-        border: Border.all(color: const Color(0xFF2196F3)),
+        color: colors.primary.withValues(alpha: 0.12),
+        border: Border.all(color: colors.primary),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
         label,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 10,
-          color: Color(0xFF1976D2),
+          color: colors.primary,
           fontWeight: FontWeight.w800,
         ),
       ),
@@ -1882,6 +2219,14 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   }
 
   Widget _buildActionButton() {
+    final userScope = context.watch<UserScopeService>();
+    final canApproveCancellation = PosService.canApproveCancellation(userScope);
+    final hasPendingCancellation =
+        PosService.hasPendingCancellationRequest(_data);
+    if (hasPendingCancellation) {
+      return _buildCancellationRequestActions(canApproveCancellation);
+    }
+
     if (!widget.isRecall && PosService.requiresKitchenDecision(_data)) {
       return _buildPendingDecisionActions();
     }
@@ -1890,12 +2235,21 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       _data,
       isRecall: widget.isRecall,
     );
+    final canRequestCancellation =
+        !widget.isRecall && PosService.canCreateCancellationRequest(_data);
     if (action == null) {
-      return const SizedBox.shrink();
+      return canRequestCancellation
+          ? _actionBtn(
+              canApproveCancellation ? 'Cancel Order' : 'Request Cancel',
+              Colors.red.shade700,
+              _kdsCancelOrderAction,
+            )
+          : const SizedBox.shrink();
     }
 
     final actionState = action['state'] ?? 'primary';
     final isDisabled = actionState == 'disabled';
+    final colors = context.appColors;
     Color color;
     switch (actionState) {
       case 'danger':
@@ -1911,8 +2265,16 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         color = const Color(0xFF9E9E9E);
         break;
       default:
-        color = const Color(0xFF0099CC);
+        color = colors.primary;
         break;
+    }
+
+    if (canRequestCancellation && !isDisabled) {
+      return _buildPrimaryAndCancelActions(
+        action: action,
+        primaryColor: color,
+        canApproveCancellation: canApproveCancellation,
+      );
     }
 
     return _actionBtn(
@@ -1984,14 +2346,79 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                   height: 18,
                   child: CircularProgressIndicator(
                       color: Colors.white, strokeWidth: 2))
-              : Text(label,
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                      letterSpacing: 0.5)),
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(label,
+                        maxLines: 1,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            letterSpacing: 0.5)),
+                  ),
+                ),
         ),
       ),
+    );
+  }
+
+  Widget _buildCancellationRequestActions(bool canApproveCancellation) {
+    if (!canApproveCancellation) {
+      return _actionBtn(
+        'Cancel Pending',
+        Colors.orange.shade700,
+        '',
+        enabled: false,
+      );
+    }
+    return Row(
+      children: [
+        Expanded(
+          child: _decisionBtn(
+            label: 'Reject',
+            icon: Icons.close_rounded,
+            color: Colors.orange.shade700,
+            action: _kdsRejectCancellationAction,
+          ),
+        ),
+        Expanded(
+          child: _decisionBtn(
+            label: 'Approve',
+            icon: Icons.check_rounded,
+            color: Colors.red.shade700,
+            action: _kdsApproveCancellationAction,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPrimaryAndCancelActions({
+    required Map<String, dynamic> action,
+    required Color primaryColor,
+    required bool canApproveCancellation,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: _decisionBtn(
+            label: canApproveCancellation ? 'Cancel' : 'Request',
+            icon: Icons.cancel_outlined,
+            color: Colors.red.shade700,
+            action: _kdsCancelOrderAction,
+          ),
+        ),
+        Expanded(
+          child: _decisionBtn(
+            label: action['label']?.toString() ?? 'Update',
+            icon: Icons.arrow_forward_rounded,
+            color: primaryColor,
+            action: action['nextStatus']?.toString() ?? '',
+          ),
+        ),
+      ],
     );
   }
 
@@ -2021,19 +2448,30 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, strokeWidth: 2),
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white
+                            : Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF303134)
+                                : Colors.white,
+                        strokeWidth: 2),
                   )
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.check_rounded, size: 18, color: Colors.white),
+                      Icon(icon, size: 18, color: Colors.white),
                       const SizedBox(width: 6),
-                      Text(
-                        label,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
                         ),
                       ),
                     ],

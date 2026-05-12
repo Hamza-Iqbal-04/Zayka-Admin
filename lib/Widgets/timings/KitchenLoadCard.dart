@@ -6,6 +6,7 @@ class KitchenLoadCard extends StatefulWidget {
   final bool isUpdatingPrepTime;
   final bool rushModeOverride;
   final ValueChanged<bool> onRushModeChanged;
+  final bool isTogglingRushMode;
   final List<Map<String, dynamic>> throttleRules;
   final VoidCallback onAddRule;
   final ValueChanged<int> onDeleteRule;
@@ -18,6 +19,7 @@ class KitchenLoadCard extends StatefulWidget {
     required this.isUpdatingPrepTime,
     required this.rushModeOverride,
     required this.onRushModeChanged,
+    this.isTogglingRushMode = false,
     required this.throttleRules,
     required this.onAddRule,
     required this.onDeleteRule,
@@ -366,14 +368,23 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                     ),
                   ],
                 ),
-                Switch(
-                  value: widget.rushModeOverride,
-                  onChanged: widget.onRushModeChanged,
-                  activeColor: primary,
-                  activeTrackColor: primary.withOpacity(0.2),
-                  inactiveTrackColor: theme.brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
-                  trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
-                ),
+                widget.isTogglingRushMode
+                    ? SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: primary,
+                        ),
+                      )
+                    : Switch(
+                        value: widget.rushModeOverride,
+                        onChanged: widget.onRushModeChanged,
+                        activeColor: primary,
+                        activeTrackColor: primary.withOpacity(0.2),
+                        inactiveTrackColor: theme.brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
+                        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+                      ),
               ],
             ),
           ),

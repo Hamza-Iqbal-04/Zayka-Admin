@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../../Models/expense_model.dart';
+import 'expense_service.dart';
 
 class ExpenseExportService {
   static const PdfColor primaryColor =
@@ -14,6 +15,8 @@ class ExpenseExportService {
   static Future<void> generatePdfReport({
     required List<ExpenseModel> expenses,
     required String dateRangeStr,
+    required DateTime rangeStart,
+    required DateTime rangeEnd,
     required String branchName,
     required List<String> branchIds,
   }) async {
@@ -47,13 +50,25 @@ class ExpenseExportService {
     double totalSpent = 0;
     double recurringTotal = 0;
     double oneTimeTotal = 0;
+    int transactionCount = 0;
     Map<ExpenseCategory, double> categoryBreakdown = {};
 
     for (var e in expenses) {
+      final proration =
+          ExpenseService.prorationFactorForBranches(e.branchIds, branchIds);
       double spentOnThis = 0;
-      for (var p in e.paymentHistory) {
-        spentOnThis += p.amount;
+      if (e.paymentHistory.isNotEmpty) {
+        for (var p in e.paymentHistory) {
+          if (_isInRange(p.paidAt, rangeStart, rangeEnd)) {
+            spentOnThis += p.amount * proration;
+            transactionCount++;
+          }
+        }
+      } else if (_isInRange(e.startDate, rangeStart, rangeEnd)) {
+        spentOnThis += e.amount * proration;
+        transactionCount++;
       }
+      if (spentOnThis <= 0) continue;
 
       totalSpent += spentOnThis;
       if (e.isRecurring) {
@@ -82,11 +97,11 @@ class ExpenseExportService {
         footer: (context) => _buildFooter(context),
         build: (context) => [
           _buildSummarySection(
-              totalSpent, recurringTotal, oneTimeTotal, expenses.length),
+              totalSpent, recurringTotal, oneTimeTotal, transactionCount),
           pw.SizedBox(height: 24),
           _buildCategoryBreakdown(categoryBreakdown),
           pw.SizedBox(height: 24),
-          _buildDetailedLedger(expenses),
+          _buildDetailedLedger(expenses, branchIds, rangeStart, rangeEnd),
         ],
       ),
     );
@@ -220,8 +235,42 @@ class ExpenseExportService {
     );
   }
 
-  static pw.Widget _buildDetailedLedger(List<ExpenseModel> expenses) {
+  static pw.Widget _buildDetailedLedger(
+    List<ExpenseModel> expenses,
+    List<String> branchIds,
+    DateTime rangeStart,
+    DateTime rangeEnd,
+  ) {
     final df = DateFormat('MMM dd, yyyy');
+    final rows = <List<String>>[];
+
+    for (final e in expenses) {
+      final proration =
+          ExpenseService.prorationFactorForBranches(e.branchIds, branchIds);
+      if (e.paymentHistory.isEmpty) {
+        if (_isInRange(e.startDate, rangeStart, rangeEnd)) {
+          rows.add([
+            df.format(e.startDate),
+            e.title,
+            _capitalize(e.category.name),
+            e.vendorName ?? '-',
+            'QAR ${(e.amount * proration).toStringAsFixed(2)}'
+          ]);
+        }
+        continue;
+      }
+
+      for (final p in e.paymentHistory) {
+        if (!_isInRange(p.paidAt, rangeStart, rangeEnd)) continue;
+        rows.add([
+          df.format(p.paidAt),
+          e.title,
+          _capitalize(e.category.name),
+          e.vendorName ?? '-',
+          'QAR ${(p.amount * proration).toStringAsFixed(2)}'
+        ]);
+      }
+    }
 
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -260,30 +309,14 @@ class ExpenseExportService {
             3: pw.Alignment.center,
             4: pw.Alignment.center,
           },
-          data: expenses.expand((e) {
-            // If expense has payment history, show payments. Otherwise show initial start date.
-            if (e.paymentHistory.isEmpty) {
-              return [
-                [
-                  df.format(e.startDate),
-                  e.title,
-                  _capitalize(e.category.name),
-                  e.vendorName ?? '-',
-                  'QAR ${e.amount.toStringAsFixed(2)}'
-                ]
-              ];
-            }
-            return e.paymentHistory.map((p) => [
-                  df.format(p.paidAt),
-                  e.title,
-                  _capitalize(e.category.name),
-                  e.vendorName ?? '-',
-                  'QAR ${p.amount.toStringAsFixed(2)}'
-                ]);
-          }).toList(),
+          data: rows,
         ),
       ],
     );
+  }
+
+  static bool _isInRange(DateTime date, DateTime start, DateTime end) {
+    return !date.isBefore(start) && !date.isAfter(end);
   }
 
   static pw.Widget _buildFooter(pw.Context context) {

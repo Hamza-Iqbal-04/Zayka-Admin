@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+import '../../../Widgets/AppErrorDialog.dart';
 import '../../../services/staff/payroll_config_service.dart';
 import '../../../Widgets/BranchFilterService.dart';
+import '../../../Widgets/SafeDropdown.dart';
+import '../../../theme/app_theme_tokens.dart';
 
 class PayrollSettingsTab extends StatefulWidget {
   const PayrollSettingsTab({super.key});
@@ -133,8 +136,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Failed to save: $e'), backgroundColor: Colors.red));
+        showAppErrorDialog(context, Exception('Failed to save: $e'));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -153,9 +155,9 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             backgroundColor: Colors.blue));
       }
     } catch (e) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        showAppErrorDialog(context, e);
+      }
     } finally {
       if (mounted) setState(() => _isDeleting = false);
     }
@@ -165,7 +167,11 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   Widget build(BuildContext context) {
     super.build(context);
     final theme = Theme.of(context);
-    final primaryColor = theme.primaryColor;
+    final colors = context.appColors;
+    final primaryColor = colors.primary;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 720;
+    final horizontalPadding = isCompact ? 16.0 : 32.0;
 
     if (!_isInit) return const Center(child: CircularProgressIndicator());
 
@@ -183,7 +189,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
     final updatedAt = currentData.updatedAt;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(32, 0, 32, 48),
+      padding: EdgeInsets.fromLTRB(horizontalPadding, 0, horizontalPadding, 48),
       child: Form(
         key: _formKey,
         child: Column(
@@ -194,56 +200,88 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
               padding: const EdgeInsets.all(20),
               margin: const EdgeInsets.only(bottom: 28, top: 16),
               decoration: BoxDecoration(
-                color: primaryColor.withOpacity(0.06),
+                color: primaryColor.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: primaryColor.withOpacity(0.2)),
+                border: Border.all(color: primaryColor.withValues(alpha: 0.2)),
               ),
-              child: Row(
-                children: [
-                  Icon(isGlobal ? Icons.public : Icons.store_mall_directory,
-                      color: primaryColor, size: 28),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compactCard = constraints.maxWidth < 620;
+                  final branchInfo = Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(isGlobal ? Icons.public : Icons.store_mall_directory,
+                          color: primaryColor, size: 28),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Editing rules for: $branchLabel',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 16,
+                                    color: theme.textTheme.bodyLarge?.color)),
+                            const SizedBox(height: 4),
+                            Text(
+                                isGlobal
+                                    ? 'These settings will be applied to all branches that do not have their own specific overrides.'
+                                    : hasOverride
+                                        ? 'This branch currently has a custom configuration. These rules override the global defaults.'
+                                        : 'This branch is currently using the global default rules. Saving will create a specific override.',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: theme.hintColor,
+                                    fontWeight: hasOverride
+                                        ? FontWeight.bold
+                                        : FontWeight.normal)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                  final savedAt = updatedAt == null
+                      ? const SizedBox.shrink()
+                      : Column(
+                          crossAxisAlignment: compactCard
+                              ? CrossAxisAlignment.start
+                              : CrossAxisAlignment.end,
+                          children: [
+                            Text('LAST SAVED',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: theme.hintColor)),
+                            Text(DateFormat('MMM dd, HH:mm').format(updatedAt),
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: theme.textTheme.bodyMedium?.color)),
+                          ],
+                        );
+
+                  if (compactCard) {
+                    return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Editing rules for: $branchLabel',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 16,
-                                color: theme.textTheme.bodyLarge?.color)),
-                        const SizedBox(height: 4),
-                        Text(
-                            isGlobal
-                                ? 'These settings will be applied to all branches that do not have their own specific overrides.'
-                                : hasOverride
-                                    ? 'This branch currently has a custom configuration. These rules override the global defaults.'
-                                    : 'This branch is currently using the global default rules. Saving will create a specific override.',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: theme.hintColor,
-                                fontWeight: hasOverride
-                                    ? FontWeight.bold
-                                    : FontWeight.normal)),
+                        branchInfo,
+                        if (updatedAt != null) ...[
+                          const SizedBox(height: 14),
+                          savedAt,
+                        ],
                       ],
-                    ),
-                  ),
-                  if (updatedAt != null)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('LAST SAVED',
-                            style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: theme.hintColor)),
-                        Text(DateFormat('MMM dd, HH:mm').format(updatedAt),
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: theme.textTheme.bodyMedium?.color)),
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      Expanded(child: branchInfo),
+                      if (updatedAt != null) ...[
+                        const SizedBox(width: 16),
+                        savedAt,
                       ],
-                    ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
 
@@ -263,16 +301,33 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
-                  value: _approvalMode,
+                  value: SafeDropdown.value(
+                    _approvalMode,
+                    SafeDropdown.uniqueItems(
+                      const <DropdownMenuItem<String>>[
+                        DropdownMenuItem(
+                            value: 'auto',
+                            child: Text('Auto (Save immediately)')),
+                        DropdownMenuItem(
+                            value: 'manual',
+                            child: Text('Manual (Requires Review)')),
+                      ],
+                    ),
+                    fallback: 'auto',
+                  ),
+                  isExpanded: true,
                   decoration: const InputDecoration(
                       labelText: 'Approval Mode', border: OutlineInputBorder()),
-                  items: const [
-                    DropdownMenuItem(
-                        value: 'auto', child: Text('Auto (Save immediately)')),
-                    DropdownMenuItem(
-                        value: 'manual',
-                        child: Text('Manual (Requires Review)')),
-                  ],
+                  items: SafeDropdown.uniqueItems(
+                    const <DropdownMenuItem<String>>[
+                      DropdownMenuItem(
+                          value: 'auto',
+                          child: Text('Auto (Save immediately)')),
+                      DropdownMenuItem(
+                          value: 'manual',
+                          child: Text('Manual (Requires Review)')),
+                    ],
+                  ),
                   onChanged: (v) => setState(() => _approvalMode = v!),
                 ),
               ],
@@ -447,19 +502,36 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                 Padding(
                   padding: const EdgeInsets.only(top: 16),
                   child: DropdownButtonFormField<String>(
-                    value: _partialShiftType,
+                    value: SafeDropdown.value(
+                      _partialShiftType,
+                      SafeDropdown.uniqueItems(
+                        const <DropdownMenuItem<String>>[
+                          DropdownMenuItem(
+                              value: 'half_day',
+                              child: Text('Half Day (Deduct 0.5 daily rate)')),
+                          DropdownMenuItem(
+                              value: 'fractional',
+                              child: Text(
+                                  'Fractional (Proportional to missed minutes)')),
+                        ],
+                      ),
+                      fallback: 'half_day',
+                    ),
+                    isExpanded: true,
                     decoration: const InputDecoration(
                         labelText: 'Partial Shift Deduction Mode',
                         border: OutlineInputBorder()),
-                    items: const [
-                      DropdownMenuItem(
-                          value: 'half_day',
-                          child: Text('Half Day (Deduct 0.5 daily rate)')),
-                      DropdownMenuItem(
-                          value: 'fractional',
-                          child: Text(
-                              'Fractional (Proportional to missed minutes)')),
-                    ],
+                    items: SafeDropdown.uniqueItems(
+                      const <DropdownMenuItem<String>>[
+                        DropdownMenuItem(
+                            value: 'half_day',
+                            child: Text('Half Day (Deduct 0.5 daily rate)')),
+                        DropdownMenuItem(
+                            value: 'fractional',
+                            child: Text(
+                                'Fractional (Proportional to missed minutes)')),
+                      ],
+                    ),
                     onChanged: (v) => setState(() => _partialShiftType = v!),
                   ),
                 ),
@@ -569,54 +641,74 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             const SizedBox(height: 32),
 
             // Save Buttons
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _isSaving || _isDeleting ? null : _save,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primaryColor,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      elevation: 0,
-                      textStyle: const TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.w900),
-                    ),
-                    child: _isSaving
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Colors.white))
-                        : Text(
-                            'SAVE FOR ${isGlobal ? 'ALL BRANCHES' : 'THIS BRANCH'}'),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compactButtons = constraints.maxWidth < 620;
+                final saveButton = ElevatedButton(
+                  onPressed: _isSaving || _isDeleting ? null : _save,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryColor,
+                    foregroundColor: colors.onPrimary,
+                    padding: const EdgeInsets.symmetric(vertical: 18),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    elevation: 0,
+                    textStyle: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w900),
                   ),
-                ),
-                if (!isGlobal && hasOverride) ...[
-                  const SizedBox(width: 16),
-                  OutlinedButton.icon(
-                    onPressed:
-                        _isSaving || _isDeleting ? null : _removeOverride,
-                    icon: _isDeleting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.delete_outline, color: Colors.red),
-                    label: const Text('Revert to Default',
-                        style: TextStyle(color: Colors.red)),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 18, horizontal: 24),
-                      side: const BorderSide(color: Colors.red),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
+                  child: _isSaving
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : Text(
+                          'SAVE FOR ${isGlobal ? 'ALL BRANCHES' : 'THIS BRANCH'}',
+                          textAlign: TextAlign.center,
+                        ),
+                );
+                final revertButton = OutlinedButton.icon(
+                  onPressed: _isSaving || _isDeleting ? null : _removeOverride,
+                  icon: _isDeleting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(Icons.delete_outline, color: colors.danger),
+                  label: Text('Revert to Default',
+                      style: TextStyle(color: colors.danger)),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 18, horizontal: 24),
+                    side: BorderSide(color: colors.danger),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                   ),
-                ],
-              ],
+                );
+
+                if (compactButtons) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      saveButton,
+                      if (!isGlobal && hasOverride) ...[
+                        const SizedBox(height: 12),
+                        revertButton,
+                      ],
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: saveButton),
+                    if (!isGlobal && hasOverride) ...[
+                      const SizedBox(width: 16),
+                      revertButton,
+                    ],
+                  ],
+                );
+              },
             ),
           ],
         ),
@@ -625,6 +717,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   }
 
   Widget _buildWeekendChip(String label, int dayId, ThemeData theme) {
+    final colors = context.appColors;
     final isSelected = _weekendDays.contains(dayId);
     return FilterChip(
       label: Text(label,
@@ -642,11 +735,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           }
         });
       },
-      selectedColor: const Color(0xFF8B5CF6),
-      checkmarkColor: Colors.white,
+      selectedColor: colors.primary,
+      checkmarkColor: colors.onPrimary,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      side: BorderSide(
-          color: isSelected ? const Color(0xFF8B5CF6) : theme.dividerColor),
+      side: BorderSide(color: isSelected ? colors.primary : colors.border),
     );
   }
 }
@@ -666,15 +758,14 @@ class _SettingsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
+    final isCompact = MediaQuery.sizeOf(context).width < 720;
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(isCompact ? 16 : 24),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.dividerColor),
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -683,13 +774,16 @@ class _SettingsCard extends StatelessWidget {
             children: [
               Icon(icon, size: 18, color: primaryColor),
               const SizedBox(width: 10),
-              Text(title.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1.5,
-                      color:
-                          theme.textTheme.bodySmall?.color?.withOpacity(0.6))),
+              Expanded(
+                child: Text(title.toUpperCase(),
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0,
+                        color: colors.textMuted),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -719,40 +813,57 @@ class _ToggleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(icon, size: 18, color: color),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(title,
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
-                            color: theme.textTheme.bodyLarge?.color)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(subtitle,
-                  style: TextStyle(
-                      fontSize: 12, color: theme.hintColor, height: 1.4)),
-            ],
-          ),
-        ),
-        const SizedBox(width: 16),
-        Switch(
+    final colors = context.appColors;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 420;
+        final copy = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 18, color: color),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(title,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          color: colors.textPrimary)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(subtitle,
+                style: TextStyle(
+                    fontSize: 12, color: colors.textMuted, height: 1.4)),
+          ],
+        );
+        final switchControl = Switch(
           value: value,
           onChanged: onChanged,
           activeColor: color,
-        ),
-      ],
+        );
+
+        if (compact) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              copy,
+              const SizedBox(height: 8),
+              Align(alignment: Alignment.centerLeft, child: switchControl),
+            ],
+          );
+        }
+
+        return Row(
+          children: [
+            Expanded(child: copy),
+            const SizedBox(width: 16),
+            switchControl,
+          ],
+        );
+      },
     );
   }
 }
@@ -779,32 +890,60 @@ class _SliderRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 8),
-            Text(label,
-                style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                    color: theme.textTheme.bodyLarge?.color)),
-            const Spacer(),
-            Container(
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 460;
+            final labelRow = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 16, color: color),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(label,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          color: colors.textPrimary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+                ),
+              ],
+            );
+            final valueBadge = Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               decoration: BoxDecoration(
-                color: color.withOpacity(0.1),
+                color: color.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: color.withOpacity(0.3)),
+                border: Border.all(color: color.withValues(alpha: 0.3)),
               ),
               child: Text('$value $unit',
                   style: TextStyle(
                       color: color, fontWeight: FontWeight.w900, fontSize: 14)),
-            ),
-          ],
+            );
+
+            if (compact) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  labelRow,
+                  const SizedBox(height: 8),
+                  valueBadge,
+                ],
+              );
+            }
+
+            return Row(
+              children: [
+                Expanded(child: labelRow),
+                const SizedBox(width: 12),
+                valueBadge,
+              ],
+            );
+          },
         ),
         Slider(
           value: value.toDouble(),
@@ -812,12 +951,12 @@ class _SliderRow extends StatelessWidget {
           max: max.toDouble(),
           divisions: max - min > 0 ? max - min : null,
           activeColor: color,
-          inactiveColor: color.withOpacity(0.15),
+          inactiveColor: color.withValues(alpha: 0.15),
           onChanged: (v) => onChanged(v.round()),
         ),
         Text(hint,
             style:
-                TextStyle(fontSize: 11, color: theme.hintColor, height: 1.3)),
+                TextStyle(fontSize: 11, color: colors.textMuted, height: 1.3)),
       ],
     );
   }

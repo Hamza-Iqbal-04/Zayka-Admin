@@ -6,6 +6,7 @@ import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 
 import '../../constants.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 
 class SupplierImportResult {
   final int createdCount;
@@ -39,6 +40,7 @@ class SupplierImportService {
         'Select at least one branch before importing suppliers.',
       );
     }
+    await ConnectionUtils.requireOnline(action: 'import suppliers');
 
     onProgress('Select a supplier file');
     final picked = await FilePicker.platform.pickFiles(
@@ -111,7 +113,7 @@ class SupplierImportService {
     ]);
 
     onProgress('Matching existing suppliers');
-    final existingSuppliers = await _fetchExistingSuppliers(branchIds);
+    final existingSuppliers = await _fetchExistingSuppliers();
     final lookup = _SupplierLookup(existingSuppliers);
     final warnings = <String>[];
     var createdCount = 0;
@@ -219,18 +221,8 @@ class SupplierImportService {
     );
   }
 
-  Future<List<_ExistingSupplier>> _fetchExistingSuppliers(
-    List<String> branchIds,
-  ) async {
-    Query<Map<String, dynamic>> query = _suppliersCol;
-    if (branchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      query = query.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final snapshot = await query.get();
+  Future<List<_ExistingSupplier>> _fetchExistingSuppliers() async {
+    final snapshot = await _suppliersCol.limit(5000).get();
     return snapshot.docs
         .map((doc) => _ExistingSupplier(id: doc.id, data: doc.data()))
         .toList();

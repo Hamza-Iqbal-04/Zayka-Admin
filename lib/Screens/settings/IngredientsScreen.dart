@@ -1,13 +1,15 @@
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../main.dart'; // UserScopeService is defined here
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
+import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class IngredientsScreen extends StatefulWidget {
   const IngredientsScreen({super.key});
@@ -38,8 +40,10 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
+    final colors = context.appColors;
+
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: colors.pageBackground,
       body: LayoutBuilder(
         builder: (context, constraints) {
           final isLargeScreen = constraints.maxWidth > 800;
@@ -51,8 +55,8 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                   stream: _ingredientService.streamAllIngredients(branchIds),
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
-                      return const Center(
-                        child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
+                      return Center(
+                        child: CircularProgressIndicator(color: colors.primary),
                       );
                     }
                     if (snapshot.hasError) {
@@ -84,8 +88,8 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
           if (constraints.maxWidth > 800) return const SizedBox.shrink();
           return FloatingActionButton.extended(
             onPressed: () => _openForm(context, userScope, branchIds),
-            backgroundColor: const Color(0xFF8AB4F8),
-            foregroundColor: Colors.white,
+            backgroundColor: colors.primary,
+            foregroundColor: colors.onPrimary,
             icon: const Icon(Icons.add),
             label: const Text('Add Ingredient'),
             elevation: 4,
@@ -96,7 +100,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   }
 
   // ─── PC LAYOUT (LARGE SCREEN) ────────────────────────────────────────────────
-  
+
   Widget _buildLargeScreenLayout(
     List<IngredientModel> filtered,
     List<IngredientModel> all,
@@ -108,7 +112,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
       children: [
         // Header
         _buildTopHeader(context, userScope, branchIds),
-        
+
         // Dashboard Content
         Expanded(
           child: SingleChildScrollView(
@@ -120,7 +124,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                 const SizedBox(height: 32),
                 _buildFiltersBarPC(),
                 const SizedBox(height: 32),
-                if (filtered.isEmpty) 
+                if (filtered.isEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 48.0),
                     child: _buildEmpty(),
@@ -135,69 +139,70 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     );
   }
 
-  Widget _buildTopHeader(
-    BuildContext context, 
-    UserScopeService userScope, 
-    List<String> branchIds
-  ) {
+  Widget _buildTopHeader(BuildContext context, UserScopeService userScope,
+      List<String> branchIds) {
+    final colors = context.appColors;
     return Container(
       height: 72,
       padding: const EdgeInsets.symmetric(horizontal: 32),
       decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.border)),
       ),
       child: Row(
         children: [
-          const Text(
+          Text(
             'Inventory Management',
             style: TextStyle(
-              color: Colors.black87, 
-              fontSize: 20, 
-              fontWeight: FontWeight.bold
-            ),
+                color: colors.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.bold),
           ),
           const SizedBox(width: 48),
-          
+
           // Search Bar
           Expanded(
             child: Container(
               height: 44,
               decoration: BoxDecoration(
-                color: Colors.grey.shade100,
+                color: colors.surfaceSubtle,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey.shade200),
+                border: Border.all(color: colors.border),
               ),
               child: TextField(
-                style: const TextStyle(color: Colors.black87, fontSize: 14),
+                style: TextStyle(color: colors.textPrimary, fontSize: 14),
                 decoration: InputDecoration(
                   hintText: 'Search by Name, SKU, or Barcode...',
-                  hintStyle: TextStyle(color: Colors.grey.shade500),
-                  prefixIcon: Icon(Icons.search, color: Colors.deepPurple.shade300, size: 20),
+                  hintStyle: TextStyle(color: colors.textMuted),
+                  prefixIcon:
+                      Icon(Icons.search, color: colors.primary, size: 20),
                   border: InputBorder.none,
                   contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 ),
-                onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
+                onChanged: (v) =>
+                    setState(() => _searchQuery = v.toLowerCase()),
               ),
             ),
           ),
-          
+
           const SizedBox(width: 32),
-          
+
           // Actions
           Row(
             children: [
               ElevatedButton.icon(
                 onPressed: () => _openForm(context, userScope, branchIds),
-                icon: const Icon(Icons.add, size: 18, color: Colors.white),
-                label: const Text(
-                  'Add New Ingredient', 
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)
-                ),
+                icon: Icon(Icons.add, size: 18, color: colors.onPrimary),
+                label: Text('Add New Ingredient',
+                    style: TextStyle(
+                        color: colors.onPrimary, fontWeight: FontWeight.bold)),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF8AB4F8),
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                   elevation: 2,
                 ),
               ),
@@ -208,19 +213,33 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     );
   }
 
-  Widget _buildSummaryStatsRow(List<IngredientModel> all, List<String> branchIds) {
-    final totalValue = all.fold<double>(0, (sum, i) => sum + (i.costPerUnit * i.getStock(branchIds.isNotEmpty ? branchIds.first : "default")));
-    final lowStockCount = all.where((i) => i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")).length;
-    final outOfStockCount = all.where((i) => i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")).length;
-    
+  Widget _buildSummaryStatsRow(
+      List<IngredientModel> all, List<String> branchIds) {
+    final colors = context.appColors;
+    final totalValue = all.fold<double>(
+        0,
+        (sum, i) =>
+            sum +
+            (i.costPerUnit *
+                i.getStock(
+                    branchIds.isNotEmpty ? branchIds.first : "default")));
+    final lowStockCount = all
+        .where((i) =>
+            i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default"))
+        .length;
+    final outOfStockCount = all
+        .where((i) =>
+            i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default"))
+        .length;
+
     return Row(
       children: [
         _buildStatCard(
           title: 'Total Ingredients',
           value: all.length.toString(),
           icon: Icons.inventory_2_outlined,
-          iconColor: const Color(0xFF8AB4F8),
-          bgColor: Colors.deepPurple.shade50,
+          iconColor: colors.primary,
+          bgColor: colors.primary.withValues(alpha: 0.1),
         ),
         const SizedBox(width: 16),
         _buildStatCard(
@@ -257,31 +276,32 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     required Color iconColor,
     required Color bgColor,
   }) {
+    final colors = context.appColors;
     return Expanded(
       child: Container(
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-          border: Border.all(color: Theme.of(context).dividerColor),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.02),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            )
-          ]
-        ),
+            color: colors.surface,
+            border: Border.all(color: colors.border),
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(
+                color: colors.shadow.withValues(alpha: 0.4),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              )
+            ]),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  title, 
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 14, fontWeight: FontWeight.w600)
-                ),
+                Text(title,
+                    style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600)),
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
@@ -293,14 +313,11 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               ],
             ),
             const SizedBox(height: 16),
-            Text(
-              value, 
-              style: TextStyle(
-                color: Theme.of(context).textTheme.bodyLarge?.color, 
-                fontSize: 32, 
-                fontWeight: FontWeight.bold
-              )
-            ),
+            Text(value,
+                style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 32,
+                    fontWeight: FontWeight.bold)),
           ],
         ),
       ),
@@ -308,44 +325,44 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   }
 
   Widget _buildFiltersBarPC() {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: Colors.grey.shade200),
+        color: colors.surface,
+        border: Border.all(color: colors.border),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          Text(
-            'FILTERS:', 
-            style: TextStyle(
-              color: Colors.grey.shade500, 
-              fontSize: 12, 
-              fontWeight: FontWeight.bold, 
-              letterSpacing: 1.0
-            )
-          ),
+          Text('FILTERS:',
+              style: TextStyle(
+                  color: colors.textMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.0)),
           const SizedBox(width: 16),
           _buildFilterDropdown(
             label: 'Category',
             value: _selectedCategory,
             items: ['all', ...IngredientModel.categories],
-            labelFn: (v) => v == 'all' ? 'All Categories' : IngredientModel.categoryLabel(v),
+            labelFn: (v) => v == 'all'
+                ? 'All Categories'
+                : IngredientModel.categoryLabel(v),
             onChanged: (v) => setState(() => _selectedCategory = v ?? 'all'),
           ),
-          
+
           const Spacer(),
-          
+
           // View Toggles (Visual only for now matching UI)
           Container(
             padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              color: Colors.deepPurple.shade50,
+              color: colors.primary.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.deepPurple.shade100),
+              border: Border.all(color: colors.primary.withValues(alpha: 0.2)),
             ),
-            child: const Icon(Icons.view_list, color: Color(0xFF8AB4F8), size: 20),
+            child: Icon(Icons.view_list, color: colors.primary, size: 20),
           ),
         ],
       ),
@@ -359,30 +376,40 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     required String Function(String) labelFn,
     required void Function(String?) onChanged,
   }) {
+    final colors = context.appColors;
+    final safeItems = SafeDropdown.uniqueItems<String>(
+      items.map((String item) {
+        return DropdownMenuItem<String>(
+          value: item,
+          child: Text(labelFn(item)),
+        );
+      }),
+    );
+    final safeValue = SafeDropdown.value<String>(value, safeItems) ??
+        SafeDropdown.fallbackValue(safeItems);
     return Container(
       height: 40,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: Colors.grey.shade50,
-        border: Border.all(color: Colors.grey.shade200),
+        color: colors.surfaceSubtle,
+        border: Border.all(color: colors.border),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('$label: ', style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+          Text('$label: ',
+              style: TextStyle(color: colors.textMuted, fontSize: 13)),
           DropdownButtonHideUnderline(
             child: DropdownButton<String>(
-              value: value,
-              icon: Icon(Icons.expand_more, color: Colors.grey.shade600, size: 18),
-              style: const TextStyle(color: Colors.black87, fontSize: 14, fontWeight: FontWeight.w600),
-              onChanged: onChanged,
-              items: items.map((String item) {
-                return DropdownMenuItem<String>(
-                  value: item,
-                  child: Text(labelFn(item)),
-                );
-              }).toList(),
+              value: safeValue,
+              icon: Icon(Icons.expand_more, color: colors.textMuted, size: 18),
+              style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600),
+              onChanged: safeItems.isEmpty ? null : onChanged,
+              items: safeItems,
             ),
           ),
         ],
@@ -391,23 +418,22 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   }
 
   Widget _buildInventoryTable(
-    List<IngredientModel> ingredients, 
+    List<IngredientModel> ingredients,
     UserScopeService userScope,
     List<String> branchIds,
   ) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: Colors.grey.shade200),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ]
-      ),
+          color: Colors.white,
+          border: Border.all(color: Colors.grey.shade200),
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.02),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            )
+          ]),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -423,7 +449,8 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                   // Table Header
                   Container(
                     color: Colors.grey.shade50,
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 24, vertical: 16),
                     child: Row(
                       children: [
                         _buildTableHeaderCell('Ingredient / SKU', 300),
@@ -432,23 +459,23 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                         _buildTableHeaderCell('Unit Cost', 110),
                         _buildTableHeaderCell('Allergens', 110),
                         _buildTableHeaderCell('Expiry / Status', 150),
-                        _buildTableHeaderCell('Actions', 150, alignment: Alignment.centerRight),
+                        _buildTableHeaderCell('Actions', 150,
+                            alignment: Alignment.centerRight),
                       ],
                     ),
                   ),
-                  
+
                   // Table Rows
                   ...ingredients.map((i) => _buildTableRowPC(
-                    context: context, 
-                    ingredient: i, 
-                    userScope: userScope, 
-                    branchIds: branchIds
-                  )),
+                      context: context,
+                      ingredient: i,
+                      userScope: userScope,
+                      branchIds: branchIds)),
                 ],
               ),
             ),
           ),
-          
+
           // Pagination Footer placeholder
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -461,13 +488,19 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               children: [
                 RichText(
                   text: TextSpan(
-                    style: TextStyle(color: Colors.grey.shade600, fontSize: 13, fontWeight: FontWeight.w500),
-                    children: [
-                      const TextSpan(text: 'Showing total '),
-                      TextSpan(text: '${ingredients.length}', style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
-                      const TextSpan(text: ' entries'),
-                    ]
-                  ),
+                      style: TextStyle(
+                          color: Colors.grey.shade600,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500),
+                      children: [
+                        const TextSpan(text: 'Showing total '),
+                        TextSpan(
+                            text: '${ingredients.length}',
+                            style: const TextStyle(
+                                color: Colors.black87,
+                                fontWeight: FontWeight.bold)),
+                        const TextSpan(text: ' entries'),
+                      ]),
                 ),
               ],
             ),
@@ -477,14 +510,19 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     );
   }
 
-  Widget _buildTableHeaderCell(String text, double width, {Alignment alignment = Alignment.centerLeft}) {
+  Widget _buildTableHeaderCell(String text, double width,
+      {Alignment alignment = Alignment.centerLeft}) {
     return SizedBox(
       width: width,
       child: Align(
         alignment: alignment,
         child: Text(
           text.toUpperCase(),
-          style: TextStyle(color: Colors.grey.shade500, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+          style: TextStyle(
+              color: Colors.grey.shade500,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.5),
         ),
       ),
     );
@@ -497,27 +535,34 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     required List<String> branchIds,
   }) {
     final i = ingredient;
-    
+
     // Icon and colors based on category
     final catIcon = _getCategoryIcon(i.category);
     final catColor = _getCategoryColor(i.category);
-    
+
     // Stock indicators
-    final stockPercent = i.getMinThreshold(branchIds.isNotEmpty ? branchIds.first : "default") > 0 
-        ? (i.getStock(branchIds.isNotEmpty ? branchIds.first : "default") / (i.getMinThreshold(branchIds.isNotEmpty ? branchIds.first : "default") * 2)).clamp(0.0, 1.0) 
+    final stockPercent = i.getMinThreshold(
+                branchIds.isNotEmpty ? branchIds.first : "default") >
+            0
+        ? (i.getStock(branchIds.isNotEmpty ? branchIds.first : "default") /
+                (i.getMinThreshold(
+                        branchIds.isNotEmpty ? branchIds.first : "default") *
+                    2))
+            .clamp(0.0, 1.0)
         : 1.0;
-        
+
     Color stockColor = Colors.green;
     if (i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
       stockColor = Colors.red;
-    } else if (i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")) stockColor = Colors.orange;
-    
+    } else if (i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default"))
+      stockColor = Colors.orange;
+
     // Expiry indicators
     IconData expiryIcon = Icons.event_available;
     Color expiryColor = Colors.grey.shade600;
     String expiryText = '-';
     String statusStr = 'Good';
-    
+
     if (i.isPerishable) {
       final currentExpiryDate = i.getEarliestExpiryDateForBranches(branchIds);
 
@@ -533,7 +578,8 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
         statusStr = 'Urgent';
       } else if (currentExpiryDate != null) {
         expiryColor = Colors.green.shade600;
-        expiryText = '${currentExpiryDate.day}/${currentExpiryDate.month}/${currentExpiryDate.year}';
+        expiryText =
+            '${currentExpiryDate.day}/${currentExpiryDate.month}/${currentExpiryDate.year}';
         statusStr = 'Fresh';
       } else if (i.shelfLifeDays != null) {
         expiryIcon = Icons.timer_outlined;
@@ -560,8 +606,11 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        i.name, 
-                        style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold),
+                        i.name,
+                        style: const TextStyle(
+                            color: Colors.black87,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -569,15 +618,22 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                       Row(
                         children: [
                           if (i.sku != null && i.sku!.isNotEmpty) ...[
-                            Text('SKU: ${i.sku}', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+                            Text('SKU: ${i.sku}',
+                                style: TextStyle(
+                                    color: Colors.grey.shade500, fontSize: 12)),
                             Container(
-                              width: 4, height: 4,
+                              width: 4,
+                              height: 4,
                               margin: const EdgeInsets.symmetric(horizontal: 8),
-                              decoration: BoxDecoration(color: Colors.grey.shade300, shape: BoxShape.circle),
+                              decoration: BoxDecoration(
+                                  color: Colors.grey.shade300,
+                                  shape: BoxShape.circle),
                             ),
                           ],
                           if (i.barcode != null && i.barcode!.isNotEmpty)
-                            Text('BC: ${i.barcode}', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+                            Text('BC: ${i.barcode}',
+                                style: TextStyle(
+                                    color: Colors.grey.shade500, fontSize: 12)),
                         ],
                       )
                     ],
@@ -586,14 +642,15 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               ],
             ),
           ),
-          
+
           // 2. Category
           SizedBox(
             width: 110,
             child: Align(
               alignment: Alignment.centerLeft,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
                   color: catColor.withOpacity(0.1),
                   borderRadius: BorderRadius.circular(6),
@@ -601,13 +658,16 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                 ),
                 child: Text(
                   IngredientModel.categoryLabel(i.category).toUpperCase(),
-                  style: TextStyle(color: catColor, fontSize: 11, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                      color: catColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
           ),
-          
+
           // 3. Current Stock
           SizedBox(
             width: 200,
@@ -620,29 +680,36 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        '${i.getStock(branchIds.isNotEmpty ? branchIds.first : "default")} ${i.unit}', 
-                        style: TextStyle(color: Colors.black87, fontSize: 14, fontWeight: FontWeight.bold)
-                      ),
+                          '${i.getStock(branchIds.isNotEmpty ? branchIds.first : "default")} ${i.unit}',
+                          style: TextStyle(
+                              color: Colors.black87,
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold)),
                       Text(
-                        'Min: ${i.getMinThreshold(branchIds.isNotEmpty ? branchIds.first : "default")}${i.unit}', 
-                        style: TextStyle(color: Colors.grey.shade500, fontSize: 11)
-                      ),
+                          'Min: ${i.getMinThreshold(branchIds.isNotEmpty ? branchIds.first : "default")}${i.unit}',
+                          style: TextStyle(
+                              color: Colors.grey.shade500, fontSize: 11)),
                     ],
                   ),
                   const SizedBox(height: 8),
                   Container(
                     height: 6,
-                    decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(3)),
+                    decoration: BoxDecoration(
+                        color: Colors.grey.shade200,
+                        borderRadius: BorderRadius.circular(3)),
                     child: Row(
                       children: [
                         Expanded(
                           flex: (stockPercent * 100).toInt(),
                           child: Container(
-                            decoration: BoxDecoration(color: stockColor, borderRadius: BorderRadius.circular(3)),
+                            decoration: BoxDecoration(
+                                color: stockColor,
+                                borderRadius: BorderRadius.circular(3)),
                           ),
                         ),
                         Expanded(
-                          flex: ((1 - stockPercent) * 100).toInt().clamp(0, 100),
+                          flex:
+                              ((1 - stockPercent) * 100).toInt().clamp(0, 100),
                           child: Container(),
                         )
                       ],
@@ -652,58 +719,71 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               ),
             ),
           ),
-          
+
           // 4. Unit Cost
           SizedBox(
             width: 110,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  CurrencyFormatter.format(i.costPerUnit), 
-                  style: const TextStyle(color: Colors.black87, fontSize: 14, fontWeight: FontWeight.w600)
-                ),
+                Text(CurrencyFormatter.format(i.costPerUnit),
+                    style: const TextStyle(
+                        color: Colors.black87,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600)),
                 const SizedBox(height: 2),
-                Text(
-                  'Per ${i.unit}', 
-                  style: TextStyle(color: Colors.grey.shade500, fontSize: 11)
-                ),
+                Text('Per ${i.unit}',
+                    style:
+                        TextStyle(color: Colors.grey.shade500, fontSize: 11)),
               ],
             ),
           ),
-          
+
           // 5. Allergens
           SizedBox(
             width: 110,
             child: i.allergenTags.isEmpty
-              ? Container(
-                  width: 24, height: 24,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade100,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.grey.shade200),
-                  ),
-                  child: Text('-', style: TextStyle(color: Colors.grey.shade400, fontSize: 12, fontWeight: FontWeight.bold)),
-                )
-              : Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: i.allergenTags.take(2).map((allergen) => Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                ? Container(
+                    width: 24,
+                    height: 24,
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: Colors.orange.shade50,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: Colors.orange.shade200),
+                      color: Colors.grey.shade100,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.grey.shade200),
                     ),
-                    child: Text(
-                      IngredientModel.allergenLabel(allergen).toUpperCase(), 
-                      style: TextStyle(color: Colors.orange.shade800, fontSize: 9, fontWeight: FontWeight.bold)
-                    ),
-                  )).toList(),
-                ),
+                    child: Text('-',
+                        style: TextStyle(
+                            color: Colors.grey.shade400,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold)),
+                  )
+                : Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: i.allergenTags
+                        .take(2)
+                        .map((allergen) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.shade50,
+                                borderRadius: BorderRadius.circular(4),
+                                border:
+                                    Border.all(color: Colors.orange.shade200),
+                              ),
+                              child: Text(
+                                  IngredientModel.allergenLabel(allergen)
+                                      .toUpperCase(),
+                                  style: TextStyle(
+                                      color: Colors.orange.shade800,
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.bold)),
+                            ))
+                        .toList(),
+                  ),
           ),
-          
+
           // 6. Expiry / Status
           SizedBox(
             width: 150,
@@ -714,30 +794,26 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                   children: [
                     Icon(expiryIcon, size: 14, color: expiryColor),
                     const SizedBox(width: 6),
-                    Text(
-                      expiryText, 
-                      style: TextStyle(
-                        color: expiryColor, 
-                        fontSize: 13, 
-                        fontWeight: expiryColor != Colors.grey.shade600 ? FontWeight.bold : FontWeight.w500
-                      )
-                    ),
+                    Text(expiryText,
+                        style: TextStyle(
+                            color: expiryColor,
+                            fontSize: 13,
+                            fontWeight: expiryColor != Colors.grey.shade600
+                                ? FontWeight.bold
+                                : FontWeight.w500)),
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  statusStr.toUpperCase(),
-                  style: TextStyle(
-                    color: i.isActive ? Colors.grey.shade500 : Colors.red,
-                    fontSize: 10, 
-                    fontWeight: FontWeight.bold, 
-                    letterSpacing: 0.5
-                  )
-                ),
+                Text(statusStr.toUpperCase(),
+                    style: TextStyle(
+                        color: i.isActive ? Colors.grey.shade500 : Colors.red,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5)),
               ],
             ),
           ),
-          
+
           // 7. Actions
           Expanded(
             child: Align(
@@ -746,15 +822,18 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   IconButton(
-                    icon: Icon(Icons.edit_square, size: 20, color: Colors.deepPurple.shade300), 
-                    onPressed: () => _openForm(context, userScope, branchIds, existing: i), 
+                    icon: Icon(Icons.edit_square,
+                        size: 20, color: context.appColors.primary),
+                    onPressed: () =>
+                        _openForm(context, userScope, branchIds, existing: i),
                     tooltip: 'Edit',
                     splashRadius: 24,
                   ),
                   IconButton(
-                    icon: Icon(Icons.delete_outline, size: 20, color: Colors.red.shade300), 
-                    onPressed: () => _confirmDelete(context, i), 
-                    tooltip: 'Delete', 
+                    icon: Icon(Icons.delete_outline,
+                        size: 20, color: Colors.red.shade300),
+                    onPressed: () => _confirmDelete(context, i),
+                    tooltip: 'Delete',
                     hoverColor: Colors.red.shade50,
                     splashRadius: 24,
                   ),
@@ -782,9 +861,8 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               )
             : null,
       ),
-      child: i.imageUrl == null
-          ? Icon(catIcon, color: catColor, size: 24)
-          : null,
+      child:
+          i.imageUrl == null ? Icon(catIcon, color: catColor, size: 24) : null,
     );
   }
 
@@ -809,24 +887,31 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
 
   Color _getCategoryColor(String cat) {
     switch (cat) {
-      case 'produce': return Colors.green.shade600;
-      case 'dairy': return Colors.blue.shade600;
-      case 'meat': return Colors.red.shade600;
-      case 'spices': return Colors.orange.shade600;
-      case 'dry_goods': return Colors.brown.shade500;
-      case 'beverages': return Colors.cyan.shade600;
-      default: return Colors.deepPurple.shade500;
+      case 'produce':
+        return Colors.green.shade600;
+      case 'dairy':
+        return Colors.blue.shade600;
+      case 'meat':
+        return Colors.red.shade600;
+      case 'spices':
+        return Colors.orange.shade600;
+      case 'dry_goods':
+        return Colors.brown.shade500;
+      case 'beverages':
+        return Colors.cyan.shade600;
+      default:
+        return context.appColors.primary;
     }
   }
 
   // ─── END PC LAYOUT ───────────────────────────────────────────────────────────
 
-
   // ─── FILTER BAR ────────────────────────────────────────────────────────────
 
   Widget _buildSearchAndFilter() {
+    final colors = context.appColors;
     return Container(
-      color: Colors.white,
+      color: colors.surface,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Column(
         children: [
@@ -834,11 +919,10 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
           TextField(
             decoration: InputDecoration(
               hintText: 'Search ingredients…',
-              hintStyle: TextStyle(color: Colors.grey[400]),
-              prefixIcon:
-                  Icon(Icons.search_rounded, color: Colors.deepPurple.shade300),
+              hintStyle: TextStyle(color: colors.textMuted),
+              prefixIcon: Icon(Icons.search_rounded, color: colors.primary),
               filled: true,
-              fillColor: Colors.grey[100],
+              fillColor: colors.surfaceSubtle,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
                 borderSide: BorderSide.none,
@@ -869,6 +953,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
 
   Widget _categoryChip(String value, String label) {
     final selected = _selectedCategory == value;
+    final colors = context.appColors;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: ChoiceChip(
@@ -877,15 +962,15 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
         onSelected: (_) => setState(() => _selectedCategory = value),
         showCheckmark: false,
         color: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return const Color(0xFF8AB4F8);
-          return Colors.grey[100];
+          if (states.contains(WidgetState.selected)) return colors.primary;
+          return colors.surfaceSubtle;
         }),
         labelStyle: TextStyle(
-          color: selected ? Colors.white : Colors.grey[700],
+          color: selected ? colors.onPrimary : colors.textSecondary,
           fontWeight: selected ? FontWeight.bold : FontWeight.w500,
         ),
         side: BorderSide(
-          color: selected ? const Color(0xFF8AB4F8) : Colors.grey.shade300,
+          color: selected ? colors.primary : colors.border,
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
@@ -985,9 +1070,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
         }
       } catch (e) {
         if (ctx.mounted) {
-          ScaffoldMessenger.of(ctx).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
+          showAppErrorDialog(ctx, e);
         }
       }
     }
@@ -1066,13 +1149,14 @@ class _IngredientCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final i = ingredient;
+    final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF8AB4F8).withOpacity(0.06),
+            color: colors.primary.withValues(alpha: 0.06),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -1089,7 +1173,7 @@ class _IngredientCard extends StatelessWidget {
             child: Row(
               children: [
                 // Avatar / image
-                _buildAvatar(i),
+                _buildAvatar(context, i),
                 const SizedBox(width: 14),
                 // Info
                 Expanded(
@@ -1101,10 +1185,10 @@ class _IngredientCard extends StatelessWidget {
                           Expanded(
                             child: Text(
                               i.name,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.bold,
-                                color: Colors.black87,
+                                color: colors.textPrimary,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -1118,8 +1202,8 @@ class _IngredientCard extends StatelessWidget {
                         children: [
                           _chip(
                             IngredientModel.categoryLabel(i.category),
-                            Colors.deepPurple.shade50,
-                            const Color(0xFF8AB4F8),
+                            colors.primary.withValues(alpha: 0.1),
+                            colors.primary,
                           ),
                           const SizedBox(width: 6),
                           Text(
@@ -1145,7 +1229,8 @@ class _IngredientCard extends StatelessWidget {
                               color: Colors.grey[600],
                             ),
                           ),
-                          if (i.isExpiringSoonForBranches(branchIds) || i.isExpiredForBranches(branchIds)) ...[
+                          if (i.isExpiringSoonForBranches(branchIds) ||
+                              i.isExpiredForBranches(branchIds)) ...[
                             const SizedBox(width: 8),
                             _expiryBadge(i, branchIds),
                           ],
@@ -1174,8 +1259,8 @@ class _IngredientCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      icon: const Icon(Icons.edit_outlined,
-                          size: 20, color: Color(0xFF8AB4F8)),
+                      icon: Icon(Icons.edit_outlined,
+                          size: 20, color: colors.primary),
                       onPressed: onEdit,
                       tooltip: 'Edit',
                       visualDensity: VisualDensity.compact,
@@ -1197,13 +1282,14 @@ class _IngredientCard extends StatelessWidget {
     );
   }
 
-  Widget _buildAvatar(IngredientModel i) {
+  Widget _buildAvatar(BuildContext context, IngredientModel i) {
+    final colors = context.appColors;
     return Container(
       width: 56,
       height: 56,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
-        color: const Color(0xFF8AB4F8).withOpacity(0.08),
+        color: colors.primary.withValues(alpha: 0.08),
         image: i.imageUrl != null
             ? DecorationImage(
                 image: NetworkImage(i.imageUrl!),
@@ -1212,8 +1298,7 @@ class _IngredientCard extends StatelessWidget {
             : null,
       ),
       child: i.imageUrl == null
-          ? const Icon(Icons.blender_outlined,
-              color: Color(0xFF8AB4F8), size: 28)
+          ? Icon(Icons.blender_outlined, color: colors.primary, size: 28)
           : null,
     );
   }
@@ -1224,7 +1309,8 @@ class _IngredientCard extends StatelessWidget {
     if (i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
       color = Colors.red;
       label = 'Out';
-    } else if (i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
+    } else if (i
+        .isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
       color = Colors.orange;
       label = 'Low';
     } else {
@@ -1256,7 +1342,8 @@ class _IngredientCard extends StatelessWidget {
   }
 
   Widget _expiryBadge(IngredientModel i, List<String> branchIds) {
-    final color = i.isExpiredForBranches(branchIds) ? Colors.red : Colors.amber.shade700;
+    final color =
+        i.isExpiredForBranches(branchIds) ? Colors.red : Colors.amber.shade700;
     final label = i.isExpiredForBranches(branchIds) ? 'Expired' : 'Expiring';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

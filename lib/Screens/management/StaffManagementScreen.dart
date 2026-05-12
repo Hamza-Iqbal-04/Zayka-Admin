@@ -1,8 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/BranchFilterSelector.dart';
 import '../../Widgets/Permissions.dart';
+import '../../Widgets/SafeDropdown.dart';
 import '../../main.dart';
 
 // -----------------------------------------------------------------------------
@@ -14,7 +17,9 @@ import '../../utils/responsive_helper.dart';
 import '../large/staff_management_screen_large.dart';
 
 class StaffManagementScreen extends StatefulWidget {
-  const StaffManagementScreen({super.key});
+  final bool embedded;
+
+  const StaffManagementScreen({super.key, this.embedded = false});
 
   @override
   State<StaffManagementScreen> createState() => _StaffManagementScreenState();
@@ -30,15 +35,20 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   List<String>? _lastFilterBranchIds;
   String? _lastSelectedBranchId;
   String? _lastMyEmail;
+  String _searchQuery = '';
+  bool _showInactive = false; // Component 6: active/inactive toggle
 
-  void _updateStreams(UserScopeService userScope, BranchFilterService branchFilter) {
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    
-    final bool branchIdsChanged = _lastFilterBranchIds == null || 
+  void _updateStreams(
+      UserScopeService userScope, BranchFilterService branchFilter) {
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
+
+    final bool branchIdsChanged = _lastFilterBranchIds == null ||
         _lastFilterBranchIds!.length != filterBranchIds.length ||
         !_lastFilterBranchIds!.every((id) => filterBranchIds.contains(id));
-    
-    final bool selectionChanged = _lastSelectedBranchId != branchFilter.selectedBranchId;
+
+    final bool selectionChanged =
+        _lastSelectedBranchId != branchFilter.selectedBranchId;
     final bool emailChanged = _lastMyEmail != userScope.userEmail;
 
     if (branchIdsChanged || selectionChanged) {
@@ -48,7 +58,8 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     }
 
     if (emailChanged) {
-      _myProfileStream = _db.collection('staff').doc(userScope.userEmail).snapshots();
+      _myProfileStream =
+          _db.collection('staff').doc(userScope.userEmail).snapshots();
       _lastMyEmail = userScope.userEmail;
     }
   }
@@ -60,6 +71,10 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final hasValidBranchScope =
+        _hasValidBranchScope(filterBranchIds, userScope.branchIds);
 
     // Cache the initial permission state
     if (_hadPermissionOnInit == null && userScope.isLoaded) {
@@ -70,29 +85,12 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     // Show loading indicator while scope is loading/reloading
     // This prevents flashing "Access Denied" during state transitions
     if (!userScope.isLoaded) {
-      return Scaffold(
-        appBar: AppBar(
-          elevation: 0,
-          backgroundColor: Colors.white,
-          iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
-          title: const Text(
-            'Manage Staff',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF8AB4F8),
-              fontSize: 24,
-            ),
-          ),
-        ),
-        body: const Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircularProgressIndicator(color: Color(0xFF8AB4F8)),
-              SizedBox(height: 16),
-              Text('Loading...', style: TextStyle(color: Colors.grey)),
-            ],
-          ),
+      return _wrapWithScaffold(
+        body: const _MobileStateBody(
+          icon: Icons.groups_2_outlined,
+          title: 'Loading staff workspace',
+          message: 'Fetching staff permissions and branch access.',
+          showLoader: true,
         ),
       );
     }
@@ -103,37 +101,32 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
       // If we had permission before and now don't, it might be a reload flash
       // Give it a moment - show loading briefly
       if (_hadPermissionOnInit == true) {
-        return Scaffold(
-          appBar: AppBar(
-            elevation: 0,
-            backgroundColor: Colors.white,
-            iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
-            title: const Text(
-              'Manage Staff',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF8AB4F8),
-                fontSize: 24,
-              ),
-            ),
-          ),
-          body: const Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                CircularProgressIndicator(color: Color(0xFF8AB4F8)),
-                SizedBox(height: 16),
-                Text('Refreshing...', style: TextStyle(color: Colors.grey)),
-              ],
-            ),
+        return _wrapWithScaffold(
+          body: const _MobileStateBody(
+            icon: Icons.sync,
+            title: 'Refreshing access',
+            message: 'Permissions are being refreshed.',
+            showLoader: true,
           ),
         );
       }
 
-      return Scaffold(
-        appBar: AppBar(title: const Text('Access Denied')),
-        body: const Center(
-          child: Text('❌ You do not have permission to manage staff.'),
+      return _wrapWithScaffold(
+        body: const _MobileStateBody(
+          icon: Icons.lock_outline,
+          title: 'Access denied',
+          message: 'You do not have permission to manage staff.',
+        ),
+      );
+    }
+
+    if (!hasValidBranchScope) {
+      return _wrapWithScaffold(
+        body: const _MobileStateBody(
+          icon: Icons.account_tree_outlined,
+          title: 'No branch scope available',
+          message:
+              'Assign at least one branch, or reset the branch filter to continue managing staff.',
         ),
       );
     }
@@ -147,13 +140,187 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     );
   }
 
-  Widget _buildMobileLayout(BuildContext context, UserScopeService userScope, BranchFilterService branchFilter) {
+  Widget _buildMobileLayout(BuildContext context, UserScopeService userScope,
+      BranchFilterService branchFilter) {
+    final body = Container(
+      color: Colors.grey[50],
+      child: Column(
+        children: [
+          if (widget.embedded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      if (userScope.isSuperAdmin &&
+                          userScope.branchIds.length > 1) ...[
+                        const Expanded(child: BranchFilterSelector()),
+                        const SizedBox(width: 12),
+                      ],
+                      IconButton(
+                        tooltip: 'Add New Staff',
+                        icon: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child:
+                              const Icon(Icons.add, color: Color(0xFF8AB4F8)),
+                        ),
+                        onPressed: () =>
+                            _showAddStaffDialog(userScope.userEmail),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    decoration: InputDecoration(
+                      hintText: 'Search staff by name, email or role...',
+                      prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 0),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: Colors.grey.shade300)),
+                      enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: Colors.grey.shade300)),
+                    ),
+                    onChanged: (v) =>
+                        setState(() => _searchQuery = v.toLowerCase()),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot>(
+              stream: _staffStream,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const _MobileStateBody(
+                    icon: Icons.groups_2_outlined,
+                    title: 'Loading staff directory',
+                    message:
+                        'Fetching team records for the selected branch scope.',
+                    showLoader: true,
+                  );
+                }
+
+                if (snapshot.hasError) {
+                  return _MobileStateBody(
+                    icon: Icons.error_outline,
+                    title: 'Unable to load staff',
+                    message:
+                        'An error occurred while loading staff data.\n${snapshot.error}',
+                  );
+                }
+
+                final allStaff = snapshot.data?.docs ?? [];
+                final staffMembers = allStaff.where((doc) {
+                  final data = doc.data() as Map<String, dynamic>;
+                  final name = (data['name'] ?? '').toString().toLowerCase();
+                  final email = (doc.id).toLowerCase();
+                  final role = (data['role'] ?? '').toString().toLowerCase();
+                  // Active/inactive filter
+                  final isActive = data['isActive'] ?? true;
+                  if (!_showInactive && !isActive) return false;
+                  return name.contains(_searchQuery) ||
+                      email.contains(_searchQuery) ||
+                      role.contains(_searchQuery);
+                }).toList();
+
+                return CustomScrollView(
+                  slivers: [
+                    // 1. My Profile Section (Always Visible)
+                    SliverToBoxAdapter(
+                      child: StreamBuilder<DocumentSnapshot>(
+                        stream: _myProfileStream,
+                        builder: (context, snapshot) {
+                          if (!snapshot.hasData || !snapshot.data!.exists) {
+                            return const SizedBox.shrink();
+                          }
+                          final data =
+                              snapshot.data!.data() as Map<String, dynamic>;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 8),
+                            child: _StaffCard(
+                              staffId: userScope.userEmail,
+                              data: data,
+                              isSelf: true,
+                              onEdit: () => _showEditStaffDialog(
+                                  userScope.userEmail, data, true),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+
+                    // 2. Staff List (Filtered)
+                    if (staffMembers.isEmpty)
+                      const SliverFillRemaining(
+                        child: Center(
+                          child: Text(
+                            'No staff members found matching filter',
+                            style: TextStyle(fontSize: 16, color: Colors.grey),
+                          ),
+                        ),
+                      )
+                    else
+                      SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final staff = staffMembers[index];
+                            // Skip self because it's shown at top
+                            if (staff.id == userScope.userEmail) {
+                              return const SizedBox.shrink();
+                            }
+
+                            final data = staff.data() as Map<String, dynamic>;
+                            return Center(
+                              child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 600),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 20, vertical: 8),
+                                  child: _StaffCard(
+                                    staffId: staff.id,
+                                    data: data,
+                                    isSelf: false,
+                                    onEdit: () => _showEditStaffDialog(
+                                        staff.id, data, false),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                          childCount: staffMembers.length,
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (widget.embedded) {
+      return body;
+    }
+
     return Scaffold(
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
         elevation: 0,
         backgroundColor: Colors.white,
-        centerTitle: !(userScope.branchIds.length > 1), // Center if no selector
+        centerTitle: !(userScope.branchIds.length > 1),
         iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: const Text(
           'Manage Staff',
@@ -164,7 +331,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           ),
         ),
         actions: [
-          // Branch selector removed in favor of global BranchFilterService
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: IconButton(
@@ -181,91 +347,95 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
             ),
           ),
         ],
-      ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: _staffStream,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          if (snapshot.hasError) {
-            return Center(child: Text('Error: ${snapshot.error}'));
-          }
-
-          final staffMembers = snapshot.data?.docs ?? [];
-
-          return CustomScrollView(
-            slivers: [
-              // 1. My Profile Section (Always Visible)
-              SliverToBoxAdapter(
-                child: StreamBuilder<DocumentSnapshot>(
-                  stream: _myProfileStream,
-                  builder: (context, snapshot) {
-                    if (!snapshot.hasData || !snapshot.data!.exists) {
-                      return const SizedBox.shrink();
-                    }
-                    final data = snapshot.data!.data() as Map<String, dynamic>;
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 8),
-                      child: _StaffCard(
-                        staffId: userScope.userEmail,
-                        data: data,
-                        isSelf: true,
-                        onEdit: () => _showEditStaffDialog(
-                            userScope.userEmail, data, true),
-                      ),
-                    );
-                  },
+        // ✅ Component 6: search + filter chips in non-embedded scaffold
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(108),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              children: [
+                TextField(
+                  decoration: InputDecoration(
+                    hintText: 'Search staff by name, email or role...',
+                    prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                    filled: true,
+                    fillColor: Colors.grey.shade50,
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: Colors.grey.shade300)),
+                    enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: Colors.grey.shade300)),
+                  ),
+                  onChanged: (v) =>
+                      setState(() => _searchQuery = v.toLowerCase()),
                 ),
-              ),
-
-              // 2. Staff List (Filtered)
-              if (staffMembers.isEmpty)
-                const SliverFillRemaining(
-                  child: Center(
-                    child: Text(
-                      'No staff members found matching filter',
-                      style: TextStyle(fontSize: 16, color: Colors.grey),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8.0,
+                  runSpacing: 8.0,
+                  children: [
+                    FilterChip(
+                      label: const Text('Active'),
+                      selected: !_showInactive,
+                      onSelected: (_) => setState(() => _showInactive = false),
+                      selectedColor: Colors.green.shade50,
+                      checkmarkColor: Colors.green,
+                      labelStyle: TextStyle(
+                          color: !_showInactive
+                              ? Colors.green.shade800
+                              : Colors.grey,
+                          fontWeight: FontWeight.w600),
                     ),
-                  ),
-                )
-              else
-                SliverList(
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) {
-                      final staff = staffMembers[index];
-                      // Skip self because it's shown at top
-                      if (staff.id == userScope.userEmail) {
-                        return const SizedBox.shrink();
-                      }
-
-                      final data = staff.data() as Map<String, dynamic>;
-                      return Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 600),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 20, vertical: 8),
-                            child: _StaffCard(
-                              staffId: staff.id,
-                              data: data,
-                              isSelf: false,
-                              onEdit: () =>
-                                  _showEditStaffDialog(staff.id, data, false),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                    childCount: staffMembers.length,
-                  ),
+                    FilterChip(
+                      label: const Text('Show Inactive'),
+                      selected: _showInactive,
+                      onSelected: (_) => setState(() => _showInactive = true),
+                      selectedColor: Colors.red.shade50,
+                      checkmarkColor: Colors.red,
+                      labelStyle: TextStyle(
+                          color:
+                              _showInactive ? Colors.red.shade800 : Colors.grey,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ],
                 ),
-            ],
-          );
-        },
+              ],
+            ),
+          ),
+        ),
       ),
+      body: body,
+    );
+  }
+
+  bool _hasValidBranchScope(
+      List<String> filterBranchIds, List<String> allowedBranchIds) {
+    if (filterBranchIds.isEmpty) return false;
+    return filterBranchIds.every(allowedBranchIds.contains);
+  }
+
+  Widget _wrapWithScaffold({required Widget body}) {
+    if (widget.embedded) return body;
+
+    return Scaffold(
+      backgroundColor: Colors.grey[50],
+      appBar: AppBar(
+        elevation: 0,
+        backgroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
+        title: const Text(
+          'Manage Staff',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: Color(0xFF8AB4F8),
+            fontSize: 24,
+          ),
+        ),
+      ),
+      body: body,
     );
   }
 
@@ -376,7 +546,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     }
   }
 
-  // ✅ Query definition
+  // ✅ Component 6: Remove all debugPrint — clean query definition
   Stream<QuerySnapshot> _getStaffQuery(
       UserScopeService userScope, BranchFilterService branchFilter) {
     Query query = _db.collection('staff');
@@ -384,20 +554,18 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     // Always filter by branches - SuperAdmin sees only their assigned branches
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    debugPrint(
-        "DEBUG: _getStaffQuery called. FilterBranchIds: $filterBranchIds");
 
     // SuperAdmin with 'All Branches' selected OR too many branches to filter
-    if (userScope.isSuperAdmin && (branchFilter.selectedBranchId == null || filterBranchIds.length > 10)) {
-       debugPrint("DEBUG: SuperAdmin global view - no branch filter applied");
+    if (userScope.isSuperAdmin &&
+        (branchFilter.selectedBranchId == null ||
+            filterBranchIds.length > 10)) {
+      // No branch filter applied — global view
     } else if (filterBranchIds.isNotEmpty) {
       if (filterBranchIds.length == 1) {
-        debugPrint(
-            "DEBUG: Using arrayContains for single branch: ${filterBranchIds.first}");
         query = query.where('branchIds', arrayContains: filterBranchIds.first);
       } else {
-        debugPrint("DEBUG: Using arrayContainsAny for: $filterBranchIds");
-        query = query.where('branchIds', arrayContainsAny: filterBranchIds.take(10).toList());
+        query = query.where('branchIds',
+            arrayContainsAny: filterBranchIds.take(10).toList());
       }
     } else if (userScope.branchIds.isNotEmpty) {
       // Fall back to user's assigned branches
@@ -405,7 +573,8 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         query =
             query.where('branchIds', arrayContains: userScope.branchIds.first);
       } else {
-        query = query.where('branchIds', arrayContainsAny: userScope.branchIds.take(10).toList());
+        query = query.where('branchIds',
+            arrayContainsAny: userScope.branchIds.take(10).toList());
       }
     } else {
       // User with no branches - return impossible query (empty result)
@@ -416,18 +585,84 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     return query.snapshots();
   }
 
-
   void _showSnackBar(String message, {bool isError = false}) {
+    if (isError) {
+      showAppErrorDialog(context, Exception(message));
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: isError ? Colors.red : Colors.green,
+        backgroundColor: Colors.green,
       ),
     );
   }
 }
 
-class _StaffCard extends StatelessWidget {
+class _MobileStateBody extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+  final bool showLoader;
+
+  const _MobileStateBody({
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.showLoader = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8AB4F8).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Icon(icon, color: const Color(0xFF8AB4F8), size: 32),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.hintColor,
+                  height: 1.45,
+                ),
+              ),
+              if (showLoader) ...[
+                const SizedBox(height: 20),
+                const CircularProgressIndicator(color: Color(0xFF8AB4F8)),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StaffCard extends StatefulWidget {
   final String staffId;
   final Map<String, dynamic> data;
   final VoidCallback onEdit;
@@ -441,19 +676,29 @@ class _StaffCard extends StatelessWidget {
   });
 
   @override
+  State<_StaffCard> createState() => _StaffCardState();
+}
+
+class _StaffCardState extends State<_StaffCard> {
+  bool _showSalary = false;
+
+  @override
   Widget build(BuildContext context) {
-    final String name = data['name'] ?? 'No Name';
-    final String email = data['email'] ?? staffId;
-    final String role = data['role'] ?? 'No Role';
-    final bool isActive = data['isActive'] ?? false;
-    final List<dynamic> branchIds = data['branchIds'] ?? [];
+    final String name = widget.data['name'] ?? 'No Name';
+    final String email = widget.data['email'] ?? widget.staffId;
+    final String role = widget.data['role'] ?? 'No Role';
+    final bool isActive = widget.data['isActive'] ?? false;
+    final num salary = widget.data['salary'] ?? 0;
+    final List<dynamic> branchIds = widget.data['branchIds'] ?? [];
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: isSelf ? const Color(0xFF8AB4F8).withOpacity(0.03) : Colors.white,
+        color: widget.isSelf
+            ? const Color(0xFF8AB4F8).withOpacity(0.03)
+            : Colors.white,
         borderRadius: BorderRadius.circular(20),
-        border: isSelf
+        border: widget.isSelf
             ? Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3))
             : null,
         boxShadow: [
@@ -474,14 +719,16 @@ class _StaffCard extends StatelessWidget {
                   width: 50,
                   height: 50,
                   decoration: BoxDecoration(
-                    color: isSelf ? const Color(0xFF8AB4F8) : Colors.grey[300],
+                    color: widget.isSelf
+                        ? const Color(0xFF8AB4F8)
+                        : Colors.grey[300],
                     borderRadius: BorderRadius.circular(15),
                   ),
                   child: Center(
                     child: Text(
                       name.isNotEmpty ? name[0].toUpperCase() : '?',
                       style: TextStyle(
-                        color: isSelf ? Colors.white : Colors.grey[700],
+                        color: widget.isSelf ? Colors.white : Colors.grey[700],
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
                       ),
@@ -505,7 +752,7 @@ class _StaffCard extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          if (isSelf)
+                          if (widget.isSelf)
                             Container(
                               margin: const EdgeInsets.only(left: 8),
                               padding: const EdgeInsets.symmetric(
@@ -537,11 +784,53 @@ class _StaffCard extends StatelessWidget {
                 IconButton(
                   icon:
                       const Icon(Icons.edit_outlined, color: Color(0xFF8AB4F8)),
-                  onPressed: onEdit,
+                  onPressed: widget.onEdit,
                 ),
               ],
             ),
             const SizedBox(height: 16),
+            // ✅ Component 6: salary only visible to superadmin
+            Builder(builder: (context) {
+              final isSuperAdmin =
+                  context.read<UserScopeService>().isSuperAdmin;
+              if (!isSuperAdmin || salary <= 0) return const SizedBox.shrink();
+              return Column(
+                children: [
+                  InkWell(
+                    onTap: () => setState(() => _showSalary = !_showSalary),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 4, horizontal: 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.account_balance_wallet,
+                              size: 16, color: Colors.grey),
+                          const SizedBox(width: 8),
+                          Text('Base Salary: ',
+                              style: TextStyle(
+                                  fontSize: 12, color: Colors.grey[700])),
+                          Text(
+                            _showSalary ? '$salary QAR' : '•••• QAR',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 13),
+                          ),
+                          const SizedBox(width: 8),
+                          Icon(
+                              _showSalary
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                              size: 14,
+                              color: Colors.grey),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              );
+            }),
             const Divider(),
             const SizedBox(height: 8),
             SingleChildScrollView(
@@ -578,9 +867,12 @@ class _StaffCard extends StatelessWidget {
     final normalized = role.toLowerCase().replaceAll('_', '');
     if (normalized == 'superadmin') return 'Super Admin';
     if (normalized == 'branchadmin') return 'Branch Admin';
-    if (normalized == 'superadmin') return 'Super Admin';
-    if (normalized == 'branchadmin') return 'Branch Admin';
+    if (normalized == 'chef') return 'Chef';
+    if (normalized == 'kitchenstaff') return 'Kitchen Staff';
+    if (normalized == 'driver') return 'Driver';
     if (normalized == 'server') return 'Server';
+    if (normalized == 'cashier') return 'Cashier';
+    if (normalized == 'manager') return 'Manager';
     return role.toUpperCase();
   }
 }
@@ -663,9 +955,14 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
     'canViewDashboard': true,
     'canManageOrders': true,
     'canManageInventory': false,
+    'canManagePurchases': false,
+    'canMakePurchaseOrder': false,
     'canManageRiders': false,
+    'canManageManualAssignment': false,
     'canManageSettings': false,
     'canManageStaff': false,
+    'canManageAttendance': false,
+    'canManagePayroll': false,
     'canManageCoupons': false,
   };
 
@@ -682,9 +979,14 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
       final sal = widget.currentData!['salary'];
       _salaryController.text = (sal != null && sal != 0) ? sal.toString() : '';
 
-      String rawRole = widget.currentData!['role'] ?? 'branch_admin';
+      String rawRole =
+          (widget.currentData!['role'] ?? 'branch_admin').toString();
+      rawRole =
+          rawRole.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
       if (rawRole == 'superadmin') rawRole = 'super_admin';
-      if (rawRole == 'branchadmin') rawRole = 'branch_admin';
+      if (rawRole == 'branchadmin' || rawRole == 'branch_manager') {
+        rawRole = 'branch_admin';
+      }
       _selectedRole = rawRole;
 
       _isActive = widget.currentData!['isActive'] ?? true;
@@ -692,7 +994,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
           List<String>.from(widget.currentData!['branchIds'] ?? []);
 
       // Load role-specific fields
-      final rf = widget.currentData!['roleFields'] as Map<String, dynamic>? ?? {};
+      final rf =
+          widget.currentData!['roleFields'] as Map<String, dynamic>? ?? {};
       if (_selectedRole == 'driver') {
         _licenseController.text = rf['licenseNumber'] ?? '';
         _vehicleType = rf['vehicleType'] ?? 'car';
@@ -723,13 +1026,19 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
         _permissions.updateAll((key, value) => true);
         _permissions['canManageSettings'] =
             false; // Branch admin can't change global settings
+        _permissions['canManagePayroll'] = false;
       } else if (role == 'manager') {
         _permissions['canViewDashboard'] = true;
         _permissions['canManageOrders'] = true;
         _permissions['canManageInventory'] = true;
+        _permissions['canManagePurchases'] = true;
+        _permissions['canMakePurchaseOrder'] = false;
         _permissions['canManageRiders'] = true;
+        _permissions['canManageManualAssignment'] = false;
         _permissions['canManageSettings'] = false;
         _permissions['canManageStaff'] = false;
+        _permissions['canManageAttendance'] = true;
+        _permissions['canManagePayroll'] = false;
         _permissions['canManageCoupons'] = false;
       } else {
         // Driver or other roles - reset to basic
@@ -741,8 +1050,6 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final userScope = context.watch<UserScopeService>();
-
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Text(widget.isEditing ? 'Edit Staff Member' : 'Add New Staff'),
@@ -797,13 +1104,21 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   controller: _phoneController,
                   decoration:
                       _buildInputDecoration('Phone Number', Icons.phone),
-                  validator: (v) =>
-                      v!.isEmpty ? 'Phone number is required' : null,
+                  // ✅ Component 6: phone regex validator
+                  validator: (v) {
+                    if (v == null || v.trim().isEmpty)
+                      return 'Phone number is required';
+                    final phoneRegex = RegExp(r'^\+?[\d\s\-]{7,15}$');
+                    if (!phoneRegex.hasMatch(v.trim()))
+                      return 'Enter a valid phone number';
+                    return null;
+                  },
                   keyboardType: TextInputType.phone,
                 ),
 
                 const SizedBox(height: 24),
-                _buildSectionHeader('Identity & Compensation', Icons.credit_card),
+                _buildSectionHeader(
+                    'Identity & Compensation', Icons.credit_card),
                 const SizedBox(height: 16),
 
                 Row(
@@ -820,8 +1135,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     Expanded(
                       child: TextFormField(
                         controller: _passportController,
-                        decoration:
-                            _buildInputDecoration('Passport Number', Icons.book),
+                        decoration: _buildInputDecoration(
+                            'Passport Number', Icons.book),
                       ),
                     ),
                   ],
@@ -831,7 +1146,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   controller: _salaryController,
                   decoration:
                       _buildInputDecoration('Salary (QAR)', Icons.payments),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
                 ),
 
                 const SizedBox(height: 24),
@@ -839,17 +1155,37 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 const SizedBox(height: 16),
 
                 DropdownButtonFormField<String>(
-                  value: _selectedRole,
+                  value: SafeDropdown.value(
+                    _selectedRole,
+                    SafeDropdown.uniqueItems(
+                      const <DropdownMenuItem<String>>[
+                        DropdownMenuItem(
+                            value: 'super_admin', child: Text('Super Admin')),
+                        DropdownMenuItem(
+                            value: 'branch_admin', child: Text('Branch Admin')),
+                        DropdownMenuItem(
+                            value: 'manager', child: Text('Manager')),
+                        DropdownMenuItem(
+                            value: 'server', child: Text('Server')),
+                        DropdownMenuItem(
+                            value: 'driver', child: Text('Driver')),
+                      ],
+                    ),
+                    fallback: 'server',
+                  ),
                   decoration: _buildInputDecoration('Role', Icons.work),
-                  items: const [
-                    DropdownMenuItem(
-                        value: 'super_admin', child: Text('Super Admin')),
-                    DropdownMenuItem(
-                        value: 'branch_admin', child: Text('Branch Admin')),
-                    DropdownMenuItem(value: 'manager', child: Text('Manager')),
-                    DropdownMenuItem(value: 'server', child: Text('Server')),
-                    DropdownMenuItem(value: 'driver', child: Text('Driver')),
-                  ],
+                  items: SafeDropdown.uniqueItems(
+                    const <DropdownMenuItem<String>>[
+                      DropdownMenuItem(
+                          value: 'super_admin', child: Text('Super Admin')),
+                      DropdownMenuItem(
+                          value: 'branch_admin', child: Text('Branch Admin')),
+                      DropdownMenuItem(
+                          value: 'manager', child: Text('Manager')),
+                      DropdownMenuItem(value: 'server', child: Text('Server')),
+                      DropdownMenuItem(value: 'driver', child: Text('Driver')),
+                    ],
+                  ),
                   onChanged: (widget.isSelf) // Cannot change own role?
                       ? null
                       : (val) {
@@ -868,20 +1204,41 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                       Expanded(
                         child: TextFormField(
                           controller: _licenseController,
-                          decoration: _buildInputDecoration('License Number', Icons.directions_car),
-                          validator: (v) => v!.isEmpty ? 'Required for drivers' : null,
+                          decoration: _buildInputDecoration(
+                              'License Number', Icons.directions_car),
+                          validator: (v) =>
+                              v!.isEmpty ? 'Required for drivers' : null,
                         ),
                       ),
                       const SizedBox(width: 16),
                       Expanded(
                         child: DropdownButtonFormField<String>(
-                          value: _vehicleType,
-                          decoration: _buildInputDecoration('Vehicle Type', Icons.local_shipping),
-                          items: const [
-                            DropdownMenuItem(value: 'car', child: Text('Car')),
-                            DropdownMenuItem(value: 'bike', child: Text('Bike')),
-                            DropdownMenuItem(value: 'van', child: Text('Van')),
-                          ],
+                          value: SafeDropdown.value(
+                            _vehicleType,
+                            SafeDropdown.uniqueItems(
+                              const <DropdownMenuItem<String>>[
+                                DropdownMenuItem(
+                                    value: 'car', child: Text('Car')),
+                                DropdownMenuItem(
+                                    value: 'bike', child: Text('Bike')),
+                                DropdownMenuItem(
+                                    value: 'van', child: Text('Van')),
+                              ],
+                            ),
+                            fallback: 'bike',
+                          ),
+                          decoration: _buildInputDecoration(
+                              'Vehicle Type', Icons.local_shipping),
+                          items: SafeDropdown.uniqueItems(
+                            const <DropdownMenuItem<String>>[
+                              DropdownMenuItem(
+                                  value: 'car', child: Text('Car')),
+                              DropdownMenuItem(
+                                  value: 'bike', child: Text('Bike')),
+                              DropdownMenuItem(
+                                  value: 'van', child: Text('Van')),
+                            ],
+                          ),
                           onChanged: (v) => setState(() => _vehicleType = v!),
                         ),
                       ),
@@ -890,8 +1247,10 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _vehiclePlateController,
-                    decoration: _buildInputDecoration('Vehicle Plate Number', Icons.confirmation_number),
-                    validator: (v) => v!.isEmpty ? 'Required for drivers' : null,
+                    decoration: _buildInputDecoration(
+                        'Vehicle Plate Number', Icons.confirmation_number),
+                    validator: (v) =>
+                        v!.isEmpty ? 'Required for drivers' : null,
                   ),
                 ],
                 if (!widget.isSelf) ...[
@@ -1008,12 +1367,13 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
               if (_selectedRole == 'driver') {
                 roleFields['licenseNumber'] = _licenseController.text.trim();
                 roleFields['vehicleType'] = _vehicleType;
-                roleFields['vehiclePlateNumber'] = _vehiclePlateController.text.trim();
+                roleFields['vehiclePlateNumber'] =
+                    _vehiclePlateController.text.trim();
               }
 
               widget.onSave({
                 'name': _nameController.text.trim(),
-                'email': _emailController.text.trim(),
+                'email': _emailController.text.trim().toLowerCase(),
                 'phone': _phoneController.text.trim(),
                 'qid': _qidController.text.trim(),
                 'passportNumber': _passportController.text.trim(),

@@ -59,6 +59,14 @@ class PurchaseOrder {
   final String notes;
   final List<String> branchIds;
   final String createdBy;
+  final String createdById;
+  final String requestedBy;
+  final DateTime? requestedAt;
+  final String approvedBy;
+  final DateTime? approvedAt;
+  final String rejectedBy;
+  final DateTime? rejectedAt;
+  final String rejectionReason;
   final DateTime createdAt;
   final List<Map<String, dynamic>> history;
 
@@ -76,6 +84,14 @@ class PurchaseOrder {
     this.notes = '',
     required this.branchIds,
     required this.createdBy,
+    this.createdById = '',
+    this.requestedBy = '',
+    this.requestedAt,
+    this.approvedBy = '',
+    this.approvedAt,
+    this.rejectedBy = '',
+    this.rejectedAt,
+    this.rejectionReason = '',
     required this.createdAt,
     this.history = const [],
   });
@@ -87,18 +103,28 @@ class PurchaseOrder {
       supplierId: (map['supplierId'] ?? '').toString(),
       supplierName: (map['supplierName'] ?? 'Unknown').toString(),
       status: (map['status'] ?? 'draft').toString().toLowerCase(),
-      orderDate: (map['orderDate'] as Timestamp?)?.toDate() ?? 
-                 (map['createdAt'] as Timestamp?)?.toDate() ?? 
-                 DateTime.now(),
-      expectedDeliveryDate: (map['expectedDeliveryDate'] as Timestamp?)?.toDate(),
+      orderDate: (map['orderDate'] as Timestamp?)?.toDate() ??
+          (map['createdAt'] as Timestamp?)?.toDate() ??
+          DateTime.now(),
+      expectedDeliveryDate:
+          (map['expectedDeliveryDate'] as Timestamp?)?.toDate(),
       receivedDate: (map['receivedDate'] as Timestamp?)?.toDate(),
       lineItems: (map['lineItems'] as List? ?? [])
-          .map((item) => PurchaseOrderLineItem.fromMap(Map<String, dynamic>.from(item)))
+          .map((item) =>
+              PurchaseOrderLineItem.fromMap(Map<String, dynamic>.from(item)))
           .toList(),
       totalAmount: (map['totalAmount'] as num?)?.toDouble() ?? 0.0,
       notes: (map['notes'] ?? '').toString(),
       branchIds: List<String>.from(map['branchIds'] ?? []),
       createdBy: (map['createdBy'] ?? '').toString(),
+      createdById: (map['createdById'] ?? '').toString(),
+      requestedBy: (map['requestedBy'] ?? map['createdBy'] ?? '').toString(),
+      requestedAt: (map['requestedAt'] as Timestamp?)?.toDate(),
+      approvedBy: (map['approvedBy'] ?? '').toString(),
+      approvedAt: (map['approvedAt'] as Timestamp?)?.toDate(),
+      rejectedBy: (map['rejectedBy'] ?? '').toString(),
+      rejectedAt: (map['rejectedAt'] as Timestamp?)?.toDate(),
+      rejectionReason: (map['rejectionReason'] ?? '').toString(),
       createdAt: (map['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       history: List<Map<String, dynamic>>.from(map['history'] ?? []),
     );
@@ -112,13 +138,25 @@ class PurchaseOrder {
       'supplierName': supplierName,
       'status': status,
       'orderDate': Timestamp.fromDate(orderDate),
-      'expectedDeliveryDate': expectedDeliveryDate != null ? Timestamp.fromDate(expectedDeliveryDate!) : null,
-      'receivedDate': receivedDate != null ? Timestamp.fromDate(receivedDate!) : null,
+      'expectedDeliveryDate': expectedDeliveryDate != null
+          ? Timestamp.fromDate(expectedDeliveryDate!)
+          : null,
+      'receivedDate':
+          receivedDate != null ? Timestamp.fromDate(receivedDate!) : null,
       'lineItems': lineItems.map((i) => i.toMap()).toList(),
       'totalAmount': totalAmount,
       'notes': notes,
       'branchIds': branchIds,
       'createdBy': createdBy,
+      'createdById': createdById,
+      'requestedBy': requestedBy,
+      'requestedAt':
+          requestedAt != null ? Timestamp.fromDate(requestedAt!) : null,
+      'approvedBy': approvedBy,
+      'approvedAt': approvedAt != null ? Timestamp.fromDate(approvedAt!) : null,
+      'rejectedBy': rejectedBy,
+      'rejectedAt': rejectedAt != null ? Timestamp.fromDate(rejectedAt!) : null,
+      'rejectionReason': rejectionReason,
       'createdAt': Timestamp.fromDate(createdAt),
       'history': history,
     };
@@ -126,17 +164,32 @@ class PurchaseOrder {
 
   Color get statusColor {
     switch (status) {
-      case 'received': return Colors.green;
-      case 'partial': return Colors.orange;
-      case 'submitted': return Colors.blue;
-      case 'draft': return Colors.grey.shade600;
-      case 'cancelled': return Colors.red;
-      default: return Colors.grey;
+      case 'received':
+        return Colors.green;
+      case 'partial':
+        return Colors.orange;
+      case 'submitted':
+        return Colors.blue;
+      case 'request_pending':
+        return Colors.amber.shade800;
+      case 'request_approved':
+        return Colors.green.shade700;
+      case 'request_rejected':
+        return Colors.red.shade600;
+      case 'draft':
+        return Colors.grey.shade600;
+      case 'cancelled':
+        return Colors.red;
+      default:
+        return Colors.grey;
     }
   }
 
   int get itemsCount => lineItems.length;
-  
-  bool get isEditable => status == 'draft' || status == 'submitted';
+
+  bool get isRequest => status.startsWith('request_');
+  bool get isPendingRequest => status == 'request_pending';
+  bool get isEditable =>
+      status == 'draft' || status == 'submitted' || isPendingRequest;
   bool get isReceivable => status == 'submitted' || status == 'partial';
 }

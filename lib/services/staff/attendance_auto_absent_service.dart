@@ -1,22 +1,42 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import '../../Widgets/TimeUtils.dart';
 import 'attendance_config_service.dart';
+import 'staff_service.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ATTENDANCE AUTO-ABSENT SERVICE
+// ATTENDANCE AUTO-ABSENT SERVICE  (hardened v2)
 // ═══════════════════════════════════════════════════════════════════════════
 // Runs a Timer.periodic every 3 minutes. For every active shift where
 // now > shiftStart + autoAbsentAfterMinutes and no clock-in record exists,
 // automatically creates an 'absent' attendance record.
 //
-// This runs in-app. For production, add a Firebase Cloud Function cron.
+// Additionally, every run calls StaffService.autoForceClockOutStaleSessions()
+// to resolve any sessions that have been open for > 24 hours without a
+// clock-out (e.g. staff forgot to clock out).
+//
+// All absent-record creation is delegated to StaffService.markAbsent() to
+// prevent duplicate writes from racing timers.
+//
+// This runs in-app. For production, also add a Firebase Cloud Function cron.
 // ═══════════════════════════════════════════════════════════════════════════
 
 class AttendanceAutoAbsentService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+
+  /// Inject StaffService so we can delegate to its single-source-of-truth
+  /// methods rather than duplicating Firestore write logic here.
+  final StaffService _staffService;
+
   Timer? _timer;
   bool _running = false;
+  bool _isCycleRunning = false; // EC-7: mutex to prevent concurrent cycles
+  bool _disposed = false; // EC-8: guard notifyListeners after dispose
+  List<String> _currentBranchIds = [];
+
+  AttendanceAutoAbsentService({required StaffService staffService})
+      : _staffService = staffService;
 
   bool get isRunning => _running;
 
@@ -27,109 +47,174 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
     required List<String> branchIds,
     required AttendanceConfigService config,
   }) {
+    if (_disposed) return; // EC-8: ignore if already disposed
+    final normalizedBranchIds = _normalizeBranchIds(branchIds);
+
+    final bool branchIdsChanged =
+        _currentBranchIds.length != normalizedBranchIds.length ||
+            !_currentBranchIds.every((id) => normalizedBranchIds.contains(id));
+
+    if (_running && !branchIdsChanged && _timer != null) {
+      return; // Already monitoring these branches, avoid restarting timer.
+    }
+
+    _currentBranchIds = List.from(normalizedBranchIds);
     _timer?.cancel();
     _running = true;
 
     // Run immediately then repeat every 3 minutes.
-    _checkAndMarkAbsent(branchIds: branchIds, config: config);
+    _runCycle(branchIds: normalizedBranchIds, config: config);
     _timer = Timer.periodic(const Duration(minutes: 3), (_) {
-      _checkAndMarkAbsent(branchIds: branchIds, config: config);
+      _runCycle(branchIds: normalizedBranchIds, config: config);
     });
-    notifyListeners();
+    _safeNotify();
   }
 
   void stop() {
     _timer?.cancel();
     _timer = null;
     _running = false;
-    notifyListeners();
+    _isCycleRunning = false;
+    _safeNotify();
+  }
+
+  /// Safe wrapper — never calls notifyListeners after dispose
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
   }
 
   // ── Internal ─────────────────────────────────────────────────────────────
+
+  Future<void> _runCycle({
+    required List<String> branchIds,
+    required AttendanceConfigService config,
+  }) async {
+    if (!config.isLoaded) return;
+    // EC-7: prevent concurrent cycle execution (e.g., slow Firestore + fast timer)
+    if (_isCycleRunning) {
+      debugPrint('⏭️ [AutoAbsent] Cycle already running, skipping this tick.');
+      return;
+    }
+    _isCycleRunning = true;
+    try {
+      // Run both checks concurrently.
+      await Future.wait([
+        _checkAndMarkAbsent(branchIds: branchIds, config: config),
+        _forceCloseStaleSessionsIfNeeded(branchIds: branchIds),
+      ]);
+    } finally {
+      _isCycleRunning = false;
+    }
+  }
+
+  // ── Auto-Absent ───────────────────────────────────────────────────────────
 
   Future<void> _checkAndMarkAbsent({
     required List<String> branchIds,
     required AttendanceConfigService config,
   }) async {
-    if (!config.isLoaded) return;
-
-    final now = DateTime.now();
-    final today = _dateString(now);
+    final now = TimeUtils.nowQatar();
     final todayDow = now.weekday; // 1=Mon, 7=Sun
+    final previousDow = todayDow == 1 ? 7 : todayDow - 1;
+    final normalizedBranchIds = _normalizeBranchIds(branchIds);
 
     try {
-      // Fetch today's scheduled shifts
-      Query query = _db
-          .collection('shifts')
-          .where('dayOfWeek', isEqualTo: todayDow)
-          .where('isOff', isEqualTo: false);
+      // Fetch today's shifts and yesterday's overnight shifts. That prevents
+      // night-shift staff from being missed after midnight.
+      Query query = _db.collection('shifts').where('dayOfWeek',
+          whereIn: [todayDow, previousDow]).where('isOff', isEqualTo: false);
 
-      if (branchIds.isNotEmpty && branchIds.length <= 10) {
-        query = query.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
+      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
+        query = query.where('branchIds', arrayContainsAny: normalizedBranchIds);
       }
 
       final shiftsSnap = await query.get();
 
       for (final shiftDoc in shiftsSnap.docs) {
         final sd = shiftDoc.data() as Map<String, dynamic>;
+        if (normalizedBranchIds.isNotEmpty &&
+            !_hasBranchOverlap(sd['branchIds'], normalizedBranchIds)) {
+          continue;
+        }
+
+        // ── Safety guards ────────────────────────────────────────────────
+        // Guard: null or missing isOff — treat as OFF to avoid false absences.
+        final isOff = sd['isOff'];
+        if (isOff == null || isOff == true) continue;
+
         final staffId =
             sd['staffId'] as String? ?? sd['staffEmail'] as String? ?? '';
         final startTimeStr = sd['startTime'] as String? ?? '';
+        final endTimeStr = sd['endTime'] as String? ?? '';
+        final shiftDow = (sd['dayOfWeek'] as num?)?.toInt() ?? todayDow;
 
-        if (staffId.isEmpty || startTimeStr.isEmpty) continue;
+        if (staffId.isEmpty || startTimeStr.isEmpty || endTimeStr.isEmpty) {
+          continue;
+        }
+        if (shiftDow == previousDow &&
+            !StaffService.isOvernightShift(startTimeStr, endTimeStr)) {
+          continue;
+        }
 
-        // Parse shift start time
-        final parts = startTimeStr.split(':');
-        if (parts.length < 2) continue;
-        final shiftH = int.tryParse(parts[0]) ?? 0;
-        final shiftM = int.tryParse(parts[1]) ?? 0;
-        final shiftStart = DateTime(now.year, now.month, now.day, shiftH, shiftM);
+        // ── Parse shift start time ───────────────────────────────────────
+        final shiftDate = _dateForWeekdayOnOrBefore(now, shiftDow);
+        final shiftStart = _timeOnDate(shiftDate, startTimeStr);
+        if (shiftStart == null) continue;
         final absentThreshold =
             shiftStart.add(Duration(minutes: config.autoAbsentAfterMinutes));
 
-        // Not yet time to mark absent
+        // Not yet time to mark absent.
         if (now.isBefore(absentThreshold)) continue;
 
-        // Check if an attendance record already exists for this staff today
-        final existing = await _db
-            .collection('attendance')
-            .where('staffId', isEqualTo: staffId)
-            .where('date', isEqualTo: today)
-            .limit(1)
-            .get();
+        final shiftBranchIds = _normalizeBranchIds(
+            (sd['branchIds'] as List? ?? []).map((id) => id.toString()));
+        if (shiftBranchIds.isEmpty) continue;
 
-        if (existing.docs.isNotEmpty) continue; // Already has a record
-
-        // Create absent record
-        await _db.collection('attendance').add({
-          'staffId': staffId,
-          'staffEmail': sd['staffEmail'] ?? staffId,
-          'staffName': sd['staffName'] ?? '',
-          'branchIds': sd['branchIds'] ?? [],
-          'date': today,
-          'clockIn': null,
-          'clockOut': null,
-          'status': 'absent',
-          'lateMinutes': 0,
-          'earlyLeaveMinutes': 0,
-          'overtimeMinutes': 0,
-          'totalHoursWorked': 0.0,
-          'scheduledStart': startTimeStr,
-          'scheduledEnd': sd['endTime'] ?? '',
-          'shiftId': shiftDoc.id,
-          'isApproved': true,
-          'approvedBy': 'system_auto',
-          'note':
-              'Auto-marked absent: no clock-in detected after ${config.autoAbsentAfterMinutes} min from shift start.',
-          'createdAt': FieldValue.serverTimestamp(),
-          'isAutoAbsent': true,
-        });
-
-        debugPrint(
-            '🔴 [AutoAbsent] Marked $staffId absent for $today (shift start: $startTimeStr)');
+        // ── Delegate to StaffService (single source of truth) ────────────
+        // markAbsent() is idempotent — it checks for existing records first.
+        try {
+          final marked = await _staffService.markAbsent(
+            staffId: staffId,
+            staffEmail: sd['staffEmail'] as String? ?? staffId,
+            staffName: sd['staffName'] as String? ?? '',
+            branchIds: shiftBranchIds,
+            scheduledStart: startTimeStr,
+            scheduledEnd: endTimeStr,
+            shiftId: shiftDoc.id,
+            autoAbsentAfterMinutes: config.autoAbsentAfterMinutes,
+            attendanceDate: shiftDate,
+          );
+          if (marked) {
+            debugPrint('🔴 [AutoAbsent] Marked $staffId absent for '
+                '${_dateString(shiftDate)} '
+                '(shift start: $startTimeStr)');
+          }
+        } catch (e) {
+          debugPrint('⚠️ [AutoAbsent] Failed to mark $staffId absent: $e');
+        }
       }
     } catch (e) {
-      debugPrint('⚠️ [AutoAbsent] Error: $e');
+      debugPrint('⚠️ [AutoAbsent] Scan error: $e');
+    }
+  }
+
+  // ── Auto Force-Clockout ───────────────────────────────────────────────────
+
+  /// Delegates to StaffService.autoForceClockOutStaleSessions() which finds
+  /// sessions older than 24 h with no clockOut and gracefully closes them.
+  Future<void> _forceCloseStaleSessionsIfNeeded({
+    required List<String> branchIds,
+  }) async {
+    try {
+      final count = await _staffService.autoForceClockOutStaleSessions(
+        maxOpenHours: 24,
+        branchIds: branchIds.isNotEmpty ? branchIds : null,
+      );
+      if (count > 0) {
+        debugPrint('🔒 [AutoClose] Force-closed $count stale session(s).');
+      }
+    } catch (e) {
+      debugPrint('⚠️ [AutoClose] Error in stale-session scan: $e');
     }
   }
 
@@ -138,8 +223,42 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
   String _dateString(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
+  static DateTime _dateForWeekdayOnOrBefore(DateTime reference, int weekday) {
+    var diff = reference.weekday - weekday;
+    if (diff < 0) diff += 7;
+    return DateTime(reference.year, reference.month, reference.day)
+        .subtract(Duration(days: diff));
+  }
+
+  static DateTime? _timeOnDate(DateTime date, String time) {
+    final match = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(time.trim());
+    if (match == null) return null;
+    final hour = int.tryParse(match.group(1)!);
+    final minute = int.tryParse(match.group(2)!);
+    if (hour == null || minute == null) return null;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    return DateTime(date.year, date.month, date.day, hour, minute);
+  }
+
+  static List<String> _normalizeBranchIds(Iterable<String> branchIds) {
+    return branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
+  static bool _hasBranchOverlap(dynamic rawBranchIds, List<String> filter) {
+    if (filter.isEmpty || rawBranchIds is! List) return filter.isEmpty;
+    final docBranches =
+        _normalizeBranchIds(rawBranchIds.map((id) => id.toString()));
+    return docBranches.any(filter.contains);
+  }
+
   @override
   void dispose() {
+    _disposed = true; // EC-8: mark disposed before cancelling timer
     _timer?.cancel();
     super.dispose();
   }

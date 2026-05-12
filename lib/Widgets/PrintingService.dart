@@ -2,11 +2,13 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import 'AppErrorDialog.dart';
 import 'TimeUtils.dart';
 import '../constants.dart';
 import '../services/pos/bulk_order_model.dart';
@@ -75,6 +77,34 @@ class PrintingService {
     }
   }
 
+  static pw.ImageProvider? _assetLogoImage() {
+    if (_cachedLogo == null) return null;
+    return pw.MemoryImage(_cachedLogo!.buffer
+        .asUint8List(_cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes));
+  }
+
+  static Future<pw.ImageProvider?> _branchLogoImage(
+      Map<String, dynamic>? branchData) async {
+    final logoUrl = (branchData?['logoUrl'] ?? '').toString().trim();
+    if (!logoUrl.startsWith('http')) return _assetLogoImage();
+    try {
+      final response = await http
+          .get(Uri.parse(logoUrl))
+          .timeout(const Duration(seconds: 6));
+      final contentType = response.headers['content-type'] ?? '';
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          (contentType.contains('png') ||
+              contentType.contains('jpeg') ||
+              contentType.contains('jpg'))) {
+        return pw.MemoryImage(response.bodyBytes);
+      }
+    } catch (e) {
+      debugPrint('⚠️ Failed to load branch logo for receipt: $e');
+    }
+    return _assetLogoImage();
+  }
+
   /// Clear expired branch cache entries
   static void _clearExpiredCache() {
     final now = DateTime.now();
@@ -137,12 +167,6 @@ class PrintingService {
       // Regular font for English text (use Roboto or built-in PDF font)
       pw.Font? regularFont = _cachedRegularFont;
 
-      // Logo Image Provider
-      final pw.ImageProvider? logoImage = _cachedLogo != null
-          ? pw.MemoryImage(_cachedLogo!.buffer.asUint8List(
-              _cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes))
-          : null;
-
       // --- 1. PRE-FETCH DATA ---
       final Map<String, dynamic> order =
           Map<String, dynamic>.from(resolvedOrderDoc.data() as Map);
@@ -176,6 +200,7 @@ class PrintingService {
         }
         branchData = PrintingService._branchCache[primaryBranchId]?.data;
       }
+      final pw.ImageProvider? logoImage = await _branchLogoImage(branchData);
 
       await Printing.layoutPdf(onLayout: (PdfPageFormat format) async {
         // --- 1. Prepare Data & Totals ---
@@ -277,9 +302,10 @@ class PrintingService {
         }
 
         // Order Details
-        final String dailyOrderNumber =
-            OrderNumberHelper.getDisplayNumber(order, orderId: resolvedOrderDoc.id)
-                .replaceAll('#', '');
+        final String dailyOrderNumber = OrderNumberHelper.getDisplayNumber(
+                order,
+                orderId: resolvedOrderDoc.id)
+            .replaceAll('#', '');
         final String orderType = (order['Order_type'] ?? 'Unknown')
             .toString()
             .toUpperCase()
@@ -582,86 +608,121 @@ class PrintingService {
                     pw.SizedBox(height: 10),
 
                     // --- ITEMIZED SPLIT BREAKDOWN ---
-                    if (order['itemAssignments'] != null && (order['itemAssignments'] as Map).isNotEmpty)
+                    if (order['itemAssignments'] != null &&
+                        (order['itemAssignments'] as Map).isNotEmpty)
                       pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Text("SPLIT BILL BREAKDOWN", style: fontBold.copyWith(fontSize: 10)),
-                          pw.Divider(thickness: 0.5, color: PdfColors.grey400),
-                          ...(order['itemAssignments'] as Map).entries.map((entry) {
-                            final personName = entry.key.toString();
-                            final itemsList = entry.value as List;
-                            
-                            double personTotal = 0;
-                            for (var i in itemsList) {
-                              personTotal += (i['amount'] as num?)?.toDouble() ?? 0;
-                            }
-                            
-                            return pw.Padding(
-                              padding: const pw.EdgeInsets.only(bottom: 6),
-                              child: pw.Column(
-                                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                                children: [
-                                  pw.Row(
-                                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      pw.Text(personName, style: fontBold),
-                                      pw.Text(personTotal.toStringAsFixed(2), style: fontBold),
-                                    ]
-                                  ),
-                                  pw.SizedBox(height: 2),
-                                  ...itemsList.map((itemData) {
-                                    final name = itemData['name'].toString();
-                                    final qty = itemData['qty'].toString();
-                                    final amt = (itemData['amount'] as num?)?.toDouble() ?? 0.0;
-                                    final bool isShared = itemData['shared'] == true;
-                                    final sharedBy = itemData['sharedBy']?.toString() ?? '';
-                                    
-                                    final displayName = isShared ? "$name (shared ÷$sharedBy)" : name;
-                                    
-                                    return pw.Row(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text("SPLIT BILL BREAKDOWN",
+                                style: fontBold.copyWith(fontSize: 10)),
+                            pw.Divider(
+                                thickness: 0.5, color: PdfColors.grey400),
+                            ...(order['itemAssignments'] as Map)
+                                .entries
+                                .map((entry) {
+                              final personName = entry.key.toString();
+                              final itemsList = entry.value as List;
+
+                              double personTotal = 0;
+                              for (var i in itemsList) {
+                                personTotal +=
+                                    (i['amount'] as num?)?.toDouble() ?? 0;
+                              }
+
+                              return pw.Padding(
+                                  padding: const pw.EdgeInsets.only(bottom: 6),
+                                  child: pw.Column(
+                                      crossAxisAlignment:
+                                          pw.CrossAxisAlignment.start,
                                       children: [
-                                        pw.SizedBox(width: 8),
-                                        pw.Expanded(child: pw.Text("${qty}x $displayName", style: fontReg.copyWith(fontSize: 8))),
-                                        pw.Text(amt.toStringAsFixed(2), style: fontReg.copyWith(fontSize: 8)),
-                                      ]
-                                    );
-                                  }),
-                                ]
-                              )
-                            );
-                          }),
-                          pw.Divider(thickness: 0.5, color: PdfColors.grey400),
-                          pw.SizedBox(height: 5),
-                        ]
-                      ),
+                                        pw.Row(
+                                            mainAxisAlignment: pw
+                                                .MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              pw.Text(personName,
+                                                  style: fontBold),
+                                              pw.Text(
+                                                  personTotal
+                                                      .toStringAsFixed(2),
+                                                  style: fontBold),
+                                            ]),
+                                        pw.SizedBox(height: 2),
+                                        ...itemsList.map((itemData) {
+                                          final name =
+                                              itemData['name'].toString();
+                                          final qty =
+                                              itemData['qty'].toString();
+                                          final amt =
+                                              (itemData['amount'] as num?)
+                                                      ?.toDouble() ??
+                                                  0.0;
+                                          final bool isShared =
+                                              itemData['shared'] == true;
+                                          final sharedBy = itemData['sharedBy']
+                                                  ?.toString() ??
+                                              '';
+
+                                          final displayName = isShared
+                                              ? "$name (shared ÷$sharedBy)"
+                                              : name;
+
+                                          return pw.Row(children: [
+                                            pw.SizedBox(width: 8),
+                                            pw.Expanded(
+                                                child: pw.Text(
+                                                    "${qty}x $displayName",
+                                                    style: fontReg.copyWith(
+                                                        fontSize: 8))),
+                                            pw.Text(amt.toStringAsFixed(2),
+                                                style: fontReg.copyWith(
+                                                    fontSize: 8)),
+                                          ]);
+                                        }),
+                                      ]));
+                            }),
+                            pw.Divider(
+                                thickness: 0.5, color: PdfColors.grey400),
+                            pw.SizedBox(height: 5),
+                          ]),
 
                     // --- PAYMENT SUMMARY (For Split Bills) ---
-                    if (order['payments'] != null && (order['payments'] as List).length > 1)
+                    if (order['payments'] != null &&
+                        (order['payments'] as List).length > 1)
                       pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Text("PAYMENT SUMMARY", style: fontBold.copyWith(fontSize: 10)),
-                          pw.Divider(thickness: 0.5, color: PdfColors.grey400),
-                          ...(order['payments'] as List).map((p) {
-                            final method = p['method'].toString().toUpperCase();
-                            final label = p['label']?.toString() ?? '';
-                            final amount = (p['appliedAmount'] as num?)?.toDouble() ?? 0.0;
-                            
-                            return pw.Padding(
-                              padding: const pw.EdgeInsets.symmetric(vertical: 1),
-                              child: pw.Row(
-                                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                                children: [
-                                  pw.Text(label.isNotEmpty ? "$label ($method)" : method, style: fontReg.copyWith(fontSize: 8)),
-                                  pw.Text(amount.toStringAsFixed(2), style: fontReg.copyWith(fontSize: 8)),
-                                ]
-                              )
-                            );
-                          }),
-                          pw.SizedBox(height: 10),
-                        ]
-                      ),
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text("PAYMENT SUMMARY",
+                                style: fontBold.copyWith(fontSize: 10)),
+                            pw.Divider(
+                                thickness: 0.5, color: PdfColors.grey400),
+                            ...(order['payments'] as List).map((p) {
+                              final method =
+                                  p['method'].toString().toUpperCase();
+                              final label = p['label']?.toString() ?? '';
+                              final amount =
+                                  (p['appliedAmount'] as num?)?.toDouble() ??
+                                      0.0;
+
+                              return pw.Padding(
+                                  padding: const pw.EdgeInsets.symmetric(
+                                      vertical: 1),
+                                  child: pw.Row(
+                                      mainAxisAlignment:
+                                          pw.MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        pw.Text(
+                                            label.isNotEmpty
+                                                ? "$label ($method)"
+                                                : method,
+                                            style:
+                                                fontReg.copyWith(fontSize: 8)),
+                                        pw.Text(amount.toStringAsFixed(2),
+                                            style:
+                                                fontReg.copyWith(fontSize: 8)),
+                                      ]));
+                            }),
+                            pw.SizedBox(height: 10),
+                          ]),
 
                     // --- TOTALS ---
                     pw.Row(
@@ -802,8 +863,7 @@ class PrintingService {
     } catch (e, st) {
       debugPrint("Error printing: $e $st");
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text("Print Error: $e")));
+        showAppErrorDialog(context, Exception("Print Error: $e"));
       }
     }
   }
@@ -963,19 +1023,19 @@ class PrintingService {
                                               .toString()
                                               .isNotEmpty &&
                                           arabicFont != null)
-                                        pw.Text(item['name_ar'].toString(),
+                                        pw.Text(
+                                            item['name_ar'].toString(),
                                             style: fontArLarge.copyWith(
                                                 fontSize: 12,
-                                                decoration: item[
-                                                            'isCancelled'] ==
-                                                        true
-                                                    ? pw.TextDecoration
-                                                        .lineThrough
-                                                    : null,
-                                                color: item['isCancelled'] ==
-                                                        true
-                                                    ? PdfColors.red
-                                                    : PdfColors.black),
+                                                decoration:
+                                                    item['isCancelled'] == true
+                                                        ? pw.TextDecoration
+                                                            .lineThrough
+                                                        : null,
+                                                color:
+                                                    item['isCancelled'] == true
+                                                        ? PdfColors.red
+                                                        : PdfColors.black),
                                             textDirection:
                                                 pw.TextDirection.rtl),
                                       if ((item['addons'] as List).isNotEmpty)
@@ -1055,224 +1115,275 @@ class PrintingService {
     } catch (e, st) {
       debugPrint("Error printing KOT: $e $st");
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text("KOT Print Error: $e")));
+        showAppErrorDialog(context, Exception("KOT Print Error: $e"));
       }
     }
   }
 
-  static Future<void> printBulkOrderReceipt(
-      BuildContext context, BulkOrder order, Map<String, dynamic>? branchData) async {
+  static Future<void> printBulkOrderReceipt(BuildContext context,
+      BulkOrder order, Map<String, dynamic>? branchData) async {
     try {
       await _loadAssets();
       pw.Font? arabicFont = _cachedArabicFont;
       pw.Font? regularFont = _cachedRegularFont;
 
-      final pw.ImageProvider? logoImage = _cachedLogo != null
-          ? pw.MemoryImage(_cachedLogo!.buffer.asUint8List(
-              _cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes))
-          : null;
+      final pw.ImageProvider? logoImage = await _branchLogoImage(branchData);
 
       await Printing.layoutPdf(
           name: 'Bulk_Order_Receipt_${order.eventName.replaceAll(' ', '_')}',
           onLayout: (PdfPageFormat format) async {
-        final String formattedDate = DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
+            final String formattedDate =
+                DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
 
-        String branchName = "MITRAN Restaurant";
-        String branchNameAr = "مطعم ميت ران";
-        String branchPhone = "";
-        String branchAddress = "Doha, Qatar";
+            String branchName = "MITRAN Restaurant";
+            String branchNameAr = "مطعم ميت ران";
+            String branchPhone = "";
+            String branchAddress = "Doha, Qatar";
 
-        if (branchData != null) {
-          branchName = branchData['name'] ?? branchName;
-          branchNameAr = branchData['name_ar'] ?? branchNameAr;
-          branchPhone = branchData['phone'] ?? "";
+            if (branchData != null) {
+              branchName = branchData['name'] ?? branchName;
+              branchNameAr = branchData['name_ar'] ?? branchNameAr;
+              branchPhone = branchData['phone'] ?? "";
 
-          final addressMap = branchData['address'] as Map<String, dynamic>? ?? {};
-          final street = addressMap['street'] ?? '';
-          final city = addressMap['city'] ?? '';
-          branchAddress = (street.isNotEmpty || city.isNotEmpty) ? "$street, $city" : branchAddress;
-        }
+              final addressMap =
+                  branchData['address'] as Map<String, dynamic>? ?? {};
+              final street = addressMap['street'] ?? '';
+              final city = addressMap['city'] ?? '';
+              branchAddress = (street.isNotEmpty || city.isNotEmpty)
+                  ? "$street, $city"
+                  : branchAddress;
+            }
 
-        final pdf = pw.Document();
-        const double fontSizeSmall = 8;
-        const double fontSizeRegular = 9;
+            final pdf = pw.Document();
+            const double fontSizeSmall = 8;
+            const double fontSizeRegular = 9;
 
-        final pw.TextStyle fontReg = pw.TextStyle(font: regularFont, fontSize: fontSizeRegular);
-        final pw.TextStyle fontBold = pw.TextStyle(
-            font: regularFont, fontSize: fontSizeRegular, fontWeight: pw.FontWeight.bold);
-        final pw.TextStyle fontSmall = pw.TextStyle(font: regularFont, fontSize: fontSizeSmall);
+            final pw.TextStyle fontReg =
+                pw.TextStyle(font: regularFont, fontSize: fontSizeRegular);
+            final pw.TextStyle fontBold = pw.TextStyle(
+                font: regularFont,
+                fontSize: fontSizeRegular,
+                fontWeight: pw.FontWeight.bold);
+            final pw.TextStyle fontSmall =
+                pw.TextStyle(font: regularFont, fontSize: fontSizeSmall);
 
-        final pw.TextStyle fontArReg = arabicFont != null
-            ? pw.TextStyle(font: arabicFont, fontSize: fontSizeRegular)
-            : fontReg;
-        final pw.TextStyle fontArBold = arabicFont != null
-            ? pw.TextStyle(
-                font: arabicFont, fontSize: fontSizeRegular, fontWeight: pw.FontWeight.bold)
-            : fontBold;
+            final pw.TextStyle fontArReg = arabicFont != null
+                ? pw.TextStyle(font: arabicFont, fontSize: fontSizeRegular)
+                : fontReg;
+            final pw.TextStyle fontArBold = arabicFont != null
+                ? pw.TextStyle(
+                    font: arabicFont,
+                    fontSize: fontSizeRegular,
+                    fontWeight: pw.FontWeight.bold)
+                : fontBold;
 
-        pw.Widget bilingualRow(String en, String ar, String value, {bool isBold = false}) {
-          return pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+            pw.Widget bilingualRow(String en, String ar, String value,
+                {bool isBold = false}) {
+              return pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
-                  pw.Text(en, style: isBold ? fontBold : fontReg),
-                  if (ar.isNotEmpty && arabicFont != null)
-                    pw.Text(ar, style: isBold ? fontArBold : fontArReg, textDirection: pw.TextDirection.rtl),
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(en, style: isBold ? fontBold : fontReg),
+                      if (ar.isNotEmpty && arabicFont != null)
+                        pw.Text(ar,
+                            style: isBold ? fontArBold : fontArReg,
+                            textDirection: pw.TextDirection.rtl),
+                    ],
+                  ),
+                  pw.Text(value, style: isBold ? fontBold : fontReg),
                 ],
-              ),
-              pw.Text(value, style: isBold ? fontBold : fontReg),
-            ],
-          );
-        }
+              );
+            }
 
-        pdf.addPage(pw.Page(
-            pageFormat: PdfPageFormat.roll80,
-            margin: const pw.EdgeInsets.all(10),
-            build: (pw.Context context) {
-              return pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.center,
-                  children: [
-                    if (logoImage != null)
-                      pw.Container(
-                        height: 50,
-                        width: 50,
-                        margin: const pw.EdgeInsets.only(bottom: 5),
-                        child: pw.Image(logoImage),
-                      ),
-                    pw.Text(branchName, style: fontBold.copyWith(fontSize: 12)),
-                    if (arabicFont != null)
-                      pw.Text(branchNameAr,
-                          style: fontArBold.copyWith(fontSize: 12), textDirection: pw.TextDirection.rtl),
-                    if (branchAddress.isNotEmpty)
-                      pw.Text(branchAddress, style: fontReg.copyWith(fontSize: fontSizeSmall), textAlign: pw.TextAlign.center),
-                    if (branchPhone.isNotEmpty)
-                      pw.Text("Tel: $branchPhone", style: fontReg.copyWith(fontSize: fontSizeSmall)),
-                    pw.SizedBox(height: 5),
-                    pw.Divider(thickness: 1),
-                    pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.center,
+            pdf.addPage(pw.Page(
+                pageFormat: PdfPageFormat.roll80,
+                margin: const pw.EdgeInsets.all(10),
+                build: (pw.Context context) {
+                  return pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
                       children: [
-                        pw.Text("BULK ORDER RECEIPT", style: fontBold.copyWith(fontSize: 11)),
-                      ],
-                    ),
-                    pw.SizedBox(height: 5),
-                    pw.Container(
-                        padding: const pw.EdgeInsets.all(5),
-                        decoration: pw.BoxDecoration(
-                            border: pw.Border.all(color: PdfColors.grey400),
-                            borderRadius: pw.BorderRadius.circular(5)),
-                        child: pw.Column(children: [
-                          bilingualRow("Event Name", "", order.eventName, isBold: true),
-                          pw.SizedBox(height: 2),
-                          bilingualRow("Customer", "", order.customerName),
-                          if (order.customerPhone != null && order.customerPhone!.isNotEmpty) ...[
-                            pw.SizedBox(height: 2),
-                            bilingualRow("Phone", "", order.customerPhone!),
-                          ],
-                          pw.SizedBox(height: 2),
-                          bilingualRow("Event Date", "", formattedDate),
-                          pw.SizedBox(height: 2),
-                          bilingualRow("Party Size", "", order.partySize.toString()),
-                        ])),
-                    pw.SizedBox(height: 10),
-                    pw.Table(
-                        columnWidths: {
-                          0: const pw.FlexColumnWidth(4),
-                          1: const pw.FlexColumnWidth(1),
-                          2: const pw.FlexColumnWidth(2),
-                        },
-                        border: const pw.TableBorder(
-                          bottom: pw.BorderSide(width: 0.5, color: PdfColors.black),
-                        ),
-                        children: [
-                          pw.TableRow(
-                              decoration: const pw.BoxDecoration(color: PdfColors.grey200),
-                              children: [
-                                pw.Padding(
-                                    padding: const pw.EdgeInsets.all(2),
-                                    child: pw.Text("ITEM", style: fontBold)),
-                                pw.Padding(
-                                    padding: const pw.EdgeInsets.all(2),
-                                    child: pw.Text("QTY", style: fontBold, textAlign: pw.TextAlign.center)),
-                                pw.Padding(
-                                    padding: const pw.EdgeInsets.all(2),
-                                    child: pw.Text("AMT", style: fontBold, textAlign: pw.TextAlign.right)),
-                              ]),
-                          ...order.lineItems.map((item) {
-                            return pw.TableRow(children: [
-                              pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(vertical: 2),
-                                  child: pw.Column(
-                                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                                      children: [
-                                        pw.Text(item.menuItemName, style: fontReg),
-                                        pw.Text("@ ${item.unitPrice.toStringAsFixed(2)}",
-                                            style: fontSmall.copyWith(color: PdfColors.grey700)),
-                                      ])),
-                              pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
-                                  child: pw.Text(item.quantity.toString(),
-                                      style: fontReg, textAlign: pw.TextAlign.center)),
-                              pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
-                                  child: pw.Text(item.subtotal.toStringAsFixed(2),
-                                      style: fontReg, textAlign: pw.TextAlign.right)),
-                            ]);
-                          })
-                        ]),
-                    pw.SizedBox(height: 10),
-                    pw.Row(
-                        mainAxisAlignment: pw.MainAxisAlignment.end,
-                        children: [
+                        if (logoImage != null)
                           pw.Container(
-                              width: 150,
-                              child: pw.Column(children: [
-                                bilingualRow("Subtotal", "المجموع", order.totalAmount.toStringAsFixed(2)),
-                                pw.Divider(thickness: 1),
-                                pw.Row(
-                                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      pw.Text("TOTAL", style: fontBold.copyWith(fontSize: 14)),
-                                      pw.Text("${AppConstants.currencySymbol}${order.totalAmount.toStringAsFixed(2)}",
-                                          style: fontBold.copyWith(fontSize: 14)),
-                                    ]),
-                                if (order.advanceDeposit > 0) ...[
-                                  pw.SizedBox(height: 4),
-                                  bilingualRow("Advance Deposit", "", "- ${order.advanceDeposit.toStringAsFixed(2)}", isBold: false),
-                                  pw.Divider(thickness: 1),
-                                  pw.Row(
-                                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        pw.Text("BALANCE DUE", style: fontBold.copyWith(fontSize: 12, color: PdfColors.red)),
-                                        pw.Text("${AppConstants.currencySymbol}${order.remainingBalance.toStringAsFixed(2)}",
-                                            style: fontBold.copyWith(fontSize: 12, color: PdfColors.red)),
-                                      ]),
-                                ],
-                              ]))
-                        ]),
-                    pw.SizedBox(height: 15),
-                    pw.Row(
-                        mainAxisAlignment: pw.MainAxisAlignment.center,
-                        crossAxisAlignment: pw.CrossAxisAlignment.center,
-                        children: [
-                          pw.Text("Thank you!", style: fontBold),
-                        ]),
-                  ]);
-            }));
-        return pdf.save();
-      });
+                            height: 50,
+                            width: 50,
+                            margin: const pw.EdgeInsets.only(bottom: 5),
+                            child: pw.Image(logoImage),
+                          ),
+                        pw.Text(branchName,
+                            style: fontBold.copyWith(fontSize: 12)),
+                        if (arabicFont != null)
+                          pw.Text(branchNameAr,
+                              style: fontArBold.copyWith(fontSize: 12),
+                              textDirection: pw.TextDirection.rtl),
+                        if (branchAddress.isNotEmpty)
+                          pw.Text(branchAddress,
+                              style: fontReg.copyWith(fontSize: fontSizeSmall),
+                              textAlign: pw.TextAlign.center),
+                        if (branchPhone.isNotEmpty)
+                          pw.Text("Tel: $branchPhone",
+                              style: fontReg.copyWith(fontSize: fontSizeSmall)),
+                        pw.SizedBox(height: 5),
+                        pw.Divider(thickness: 1),
+                        pw.Row(
+                          mainAxisAlignment: pw.MainAxisAlignment.center,
+                          children: [
+                            pw.Text("BULK ORDER RECEIPT",
+                                style: fontBold.copyWith(fontSize: 11)),
+                          ],
+                        ),
+                        pw.SizedBox(height: 5),
+                        pw.Container(
+                            padding: const pw.EdgeInsets.all(5),
+                            decoration: pw.BoxDecoration(
+                                border: pw.Border.all(color: PdfColors.grey400),
+                                borderRadius: pw.BorderRadius.circular(5)),
+                            child: pw.Column(children: [
+                              bilingualRow("Event Name", "", order.eventName,
+                                  isBold: true),
+                              pw.SizedBox(height: 2),
+                              bilingualRow("Customer", "", order.customerName),
+                              if (order.customerPhone != null &&
+                                  order.customerPhone!.isNotEmpty) ...[
+                                pw.SizedBox(height: 2),
+                                bilingualRow("Phone", "", order.customerPhone!),
+                              ],
+                              pw.SizedBox(height: 2),
+                              bilingualRow("Event Date", "", formattedDate),
+                              pw.SizedBox(height: 2),
+                              bilingualRow(
+                                  "Party Size", "", order.partySize.toString()),
+                            ])),
+                        pw.SizedBox(height: 10),
+                        pw.Table(
+                            columnWidths: {
+                              0: const pw.FlexColumnWidth(4),
+                              1: const pw.FlexColumnWidth(1),
+                              2: const pw.FlexColumnWidth(2),
+                            },
+                            border: const pw.TableBorder(
+                              bottom: pw.BorderSide(
+                                  width: 0.5, color: PdfColors.black),
+                            ),
+                            children: [
+                              pw.TableRow(
+                                  decoration: const pw.BoxDecoration(
+                                      color: PdfColors.grey200),
+                                  children: [
+                                    pw.Padding(
+                                        padding: const pw.EdgeInsets.all(2),
+                                        child:
+                                            pw.Text("ITEM", style: fontBold)),
+                                    pw.Padding(
+                                        padding: const pw.EdgeInsets.all(2),
+                                        child: pw.Text("QTY",
+                                            style: fontBold,
+                                            textAlign: pw.TextAlign.center)),
+                                    pw.Padding(
+                                        padding: const pw.EdgeInsets.all(2),
+                                        child: pw.Text("AMT",
+                                            style: fontBold,
+                                            textAlign: pw.TextAlign.right)),
+                                  ]),
+                              ...order.lineItems.map((item) {
+                                return pw.TableRow(children: [
+                                  pw.Padding(
+                                      padding: const pw.EdgeInsets.symmetric(
+                                          vertical: 2),
+                                      child: pw.Column(
+                                          crossAxisAlignment:
+                                              pw.CrossAxisAlignment.start,
+                                          children: [
+                                            pw.Text(item.menuItemName,
+                                                style: fontReg),
+                                            pw.Text(
+                                                "@ ${item.unitPrice.toStringAsFixed(2)}",
+                                                style: fontSmall.copyWith(
+                                                    color: PdfColors.grey700)),
+                                          ])),
+                                  pw.Padding(
+                                      padding: const pw.EdgeInsets.symmetric(
+                                          vertical: 4),
+                                      child: pw.Text(item.quantity.toString(),
+                                          style: fontReg,
+                                          textAlign: pw.TextAlign.center)),
+                                  pw.Padding(
+                                      padding: const pw.EdgeInsets.symmetric(
+                                          vertical: 4),
+                                      child: pw.Text(
+                                          item.subtotal.toStringAsFixed(2),
+                                          style: fontReg,
+                                          textAlign: pw.TextAlign.right)),
+                                ]);
+                              })
+                            ]),
+                        pw.SizedBox(height: 10),
+                        pw.Row(
+                            mainAxisAlignment: pw.MainAxisAlignment.end,
+                            children: [
+                              pw.Container(
+                                  width: 150,
+                                  child: pw.Column(children: [
+                                    bilingualRow("Subtotal", "المجموع",
+                                        order.totalAmount.toStringAsFixed(2)),
+                                    pw.Divider(thickness: 1),
+                                    pw.Row(
+                                        mainAxisAlignment:
+                                            pw.MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          pw.Text("TOTAL",
+                                              style: fontBold.copyWith(
+                                                  fontSize: 14)),
+                                          pw.Text(
+                                              "${AppConstants.currencySymbol}${order.totalAmount.toStringAsFixed(2)}",
+                                              style: fontBold.copyWith(
+                                                  fontSize: 14)),
+                                        ]),
+                                    if (order.advanceDeposit > 0) ...[
+                                      pw.SizedBox(height: 4),
+                                      bilingualRow("Advance Deposit", "",
+                                          "- ${order.advanceDeposit.toStringAsFixed(2)}",
+                                          isBold: false),
+                                      pw.Divider(thickness: 1),
+                                      pw.Row(
+                                          mainAxisAlignment:
+                                              pw.MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            pw.Text("BALANCE DUE",
+                                                style: fontBold.copyWith(
+                                                    fontSize: 12,
+                                                    color: PdfColors.red)),
+                                            pw.Text(
+                                                "${AppConstants.currencySymbol}${order.remainingBalance.toStringAsFixed(2)}",
+                                                style: fontBold.copyWith(
+                                                    fontSize: 12,
+                                                    color: PdfColors.red)),
+                                          ]),
+                                    ],
+                                  ]))
+                            ]),
+                        pw.SizedBox(height: 15),
+                        pw.Row(
+                            mainAxisAlignment: pw.MainAxisAlignment.center,
+                            crossAxisAlignment: pw.CrossAxisAlignment.center,
+                            children: [
+                              pw.Text("Thank you!", style: fontBold),
+                            ]),
+                      ]);
+                }));
+            return pdf.save();
+          });
     } catch (e, st) {
       debugPrint("Error printing bulk order receipt: $e $st");
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Print Error: $e")));
+        showAppErrorDialog(context, Exception("Print Error: $e"));
       }
     }
   }
 
-  static Future<void> printBulkOrderKOT(BuildContext context, BulkOrder order) async {
+  static Future<void> printBulkOrderKOT(
+      BuildContext context, BulkOrder order) async {
     try {
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
@@ -1280,86 +1391,109 @@ class PrintingService {
       await Printing.layoutPdf(
           name: 'Bulk_Order_KOT_${order.eventName.replaceAll(' ', '_')}',
           onLayout: (PdfPageFormat format) async {
-        final pdf = pw.Document();
-        final pw.TextStyle fontLarge = pw.TextStyle(font: regularFont, fontSize: 14, fontWeight: pw.FontWeight.bold);
-        final pw.TextStyle fontMed = pw.TextStyle(font: regularFont, fontSize: 12);
-        final pw.TextStyle fontMedBold = pw.TextStyle(font: regularFont, fontSize: 12, fontWeight: pw.FontWeight.bold);
-        final pw.TextStyle fontSmall = pw.TextStyle(font: regularFont, fontSize: 10);
-        
-        final String formattedDate = DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
+            final pdf = pw.Document();
+            final pw.TextStyle fontLarge = pw.TextStyle(
+                font: regularFont,
+                fontSize: 14,
+                fontWeight: pw.FontWeight.bold);
+            final pw.TextStyle fontMed =
+                pw.TextStyle(font: regularFont, fontSize: 12);
+            final pw.TextStyle fontMedBold = pw.TextStyle(
+                font: regularFont,
+                fontSize: 12,
+                fontWeight: pw.FontWeight.bold);
+            final pw.TextStyle fontSmall =
+                pw.TextStyle(font: regularFont, fontSize: 10);
 
-        pdf.addPage(pw.Page(
-            pageFormat: PdfPageFormat.roll80,
-            margin: const pw.EdgeInsets.all(10),
-            build: (pw.Context context) {
-              return pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Center(child: pw.Text('BULK ORDER KOT', style: fontLarge.copyWith(fontSize: 16))),
-                    pw.Center(child: pw.Text('--- KITCHEN TICKET ---', style: fontMed)),
-                    pw.SizedBox(height: 8),
-                    pw.Divider(thickness: 2),
-                    pw.SizedBox(height: 8),
+            final String formattedDate =
+                DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
 
-                    pw.Text('Event: ${order.eventName}', style: fontLarge),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Date/Time: $formattedDate', style: fontMedBold),
-                    pw.Text('Party Size: ${order.partySize}', style: fontMedBold),
-                    pw.SizedBox(height: 8),
-                    pw.Divider(thickness: 1),
-                    pw.SizedBox(height: 8),
-
-                    ...order.lineItems.map((item) {
-                      return pw.Padding(
-                          padding: const pw.EdgeInsets.symmetric(vertical: 4),
-                          child: pw.Row(
-                              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                              children: [
-                                pw.Expanded(
-                                  child: pw.Column(
-                                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                                    children: [
-                                      pw.Text(item.menuItemName, style: fontLarge),
-                                      if (item.notes != null && item.notes!.isNotEmpty)
-                                        pw.Text('Note: ${item.notes}', style: fontMed.copyWith(fontStyle: pw.FontStyle.italic)),
-                                    ],
-                                  ),
-                                ),
-                                pw.Text('x${item.quantity}', style: fontLarge.copyWith(fontSize: 16)),
-                              ]));
-                    }),
-
-                    pw.SizedBox(height: 8),
-                    pw.Divider(thickness: 1),
-
-                    if (order.notes != null && order.notes!.isNotEmpty) ...[
-                      pw.SizedBox(height: 8),
-                      pw.Container(
-                          padding: const pw.EdgeInsets.all(8),
-                          decoration: pw.BoxDecoration(
-                              border: pw.Border.all(color: PdfColors.grey600, width: 1),
-                              borderRadius: pw.BorderRadius.circular(4)),
-                          child: pw.Column(
-                              crossAxisAlignment: pw.CrossAxisAlignment.start,
-                              children: [
-                                pw.Text('EVENT NOTES:', style: fontMedBold),
-                                pw.SizedBox(height: 4),
-                                pw.Text(order.notes!, style: fontMed),
-                              ])),
-                    ],
-                    pw.SizedBox(height: 12),
-                    pw.Center(
-                        child: pw.Text(
-                            'Total Items: ${order.lineItems.fold<int>(0, (sum, i) => sum + i.quantity)}',
-                            style: fontSmall)),
-                  ]);
-            }));
-        return pdf.save();
-      });
+            pdf.addPage(pw.Page(
+                pageFormat: PdfPageFormat.roll80,
+                margin: const pw.EdgeInsets.all(10),
+                build: (pw.Context context) {
+                  return pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Center(
+                            child: pw.Text('BULK ORDER KOT',
+                                style: fontLarge.copyWith(fontSize: 16))),
+                        pw.Center(
+                            child: pw.Text('--- KITCHEN TICKET ---',
+                                style: fontMed)),
+                        pw.SizedBox(height: 8),
+                        pw.Divider(thickness: 2),
+                        pw.SizedBox(height: 8),
+                        pw.Text('Event: ${order.eventName}', style: fontLarge),
+                        pw.SizedBox(height: 4),
+                        pw.Text('Date/Time: $formattedDate',
+                            style: fontMedBold),
+                        pw.Text('Party Size: ${order.partySize}',
+                            style: fontMedBold),
+                        pw.SizedBox(height: 8),
+                        pw.Divider(thickness: 1),
+                        pw.SizedBox(height: 8),
+                        ...order.lineItems.map((item) {
+                          return pw.Padding(
+                              padding:
+                                  const pw.EdgeInsets.symmetric(vertical: 4),
+                              child: pw.Row(
+                                  mainAxisAlignment:
+                                      pw.MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    pw.Expanded(
+                                      child: pw.Column(
+                                        crossAxisAlignment:
+                                            pw.CrossAxisAlignment.start,
+                                        children: [
+                                          pw.Text(item.menuItemName,
+                                              style: fontLarge),
+                                          if (item.notes != null &&
+                                              item.notes!.isNotEmpty)
+                                            pw.Text('Note: ${item.notes}',
+                                                style: fontMed.copyWith(
+                                                    fontStyle:
+                                                        pw.FontStyle.italic)),
+                                        ],
+                                      ),
+                                    ),
+                                    pw.Text('x${item.quantity}',
+                                        style:
+                                            fontLarge.copyWith(fontSize: 16)),
+                                  ]));
+                        }),
+                        pw.SizedBox(height: 8),
+                        pw.Divider(thickness: 1),
+                        if (order.notes != null && order.notes!.isNotEmpty) ...[
+                          pw.SizedBox(height: 8),
+                          pw.Container(
+                              padding: const pw.EdgeInsets.all(8),
+                              decoration: pw.BoxDecoration(
+                                  border: pw.Border.all(
+                                      color: PdfColors.grey600, width: 1),
+                                  borderRadius: pw.BorderRadius.circular(4)),
+                              child: pw.Column(
+                                  crossAxisAlignment:
+                                      pw.CrossAxisAlignment.start,
+                                  children: [
+                                    pw.Text('EVENT NOTES:', style: fontMedBold),
+                                    pw.SizedBox(height: 4),
+                                    pw.Text(order.notes!, style: fontMed),
+                                  ])),
+                        ],
+                        pw.SizedBox(height: 12),
+                        pw.Center(
+                            child: pw.Text(
+                                'Total Items: ${order.lineItems.fold<int>(0, (sum, i) => sum + i.quantity)}',
+                                style: fontSmall)),
+                      ]);
+                }));
+            return pdf.save();
+          });
     } catch (e, st) {
       debugPrint("Error printing bulk order KOT: $e $st");
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("KOT Print Error: $e")));
+        showAppErrorDialog(context, Exception("KOT Print Error: $e"));
       }
     }
   }
@@ -1370,69 +1504,70 @@ class PrintingService {
     try {
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
-      
+
       final pw.ImageProvider? logoImage = _cachedLogo != null
           ? pw.MemoryImage(_cachedLogo!.buffer.asUint8List(
               _cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes))
           : null;
 
       await Printing.layoutPdf(
-        name: "QR_${tableName.replaceAll(' ', '_')}",
-        onLayout: (PdfPageFormat format) async {
-        final pdf = pw.Document();
-        pdf.addPage(pw.Page(
-            pageFormat: PdfPageFormat.roll80,
-            margin: const pw.EdgeInsets.all(10),
-            build: (pw.Context context) {
-              return pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.center,
-                  children: [
-                    if (logoImage != null)
-                      pw.Container(
-                        height: 50,
-                        width: 50,
-                        margin: const pw.EdgeInsets.only(bottom: 10),
-                        child: pw.Image(logoImage),
-                      ),
-                    pw.Text("ORDER FROM YOUR PHONE",
-                        style: pw.TextStyle(
-                            font: regularFont,
-                            fontSize: 10,
-                            fontWeight: pw.FontWeight.bold)),
-                    pw.SizedBox(height: 10),
-                    pw.Container(
-                      width: 140,
-                      height: 140,
-                      child: pw.BarcodeWidget(
-                        barcode: pw.Barcode.qrCode(),
-                        data: qrUrl,
-                        drawText: false,
-                      ),
-                    ),
-                    pw.SizedBox(height: 10),
-                    pw.Text(tableName,
-                        style: pw.TextStyle(
-                            font: regularFont,
-                            fontSize: 16,
-                            fontWeight: pw.FontWeight.bold)),
-                    pw.SizedBox(height: 5),
-                    pw.Text("Scan to view menu & order",
-                        style: pw.TextStyle(font: regularFont, fontSize: 9)),
-                    pw.SizedBox(height: 2),
-                    pw.Text("www.mitran-restaurant.com",
-                        style: pw.TextStyle(font: regularFont, fontSize: 7, color: PdfColors.grey700)),
-                  ]);
-            }));
-        return pdf.save();
-      });
+          name: "QR_${tableName.replaceAll(' ', '_')}",
+          onLayout: (PdfPageFormat format) async {
+            final pdf = pw.Document();
+            pdf.addPage(pw.Page(
+                pageFormat: PdfPageFormat.roll80,
+                margin: const pw.EdgeInsets.all(10),
+                build: (pw.Context context) {
+                  return pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        if (logoImage != null)
+                          pw.Container(
+                            height: 50,
+                            width: 50,
+                            margin: const pw.EdgeInsets.only(bottom: 10),
+                            child: pw.Image(logoImage),
+                          ),
+                        pw.Text("ORDER FROM YOUR PHONE",
+                            style: pw.TextStyle(
+                                font: regularFont,
+                                fontSize: 10,
+                                fontWeight: pw.FontWeight.bold)),
+                        pw.SizedBox(height: 10),
+                        pw.Container(
+                          width: 140,
+                          height: 140,
+                          child: pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: qrUrl,
+                            drawText: false,
+                          ),
+                        ),
+                        pw.SizedBox(height: 10),
+                        pw.Text(tableName,
+                            style: pw.TextStyle(
+                                font: regularFont,
+                                fontSize: 16,
+                                fontWeight: pw.FontWeight.bold)),
+                        pw.SizedBox(height: 5),
+                        pw.Text("Scan to view menu & order",
+                            style:
+                                pw.TextStyle(font: regularFont, fontSize: 9)),
+                        pw.SizedBox(height: 2),
+                        pw.Text("www.mitran-restaurant.com",
+                            style: pw.TextStyle(
+                                font: regularFont,
+                                fontSize: 7,
+                                color: PdfColors.grey700)),
+                      ]);
+                }));
+            return pdf.save();
+          });
     } catch (e) {
       debugPrint("🔴 Error printing QR: $e");
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Print Error: $e"), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception("Print Error: $e"));
       }
     }
   }
 }
-

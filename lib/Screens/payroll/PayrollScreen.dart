@@ -79,6 +79,9 @@ class _PayrollScreenState extends State<PayrollScreen>
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final primaryColor = colors.primary;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 720;
+    final horizontalPadding = isCompact ? 16.0 : 32.0;
 
     return Container(
       color: colors.pageBackground,
@@ -91,7 +94,12 @@ class _PayrollScreenState extends State<PayrollScreen>
 
           // ── Tab Bar ──────────────────────────────────────────────────────
           Container(
-            margin: const EdgeInsets.fromLTRB(32, 32, 32, 16),
+            margin: EdgeInsets.fromLTRB(
+              horizontalPadding,
+              isCompact ? 16 : 32,
+              horizontalPadding,
+              16,
+            ),
             decoration: BoxDecoration(
               color: colors.surfaceSubtle,
               borderRadius: BorderRadius.circular(12),
@@ -101,6 +109,7 @@ class _PayrollScreenState extends State<PayrollScreen>
                 Expanded(
                   child: TabBar(
                     controller: _tabController,
+                    isScrollable: isCompact,
                     indicator: BoxDecoration(
                       color: primaryColor,
                       borderRadius: BorderRadius.circular(10),
@@ -152,8 +161,15 @@ class _PayrollScreenState extends State<PayrollScreen>
   }
 
   Widget _buildHeader(BuildContext context, Color primaryColor) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 720;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 32, 32, 24),
+      padding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 32,
+        isCompact ? 20 : 32,
+        isCompact ? 16 : 32,
+        isCompact ? 16 : 24,
+      ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -167,7 +183,8 @@ class _PayrollScreenState extends State<PayrollScreen>
                   style: Theme.of(context).textTheme.headlineLarge?.copyWith(
                         fontWeight: FontWeight.w900,
                         letterSpacing: 0,
-                        fontSize: 36,
+                        fontSize: isCompact ? 28 : 36,
+                        color: context.appColors.primary,
                       ),
                 ),
                 Text(

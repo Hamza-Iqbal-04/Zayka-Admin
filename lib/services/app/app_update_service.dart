@@ -3,6 +3,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../Widgets/AppErrorDialog.dart';
+
 // Conditional imports for web-only APIs
 import 'app_update_web_stub.dart'
     if (dart.library.js_interop) 'app_update_web_impl.dart' as web_update;
@@ -22,11 +24,15 @@ class AppUpdateService {
   static const String _configDoc = 'app_config';
   static const String _forceUpdateField = 'force_update';
   static const String _localVersionKey = 'last_known_build_version';
+  static const Duration _shutdownSuppressionWindow = Duration(seconds: 45);
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   StreamSubscription<DocumentSnapshot>? _subscription;
   int _lastKnownVersion = 0;
   bool _isInitialized = false;
+  bool _baselineInitialized = false;
+  bool _isReloading = false;
+  DateTime? _sessionStartedAt;
 
   // ── Singleton ──
   static final AppUpdateService _instance = AppUpdateService._internal();
@@ -39,6 +45,7 @@ class AppUpdateService {
     if (!kIsWeb) return; // Only relevant for web deployments
     if (_isInitialized) return;
     _isInitialized = true;
+    _sessionStartedAt = DateTime.now();
 
     // Load the last-known version from local storage
     try {
@@ -51,46 +58,139 @@ class AppUpdateService {
     debugPrint(
         '🔄 [AppUpdateService] Listening for force-update signals (current: $_lastKnownVersion)');
 
-    _subscription = _db
-        .collection(_configDoc)
-        .doc(_forceUpdateField)
-        .snapshots()
-        .listen(_onSnapshot, onError: (e) {
-      debugPrint('⚠️ [AppUpdateService] Listener error: $e');
-    });
+    // Delay listener attachment to prevent JS SDK assertion errors during hot restarts
+    await Future.delayed(const Duration(seconds: 3));
+    if (!_isInitialized || _isReloading) return;
+
+    try {
+      final docRef = _db.collection(_configDoc).doc(_forceUpdateField);
+      final currentSnapshot = await docRef.get();
+      if (currentSnapshot.exists) {
+        final currentData = currentSnapshot.data();
+        final remoteBuildVersion =
+            _parseBuildVersion(currentData?['buildVersion']);
+        final reason = currentData?['reason'] as String?;
+        final triggeredThisSession =
+            _wasTriggeredAfterSessionStart(currentData, remoteBuildVersion);
+
+        if (_lastKnownVersion > 0 && remoteBuildVersion > _lastKnownVersion) {
+          _baselineInitialized = true;
+          await _reloadForVersion(remoteBuildVersion, reason);
+          return;
+        }
+
+        if (_lastKnownVersion == 0 &&
+            remoteBuildVersion > 0 &&
+            triggeredThisSession) {
+          _baselineInitialized = true;
+          await _reloadForVersion(remoteBuildVersion, reason);
+          return;
+        }
+
+        if (remoteBuildVersion > _lastKnownVersion) {
+          await _saveLocalVersion(remoteBuildVersion);
+        }
+      }
+      _baselineInitialized = true;
+
+      await _cancelListener();
+      _subscription = docRef.snapshots().listen((snapshot) {
+        unawaited(_onSnapshot(snapshot));
+      }, onError: (e) {
+        if (AppErrorDialog.shouldSuppress(e)) return;
+        debugPrint('⚠️ [AppUpdateService] Listener error: $e');
+      });
+    } catch (e) {
+      if (AppErrorDialog.shouldSuppress(e)) return;
+      debugPrint('⚠️ [AppUpdateService] Exception attaching listener: $e');
+    }
   }
 
-  void _onSnapshot(DocumentSnapshot snapshot) async {
-    if (!snapshot.exists) return;
+  Future<void> _onSnapshot(DocumentSnapshot snapshot) async {
+    try {
+      if (!snapshot.exists) return;
 
-    final data = snapshot.data() as Map<String, dynamic>?;
-    if (data == null) return;
+      final data = snapshot.data() as Map<String, dynamic>?;
+      if (data == null) return;
 
-    final int remoteBuildVersion = data['buildVersion'] as int? ?? 0;
-    final String? reason = data['reason'] as String?;
+      final int remoteBuildVersion = _parseBuildVersion(data['buildVersion']);
+      final String? reason = data['reason'] as String?;
+      if (remoteBuildVersion <= 0 || _isReloading) return;
 
-    debugPrint(
-        '🔄 [AppUpdateService] Remote buildVersion: $remoteBuildVersion, local: $_lastKnownVersion');
-
-    // First time — just record the version, don't reload
-    if (_lastKnownVersion == 0) {
-      _lastKnownVersion = remoteBuildVersion;
-      await _saveLocalVersion(remoteBuildVersion);
-      return;
-    }
-
-    // If remote is newer, trigger cache clear + reload
-    if (remoteBuildVersion > _lastKnownVersion) {
       debugPrint(
-          '🚀 [AppUpdateService] New version detected! Clearing cache and reloading...');
-      debugPrint('📝 Reason: ${reason ?? "No reason provided"}');
+          '🔄 [AppUpdateService] Remote buildVersion: $remoteBuildVersion, local: $_lastKnownVersion');
 
-      // Save the new version BEFORE reloading to prevent reload loops
-      await _saveLocalVersion(remoteBuildVersion);
+      // If the listener starts without a readable baseline (network race,
+      // first install, or cleared local state), record the first snapshot only.
+      if (!_baselineInitialized && _lastKnownVersion == 0) {
+        _baselineInitialized = true;
+        _lastKnownVersion = remoteBuildVersion;
+        await _saveLocalVersion(remoteBuildVersion);
+        return;
+      }
 
-      // Clear cache and reload (web-only)
-      web_update.clearCacheAndReload();
+      // If remote is newer, trigger cache clear + reload
+      if (remoteBuildVersion > _lastKnownVersion) {
+        await _reloadForVersion(remoteBuildVersion, reason);
+      }
+    } catch (e) {
+      if (AppErrorDialog.shouldSuppress(e)) return;
+      debugPrint('⚠️ [AppUpdateService] Snapshot handling error: $e');
     }
+  }
+
+  Future<void> _reloadForVersion(int remoteBuildVersion, String? reason) async {
+    if (_isReloading || remoteBuildVersion <= 0) return;
+    _isReloading = true;
+    AppErrorDialog.suppressTransientErrors(
+      duration: _shutdownSuppressionWindow,
+      reason: 'force update reload',
+    );
+    debugPrint(
+        '🚀 [AppUpdateService] New version detected! Clearing cache and reloading...');
+    debugPrint('📝 Reason: ${reason ?? "No reason provided"}');
+
+    await _cancelListener();
+
+    // Save the new version BEFORE reloading to prevent reload loops if the
+    // browser refuses one of the cache-clear operations.
+    await _saveLocalVersion(remoteBuildVersion);
+
+    try {
+      await web_update.clearCacheAndReload();
+    } catch (e) {
+      if (AppErrorDialog.isFirebaseShutdownNoise(e)) return;
+      AppErrorDialog.clearTransientSuppression();
+      _isReloading = false;
+      debugPrint('⚠️ [AppUpdateService] Reload failed: $e');
+      rethrow;
+    }
+  }
+
+  int _parseBuildVersion(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
+  }
+
+  bool _wasTriggeredAfterSessionStart(
+    Map<String, dynamic>? data,
+    int remoteBuildVersion,
+  ) {
+    final startedAt = _sessionStartedAt;
+    if (startedAt == null || data == null) return false;
+
+    final triggeredAt = data['triggeredAt'];
+    if (triggeredAt is Timestamp) {
+      return triggeredAt.toDate().isAfter(
+            startedAt.subtract(const Duration(seconds: 2)),
+          );
+    }
+
+    if (remoteBuildVersion <= 0) return false;
+    return remoteBuildVersion >
+        startedAt.subtract(const Duration(seconds: 2)).millisecondsSinceEpoch;
   }
 
   Future<void> _saveLocalVersion(int version) async {
@@ -103,6 +203,19 @@ class AppUpdateService {
     }
   }
 
+  Future<void> _cancelListener() async {
+    final subscription = _subscription;
+    _subscription = null;
+    if (subscription == null) return;
+
+    try {
+      await subscription.cancel();
+    } catch (e) {
+      if (AppErrorDialog.shouldSuppress(e)) return;
+      debugPrint('⚠️ [AppUpdateService] Error cancelling listener: $e');
+    }
+  }
+
   /// Triggers a force update for ALL active clients.
   /// Only call this from admin/super_admin context.
   Future<void> triggerForceUpdate({
@@ -110,22 +223,55 @@ class AppUpdateService {
     String reason = 'App updated',
   }) async {
     final buildVersion = DateTime.now().millisecondsSinceEpoch;
+    final shouldReloadCurrentClient = kIsWeb;
 
-    await _db.collection(_configDoc).doc(_forceUpdateField).set({
-      'buildVersion': buildVersion,
-      'triggeredBy': triggeredBy,
-      'triggeredAt': FieldValue.serverTimestamp(),
-      'reason': reason,
-    });
+    if (shouldReloadCurrentClient) {
+      AppErrorDialog.suppressTransientErrors(
+        duration: _shutdownSuppressionWindow,
+        reason: 'force update trigger',
+      );
+      // Avoid observing our own local Firestore write before the write future
+      // completes. The triggering browser reloads explicitly after success.
+      await _cancelListener();
+    }
+
+    try {
+      await _db.collection(_configDoc).doc(_forceUpdateField).set({
+        'buildVersion': buildVersion,
+        'triggerId': buildVersion.toString(),
+        'triggeredBy': triggeredBy,
+        'triggeredAt': FieldValue.serverTimestamp(),
+        'reason': reason,
+        'action': 'clear_cache_and_reload',
+        'clearCache': true,
+        'reloadActiveClients': true,
+        'schemaVersion': 2,
+      }).timeout(const Duration(seconds: 20));
+    } catch (e) {
+      if (AppErrorDialog.isFirebaseShutdownNoise(e)) return;
+      AppErrorDialog.clearTransientSuppression();
+      if (shouldReloadCurrentClient) {
+        _isInitialized = false;
+        _baselineInitialized = false;
+        unawaited(startListening());
+      }
+      rethrow;
+    }
 
     debugPrint(
         '✅ [AppUpdateService] Force update triggered: $buildVersion by $triggeredBy');
+
+    if (shouldReloadCurrentClient) {
+      await _reloadForVersion(buildVersion, reason);
+    }
   }
 
   /// Stops listening for force-update signals.
   void dispose() {
-    _subscription?.cancel();
-    _subscription = null;
+    unawaited(_cancelListener());
     _isInitialized = false;
+    _baselineInitialized = false;
+    _isReloading = false;
+    _sessionStartedAt = null;
   }
 }

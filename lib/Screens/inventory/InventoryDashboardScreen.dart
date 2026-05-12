@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../Models/IngredientModel.dart';
+import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/inventory_service.dart';
@@ -31,6 +33,7 @@ import '../../utils/currency_formatter.dart';
 import '../../Widgets/AppScreenHeader.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
+import '../../services/inventory/menu_item_stock_assessment_service.dart';
 
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {
@@ -72,7 +75,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     'Stock List',
     'Stocktake',
     'Waste',
-    'Variance',
+    'Audit',
     'Categories',
     'Menu Items',
     'Recipes',
@@ -113,6 +116,10 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     Color backgroundColor = Colors.red,
   }) {
     if (!mounted) {
+      return;
+    }
+    if (backgroundColor == Colors.red) {
+      showAppErrorDialog(context, Exception(message));
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1933,350 +1940,377 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
       query = db.collection('menu_categories').orderBy('sortOrder');
     }
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: db.collection('menu_categories').snapshots(),
-      builder: (context, catSnap) {
-        final catMap = <String, String>{};
-        if (catSnap.hasData) {
-          for (var doc in catSnap.data!.docs) {
-            catMap[doc.id] =
-                (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'add_category_fab',
+        onPressed: () => showDialog(
+          context: context,
+          builder: (_) => const CategoryDialog(),
+        ),
+        backgroundColor: Theme.of(context).colorScheme.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Category',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        elevation: 4,
+      ),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: db.collection('menu_categories').snapshots(),
+        builder: (context, catSnap) {
+          final catMap = <String, String>{};
+          if (catSnap.hasData) {
+            for (var doc in catSnap.data!.docs) {
+              catMap[doc.id] =
+                  (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
+            }
           }
-        }
-        return StreamBuilder<QuerySnapshot>(
-          stream: query.snapshots(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return Center(
-                child: CircularProgressIndicator(
-                    color: Theme.of(context).colorScheme.primary),
-              );
-            }
-            if (snapshot.hasError) {
-              return Center(
-                child: Text(
-                  'Unable to load categories: ${snapshot.error}',
-                  style: const TextStyle(color: Colors.red),
-                ),
-              );
-            }
-            final docs = snapshot.data?.docs ?? [];
-            final filtered = docs.where((doc) {
-              final data = doc.data() as Map<String, dynamic>;
-              final name = (data['name'] ?? '').toString().toLowerCase();
-              final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
-              return name.contains(widget.searchQuery) ||
-                  nameAr.contains(widget.searchQuery);
-            }).toList();
+          return StreamBuilder<QuerySnapshot>(
+            stream: query.snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return Center(
+                  child: CircularProgressIndicator(
+                      color: Theme.of(context).colorScheme.primary),
+                );
+              }
+              if (snapshot.hasError) {
+                return Center(
+                  child: Text(
+                    'Unable to load categories: ${snapshot.error}',
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                );
+              }
+              final docs = snapshot.data?.docs ?? [];
+              final filtered = docs.where((doc) {
+                final data = doc.data() as Map<String, dynamic>;
+                final name = (data['name'] ?? '').toString().toLowerCase();
+                final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
+                return name.contains(widget.searchQuery) ||
+                    nameAr.contains(widget.searchQuery);
+              }).toList();
 
-            if (filtered.isEmpty) {
-              return Center(
-                child: Text(
-                  widget.searchQuery.isNotEmpty
-                      ? 'No categories match your search.'
-                      : 'No categories found.',
-                  style: TextStyle(
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.color
-                          ?.withOpacity(0.6)),
-                ),
-              );
-            }
-
-            // ─── Table layout ─────────────────────────────────────────
-            final isDarkCat = Theme.of(context).brightness == Brightness.dark;
-            final catCardBg =
-                isDarkCat ? const Color(0xFF303134) : Colors.white;
-            final catGlassBorder = isDarkCat
-                ? const Color(0xFF3C4043).withOpacity(0.15)
-                : Colors.black.withOpacity(0.06);
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: catCardBg,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: catGlassBorder, width: 1),
-                  boxShadow: [
-                    BoxShadow(
-                      color: isDarkCat
-                          ? Colors.black.withOpacity(0.25)
-                          : Colors.black.withOpacity(0.06),
-                      blurRadius: 32,
-                      spreadRadius: -4,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  children: [
-                    // Header row
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 14),
-                      decoration: BoxDecoration(
+              if (filtered.isEmpty) {
+                return Center(
+                  child: Text(
+                    widget.searchQuery.isNotEmpty
+                        ? 'No categories match your search.'
+                        : 'No categories found.',
+                    style: TextStyle(
                         color: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withOpacity(0.05),
-                        borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(24)),
-                      ),
-                      child: Row(children: [
-                        SizedBox(width: 52), // image col
-                        Expanded(
-                            flex: 3,
-                            child: Text('CATEGORY NAME',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        Expanded(
-                            flex: 1,
-                            child: Text('SORT',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        Expanded(
-                            flex: 1,
-                            child: Text('BRANCHES',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        Expanded(
-                            flex: 1,
-                            child: Text('STATUS',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        SizedBox(
-                            width: 100,
-                            child: Text('ACTIONS',
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                      ]),
-                    ),
-                    // Data rows
-                    ...filtered.map((category) {
-                      final data = category.data() as Map<String, dynamic>;
-                      final isActive = data['isActive'] ?? false;
-                      final imageUrl = data['imageUrl'] as String? ?? '';
-                      final name = data['name'] ?? 'Unnamed';
-                      final nameAr = data['name_ar'] as String? ?? '';
-                      final sortOrder = data['sortOrder'] ?? 0;
-                      final branchIds =
-                          List<String>.from(data['branchIds'] ?? []);
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.6)),
+                  ),
+                );
+              }
 
-                      return Container(
+              // ─── Table layout ─────────────────────────────────────────
+              final isDarkCat = Theme.of(context).brightness == Brightness.dark;
+              final catCardBg =
+                  isDarkCat ? const Color(0xFF303134) : Colors.white;
+              final catGlassBorder = isDarkCat
+                  ? const Color(0xFF3C4043).withOpacity(0.15)
+                  : Colors.black.withOpacity(0.06);
+              return SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: catCardBg,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: catGlassBorder, width: 1),
+                    boxShadow: [
+                      BoxShadow(
+                        color: isDarkCat
+                            ? Colors.black.withOpacity(0.25)
+                            : Colors.black.withOpacity(0.06),
+                        blurRadius: 32,
+                        spreadRadius: -4,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    children: [
+                      // Header row
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 14),
                         decoration: BoxDecoration(
-                          border: Border(
-                              top: BorderSide(
-                                  color: Theme.of(context).dividerColor,
-                                  width: 0.5)),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.05),
+                          borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(24)),
                         ),
-                        child: Material(
-                          color: Colors.transparent,
-                          child: InkWell(
-                            onTap: () => showDialog(
-                                context: context,
-                                builder: (_) => CategoryDialog(doc: category)),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 20, vertical: 14),
-                              child: Row(children: [
-                                // Image
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  margin: const EdgeInsets.only(right: 12),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(8),
-                                    color: const Color(0xFF8AB4F8)
-                                        .withOpacity(0.08),
+                        child: Row(children: [
+                          SizedBox(width: 52), // image col
+                          Expanded(
+                              flex: 3,
+                              child: Text('CATEGORY NAME',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          Expanded(
+                              flex: 1,
+                              child: Text('SORT',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          Expanded(
+                              flex: 1,
+                              child: Text('BRANCHES',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          Expanded(
+                              flex: 1,
+                              child: Text('STATUS',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          SizedBox(
+                              width: 100,
+                              child: Text('ACTIONS',
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                        ]),
+                      ),
+                      // Data rows
+                      ...filtered.map((category) {
+                        final data = category.data() as Map<String, dynamic>;
+                        final isActive = data['isActive'] ?? false;
+                        final imageUrl = data['imageUrl'] as String? ?? '';
+                        final name = data['name'] ?? 'Unnamed';
+                        final nameAr = data['name_ar'] as String? ?? '';
+                        final sortOrder = data['sortOrder'] ?? 0;
+                        final branchIds =
+                            List<String>.from(data['branchIds'] ?? []);
+
+                        return Container(
+                          decoration: BoxDecoration(
+                            border: Border(
+                                top: BorderSide(
+                                    color: Theme.of(context).dividerColor,
+                                    width: 0.5)),
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: () => showDialog(
+                                  context: context,
+                                  builder: (_) =>
+                                      CategoryDialog(doc: category)),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 20, vertical: 14),
+                                child: Row(children: [
+                                  // Image
+                                  Container(
+                                    width: 40,
+                                    height: 40,
+                                    margin: const EdgeInsets.only(right: 12),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(8),
+                                      color: const Color(0xFF8AB4F8)
+                                          .withOpacity(0.08),
+                                    ),
+                                    child: imageUrl.isNotEmpty
+                                        ? AppCachedImage(
+                                            imageUrl: imageUrl,
+                                            width: 40,
+                                            height: 40,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            fallbackIcon:
+                                                Icons.category_rounded,
+                                            fallbackColor:
+                                                const Color(0xFF8AB4F8),
+                                            backgroundColor:
+                                                const Color(0xFF8AB4F8)
+                                                    .withOpacity(0.08),
+                                          )
+                                        : const Icon(Icons.category_rounded,
+                                            color: Color(0xFF8AB4F8), size: 20),
                                   ),
-                                  child: imageUrl.isNotEmpty
-                                      ? ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          child: Image.network(imageUrl,
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (_, __, ___) =>
-                                                  const Icon(
-                                                      Icons.category_rounded,
-                                                      color: Color(0xFF8AB4F8),
-                                                      size: 20)),
-                                        )
-                                      : const Icon(Icons.category_rounded,
-                                          color: Color(0xFF8AB4F8), size: 20),
-                                ),
-                                // Name
-                                Expanded(
-                                    flex: 3,
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(name,
-                                            style: TextStyle(
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 14,
-                                                color: Theme.of(context)
-                                                    .textTheme
-                                                    .bodyLarge
-                                                    ?.color),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis),
-                                        if (nameAr.isNotEmpty)
-                                          Text(nameAr,
+                                  // Name
+                                  Expanded(
+                                      flex: 3,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(name,
                                               style: TextStyle(
-                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 14,
                                                   color: Theme.of(context)
                                                       .textTheme
-                                                      .bodyMedium
-                                                      ?.color
-                                                      ?.withOpacity(0.6)),
+                                                      .bodyLarge
+                                                      ?.color),
                                               maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              textDirection: TextDirection.rtl),
-                                      ],
-                                    )),
-                                // Sort Order
-                                Expanded(
-                                    flex: 1,
-                                    child: Text('$sortOrder',
-                                        style: TextStyle(
-                                            fontSize: 13,
-                                            color: Theme.of(context)
-                                                .textTheme
-                                                .bodyMedium
-                                                ?.color
-                                                ?.withOpacity(0.6)))),
-                                // Branches
-                                Expanded(
-                                    flex: 1,
-                                    child: Text('${branchIds.length}',
-                                        style: TextStyle(
-                                            fontSize: 13,
-                                            color: Theme.of(context)
-                                                .textTheme
-                                                .bodyMedium
-                                                ?.color
-                                                ?.withOpacity(0.6)))),
-                                // Status
-                                Expanded(
-                                    flex: 1,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: isActive
-                                            ? Colors.green.withOpacity(0.08)
-                                            : Colors.red.withOpacity(0.08),
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Container(
-                                                width: 6,
-                                                height: 6,
-                                                decoration: BoxDecoration(
-                                                    shape: BoxShape.circle,
-                                                    color: isActive
-                                                        ? Colors.green
-                                                        : Colors.red)),
-                                            const SizedBox(width: 6),
-                                            Text(
-                                                isActive
-                                                    ? 'Active'
-                                                    : 'Inactive',
+                                              overflow: TextOverflow.ellipsis),
+                                          if (nameAr.isNotEmpty)
+                                            Text(nameAr,
                                                 style: TextStyle(
                                                     fontSize: 12,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: isActive
-                                                        ? Colors.green.shade700
-                                                        : Colors.red.shade700)),
-                                          ]),
-                                    )),
-                                // Actions
-                                SizedBox(
-                                    width: 100,
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        IconButton(
-                                          icon: const Icon(Icons.edit_outlined,
-                                              size: 18),
-                                          color: const Color(0xFF8AB4F8),
-                                          onPressed: () => showDialog(
-                                              context: context,
-                                              builder: (_) => CategoryDialog(
-                                                  doc: category)),
-                                          tooltip: 'Edit',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                              minWidth: 36, minHeight: 36),
+                                                    color: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyMedium
+                                                        ?.color
+                                                        ?.withOpacity(0.6)),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textDirection:
+                                                    TextDirection.rtl),
+                                        ],
+                                      )),
+                                  // Sort Order
+                                  Expanded(
+                                      flex: 1,
+                                      child: Text('$sortOrder',
+                                          style: TextStyle(
+                                              fontSize: 13,
+                                              color: Theme.of(context)
+                                                  .textTheme
+                                                  .bodyMedium
+                                                  ?.color
+                                                  ?.withOpacity(0.6)))),
+                                  // Branches
+                                  Expanded(
+                                      flex: 1,
+                                      child: Text('${branchIds.length}',
+                                          style: TextStyle(
+                                              fontSize: 13,
+                                              color: Theme.of(context)
+                                                  .textTheme
+                                                  .bodyMedium
+                                                  ?.color
+                                                  ?.withOpacity(0.6)))),
+                                  // Status
+                                  Expanded(
+                                      flex: 1,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: isActive
+                                              ? Colors.green.withOpacity(0.08)
+                                              : Colors.red.withOpacity(0.08),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
                                         ),
-                                        IconButton(
-                                          icon: const Icon(
-                                              Icons.delete_outline_rounded,
-                                              size: 18),
-                                          color: Colors.red.shade400,
-                                          onPressed: () => _deleteDoc(
-                                              context, category, 'Category'),
-                                          tooltip: 'Delete',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                              minWidth: 36, minHeight: 36),
-                                        ),
-                                      ],
-                                    )),
-                              ]),
+                                        child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  decoration: BoxDecoration(
+                                                      shape: BoxShape.circle,
+                                                      color: isActive
+                                                          ? Colors.green
+                                                          : Colors.red)),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                  isActive
+                                                      ? 'Active'
+                                                      : 'Inactive',
+                                                  style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: isActive
+                                                          ? Colors
+                                                              .green.shade700
+                                                          : Colors
+                                                              .red.shade700)),
+                                            ]),
+                                      )),
+                                  // Actions
+                                  SizedBox(
+                                      width: 100,
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.end,
+                                        children: [
+                                          IconButton(
+                                            icon: const Icon(
+                                                Icons.edit_outlined,
+                                                size: 18),
+                                            color: const Color(0xFF8AB4F8),
+                                            onPressed: () => showDialog(
+                                                context: context,
+                                                builder: (_) => CategoryDialog(
+                                                    doc: category)),
+                                            tooltip: 'Edit',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                                minWidth: 36, minHeight: 36),
+                                          ),
+                                          IconButton(
+                                            icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                                size: 18),
+                                            color: Colors.red.shade400,
+                                            onPressed: () => _deleteDoc(
+                                                context, category, 'Category'),
+                                            tooltip: 'Delete',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                                minWidth: 36, minHeight: 36),
+                                          ),
+                                        ],
+                                      )),
+                                ]),
+                              ),
                             ),
                           ),
-                        ),
-                      );
-                    }),
-                  ],
+                        );
+                      }),
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
-        );
-      },
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }
@@ -2320,439 +2354,559 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
       query = db.collection('menu_items').orderBy('sortOrder');
     }
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: db.collection('menu_categories').snapshots(),
-      builder: (context, catSnap) {
-        final catMap = <String, String>{};
-        if (catSnap.hasData) {
-          for (var doc in catSnap.data!.docs) {
-            catMap[doc.id] =
-                (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'add_menu_item_fab',
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const DishEditScreenLarge()),
+        ),
+        backgroundColor: Theme.of(context).colorScheme.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Menu Item',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        elevation: 4,
+      ),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: db.collection('menu_categories').snapshots(),
+        builder: (context, catSnap) {
+          final catMap = <String, String>{};
+          if (catSnap.hasData) {
+            for (var doc in catSnap.data!.docs) {
+              catMap[doc.id] =
+                  (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
+            }
           }
-        }
-        return StreamBuilder<QuerySnapshot>(
-          stream: query.snapshots(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return Center(
-                child: CircularProgressIndicator(
-                    color: Theme.of(context).colorScheme.primary),
-              );
-            }
-            if (snapshot.hasError) {
-              return Center(
-                child: Text(
-                  'Unable to load menu items: ${snapshot.error}',
-                  style: const TextStyle(color: Colors.red),
-                ),
-              );
-            }
-            final docs = snapshot.data?.docs ?? [];
-            final filtered = docs.where((doc) {
-              final data = doc.data() as Map<String, dynamic>;
-              final name = (data['name'] ?? '').toString().toLowerCase();
-              final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
-              return name.contains(widget.searchQuery) ||
-                  nameAr.contains(widget.searchQuery);
-            }).toList();
+          return StreamBuilder<QuerySnapshot>(
+            stream: query.snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return Center(
+                  child: CircularProgressIndicator(
+                      color: Theme.of(context).colorScheme.primary),
+                );
+              }
+              if (snapshot.hasError) {
+                return Center(
+                  child: Text(
+                    'Unable to load menu items: ${snapshot.error}',
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                );
+              }
+              final docs = snapshot.data?.docs ?? [];
+              final filtered = docs.where((doc) {
+                final data = doc.data() as Map<String, dynamic>;
+                final name = (data['name'] ?? '').toString().toLowerCase();
+                final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
+                return name.contains(widget.searchQuery) ||
+                    nameAr.contains(widget.searchQuery);
+              }).toList();
 
-            if (filtered.isEmpty) {
-              return Center(
-                child: Text(
-                  widget.searchQuery.isNotEmpty
-                      ? 'No menu items match your search.'
-                      : 'No menu items found.',
-                  style: TextStyle(
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.color
-                          ?.withOpacity(0.6)),
-                ),
-              );
-            }
-
-            // ─── Table layout ─────────────────────────────────────────
-            final isDarkMenu = Theme.of(context).brightness == Brightness.dark;
-            final menuCardBg =
-                isDarkMenu ? const Color(0xFF303134) : Colors.white;
-            final menuGlassBorder = isDarkMenu
-                ? const Color(0xFF3C4043).withOpacity(0.15)
-                : Colors.black.withOpacity(0.06);
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: menuCardBg,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: menuGlassBorder, width: 1),
-                  boxShadow: [
-                    BoxShadow(
-                      color: isDarkMenu
-                          ? Colors.black.withOpacity(0.25)
-                          : Colors.black.withOpacity(0.06),
-                      blurRadius: 32,
-                      spreadRadius: -4,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  children: [
-                    // Header row
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 14),
-                      decoration: BoxDecoration(
+              if (filtered.isEmpty) {
+                return Center(
+                  child: Text(
+                    widget.searchQuery.isNotEmpty
+                        ? 'No menu items match your search.'
+                        : 'No menu items found.',
+                    style: TextStyle(
                         color: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withOpacity(0.05),
-                        borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(24)),
-                      ),
-                      child: Row(children: [
-                        SizedBox(width: 52), // image col
-                        Expanded(
-                            flex: 3,
-                            child: Text('ITEM NAME',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        Expanded(
-                            flex: 2,
-                            child: Text('CATEGORY',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        Expanded(
-                            flex: 1,
-                            child: Text('PRICE',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        Expanded(
-                            flex: 1,
-                            child: Text('STATUS',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                        SizedBox(
-                            width: 100,
-                            child: Text('ACTIONS',
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withOpacity(0.6),
-                                    letterSpacing: 0.8))),
-                      ]),
-                    ),
-                    // Data rows
-                    ...filtered.map((item) {
-                      final data = item.data() as Map<String, dynamic>;
-                      final isActive = data['isAvailable'] ?? false;
-                      final imageUrl = data['imageUrl'] as String? ?? '';
-                      final name = data['name'] ?? 'Unnamed';
-                      final nameAr = data['name_ar'] as String? ?? '';
-                      final categoryName =
-                          catMap[data['categoryId']] ?? 'Uncategorized';
-                      final price = (data['price'] ?? 0).toDouble();
-                      final discountedPrice =
-                          (data['discountedPrice'] ?? 0).toDouble();
-                      final hasDiscount =
-                          discountedPrice > 0 && discountedPrice < price;
-                      final isPopular = data['isPopular'] ?? false;
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.6)),
+                  ),
+                );
+              }
 
-                      return Container(
+              // ─── Table layout ─────────────────────────────────────────
+              final isDarkMenu =
+                  Theme.of(context).brightness == Brightness.dark;
+              final menuCardBg =
+                  isDarkMenu ? const Color(0xFF303134) : Colors.white;
+              final menuGlassBorder = isDarkMenu
+                  ? const Color(0xFF3C4043).withOpacity(0.15)
+                  : Colors.black.withOpacity(0.06);
+              return SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: menuCardBg,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: menuGlassBorder, width: 1),
+                    boxShadow: [
+                      BoxShadow(
+                        color: isDarkMenu
+                            ? Colors.black.withOpacity(0.25)
+                            : Colors.black.withOpacity(0.06),
+                        blurRadius: 32,
+                        spreadRadius: -4,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    children: [
+                      // Header row
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 14),
                         decoration: BoxDecoration(
-                          border: Border(
-                              top: BorderSide(
-                                  color: Theme.of(context).dividerColor,
-                                  width: 0.5)),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.05),
+                          borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(24)),
                         ),
-                        child: Material(
-                          color: Colors.transparent,
-                          child: InkWell(
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => DishEditScreenLarge(doc: item),
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 20, vertical: 14),
-                              child: Row(children: [
-                                // Image
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  margin: const EdgeInsets.only(right: 12),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(8),
-                                    color: Colors.amber.withOpacity(0.08),
-                                  ),
-                                  child: imageUrl.isNotEmpty
-                                      ? ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          child: Image.network(imageUrl,
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (_, __, ___) =>
-                                                  Icon(Icons.fastfood_rounded,
-                                                      color:
-                                                          Colors.amber.shade600,
-                                                      size: 20)),
-                                        )
-                                      : Icon(Icons.fastfood_rounded,
-                                          color: Colors.amber.shade600,
-                                          size: 20),
+                        child: Row(children: [
+                          SizedBox(width: 52), // image col
+                          Expanded(
+                              flex: 3,
+                              child: Text('ITEM NAME',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          Expanded(
+                              flex: 2,
+                              child: Text('CATEGORY',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          Expanded(
+                              flex: 1,
+                              child: Text('PRICE',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          Expanded(
+                              flex: 1,
+                              child: Text('STATUS',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                          SizedBox(
+                              width: 100,
+                              child: Text('ACTIONS',
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
+                        ]),
+                      ),
+                      // Data rows
+                      ...filtered.map((item) {
+                        final data = item.data() as Map<String, dynamic>;
+                        final isActive = data['isAvailable'] ?? false;
+                        final imageUrl = data['imageUrl'] as String? ?? '';
+                        final name = data['name'] ?? 'Unnamed';
+                        final nameAr = data['name_ar'] as String? ?? '';
+                        final categoryName =
+                            catMap[data['categoryId']] ?? 'Uncategorized';
+                        final price = (data['price'] ?? 0).toDouble();
+                        final discountedPrice =
+                            (data['discountedPrice'] ?? 0).toDouble();
+                        final hasDiscount =
+                            discountedPrice > 0 && discountedPrice < price;
+                        final isPopular = data['isPopular'] ?? false;
+                        final visibleBranchIds = filterBranchIds.isNotEmpty
+                            ? filterBranchIds
+                            : userScope.branchIds;
+                        final manualOutBranches = MenuItemStockAssessmentService
+                            .manualOutOfStockBranches(data);
+                        final computedOutBranches =
+                            MenuItemStockAssessmentService
+                                .computedIngredientOutOfStockBranches(data);
+                        final legacyOutBranches = MenuItemStockAssessmentService
+                            .legacyOutOfStockBranches(data);
+                        bool appliesToVisibleBranch(List<String> branches) {
+                          if (branches.isEmpty) return false;
+                          if (visibleBranchIds.isEmpty) return true;
+                          return visibleBranchIds
+                              .any((branchId) => branches.contains(branchId));
+                        }
+
+                        final isManuallyOut =
+                            appliesToVisibleBranch(manualOutBranches) ||
+                                (manualOutBranches.isEmpty &&
+                                    data['outOfStockOverrideSource'] ==
+                                        'manual' &&
+                                    appliesToVisibleBranch(legacyOutBranches));
+                        final isIngredientOut =
+                            appliesToVisibleBranch(computedOutBranches) ||
+                                (computedOutBranches.isEmpty &&
+                                    data['outOfStockOverrideSource'] !=
+                                        'manual' &&
+                                    appliesToVisibleBranch(legacyOutBranches));
+                        final isOutOfStock =
+                            isActive && (isManuallyOut || isIngredientOut);
+                        final statusLabel = !isActive
+                            ? 'Inactive'
+                            : isOutOfStock
+                                ? 'Out of Stock'
+                                : 'Active';
+                        final statusColor = !isActive
+                            ? Colors.red
+                            : isOutOfStock
+                                ? Colors.orange
+                                : Colors.green;
+
+                        return Container(
+                          decoration: BoxDecoration(
+                            border: Border(
+                                top: BorderSide(
+                                    color: Theme.of(context).dividerColor,
+                                    width: 0.5)),
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      DishEditScreenLarge(doc: item),
                                 ),
-                                // Name
-                                Expanded(
-                                    flex: 3,
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(children: [
-                                          Flexible(
-                                              child: Text(name,
-                                                  style: TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      fontSize: 14,
-                                                      color: Theme.of(context)
-                                                          .textTheme
-                                                          .bodyLarge
-                                                          ?.color),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis)),
-                                          if (isPopular) ...[
-                                            const SizedBox(width: 6),
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 20, vertical: 14),
+                                child: Row(children: [
+                                  // Image
+                                  Container(
+                                    width: 40,
+                                    height: 40,
+                                    margin: const EdgeInsets.only(right: 12),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(8),
+                                      color: Colors.amber.withOpacity(0.08),
+                                    ),
+                                    child: imageUrl.isNotEmpty
+                                        ? AppCachedImage(
+                                            imageUrl: imageUrl,
+                                            width: 40,
+                                            height: 40,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            fallbackIcon:
+                                                Icons.fastfood_rounded,
+                                            fallbackColor:
+                                                Colors.amber.shade600,
+                                            backgroundColor:
+                                                Colors.amber.withOpacity(0.08),
+                                          )
+                                        : Icon(Icons.fastfood_rounded,
+                                            color: Colors.amber.shade600,
+                                            size: 20),
+                                  ),
+                                  // Name
+                                  Expanded(
+                                      flex: 3,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(children: [
+                                            Flexible(
+                                                child: Text(name,
+                                                    style: TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        fontSize: 14,
+                                                        color: Theme.of(context)
+                                                            .textTheme
+                                                            .bodyLarge
+                                                            ?.color),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis)),
+                                            if (isPopular) ...[
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 2),
+                                                decoration: BoxDecoration(
+                                                    color: Colors.amber
+                                                        .withOpacity(0.12),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8)),
+                                                child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(Icons.star_rounded,
+                                                          size: 12,
+                                                          color: Colors
+                                                              .amber.shade700),
+                                                      const SizedBox(width: 2),
+                                                      Text('Popular',
+                                                          style: TextStyle(
+                                                              fontSize: 12,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color: Colors
+                                                                  .amber
+                                                                  .shade700)),
+                                                    ]),
+                                              ),
+                                            ],
+                                            if (isOutOfStock) ...[
+                                              const SizedBox(width: 6),
+                                              Flexible(
+                                                child: Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
                                                       horizontal: 6,
                                                       vertical: 2),
-                                              decoration: BoxDecoration(
-                                                  color: Colors.amber
-                                                      .withOpacity(0.12),
-                                                  borderRadius:
-                                                      BorderRadius.circular(8)),
-                                              child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    Icon(Icons.star_rounded,
-                                                        size: 12,
-                                                        color: Colors
-                                                            .amber.shade700),
-                                                    const SizedBox(width: 2),
-                                                    Text('Popular',
-                                                        style: TextStyle(
-                                                            fontSize: 12,
-                                                            fontWeight:
-                                                                FontWeight.w600,
-                                                            color: Colors.amber
-                                                                .shade700)),
-                                                  ]),
-                                            ),
-                                          ],
-                                        ]),
-                                        if (nameAr.isNotEmpty)
-                                          Text(nameAr,
-                                              style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: Theme.of(context)
-                                                      .textTheme
-                                                      .bodyMedium
-                                                      ?.color
-                                                      ?.withOpacity(0.6)),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              textDirection: TextDirection.rtl),
-                                      ],
-                                    )),
-                                // Category
-                                Expanded(
-                                  flex: 2,
-                                  child: categoryName.isNotEmpty
-                                      ? Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF8AB4F8)
-                                                .withOpacity(0.08),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          child: Text(categoryName,
-                                              style: const TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: Color(0xFF8AB4F8)),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis),
-                                        )
-                                      : Text('—',
-                                          style: TextStyle(
-                                              color: Theme.of(context)
-                                                  .textTheme
-                                                  .bodyMedium
-                                                  ?.color
-                                                  ?.withOpacity(0.6))),
-                                ),
-                                // Price
-                                Expanded(
-                                    flex: 1,
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          CurrencyFormatter.format((hasDiscount
-                                              ? discountedPrice
-                                              : price)),
-                                          style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              color: hasDiscount
-                                                  ? Colors.green.shade700
-                                                  : Theme.of(context)
-                                                      .textTheme
-                                                      .bodyLarge
-                                                      ?.color),
-                                        ),
-                                        if (hasDiscount)
-                                          Text(CurrencyFormatter.format(price),
-                                              style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: Theme.of(context)
-                                                      .textTheme
-                                                      .bodyMedium
-                                                      ?.color
-                                                      ?.withOpacity(0.6),
-                                                  decoration: TextDecoration
-                                                      .lineThrough)),
-                                      ],
-                                    )),
-                                // Status
-                                Expanded(
-                                    flex: 1,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: isActive
-                                            ? Colors.green.withOpacity(0.08)
-                                            : Colors.red.withOpacity(0.08),
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Container(
-                                                width: 6,
-                                                height: 6,
-                                                decoration: BoxDecoration(
-                                                    shape: BoxShape.circle,
-                                                    color: isActive
-                                                        ? Colors.green
-                                                        : Colors.red)),
-                                            const SizedBox(width: 6),
-                                            Text(
-                                                isActive
-                                                    ? 'Active'
-                                                    : 'Inactive',
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.orange
+                                                        .withOpacity(0.12),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8),
+                                                  ),
+                                                  child: Text(
+                                                    isManuallyOut
+                                                        ? 'Manual OOS'
+                                                        : 'Out of Stock',
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: Colors
+                                                          .orange.shade800,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ]),
+                                          if (nameAr.isNotEmpty)
+                                            Text(nameAr,
                                                 style: TextStyle(
                                                     fontSize: 12,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: isActive
-                                                        ? Colors.green.shade700
-                                                        : Colors.red.shade700)),
-                                          ]),
-                                    )),
-                                // Actions
-                                SizedBox(
-                                    width: 100,
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        IconButton(
-                                          icon: const Icon(Icons.edit_outlined,
-                                              size: 18),
-                                          color: const Color(0xFF8AB4F8),
-                                          onPressed: () => Navigator.push(
-                                            context,
-                                            MaterialPageRoute(
-                                              builder: (_) =>
-                                                  DishEditScreenLarge(
-                                                      doc: item),
+                                                    color: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyMedium
+                                                        ?.color
+                                                        ?.withOpacity(0.6)),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textDirection:
+                                                    TextDirection.rtl),
+                                        ],
+                                      )),
+                                  // Category
+                                  Expanded(
+                                    flex: 2,
+                                    child: LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        if (categoryName.isEmpty) {
+                                          return Text('—',
+                                              style: TextStyle(
+                                                  color: Theme.of(context)
+                                                      .textTheme
+                                                      .bodyMedium
+                                                      ?.color
+                                                      ?.withOpacity(0.6)));
+                                        }
+                                        return Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxWidth: constraints.maxWidth,
+                                            ),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFF8AB4F8)
+                                                    .withOpacity(0.08),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(categoryName,
+                                                  style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: Color(0xFF8AB4F8)),
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis),
                                             ),
                                           ),
-                                          tooltip: 'Edit',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                              minWidth: 36, minHeight: 36),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                  // Price
+                                  Expanded(
+                                      flex: 1,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            CurrencyFormatter.format(
+                                                (hasDiscount
+                                                    ? discountedPrice
+                                                    : price)),
+                                            style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: hasDiscount
+                                                    ? Colors.green.shade700
+                                                    : Theme.of(context)
+                                                        .textTheme
+                                                        .bodyLarge
+                                                        ?.color),
+                                          ),
+                                          if (hasDiscount)
+                                            Text(
+                                                CurrencyFormatter.format(price),
+                                                style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: Theme.of(context)
+                                                        .textTheme
+                                                        .bodyMedium
+                                                        ?.color
+                                                        ?.withOpacity(0.6),
+                                                    decoration: TextDecoration
+                                                        .lineThrough)),
+                                        ],
+                                      )),
+                                  // Status
+                                  Expanded(
+                                      flex: 1,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: statusColor.withOpacity(0.08),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
                                         ),
-                                        IconButton(
-                                          icon: const Icon(
-                                              Icons.delete_outline_rounded,
-                                              size: 18),
-                                          color: Colors.red.shade400,
-                                          onPressed: () => _deleteDoc(
-                                              context, item, 'Menu item'),
-                                          tooltip: 'Delete',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                              minWidth: 36, minHeight: 36),
-                                        ),
-                                      ],
-                                    )),
-                              ]),
+                                        child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  decoration: BoxDecoration(
+                                                      shape: BoxShape.circle,
+                                                      color: statusColor)),
+                                              const SizedBox(width: 6),
+                                              Flexible(
+                                                child: Text(
+                                                  statusLabel,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color:
+                                                          statusColor.shade700),
+                                                ),
+                                              ),
+                                            ]),
+                                      )),
+                                  // Actions
+                                  SizedBox(
+                                      width: 100,
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.end,
+                                        children: [
+                                          IconButton(
+                                            icon: const Icon(
+                                                Icons.edit_outlined,
+                                                size: 18),
+                                            color: const Color(0xFF8AB4F8),
+                                            onPressed: () => Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (_) =>
+                                                    DishEditScreenLarge(
+                                                        doc: item),
+                                              ),
+                                            ),
+                                            tooltip: 'Edit',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                                minWidth: 36, minHeight: 36),
+                                          ),
+                                          IconButton(
+                                            icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                                size: 18),
+                                            color: Colors.red.shade400,
+                                            onPressed: () => _deleteDoc(
+                                                context, item, 'Menu item'),
+                                            tooltip: 'Delete',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                                minWidth: 36, minHeight: 36),
+                                          ),
+                                        ],
+                                      )),
+                                ]),
+                              ),
                             ),
                           ),
-                        ),
-                      );
-                    }),
-                  ],
+                        );
+                      }),
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
-        );
-      },
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }

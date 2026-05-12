@@ -2,12 +2,22 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AttendanceErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/BranchFilterSelector.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../main.dart';
 import '../../services/staff/staff_service.dart';
 import '../../services/staff/attendance_config_service.dart';
 import '../../utils/responsive_helper.dart';
+import 'package:csv/csv.dart';
+import 'package:file_saver/file_saver.dart';
+import 'dart:typed_data';
+import '../../Widgets/ExportReportDialog.dart';
+import '../../services/staff/payroll_config_service.dart';
+import '../../services/staff/leave_management_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STATUS DEFINITIONS
@@ -25,6 +35,8 @@ const Map<String, Color> _statusColor = {
   'unscheduled_present': Color(0xFFFCD34D),
   'regularized': Color(0xFF14B8A6),
   'rejected': Color(0xFF9CA3AF),
+  'suspicious': Color(0xFFDC2626), // Red — needs manager review
+  'auto_closed': Color(0xFF7C3AED), // Purple — system auto-closed
 };
 
 const Map<String, String> _statusLabel = {
@@ -39,6 +51,8 @@ const Map<String, String> _statusLabel = {
   'unscheduled_present': 'UNSCHEDULED',
   'regularized': 'REGULARIZED',
   'rejected': 'REJECTED',
+  'suspicious': 'SUSPICIOUS',
+  'auto_closed': 'AUTO CLOSED',
 };
 
 const Map<String, IconData> _statusIcon = {
@@ -53,7 +67,72 @@ const Map<String, IconData> _statusIcon = {
   'unscheduled_present': Icons.help_rounded,
   'regularized': Icons.edit_note,
   'rejected': Icons.cancel_rounded,
+  'suspicious': Icons.report_problem_rounded,
+  'auto_closed': Icons.lock_clock,
 };
+
+class _AttendanceStateView extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+  final bool showLoader;
+
+  const _AttendanceStateView({
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.showLoader = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 80,
+                height: 80,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8AB4F8).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Icon(icon, size: 36, color: const Color(0xFF8AB4F8)),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.hintColor,
+                  height: 1.5,
+                ),
+              ),
+              if (showLoader) ...[
+                const SizedBox(height: 20),
+                const CircularProgressIndicator(color: Color(0xFF8AB4F8)),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MAIN SCREEN
@@ -69,56 +148,142 @@ class AttendanceScreen extends StatefulWidget {
 class _AttendanceScreenState extends State<AttendanceScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabs;
+  bool _tabControllerActive = false;
 
   // Date range for History tab
   DateTime _historyStart =
-      DateTime.now().subtract(const Duration(days: 6));
-  DateTime _historyEnd = DateTime.now();
+      TimeUtils.nowQatar().subtract(const Duration(days: 6));
+  DateTime _historyEnd = TimeUtils.nowQatar();
   String? _historyStatusFilter;
 
   // Stable stream references
   Stream<QuerySnapshot>? _todayStream;
   Stream<QuerySnapshot>? _pendingStream;
+  Stream<QuerySnapshot>? _pendingBannerStream;
   Stream<QuerySnapshot>? _historyStream;
   Stream<List<Map<String, dynamic>>>? _staleStream;
-  List<String>? _lastBranchIds;
-  String? _lastSelectedBranchId;
+  StaffService? _lastStreamService;
+  List<String>? _lastRealtimeBranchIds;
+  String? _lastRealtimeSelectedBranchId;
+  List<String>? _lastHistoryBranchIds;
+  String? _lastHistorySelectedBranchId;
+  DateTime? _lastHistoryStart;
+  DateTime? _lastHistoryEnd;
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(length: 4, vsync: this);
+    _tabControllerActive = true;
   }
 
   @override
   void dispose() {
+    _tabControllerActive = false;
     _tabs.dispose();
     super.dispose();
   }
 
-  void _updateStreams(
-      List<String> filterBranchIds, String? selectedBranchId, StaffService svc) {
-    final changed = _lastBranchIds == null ||
-        _lastSelectedBranchId != selectedBranchId ||
-        !_lastBranchIds!.every((id) => filterBranchIds.contains(id)) ||
-        filterBranchIds.length != _lastBranchIds!.length;
+  void _safeAnimateToTab(int index) {
+    if (!mounted || !_tabControllerActive) return;
+    if (index < 0 || index >= _tabs.length) return;
+    _tabs.animateTo(index);
+  }
 
-    if (changed) {
-      _todayStream = svc.getTodayAttendanceStream(
-          selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
-      _pendingStream = svc.getPendingApprovalsStream(
-          selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
-      _staleStream = svc.getStaleClockedInStream(
-          selectedBranchId: selectedBranchId, branchIds: filterBranchIds);
-      _lastBranchIds = List.from(filterBranchIds);
-      _lastSelectedBranchId = selectedBranchId;
+  bool _hasValidBranchScope(List<String> filterBranchIds,
+      List<String> allowedBranchIds, bool isSuperAdmin) {
+    // EC-13: SuperAdmins don't have explicit branchIds — they see everything
+    if (isSuperAdmin) return true;
+    if (filterBranchIds.isEmpty) return false;
+    return filterBranchIds.every(allowedBranchIds.contains);
+  }
+
+  void _handleHistoryDatesChanged(
+      DateTime start,
+      DateTime end,
+      List<String> filterBranchIds,
+      String? selectedBranchId,
+      StaffService svc) {
+    if (end.isBefore(start)) {
+      showAttendanceErrorDialog(
+        context,
+        Exception('End date cannot be earlier than start date.'),
+      );
+      return;
     }
-    _historyStream = svc.getAttendanceByDateRange(
-      _historyStart,
-      _historyEnd,
-      selectedBranchId: selectedBranchId,
-      branchIds: filterBranchIds,
-    );
+
+    // EC-14: Hard cap at 90 days — block query (not just warn) to prevent OOM
+    if (end.difference(start).inDays > 90) {
+      showAttendanceErrorDialog(
+        context,
+        Exception(
+            'Maximum date range is 90 days. Please narrow your selection.'),
+      );
+      return; // Do NOT update the stream
+    }
+
+    setState(() {
+      _historyStart = start;
+      _historyEnd = end;
+    });
+  }
+
+  void _updateStreams(List<String> filterBranchIds, String? selectedBranchId,
+      StaffService svc) {
+    final scopedBranchIds = _normalizeBranchIds(filterBranchIds);
+    final scopedSelectedBranchId = _normalizeSelectedBranchId(selectedBranchId);
+    final serviceChanged = !identical(_lastStreamService, svc);
+
+    final realtimeChanged = serviceChanged ||
+        _todayStream == null ||
+        _pendingStream == null ||
+        _pendingBannerStream == null ||
+        _staleStream == null ||
+        _lastRealtimeSelectedBranchId != scopedSelectedBranchId ||
+        !_sameBranchScope(_lastRealtimeBranchIds, scopedBranchIds);
+
+    if (realtimeChanged) {
+      _todayStream = _shareAttendanceStream(svc.getTodayAttendanceStream(
+          selectedBranchId: scopedSelectedBranchId,
+          branchIds: scopedBranchIds));
+      _pendingStream = _shareAttendanceStream(svc.getPendingApprovalsStream(
+          selectedBranchId: scopedSelectedBranchId,
+          branchIds: scopedBranchIds));
+      // The banner and Today tab are mounted at the same time. Give each
+      // StreamBuilder its own stable stream so single-subscription providers
+      // never get listened to twice.
+      _pendingBannerStream = _shareAttendanceStream(
+          svc.getPendingApprovalsStream(
+              selectedBranchId: scopedSelectedBranchId,
+              branchIds: scopedBranchIds));
+      _staleStream = _shareAttendanceStream(svc.getStaleClockedInStream(
+          selectedBranchId: scopedSelectedBranchId,
+          branchIds: scopedBranchIds));
+      _lastRealtimeBranchIds = List<String>.from(scopedBranchIds);
+      _lastRealtimeSelectedBranchId = scopedSelectedBranchId;
+    }
+
+    final historyChanged = serviceChanged ||
+        _historyStream == null ||
+        _lastHistorySelectedBranchId != scopedSelectedBranchId ||
+        !_sameBranchScope(_lastHistoryBranchIds, scopedBranchIds) ||
+        !_sameCalendarDay(_lastHistoryStart, _historyStart) ||
+        !_sameCalendarDay(_lastHistoryEnd, _historyEnd);
+
+    if (historyChanged) {
+      _historyStream = _shareAttendanceStream(svc.getAttendanceByDateRange(
+        _historyStart,
+        _historyEnd,
+        selectedBranchId: scopedSelectedBranchId,
+        branchIds: scopedBranchIds,
+      ));
+      _lastHistoryBranchIds = List<String>.from(scopedBranchIds);
+      _lastHistorySelectedBranchId = scopedSelectedBranchId;
+      _lastHistoryStart = _historyStart;
+      _lastHistoryEnd = _historyEnd;
+    }
+
+    _lastStreamService = svc;
   }
 
   @override
@@ -128,13 +293,42 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final staffService = context.read<StaffService>();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final primaryColor = isDark ? theme.colorScheme.primary : theme.primaryColor;
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final primaryColor =
+        isDark ? theme.colorScheme.primary : theme.primaryColor;
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final hasValidBranchScope = _hasValidBranchScope(
+        filterBranchIds, userScope.branchIds, userScope.isSuperAdmin);
 
-    _updateStreams(filterBranchIds, branchFilter.selectedBranchId, staffService);
+    if (!hasValidBranchScope) {
+      return const _AttendanceStateView(
+        icon: Icons.account_tree_outlined,
+        title: 'No branch scope available',
+        message:
+            'Assign at least one branch, or reset the branch filter to continue reviewing attendance.',
+      );
+    }
+
+    _updateStreams(
+        filterBranchIds, branchFilter.selectedBranchId, staffService);
+
+    if (_todayStream == null ||
+        _pendingStream == null ||
+        _pendingBannerStream == null ||
+        _staleStream == null ||
+        _historyStream == null) {
+      return const _AttendanceStateView(
+        icon: Icons.fingerprint_outlined,
+        title: 'Preparing attendance workspace',
+        message: 'Loading attendance streams for the selected branch scope.',
+        showLoader: true,
+      );
+    }
+
+    final colors = context.appColors;
 
     return Container(
-      color: theme.scaffoldBackgroundColor,
+      color: colors.pageBackground,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -144,18 +338,17 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
           // ── Pending Alert Banner ─────────────────────────────────────────
           _PendingBanner(
-            pendingStream: _pendingStream!,
+            pendingStream: _pendingBannerStream!,
+            filterBranchIds: filterBranchIds,
             primaryColor: primaryColor,
-            onViewPending: () => _tabs.animateTo(0),
+            onViewPending: () => _safeAnimateToTab(0),
           ),
 
           // ── Tab Bar ──────────────────────────────────────────────────────
           Container(
             margin: const EdgeInsets.symmetric(horizontal: 32),
             decoration: BoxDecoration(
-              color: isDark
-                  ? Colors.white.withOpacity(0.04)
-                  : Colors.grey.withOpacity(0.06),
+              color: colors.surfaceSubtle,
               borderRadius: BorderRadius.circular(12),
             ),
             child: TabBar(
@@ -166,16 +359,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               ),
               indicatorSize: TabBarIndicatorSize.tab,
               labelColor: Colors.white,
-              unselectedLabelColor:
-                  isDark ? Colors.white54 : Colors.grey[600],
+              unselectedLabelColor: colors.textMuted,
               labelStyle: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8),
+                  fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0),
               dividerColor: Colors.transparent,
               tabs: const [
                 Tab(text: 'TODAY'),
                 Tab(text: 'HISTORY'),
+                Tab(text: 'LEAVES'),
                 Tab(text: 'SETTINGS'),
               ],
             ),
@@ -193,6 +384,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   todayStream: _todayStream!,
                   pendingStream: _pendingStream!,
                   staleStream: _staleStream!,
+                  filterBranchIds: filterBranchIds,
                   primaryColor: primaryColor,
                   staffService: staffService,
                   userEmail: userScope.userEmail,
@@ -206,19 +398,26 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   startDate: _historyStart,
                   endDate: _historyEnd,
                   statusFilter: _historyStatusFilter,
-                  branchIds: filterBranchIds, // Pass the active branch filter
+                  branchIds: filterBranchIds,
                   isSuperAdmin: userScope.isSuperAdmin,
-                  onDatesChanged: (start, end) =>
-                      setState(() {
-                        _historyStart = start;
-                        _historyEnd = end;
-                        _updateStreams(filterBranchIds,
-                            branchFilter.selectedBranchId, staffService);
-                      }),
+                  onDatesChanged: (start, end) => _handleHistoryDatesChanged(
+                    start,
+                    end,
+                    filterBranchIds,
+                    branchFilter.selectedBranchId,
+                    staffService,
+                  ),
                   onStatusFilterChanged: (s) =>
                       setState(() => _historyStatusFilter = s),
                 ),
-                // Tab 2: Config Settings
+                // Tab 2: Leave Management
+                _LeaveTab(
+                  primaryColor: primaryColor,
+                  branchIds: filterBranchIds,
+                  managerEmail: userScope.userEmail,
+                  isSuperAdmin: userScope.isSuperAdmin,
+                ),
+                // Tab 3: Config Settings
                 _ConfigTab(primaryColor: primaryColor),
               ],
             ),
@@ -273,11 +472,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
 class _PendingBanner extends StatelessWidget {
   final Stream<QuerySnapshot> pendingStream;
+  final List<String> filterBranchIds;
   final Color primaryColor;
   final VoidCallback onViewPending;
 
   const _PendingBanner({
     required this.pendingStream,
+    required this.filterBranchIds,
     required this.primaryColor,
     required this.onViewPending,
   });
@@ -287,17 +488,28 @@ class _PendingBanner extends StatelessWidget {
     return StreamBuilder<QuerySnapshot>(
       stream: pendingStream,
       builder: (context, snap) {
-        final count = snap.data?.docs.length ?? 0;
+        if (snap.hasError) return const SizedBox.shrink();
+        if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
+          return Container(
+            margin: const EdgeInsets.fromLTRB(32, 0, 32, 16),
+            height: 56,
+            decoration: BoxDecoration(
+              color: primaryColor.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(12),
+            ),
+          );
+        }
+        final count = snap.data == null
+            ? 0
+            : _recordsFromSnapshot(snap.data!, filterBranchIds).length;
         if (count == 0) return const SizedBox.shrink();
         return Container(
           margin: const EdgeInsets.fromLTRB(32, 0, 32, 16),
-          padding:
-              const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           decoration: BoxDecoration(
             color: const Color(0xFFFCD34D).withOpacity(0.12),
             borderRadius: BorderRadius.circular(12),
-            border:
-                Border.all(color: const Color(0xFFFCD34D).withOpacity(0.4)),
+            border: Border.all(color: const Color(0xFFFCD34D).withOpacity(0.4)),
           ),
           child: Row(
             children: [
@@ -337,6 +549,7 @@ class _TodayTab extends StatelessWidget {
   final Stream<QuerySnapshot> todayStream;
   final Stream<QuerySnapshot> pendingStream;
   final Stream<List<Map<String, dynamic>>> staleStream;
+  final List<String> filterBranchIds;
   final Color primaryColor;
   final StaffService staffService;
   final String userEmail;
@@ -345,6 +558,7 @@ class _TodayTab extends StatelessWidget {
     required this.todayStream,
     required this.pendingStream,
     required this.staleStream,
+    required this.filterBranchIds,
     required this.primaryColor,
     required this.staffService,
     required this.userEmail,
@@ -355,14 +569,23 @@ class _TodayTab extends StatelessWidget {
     return StreamBuilder<QuerySnapshot>(
       stream: todayStream,
       builder: (context, snap) {
-        if (!snap.hasData) {
-          return const Center(child: CircularProgressIndicator());
+        if (snap.hasError) {
+          return _AttendanceStateView(
+            icon: Icons.error_outline,
+            title: 'Unable to load today\'s attendance',
+            message: 'The attendance stream returned an error.\n${snap.error}',
+          );
         }
-        final docs = snap.data!.docs;
-        final records = docs.map((d) {
-          final data = d.data() as Map<String, dynamic>;
-          return {...data, '_docId': d.id};
-        }).toList();
+        if (!snap.hasData) {
+          return const _AttendanceStateView(
+            icon: Icons.fingerprint_outlined,
+            title: 'Loading today\'s attendance',
+            message:
+                'Fetching live clock-in, stale session, and approval data.',
+            showLoader: true,
+          );
+        }
+        final records = _recordsFromSnapshot(snap.data!, filterBranchIds);
 
         // Compute KPI counts
         int present = 0, late = 0, absent = 0, pending = 0, overtime = 0;
@@ -394,19 +617,19 @@ class _TodayTab extends StatelessWidget {
               StreamBuilder<QuerySnapshot>(
                 stream: pendingStream,
                 builder: (context, ps) {
-                  final pendingDocs = ps.data?.docs ?? [];
-                  if (pendingDocs.isEmpty) return const SizedBox.shrink();
+                  final pendingRecords = ps.data == null
+                      ? <Map<String, dynamic>>[]
+                      : _recordsFromSnapshot(ps.data!, filterBranchIds);
+                  if (pendingRecords.isEmpty) return const SizedBox.shrink();
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _sectionHeader(
-                          context, 'PENDING APPROVALS', Icons.pending_actions,
-                          const Color(0xFFFCD34D)),
+                      _sectionHeader(context, 'PENDING APPROVALS',
+                          Icons.pending_actions, const Color(0xFFFCD34D)),
                       const SizedBox(height: 12),
-                      ...pendingDocs.map((d) {
-                        final data = d.data() as Map<String, dynamic>;
+                      ...pendingRecords.map((data) {
                         return _PendingApprovalCard(
-                          docId: d.id,
+                          docId: data['_docId'] as String? ?? '',
                           data: data,
                           staffService: staffService,
                           managerEmail: userEmail,
@@ -422,22 +645,44 @@ class _TodayTab extends StatelessWidget {
               // Stale sessions section
               _StaleSessionsBanner(
                 staleStream: staleStream,
+                filterBranchIds: filterBranchIds,
                 staffService: staffService,
                 managerEmail: userEmail,
                 primaryColor: primaryColor,
               ),
 
               // Full attendance table
-              _sectionHeader(
-                  context, 'ALL RECORDS TODAY', Icons.list_alt_rounded,
-                  primaryColor),
+              _sectionHeader(context, 'ALL RECORDS TODAY',
+                  Icons.list_alt_rounded, primaryColor),
               const SizedBox(height: 12),
-              _AttendanceTable(
-                records: records,
-                primaryColor: primaryColor,
-                staffService: staffService,
-                managerEmail: userEmail,
-              ),
+              if (records.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(32),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    children: [
+                      Icon(Icons.event_busy,
+                          size: 64, color: Colors.grey.shade400),
+                      const SizedBox(height: 16),
+                      Text('No attendance records today.',
+                          style: TextStyle(
+                              fontSize: 16,
+                              color: Colors.grey.shade600,
+                              fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                )
+              else
+                _AttendanceTable(
+                  records: records,
+                  primaryColor: primaryColor,
+                  staffService: staffService,
+                  managerEmail: userEmail,
+                ),
             ],
           ),
         );
@@ -481,30 +726,43 @@ class _TodayKpiRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-            child: _kpi(context, 'Present', present.toString(),
-                Icons.check_circle_rounded, const Color(0xFF22C55E))),
-        const SizedBox(width: 16),
-        Expanded(
-            child: _kpi(context, 'Late', late.toString(),
-                Icons.timer_off_rounded, const Color(0xFFF59E0B))),
-        const SizedBox(width: 16),
-        Expanded(
-            child: _kpi(context, 'Absent', absent.toString(),
-                Icons.person_off_rounded, const Color(0xFFEF4444))),
-        const SizedBox(width: 16),
-        Expanded(
-            child: _kpi(context, 'Overtime', overtime.toString(),
-                Icons.more_time, const Color(0xFF8B5CF6))),
-        const SizedBox(width: 16),
-        Expanded(
-            child: _kpi(context, 'Pending', pending.toString(),
-                Icons.pending_actions, const Color(0xFFFCD34D),
-                highlight: pending > 0)),
-      ],
-    );
+    final items = [
+      _kpi(context, 'Present', present.toString(), Icons.check_circle_rounded,
+          const Color(0xFF22C55E)),
+      _kpi(context, 'Late', late.toString(), Icons.timer_off_rounded,
+          const Color(0xFFF59E0B)),
+      _kpi(context, 'Absent', absent.toString(), Icons.person_off_rounded,
+          const Color(0xFFEF4444)),
+      _kpi(context, 'Overtime', overtime.toString(), Icons.more_time,
+          const Color(0xFF8B5CF6)),
+      _kpi(context, 'Pending', pending.toString(), Icons.pending_actions,
+          const Color(0xFFFCD34D),
+          highlight: pending > 0),
+    ];
+
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth < 760) {
+        final tileWidth = constraints.maxWidth < 420
+            ? constraints.maxWidth
+            : (constraints.maxWidth - 16) / 2;
+        return Wrap(
+          spacing: 16,
+          runSpacing: 16,
+          children: items
+              .map((item) => SizedBox(width: tileWidth, child: item))
+              .toList(),
+        );
+      }
+
+      return Row(
+        children: [
+          for (int i = 0; i < items.length; i++) ...[
+            Expanded(child: items[i]),
+            if (i != items.length - 1) const SizedBox(width: 16),
+          ],
+        ],
+      );
+    });
   }
 
   Widget _kpi(BuildContext context, String label, String value, IconData icon,
@@ -512,19 +770,18 @@ class _TodayKpiRow extends StatelessWidget {
       {bool highlight = false}) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-            color: highlight
-                ? color.withOpacity(0.5)
-                : theme.dividerColor),
+            color: highlight ? color.withValues(alpha: 0.5) : colors.border),
         boxShadow: highlight
             ? [
                 BoxShadow(
-                    color: color.withOpacity(0.1),
+                    color: color.withValues(alpha: 0.1),
                     blurRadius: 12,
                     offset: const Offset(0, 4))
               ]
@@ -536,7 +793,7 @@ class _TodayKpiRow extends StatelessWidget {
             top: 0,
             right: 0,
             child: Icon(icon,
-                color: color.withOpacity(isDark ? 0.15 : 0.06), size: 44),
+                color: color.withValues(alpha: isDark ? 0.15 : 0.06), size: 44),
           ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -545,14 +802,12 @@ class _TodayKpiRow extends StatelessWidget {
                   style: TextStyle(
                       fontSize: 9,
                       fontWeight: FontWeight.w900,
-                      letterSpacing: 1.5,
-                      color: theme.textTheme.bodySmall?.color?.withOpacity(0.6))),
+                      letterSpacing: 0,
+                      color: colors.textMuted)),
               const SizedBox(height: 6),
               Text(value,
                   style: TextStyle(
-                      fontSize: 32,
-                      fontWeight: FontWeight.w900,
-                      color: color)),
+                      fontSize: 32, fontWeight: FontWeight.w900, color: color)),
             ],
           ),
         ],
@@ -588,10 +843,11 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
   bool _processing = false;
 
   Future<void> _approve() async {
+    if (_processing || widget.docId.isEmpty) return;
     setState(() => _processing = true);
     try {
-      await widget.staffService.approveUnscheduledArrival(
-          widget.docId, widget.managerEmail);
+      await widget.staffService
+          .approveUnscheduledArrival(widget.docId, widget.managerEmail);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('✅ Clock-in approved'),
@@ -599,8 +855,7 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _processing = false);
@@ -608,10 +863,11 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
   }
 
   Future<void> _reject() async {
+    if (_processing || widget.docId.isEmpty) return;
     setState(() => _processing = true);
     try {
-      await widget.staffService.rejectUnscheduledArrival(
-          widget.docId, widget.managerEmail);
+      await widget.staffService
+          .rejectUnscheduledArrival(widget.docId, widget.managerEmail);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Clock-in rejected'),
@@ -619,8 +875,7 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _processing = false);
@@ -640,10 +895,11 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-            color: const Color(0xFFFCD34D).withOpacity(0.4)),
+        border: Border.all(color: const Color(0xFFFCD34D).withOpacity(0.4)),
       ),
       child: Row(
         children: [
@@ -667,8 +923,7 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
                         fontSize: 14,
                         color: theme.textTheme.bodyLarge?.color)),
                 Text('$email  •  Clocked in at $timeStr — No shift assigned',
-                    style:
-                        TextStyle(fontSize: 11, color: theme.hintColor)),
+                    style: TextStyle(fontSize: 11, color: theme.hintColor)),
               ],
             ),
           ),
@@ -682,8 +937,7 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
               onPressed: _reject,
               style: TextButton.styleFrom(foregroundColor: Colors.red),
               child: const Text('REJECT',
-                  style: TextStyle(
-                      fontSize: 10, fontWeight: FontWeight.w900)),
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900)),
             ),
             const SizedBox(width: 8),
             ElevatedButton(
@@ -691,8 +945,8 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
               style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF22C55E),
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8)),
                   textStyle: const TextStyle(
@@ -713,12 +967,14 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
 
 class _StaleSessionsBanner extends StatelessWidget {
   final Stream<List<Map<String, dynamic>>> staleStream;
+  final List<String> filterBranchIds;
   final StaffService staffService;
   final String managerEmail;
   final Color primaryColor;
 
   const _StaleSessionsBanner({
     required this.staleStream,
+    required this.filterBranchIds,
     required this.staffService,
     required this.managerEmail,
     required this.primaryColor,
@@ -729,7 +985,28 @@ class _StaleSessionsBanner extends StatelessWidget {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: staleStream,
       builder: (context, snap) {
-        final sessions = snap.data ?? [];
+        if (snap.hasError) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 24),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEF4444).withOpacity(0.08),
+              borderRadius: BorderRadius.circular(12),
+              border:
+                  Border.all(color: const Color(0xFFEF4444).withOpacity(0.2)),
+            ),
+            child: const Text(
+              'Stale session alerts are temporarily unavailable.',
+              style: TextStyle(
+                color: Color(0xFF991B1B),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          );
+        }
+        final sessions = (snap.data ?? [])
+            .where((record) => _recordMatchesBranches(record, filterBranchIds))
+            .toList();
         if (sessions.isEmpty) return const SizedBox.shrink();
 
         return Column(
@@ -770,9 +1047,7 @@ class _StaleSessionsBanner extends StatelessWidget {
                     'These employees clocked in on a previous day but never clocked out. '
                     'Force closing will record their clock-out as now.',
                     style: TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF7F1D1D),
-                        height: 1.4),
+                        fontSize: 11, color: Color(0xFF7F1D1D), height: 1.4),
                   ),
                 ),
               ]),
@@ -810,6 +1085,7 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
   bool _closing = false;
 
   Future<void> _forceClose() async {
+    if (_closing) return;
     setState(() => _closing = true);
     try {
       final docId = widget.record['_docId'] as String;
@@ -825,8 +1101,7 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _closing = false);
@@ -846,10 +1121,11 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-            color: const Color(0xFFEF4444).withOpacity(0.3)),
+        border: Border.all(color: const Color(0xFFEF4444).withOpacity(0.3)),
       ),
       child: Row(children: [
         Container(
@@ -871,7 +1147,8 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
                       fontWeight: FontWeight.w800,
                       fontSize: 13,
                       color: theme.textTheme.bodyLarge?.color)),
-              Text('$email  •  Session from $date  •  Clocked in at $clockInStr',
+              Text(
+                  '$email  •  Session from $date  •  Clocked in at $clockInStr',
                   style: TextStyle(fontSize: 11, color: theme.hintColor)),
             ],
           ),
@@ -891,8 +1168,8 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8)),
-                textStyle: const TextStyle(
-                    fontSize: 10, fontWeight: FontWeight.w900),
+                textStyle:
+                    const TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
                 elevation: 0),
             child: const Text('FORCE CLOSE'),
           ),
@@ -933,28 +1210,43 @@ class _AttendanceTable extends StatelessWidget {
       );
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.dividerColor),
-      ),
-      child: Column(
-        children: [
-          // Header
-          _TableHeader(showDate: showDate),
-          const Divider(height: 1),
-          // Rows
-          ...records.map((r) => _AttendanceRow(
-                record: r,
-                primaryColor: primaryColor,
-                staffService: staffService,
-                managerEmail: managerEmail,
-                showDate: showDate,
-              )),
-        ],
-      ),
-    );
+    return LayoutBuilder(builder: (context, constraints) {
+      final minTableWidth = showDate ? 980.0 : 860.0;
+      final tableWidth = constraints.maxWidth < minTableWidth
+          ? minTableWidth
+          : constraints.maxWidth;
+
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SizedBox(
+          width: tableWidth,
+          child: Container(
+            decoration: BoxDecoration(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: theme.dividerColor),
+            ),
+            child: Column(
+              children: [
+                // Header
+                _TableHeader(showDate: showDate),
+                const Divider(height: 1),
+                // Rows
+                ...records.map((r) => _AttendanceRow(
+                      record: r,
+                      primaryColor: primaryColor,
+                      staffService: staffService,
+                      managerEmail: managerEmail,
+                      showDate: showDate,
+                    )),
+              ],
+            ),
+          ),
+        ),
+      );
+    });
   }
 }
 
@@ -975,33 +1267,27 @@ class _TableHeader extends StatelessWidget {
         children: [
           Expanded(
               flex: 3,
-              child: Text('EMPLOYEE',
-                  style: style.copyWith(color: hintColor))),
+              child: Text('EMPLOYEE', style: style.copyWith(color: hintColor))),
           if (showDate)
             Expanded(
                 flex: 2,
-                child: Text('DATE',
-                    style: style.copyWith(color: hintColor))),
+                child: Text('DATE', style: style.copyWith(color: hintColor))),
           Expanded(
               flex: 2,
-              child: Text('SHIFT',
-                  style: style.copyWith(color: hintColor))),
+              child: Text('SHIFT', style: style.copyWith(color: hintColor))),
           Expanded(
               flex: 2,
-              child: Text('CLOCK IN',
-                  style: style.copyWith(color: hintColor))),
+              child: Text('CLOCK IN', style: style.copyWith(color: hintColor))),
           Expanded(
               flex: 2,
-              child: Text('CLOCK OUT',
-                  style: style.copyWith(color: hintColor))),
+              child:
+                  Text('CLOCK OUT', style: style.copyWith(color: hintColor))),
           Expanded(
               flex: 2,
-              child: Text('HOURS',
-                  style: style.copyWith(color: hintColor))),
+              child: Text('HOURS', style: style.copyWith(color: hintColor))),
           Expanded(
               flex: 2,
-              child: Text('STATUS',
-                  style: style.copyWith(color: hintColor))),
+              child: Text('STATUS', style: style.copyWith(color: hintColor))),
           const SizedBox(width: 80),
         ],
       ),
@@ -1045,13 +1331,13 @@ class _AttendanceRow extends StatelessWidget {
     final label = _statusLabel[status] ?? status.toUpperCase();
     final icon = _statusIcon[status] ?? Icons.circle;
 
-    final clockInStr =
-        clockIn != null ? _fmtTime(clockIn.toDate()) : '—';
-    final clockOutStr =
-        clockOut != null ? _fmtTime(clockOut.toDate()) : '—';
+    final clockInStr = clockIn != null ? _fmtTime(clockIn.toDate()) : '—';
+    final clockOutStr = clockOut != null ? _fmtTime(clockOut.toDate()) : '—';
     final totalStr = totalH > 0
         ? '${totalH.floor()}h ${((totalH % 1) * 60).round()}m'
-        : clockIn != null ? 'Active' : '—';
+        : clockIn != null
+            ? 'Active'
+            : '—';
 
     return Container(
       decoration: BoxDecoration(
@@ -1094,9 +1380,8 @@ class _AttendanceRow extends StatelessWidget {
                               color: theme.textTheme.bodyLarge?.color),
                           overflow: TextOverflow.ellipsis),
                       Text(email,
-                          style: TextStyle(
-                              fontSize: 10,
-                              color: theme.hintColor),
+                          style:
+                              TextStyle(fontSize: 10, color: theme.hintColor),
                           overflow: TextOverflow.ellipsis),
                     ],
                   ),
@@ -1119,9 +1404,7 @@ class _AttendanceRow extends StatelessWidget {
                     ),
                     Text(
                       _dayLabel(record['date'] as String? ?? ''),
-                      style: TextStyle(
-                          fontSize: 9,
-                          color: theme.hintColor),
+                      style: TextStyle(fontSize: 9, color: theme.hintColor),
                     ),
                   ],
                 ),
@@ -1139,9 +1422,7 @@ class _AttendanceRow extends StatelessWidget {
                           color: theme.textTheme.bodyLarge?.color)),
                   if (scheduledEnd.isNotEmpty && scheduledEnd != '—')
                     Text('→ $scheduledEnd',
-                        style: TextStyle(
-                            fontSize: 10,
-                            color: theme.hintColor)),
+                        style: TextStyle(fontSize: 10, color: theme.hintColor)),
                 ],
               ),
             ),
@@ -1260,10 +1541,17 @@ class _AttendanceRow extends StatelessWidget {
                       Icons.edit_note,
                       Colors.grey,
                       'Regularize',
-                      () =>
-                          _RegularizeDialog.show(context, docId, record,
-                              staffService, managerEmail),
+                      () => _RegularizeDialog.show(
+                          context, docId, record, staffService, managerEmail),
                     ),
+                    if (status == 'suspicious' || status == 'auto_closed') ...[
+                      _actionBtn(
+                        Icons.check_circle_outline,
+                        const Color(0xFF22C55E),
+                        'Approve Record',
+                        () => _approveSuspicious(context, docId),
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -1272,6 +1560,24 @@ class _AttendanceRow extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _approveSuspicious(BuildContext context, String docId) async {
+    try {
+      await staffService.approveAttendanceRecord(
+        docId,
+        approvedBy: managerEmail,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('✅ Record approved'),
+            backgroundColor: Color(0xFF22C55E)));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+    }
   }
 
   String _dayLabel(String dateStr) {
@@ -1315,8 +1621,7 @@ class _AttendanceRow extends StatelessWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     }
   }
@@ -1337,8 +1642,7 @@ class _AttendanceRow extends StatelessWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     }
   }
@@ -1384,6 +1688,8 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
   String? _newStatus;
   TimeOfDay? _newClockIn;
   TimeOfDay? _newClockOut;
+  TimeOfDay? _newScheduledStart;
+  TimeOfDay? _newScheduledEnd;
   bool _saving = false;
 
   static const _validStatuses = [
@@ -1407,6 +1713,15 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
     final co = widget.record['clockOut'] as Timestamp?;
     if (ci != null) _newClockIn = TimeOfDay.fromDateTime(ci.toDate());
     if (co != null) _newClockOut = TimeOfDay.fromDateTime(co.toDate());
+
+    final sStr = widget.record['scheduledStart'] as String?;
+    if (sStr != null && sStr.isNotEmpty) {
+      _newScheduledStart = _timeOfDayFromClockString(sStr);
+    }
+    final eStr = widget.record['scheduledEnd'] as String?;
+    if (eStr != null && eStr.isNotEmpty) {
+      _newScheduledEnd = _timeOfDayFromClockString(eStr);
+    }
   }
 
   @override
@@ -1417,6 +1732,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     if (_reasonController.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Reason is required for regularization'),
@@ -1425,7 +1741,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
     }
     setState(() => _saving = true);
 
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final baseCiTs = widget.record['clockIn'] as Timestamp?;
     final baseCoTs = widget.record['clockOut'] as Timestamp?;
     final baseDate = baseCiTs?.toDate() ?? now;
@@ -1433,14 +1749,12 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
     DateTime? newCi;
     DateTime? newCo;
     if (_newClockIn != null) {
-      newCi = DateTime(
-          baseDate.year, baseDate.month, baseDate.day,
+      newCi = DateTime(baseDate.year, baseDate.month, baseDate.day,
           _newClockIn!.hour, _newClockIn!.minute);
     }
     if (_newClockOut != null) {
       final coBase = baseCoTs?.toDate() ?? newCi ?? now;
-      newCo = DateTime(
-          coBase.year, coBase.month, coBase.day,
+      newCo = DateTime(coBase.year, coBase.month, coBase.day,
           _newClockOut!.hour, _newClockOut!.minute);
     }
 
@@ -1452,6 +1766,12 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
         newClockIn: newCi,
         newClockOut: newCo,
         newStatus: _newStatus,
+        newScheduledStart: _newScheduledStart != null
+            ? '${_newScheduledStart!.hour.toString().padLeft(2, '0')}:${_newScheduledStart!.minute.toString().padLeft(2, '0')}'
+            : null,
+        newScheduledEnd: _newScheduledEnd != null
+            ? '${_newScheduledEnd!.hour.toString().padLeft(2, '0')}:${_newScheduledEnd!.minute.toString().padLeft(2, '0')}'
+            : null,
         newNote: _noteController.text.trim().isNotEmpty
             ? _noteController.text.trim()
             : null,
@@ -1464,8 +1784,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -1477,6 +1796,16 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
     final theme = Theme.of(context);
     final ci = widget.record['clockIn'] as Timestamp?;
     final co = widget.record['clockOut'] as Timestamp?;
+    final statusItems = SafeDropdown.uniqueItems(
+      _validStatuses.map(
+        (s) => DropdownMenuItem<String>(
+          value: s,
+          child: Text(_statusLabel[s] ?? s.toUpperCase(),
+              style: TextStyle(
+                  color: _statusColor[s], fontWeight: FontWeight.w700)),
+        ),
+      ),
+    );
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -1484,9 +1813,9 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
         children: [
           const Icon(Icons.edit_note, color: Color(0xFF14B8A6)),
           const SizedBox(width: 8),
-          Text(
-              'Regularize — ${widget.record['staffName'] ?? 'Staff'}',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          Text('Regularize — ${widget.record['staffName'] ?? 'Staff'}',
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
         ],
       ),
       content: SizedBox(
@@ -1498,20 +1827,13 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
             children: [
               _label('Status'),
               DropdownButtonFormField<String>(
-                value: _validStatuses.contains(_newStatus)
-                    ? _newStatus
-                    : 'regularized',
+                value: SafeDropdown.value(
+                  _newStatus,
+                  statusItems,
+                  fallback: 'regularized',
+                ),
                 decoration: const InputDecoration(isDense: true),
-                items: _validStatuses
-                    .map((s) => DropdownMenuItem(
-                          value: s,
-                          child: Text(
-                              _statusLabel[s] ?? s.toUpperCase(),
-                              style: TextStyle(
-                                  color: _statusColor[s],
-                                  fontWeight: FontWeight.w700)),
-                        ))
-                    .toList(),
+                items: statusItems,
                 onChanged: (v) => setState(() => _newStatus = v),
               ),
               const SizedBox(height: 16),
@@ -1538,10 +1860,8 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 12),
                             decoration: BoxDecoration(
-                                border: Border.all(
-                                    color: theme.dividerColor),
-                                borderRadius:
-                                    BorderRadius.circular(8)),
+                                border: Border.all(color: theme.dividerColor),
+                                borderRadius: BorderRadius.circular(8)),
                             child: Row(children: [
                               const Icon(Icons.login_rounded,
                                   size: 16, color: Color(0xFF22C55E)),
@@ -1552,8 +1872,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                                           ? _fmtTime(ci.toDate())
                                           : 'Not set'),
                                   style: TextStyle(
-                                      color: theme
-                                          .textTheme.bodyLarge?.color)),
+                                      color: theme.textTheme.bodyLarge?.color)),
                             ]),
                           ),
                         ),
@@ -1572,8 +1891,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                                 context: context,
                                 initialTime: _newClockOut ??
                                     (co != null
-                                        ? TimeOfDay.fromDateTime(
-                                            co.toDate())
+                                        ? TimeOfDay.fromDateTime(co.toDate())
                                         : TimeOfDay.now()));
                             if (t != null) {
                               setState(() => _newClockOut = t);
@@ -1583,10 +1901,8 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 12),
                             decoration: BoxDecoration(
-                                border: Border.all(
-                                    color: theme.dividerColor),
-                                borderRadius:
-                                    BorderRadius.circular(8)),
+                                border: Border.all(color: theme.dividerColor),
+                                borderRadius: BorderRadius.circular(8)),
                             child: Row(children: [
                               const Icon(Icons.logout_rounded,
                                   size: 16, color: Color(0xFFEF4444)),
@@ -1597,8 +1913,83 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                                           ? _fmtTime(co.toDate())
                                           : 'Not set'),
                                   style: TextStyle(
-                                      color: theme
-                                          .textTheme.bodyLarge?.color)),
+                                      color: theme.textTheme.bodyLarge?.color)),
+                            ]),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _label('Scheduled Start'),
+                        InkWell(
+                          onTap: () async {
+                            final t = await showTimePicker(
+                                context: context,
+                                initialTime: _newScheduledStart ??
+                                    const TimeOfDay(hour: 9, minute: 0));
+                            if (t != null) {
+                              setState(() => _newScheduledStart = t);
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 12),
+                            decoration: BoxDecoration(
+                                border: Border.all(color: theme.dividerColor),
+                                borderRadius: BorderRadius.circular(8)),
+                            child: Row(children: [
+                              const Icon(Icons.schedule,
+                                  size: 16, color: Colors.blue),
+                              const SizedBox(width: 8),
+                              Text(
+                                  _newScheduledStart?.format(context) ??
+                                      'Not set',
+                                  style: TextStyle(
+                                      color: theme.textTheme.bodyLarge?.color)),
+                            ]),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _label('Scheduled End'),
+                        InkWell(
+                          onTap: () async {
+                            final t = await showTimePicker(
+                                context: context,
+                                initialTime: _newScheduledEnd ??
+                                    const TimeOfDay(hour: 17, minute: 0));
+                            if (t != null) setState(() => _newScheduledEnd = t);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 12),
+                            decoration: BoxDecoration(
+                                border: Border.all(color: theme.dividerColor),
+                                borderRadius: BorderRadius.circular(8)),
+                            child: Row(children: [
+                              const Icon(Icons.schedule,
+                                  size: 16, color: Colors.blue),
+                              const SizedBox(width: 8),
+                              Text(
+                                  _newScheduledEnd?.format(context) ??
+                                      'Not set',
+                                  style: TextStyle(
+                                      color: theme.textTheme.bodyLarge?.color)),
                             ]),
                           ),
                         ),
@@ -1620,8 +2011,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
               _label('Manager Note (optional)'),
               TextField(
                 controller: _noteController,
-                decoration:
-                    const InputDecoration(isDense: true),
+                decoration: const InputDecoration(isDense: true),
                 maxLines: 2,
               ),
               const SizedBox(height: 8),
@@ -1639,9 +2029,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                   const Expanded(
                     child: Text(
                       'All changes are logged in an immutable audit trail for payroll compliance.',
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: Color(0xFF0F766E)),
+                      style: TextStyle(fontSize: 11, color: Color(0xFF0F766E)),
                     ),
                   ),
                 ]),
@@ -1653,8 +2041,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel',
-                style: TextStyle(color: Colors.grey))),
+            child: const Text('Cancel', style: TextStyle(color: Colors.grey))),
         ElevatedButton(
           onPressed: _saving ? null : _save,
           style: ElevatedButton.styleFrom(
@@ -1721,6 +2108,11 @@ class _HistoryTab extends StatefulWidget {
 class _HistoryTabState extends State<_HistoryTab> {
   String? _selectedBranchId;
   List<Map<String, dynamic>> _branches = [];
+  Stream<QuerySnapshot>? _selectedBranchStream;
+  StaffService? _selectedBranchStreamService;
+  String? _selectedBranchStreamBranchId;
+  DateTime? _selectedBranchStreamStart;
+  DateTime? _selectedBranchStreamEnd;
 
   @override
   void initState() {
@@ -1728,9 +2120,36 @@ class _HistoryTabState extends State<_HistoryTab> {
     if (widget.isSuperAdmin) _loadBranches();
   }
 
+  @override
+  void didUpdateWidget(covariant _HistoryTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final branchScopeChanged = !_sameBranchScope(
+      oldWidget.branchIds,
+      widget.branchIds,
+    );
+
+    if (!identical(oldWidget.staffService, widget.staffService) ||
+        !_sameCalendarDay(oldWidget.startDate, widget.startDate) ||
+        !_sameCalendarDay(oldWidget.endDate, widget.endDate) ||
+        branchScopeChanged) {
+      _selectedBranchStream = null;
+      _selectedBranchStreamService = null;
+      _selectedBranchStreamBranchId = null;
+      _selectedBranchStreamStart = null;
+      _selectedBranchStreamEnd = null;
+    }
+
+    if (!widget.isSuperAdmin ||
+        (_selectedBranchId != null &&
+            branchScopeChanged &&
+            widget.branchIds.isNotEmpty &&
+            !widget.branchIds.contains(_selectedBranchId))) {
+      _selectedBranchId = null;
+    }
+  }
+
   Future<void> _loadBranches() async {
-    final snap =
-        await FirebaseFirestore.instance.collection('Branch').get();
+    final snap = await FirebaseFirestore.instance.collection('Branch').get();
     if (mounted) {
       setState(() {
         _branches = snap.docs
@@ -1741,41 +2160,61 @@ class _HistoryTabState extends State<_HistoryTab> {
   }
 
   Stream<QuerySnapshot> get _effectiveStream {
-    if (_selectedBranchId != null && _selectedBranchId!.isNotEmpty) {
-      return widget.staffService.getAttendanceByDateRange(
-        widget.startDate,
-        widget.endDate,
-        selectedBranchId: _selectedBranchId,
-      );
+    final selected = _normalizeSelectedBranchId(_selectedBranchId);
+    if (selected != null) {
+      final changed = _selectedBranchStream == null ||
+          !identical(_selectedBranchStreamService, widget.staffService) ||
+          _selectedBranchStreamBranchId != selected ||
+          !_sameCalendarDay(_selectedBranchStreamStart, widget.startDate) ||
+          !_sameCalendarDay(_selectedBranchStreamEnd, widget.endDate);
+
+      if (changed) {
+        _selectedBranchStream =
+            _shareAttendanceStream(widget.staffService.getAttendanceByDateRange(
+          widget.startDate,
+          widget.endDate,
+          selectedBranchId: selected,
+        ));
+        _selectedBranchStreamService = widget.staffService;
+        _selectedBranchStreamBranchId = selected;
+        _selectedBranchStreamStart = widget.startDate;
+        _selectedBranchStreamEnd = widget.endDate;
+      }
+
+      return _selectedBranchStream!;
     }
     return widget.historyStream;
   }
 
+  List<String> get _effectiveFilterBranchIds {
+    final selected = _selectedBranchId?.trim() ?? '';
+    if (selected.isNotEmpty) return [selected];
+    return widget.branchIds;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // Filters bar
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 0, 32, 16),
-          child: Row(
-            children: [
-              // Date range picker
+          child: LayoutBuilder(builder: (context, constraints) {
+            final filterControls = <Widget>[
               _DateRangeButton(
-                  start: widget.startDate,
-                  end: widget.endDate,
-                  primaryColor: widget.primaryColor,
-                  onChanged: widget.onDatesChanged),
+                start: widget.startDate,
+                end: widget.endDate,
+                primaryColor: widget.primaryColor,
+                onChanged: widget.onDatesChanged,
+              ),
               const SizedBox(width: 12),
-              // Status filter chip
               _StatusFilterChip(
-                  selected: widget.statusFilter,
-                  primaryColor: widget.primaryColor,
-                  onChanged: widget.onStatusFilterChanged),
+                selected: widget.statusFilter,
+                primaryColor: widget.primaryColor,
+                onChanged: widget.onStatusFilterChanged,
+              ),
               const SizedBox(width: 12),
-              // Branch selector (super admin with multiple branches only)
               if (widget.isSuperAdmin && _branches.length > 1)
                 _BranchDropdown(
                   branches: _branches,
@@ -1783,23 +2222,82 @@ class _HistoryTabState extends State<_HistoryTab> {
                   primaryColor: widget.primaryColor,
                   onChanged: (v) => setState(() => _selectedBranchId = v),
                 ),
-              const Spacer(),
-              // Record count badge
-            ],
-          ),
+            ];
+            final exportControls = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.download, color: Colors.green),
+                  tooltip: 'Download CSV',
+                  onPressed: () => _downloadCsv(),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.picture_as_pdf, size: 16),
+                  label: const Text('Export Report'),
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: widget.primaryColor,
+                      foregroundColor: Colors.white),
+                  onPressed: () {
+                    showDialog(
+                      context: context,
+                      builder: (_) => const ExportReportDialog(
+                        preSelectedSections: {
+                          'staff_summary',
+                          'payroll_summary'
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ],
+            );
+
+            if (constraints.maxWidth < 760) {
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    ...filterControls,
+                    const SizedBox(width: 12),
+                    exportControls,
+                  ],
+                ),
+              );
+            }
+
+            return Row(
+              children: [
+                ...filterControls,
+                const Spacer(),
+                exportControls,
+              ],
+            );
+          }),
         ),
         Expanded(
           child: StreamBuilder<QuerySnapshot>(
             stream: _effectiveStream,
             builder: (context, snap) {
-              if (!snap.hasData) {
-                return const Center(child: CircularProgressIndicator());
+              if (snap.hasError) {
+                return _AttendanceStateView(
+                  icon: Icons.error_outline,
+                  title: 'Unable to load attendance history',
+                  message:
+                      'The selected attendance history could not be loaded.\n${snap.error}',
+                );
               }
-              var docs = snap.data!.docs;
-              var records = docs.map((d) {
-                final data = d.data() as Map<String, dynamic>;
-                return {...data, '_docId': d.id};
-              }).toList();
+              if (!snap.hasData) {
+                return const _AttendanceStateView(
+                  icon: Icons.history_rounded,
+                  title: 'Loading attendance history',
+                  message:
+                      'Bringing in the selected date range and status filters.',
+                  showLoader: true,
+                );
+              }
+              var records =
+                  _recordsFromSnapshot(snap.data!, _effectiveFilterBranchIds);
 
               // Apply client-side status filter
               if (widget.statusFilter != null) {
@@ -1813,14 +2311,10 @@ class _HistoryTabState extends State<_HistoryTab> {
                 children: [
                   // Summary bar
                   Padding(
-                    padding:
-                        const EdgeInsets.fromLTRB(32, 0, 32, 12),
+                    padding: const EdgeInsets.fromLTRB(32, 0, 32, 12),
                     child: Row(children: [
-                      _summaryChip(
-                          context,
-                          '${records.length} records',
-                          Icons.list_alt_rounded,
-                          widget.primaryColor),
+                      _summaryChip(context, '${records.length} records',
+                          Icons.list_alt_rounded, widget.primaryColor),
                       const SizedBox(width: 8),
                       _summaryChip(
                           context,
@@ -1837,8 +2331,7 @@ class _HistoryTabState extends State<_HistoryTab> {
                   ),
                   Expanded(
                     child: SingleChildScrollView(
-                      padding:
-                          const EdgeInsets.fromLTRB(32, 0, 32, 32),
+                      padding: const EdgeInsets.fromLTRB(32, 0, 32, 32),
                       child: _AttendanceTable(
                         records: records,
                         primaryColor: widget.primaryColor,
@@ -1857,9 +2350,72 @@ class _HistoryTabState extends State<_HistoryTab> {
     );
   }
 
+  Future<void> _downloadCsv() async {
+    final selected = _normalizeSelectedBranchId(_selectedBranchId);
+    final snap = await widget.staffService
+        .getAttendanceByDateRange(
+          widget.startDate,
+          widget.endDate,
+          selectedBranchId: selected,
+          branchIds: selected == null ? widget.branchIds : null,
+        )
+        .first;
+    if (snap.docs.isEmpty) return;
+
+    final records = _recordsFromSnapshot(snap, _effectiveFilterBranchIds);
+    if (widget.statusFilter != null) {
+      records.removeWhere((r) => r['status'] != widget.statusFilter);
+    }
+
+    List<List<dynamic>> rows = [];
+    rows.add([
+      'Staff Name',
+      'Email',
+      'Date',
+      'Scheduled Start',
+      'Scheduled End',
+      'Clock In',
+      'Clock Out',
+      'Status',
+      'Total Hours',
+      'Late Minutes',
+      'Overtime Minutes'
+    ]);
+
+    for (final r in records) {
+      final ci = r['clockIn'] as Timestamp?;
+      final co = r['clockOut'] as Timestamp?;
+      rows.add([
+        r['staffName'] ?? '',
+        r['staffEmail'] ?? '',
+        r['date'] ?? '',
+        r['scheduledStart'] ?? '',
+        r['scheduledEnd'] ?? '',
+        ci != null
+            ? TimeUtils.getRestaurantTime(ci.toDate()).toIso8601String()
+            : '',
+        co != null
+            ? TimeUtils.getRestaurantTime(co.toDate()).toIso8601String()
+            : '',
+        r['status'] ?? '',
+        r['totalHoursWorked'] ?? 0,
+        r['lateMinutes'] ?? 0,
+        r['overtimeMinutes'] ?? 0,
+      ]);
+    }
+
+    final csvData = const ListToCsvConverter().convert(rows);
+    final bytes = Uint8List.fromList(csvData.codeUnits);
+    await FileSaver.instance.saveFile(
+      name:
+          'attendance_history_${TimeUtils.nowQatar().millisecondsSinceEpoch}.csv',
+      bytes: bytes,
+      mimeType: MimeType.csv,
+    );
+  }
+
   Widget _summaryChip(
       BuildContext context, String label, IconData icon, Color color) {
-    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
@@ -1871,9 +2427,7 @@ class _HistoryTabState extends State<_HistoryTab> {
         const SizedBox(width: 5),
         Text(label,
             style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: color)),
+                fontSize: 11, fontWeight: FontWeight.w700, color: color)),
       ]),
     );
   }
@@ -1899,16 +2453,14 @@ class _BranchDropdown extends StatelessWidget {
     return PopupMenuButton<String?>(
       onSelected: onChanged,
       itemBuilder: (_) => [
-        const PopupMenuItem<String?>(
-            value: null, child: Text('All Branches')),
+        const PopupMenuItem<String?>(value: null, child: Text('All Branches')),
         ...branches.map((b) => PopupMenuItem<String?>(
               value: b['id'] as String,
               child: Text(b['name'] as String),
             )),
       ],
       child: Container(
-        padding:
-            const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           border: Border.all(
               color: selected != null
@@ -1917,17 +2469,17 @@ class _BranchDropdown extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           color: selected != null
               ? primaryColor.withOpacity(0.08)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+              : Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.business, size: 15, color: primaryColor),
           const SizedBox(width: 8),
           Text(
             selected != null
-                ? (branches
-                        .firstWhere((b) => b['id'] == selected,
-                            orElse: () => {'name': selected!})
-                        ['name'] as String)
+                ? (branches.firstWhere((b) => b['id'] == selected,
+                    orElse: () => {'name': selected!})['name'] as String)
                 : 'All Branches',
             style: TextStyle(
                 fontSize: 12,
@@ -1943,7 +2495,6 @@ class _BranchDropdown extends StatelessWidget {
     );
   }
 }
-
 
 class _DateRangeButton extends StatelessWidget {
   final DateTime start, end;
@@ -1965,13 +2516,12 @@ class _DateRangeButton extends StatelessWidget {
         final range = await showDateRangePicker(
           context: context,
           firstDate: DateTime(2024),
-          lastDate: DateTime.now().add(const Duration(days: 1)),
+          lastDate: TimeUtils.nowQatar().add(const Duration(days: 1)),
           initialDateRange: DateTimeRange(start: start, end: end),
           builder: (ctx, child) => Theme(
             data: Theme.of(ctx).copyWith(
-                colorScheme: Theme.of(ctx)
-                    .colorScheme
-                    .copyWith(primary: primaryColor)),
+                colorScheme:
+                    Theme.of(ctx).colorScheme.copyWith(primary: primaryColor)),
             child: child!,
           ),
         );
@@ -1983,7 +2533,9 @@ class _DateRangeButton extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border.all(color: theme.dividerColor),
           borderRadius: BorderRadius.circular(10),
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2045,17 +2597,18 @@ class _StatusFilterChip extends StatelessWidget {
             )),
       ],
       child: Container(
-        padding:
-            const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           border: Border.all(
               color: selected != null
-                  ? (_statusColor[selected!] ?? primaryColor).withOpacity(0.5)
+                  ? (_statusColor[selected!] ?? primaryColor)
                   : theme.dividerColor),
           borderRadius: BorderRadius.circular(10),
           color: selected != null
-              ? (_statusColor[selected!] ?? primaryColor).withOpacity(0.08)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+              ? (_statusColor[selected!] ?? primaryColor)
+              : Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2065,9 +2618,7 @@ class _StatusFilterChip extends StatelessWidget {
                     ? (_statusIcon[selected!] ?? Icons.filter_list)
                     : Icons.filter_list,
                 size: 16,
-                color: selected != null
-                    ? (_statusColor[selected!] ?? primaryColor)
-                    : primaryColor),
+                color: selected != null ? Colors.white : primaryColor),
             const SizedBox(width: 8),
             Text(
                 selected != null
@@ -2077,10 +2628,11 @@ class _StatusFilterChip extends StatelessWidget {
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: selected != null
-                        ? _statusColor[selected!]
+                        ? Colors.white
                         : Theme.of(context).textTheme.bodyLarge?.color)),
             const SizedBox(width: 4),
-            const Icon(Icons.arrow_drop_down, size: 16, color: Colors.grey),
+            Icon(Icons.arrow_drop_down,
+                size: 16, color: selected != null ? Colors.white : Colors.grey),
           ],
         ),
       ),
@@ -2150,8 +2702,7 @@ class _ConfigTabState extends State<_ConfigTab> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error: $e'), backgroundColor: Colors.red));
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -2177,13 +2728,11 @@ class _ConfigTabState extends State<_ConfigTab> {
             decoration: BoxDecoration(
               color: primaryColor.withOpacity(0.06),
               borderRadius: BorderRadius.circular(16),
-              border:
-                  Border.all(color: primaryColor.withOpacity(0.2)),
+              border: Border.all(color: primaryColor.withOpacity(0.2)),
             ),
             child: Row(
               children: [
-                Icon(Icons.settings_suggest,
-                    color: primaryColor, size: 24),
+                Icon(Icons.settings_suggest, color: primaryColor, size: 24),
                 const SizedBox(width: 16),
                 Expanded(
                   child: Column(
@@ -2193,13 +2742,12 @@ class _ConfigTabState extends State<_ConfigTab> {
                           style: TextStyle(
                               fontWeight: FontWeight.w800,
                               fontSize: 15,
-                              color:
-                                  theme.textTheme.bodyLarge?.color)),
+                              color: theme.textTheme.bodyLarge?.color)),
                       const SizedBox(height: 4),
                       Text(
                           'Changes apply immediately to all future clock-in and clock-out events across all branches.',
-                          style: TextStyle(
-                              fontSize: 12, color: theme.hintColor)),
+                          style:
+                              TextStyle(fontSize: 12, color: theme.hintColor)),
                     ],
                   ),
                 ),
@@ -2254,6 +2802,76 @@ class _ConfigTabState extends State<_ConfigTab> {
             ],
           ),
 
+          // Payroll Config Cross-reference
+          Consumer<PayrollConfigService>(
+            builder: (context, payrollConfig, _) {
+              if (!payrollConfig.isLoaded) return const SizedBox.shrink();
+              final configData = payrollConfig.getConfigForBranch(null);
+              return Container(
+                margin: const EdgeInsets.only(top: 28),
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.amber.withOpacity(0.2)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.info_outline,
+                            color: Colors.amber, size: 24),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Payroll Integration Reference',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 15,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyLarge
+                                          ?.color)),
+                              const SizedBox(height: 4),
+                              Text(
+                                  'These settings are managed in Payroll Settings (Global Default).',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(context).hintColor)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _readOnlyKpi(
+                            context,
+                            'Late Deduction',
+                            configData.lateDeductionEnabled
+                                ? 'Enabled'
+                                : 'Disabled'),
+                        _readOnlyKpi(context, 'Grace Period',
+                            '${configData.payrollGracePeriodMinutes} min'),
+                        _readOnlyKpi(
+                            context,
+                            'Early Leave',
+                            configData.earlyLeaveDeductionEnabled
+                                ? 'Enabled'
+                                : 'Disabled'),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+
           const SizedBox(height: 20),
 
           _SettingsCard(
@@ -2304,15 +2922,13 @@ class _ConfigTabState extends State<_ConfigTab> {
                       children: [
                         Row(children: [
                           Icon(Icons.help_rounded,
-                              size: 18,
-                              color: const Color(0xFFFCD34D)),
+                              size: 18, color: const Color(0xFFFCD34D)),
                           const SizedBox(width: 8),
                           Text('Allow Unscheduled Clock-Ins',
                               style: TextStyle(
                                   fontWeight: FontWeight.w700,
                                   fontSize: 14,
-                                  color: theme
-                                      .textTheme.bodyLarge?.color)),
+                                  color: theme.textTheme.bodyLarge?.color)),
                         ]),
                         const SizedBox(height: 4),
                         Text(
@@ -2327,8 +2943,7 @@ class _ConfigTabState extends State<_ConfigTab> {
                   const SizedBox(width: 16),
                   Switch(
                     value: _allowUnscheduled,
-                    onChanged: (v) =>
-                        setState(() => _allowUnscheduled = v),
+                    onChanged: (v) => setState(() => _allowUnscheduled = v),
                     activeColor: primaryColor,
                   ),
                 ],
@@ -2349,8 +2964,8 @@ class _ConfigTabState extends State<_ConfigTab> {
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
                 elevation: 0,
-                textStyle: const TextStyle(
-                    fontSize: 13, fontWeight: FontWeight.w900),
+                textStyle:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w900),
               ),
               child: _saving
                   ? const SizedBox(
@@ -2386,7 +3001,9 @@ class _SettingsCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
       ),
@@ -2402,8 +3019,8 @@ class _SettingsCard extends StatelessWidget {
                       fontSize: 11,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.5,
-                      color: theme.textTheme.bodySmall?.color
-                          ?.withOpacity(0.6))),
+                      color:
+                          theme.textTheme.bodySmall?.color?.withOpacity(0.6))),
             ],
           ),
           const SizedBox(height: 20),
@@ -2412,6 +3029,21 @@ class _SettingsCard extends StatelessWidget {
       ),
     );
   }
+}
+
+Widget _readOnlyKpi(BuildContext context, String title, String value) {
+  return Column(
+    children: [
+      Text(title,
+          style: TextStyle(fontSize: 10, color: Theme.of(context).hintColor)),
+      const SizedBox(height: 4),
+      Text(value,
+          style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+              color: Theme.of(context).textTheme.bodyLarge?.color)),
+    ],
+  );
 }
 
 class _SliderRow extends StatelessWidget {
@@ -2451,8 +3083,7 @@ class _SliderRow extends StatelessWidget {
                     color: theme.textTheme.bodyLarge?.color)),
             const Spacer(),
             Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               decoration: BoxDecoration(
                 color: color.withOpacity(0.1),
                 borderRadius: BorderRadius.circular(8),
@@ -2460,9 +3091,7 @@ class _SliderRow extends StatelessWidget {
               ),
               child: Text('$value $unit',
                   style: TextStyle(
-                      color: color,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 14)),
+                      color: color, fontWeight: FontWeight.w900, fontSize: 14)),
             ),
           ],
         ),
@@ -2476,8 +3105,8 @@ class _SliderRow extends StatelessWidget {
           onChanged: (v) => onChanged(v.round()),
         ),
         Text(hint,
-            style: TextStyle(
-                fontSize: 11, color: theme.hintColor, height: 1.3)),
+            style:
+                TextStyle(fontSize: 11, color: theme.hintColor, height: 1.3)),
       ],
     );
   }
@@ -2494,5 +3123,808 @@ String _fmtTime(DateTime dt) {
   return '$h:$m $ampm';
 }
 
-String _fmtDate(DateTime dt) =>
-    '${dt.day}/${dt.month}/${dt.year}';
+String _fmtDate(DateTime dt) => '${dt.day}/${dt.month}/${dt.year}';
+
+Stream<T> _shareAttendanceStream<T>(Stream<T> stream) {
+  return stream.isBroadcast ? stream : stream.asBroadcastStream();
+}
+
+String? _normalizeSelectedBranchId(String? branchId) {
+  final normalized = branchId?.trim() ?? '';
+  return normalized.isEmpty ? null : normalized;
+}
+
+bool _sameCalendarDay(DateTime? a, DateTime b) {
+  if (a == null) return false;
+  return a.year == b.year && a.month == b.month && a.day == b.day;
+}
+
+bool _sameBranchScope(List<String>? a, List<String> b) {
+  if (a == null) return false;
+  final normalizedA = _normalizeBranchIds(a);
+  final normalizedB = _normalizeBranchIds(b);
+  if (normalizedA.length != normalizedB.length) return false;
+  for (var i = 0; i < normalizedA.length; i++) {
+    if (normalizedA[i] != normalizedB[i]) return false;
+  }
+  return true;
+}
+
+List<String> _normalizeBranchIds(Iterable<dynamic> branchIds) {
+  return branchIds
+      .map((id) => id.toString().trim())
+      .where((id) => id.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort();
+}
+
+bool _recordMatchesBranches(
+  Map<String, dynamic> record,
+  List<String> filterBranchIds,
+) {
+  final filter = _normalizeBranchIds(filterBranchIds);
+  if (filter.isEmpty) return true;
+  final rawBranchIds = record['branchIds'];
+  if (rawBranchIds is! Iterable) return false;
+  final recordBranchIds = _normalizeBranchIds(rawBranchIds);
+  return recordBranchIds.any(filter.contains);
+}
+
+List<Map<String, dynamic>> _recordsFromSnapshot(
+  QuerySnapshot snapshot,
+  List<String> filterBranchIds,
+) {
+  return snapshot.docs
+      .map((doc) => {
+            ...(doc.data() as Map<String, dynamic>),
+            '_docId': doc.id,
+          })
+      .where((record) => _recordMatchesBranches(record, filterBranchIds))
+      .toList();
+}
+
+TimeOfDay? _timeOfDayFromClockString(String value) {
+  final match = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(value.trim());
+  if (match == null) return null;
+  final hour = int.tryParse(match.group(1)!);
+  final minute = int.tryParse(match.group(2)!);
+  if (hour == null || minute == null) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return TimeOfDay(hour: hour, minute: minute);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TAB 3 — LEAVE MANAGEMENT
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _LeaveTab extends StatefulWidget {
+  final Color primaryColor;
+  final List<String> branchIds;
+  final String managerEmail;
+  final bool isSuperAdmin;
+
+  const _LeaveTab({
+    required this.primaryColor,
+    required this.branchIds,
+    required this.managerEmail,
+    required this.isSuperAdmin,
+  });
+
+  @override
+  State<_LeaveTab> createState() => _LeaveTabState();
+}
+
+class _LeaveTabState extends State<_LeaveTab> {
+  final _leaveService = LeaveManagementService();
+  // 0=Pending, 1=All Requests, 2=Submit
+  int _subTab = 0;
+  Stream<List<LeaveRequest>>? _pendingLeavesStream;
+  Stream<List<LeaveRequest>>? _allLeavesStream;
+  List<String>? _lastLeaveBranchIds;
+
+  @override
+  void didUpdateWidget(covariant _LeaveTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameBranchScope(oldWidget.branchIds, widget.branchIds)) {
+      _pendingLeavesStream = null;
+      _allLeavesStream = null;
+      _lastLeaveBranchIds = null;
+    }
+  }
+
+  void _ensureLeaveStreams() {
+    final branchIds = _normalizeBranchIds(widget.branchIds);
+    if (_pendingLeavesStream != null &&
+        _allLeavesStream != null &&
+        _sameBranchScope(_lastLeaveBranchIds, branchIds)) {
+      return;
+    }
+
+    _pendingLeavesStream = _shareAttendanceStream(
+      _leaveService.getPendingLeavesStream(branchIds: branchIds),
+    );
+    _allLeavesStream = _shareAttendanceStream(
+      _leaveService.getLeaveRequestsStream(branchIds: branchIds),
+    );
+    _lastLeaveBranchIds = List<String>.from(branchIds);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = widget.primaryColor;
+    _ensureLeaveStreams();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Sub-tab bar
+        Padding(
+          padding: const EdgeInsets.fromLTRB(32, 0, 32, 16),
+          child: Wrap(
+            spacing: 8,
+            children: [
+              _SubTabChip(
+                  label: 'Pending',
+                  icon: Icons.pending_actions,
+                  selected: _subTab == 0,
+                  color: primary,
+                  onTap: () => setState(() => _subTab = 0)),
+              _SubTabChip(
+                  label: 'All Requests',
+                  icon: Icons.list_alt,
+                  selected: _subTab == 1,
+                  color: primary,
+                  onTap: () => setState(() => _subTab = 1)),
+              _SubTabChip(
+                  label: 'Submit Request',
+                  icon: Icons.add_circle_outline,
+                  selected: _subTab == 2,
+                  color: primary,
+                  onTap: () => setState(() => _subTab = 2)),
+            ],
+          ),
+        ),
+        Expanded(
+          child: IndexedStack(
+            index: _subTab,
+            children: [
+              // Pending Requests
+              _LeaveRequestList(
+                stream: _pendingLeavesStream!,
+                leaveService: _leaveService,
+                managerEmail: widget.managerEmail,
+                primaryColor: primary,
+                showActions: true,
+                emptyMessage: 'No pending leave requests.',
+              ),
+              // All Requests
+              _LeaveRequestList(
+                stream: _allLeavesStream!,
+                leaveService: _leaveService,
+                managerEmail: widget.managerEmail,
+                primaryColor: primary,
+                showActions: false,
+                emptyMessage: 'No leave requests found.',
+              ),
+              // Submit Request
+              _SubmitLeaveForm(
+                branchIds: widget.branchIds,
+                submitterEmail: widget.managerEmail,
+                leaveService: _leaveService,
+                primaryColor: primary,
+                onSubmitted: () => setState(() => _subTab = 0),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SubTabChip extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _SubTabChip({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? color : color.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: selected ? color : color.withOpacity(0.2)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 14, color: selected ? Colors.white : color),
+          const SizedBox(width: 6),
+          Text(label,
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : color)),
+        ]),
+      ),
+    );
+  }
+}
+
+class _LeaveRequestList extends StatelessWidget {
+  final Stream<List<LeaveRequest>> stream;
+  final LeaveManagementService leaveService;
+  final String managerEmail;
+  final Color primaryColor;
+  final bool showActions;
+  final String emptyMessage;
+
+  const _LeaveRequestList({
+    required this.stream,
+    required this.leaveService,
+    required this.managerEmail,
+    required this.primaryColor,
+    required this.showActions,
+    required this.emptyMessage,
+  });
+
+  Color _statusColor(LeaveStatus s) {
+    switch (s) {
+      case LeaveStatus.pending:
+        return const Color(0xFFF59E0B);
+      case LeaveStatus.approved:
+        return const Color(0xFF22C55E);
+      case LeaveStatus.rejected:
+        return const Color(0xFFEF4444);
+      case LeaveStatus.cancelled:
+        return Colors.grey;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<LeaveRequest>>(
+      stream: stream,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final requests = snapshot.data ?? [];
+        if (requests.isEmpty) {
+          return Center(
+            child:
+                Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.event_available,
+                  size: 48, color: primaryColor.withOpacity(0.3)),
+              const SizedBox(height: 12),
+              Text(emptyMessage,
+                  style: TextStyle(color: Theme.of(context).hintColor)),
+            ]),
+          );
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.fromLTRB(32, 0, 32, 32),
+          itemCount: requests.length,
+          itemBuilder: (_, i) {
+            final req = requests[i];
+            final sc = _statusColor(req.status);
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: sc.withOpacity(0.3)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: sc.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(req.status.key.toUpperCase(),
+                          style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                              color: sc)),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(req.leaveType.label,
+                          style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: primaryColor)),
+                    ),
+                    if (!req.isPaid)
+                      Container(
+                        margin: const EdgeInsets.only(left: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text('UNPAID',
+                            style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.red)),
+                      ),
+                    const Spacer(),
+                    Text('${req.totalDays} day${req.totalDays != 1 ? 's' : ''}',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color:
+                                Theme.of(context).textTheme.bodyLarge?.color)),
+                  ]),
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text(req.staffName,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w800, fontSize: 15)),
+                          Text(req.staffEmail,
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  color: Theme.of(context).hintColor)),
+                        ])),
+                    Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '${_fmtDate(req.startDate)} → ${_fmtDate(req.endDate)}',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 13),
+                          ),
+                          Text(
+                            'Requested ${_fmtDate(req.requestedAt)}',
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: Theme.of(context).hintColor),
+                          ),
+                        ]),
+                  ]),
+                  if (req.reason.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      req.reason,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).hintColor,
+                          height: 1.4),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  if (showActions && req.status == LeaveStatus.pending) ...[
+                    const SizedBox(height: 12),
+                    const Divider(),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.close, size: 14),
+                          label: const Text('REJECT'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.red,
+                            side: const BorderSide(color: Colors.red),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: () => _showRejectDialog(context, req),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.check, size: 14),
+                          label: const Text('APPROVE'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF22C55E),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: () => _approveRequest(context, req),
+                        ),
+                      ),
+                    ]),
+                  ],
+                  if (req.reviewNote != null && req.reviewNote!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: sc.withOpacity(0.06),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Note: ${req.reviewNote}',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: sc,
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _approveRequest(BuildContext context, LeaveRequest req) async {
+    try {
+      await leaveService.approveLeave(
+          requestId: req.id, reviewedBy: managerEmail);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('✅ Leave approved and attendance records created'),
+            backgroundColor: Color(0xFF22C55E)));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+    }
+  }
+
+  void _showRejectDialog(BuildContext context, LeaveRequest req) {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reject Leave Request'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+              labelText: 'Reason for rejection (required)',
+              border: OutlineInputBorder()),
+          maxLines: 3,
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              if (ctrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx);
+              try {
+                await leaveService.rejectLeave(
+                    requestId: req.id,
+                    reviewedBy: managerEmail,
+                    reviewNote: ctrl.text.trim());
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      content: Text('Leave rejected'),
+                      backgroundColor: Colors.orange));
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  await showAttendanceErrorDialog(context, e);
+                }
+              }
+            },
+            child: const Text('REJECT', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubmitLeaveForm extends StatefulWidget {
+  final List<String> branchIds;
+  final String submitterEmail;
+  final LeaveManagementService leaveService;
+  final Color primaryColor;
+  final VoidCallback onSubmitted;
+
+  const _SubmitLeaveForm({
+    required this.branchIds,
+    required this.submitterEmail,
+    required this.leaveService,
+    required this.primaryColor,
+    required this.onSubmitted,
+  });
+
+  @override
+  State<_SubmitLeaveForm> createState() => _SubmitLeaveFormState();
+}
+
+class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
+  final _nameCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _reasonCtrl = TextEditingController();
+  late final Stream<QuerySnapshot> _activeStaffStream;
+  LeaveType _leaveType = LeaveType.annual;
+  bool _isPaid = true;
+  DateTime _startDate = TimeUtils.nowQatar();
+  DateTime _endDate = TimeUtils.nowQatar().add(const Duration(days: 1));
+  bool _saving = false;
+  String? _staffId;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeStaffStream = _shareAttendanceStream(FirebaseFirestore.instance
+        .collection('staff')
+        .where('isActive', isEqualTo: true)
+        .orderBy('name')
+        .snapshots());
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _emailCtrl.dispose();
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_nameCtrl.text.trim().isEmpty || _reasonCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Staff name and reason are required'),
+          backgroundColor: Colors.orange));
+      return;
+    }
+    if (_endDate.isBefore(_startDate)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('End date cannot be before start date'),
+          backgroundColor: Colors.orange));
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await widget.leaveService.submitLeaveRequest(
+        staffId: _staffId ?? _emailCtrl.text.trim(),
+        staffName: _nameCtrl.text.trim(),
+        staffEmail: _emailCtrl.text.trim(),
+        branchIds: widget.branchIds,
+        startDate: _startDate,
+        endDate: _endDate,
+        leaveType: _leaveType,
+        reason: _reasonCtrl.text.trim(),
+        isPaid: _isPaid,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('✅ Leave request submitted'),
+            backgroundColor: Color(0xFF22C55E)));
+        _nameCtrl.clear();
+        _emailCtrl.clear();
+        _reasonCtrl.clear();
+        widget.onSubmitted();
+      }
+    } catch (e) {
+      if (mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = widget.primaryColor;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(32, 0, 32, 48),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF303134) : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: theme.dividerColor),
+          ),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('SUBMIT LEAVE REQUEST',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.5,
+                    color: theme.hintColor)),
+            const SizedBox(height: 20),
+
+            // Staff lookup
+            StreamBuilder<QuerySnapshot>(
+              stream: _activeStaffStream,
+              builder: (ctx, snap) {
+                final staffList = snap.data?.docs ?? [];
+                if (staffList.isEmpty) {
+                  return TextField(
+                    controller: _nameCtrl,
+                    decoration: const InputDecoration(
+                        labelText: 'Staff Name', border: OutlineInputBorder()),
+                  );
+                }
+                final staffItems = SafeDropdown.uniqueItems(
+                  staffList.map((doc) {
+                    final d = doc.data() as Map<String, dynamic>;
+                    return DropdownMenuItem<String>(
+                      value: doc.id,
+                      child: Text(d['name'] ?? doc.id),
+                      onTap: () {
+                        _nameCtrl.text = d['name'] ?? '';
+                        _emailCtrl.text = d['email'] ?? '';
+                      },
+                    );
+                  }),
+                );
+                return DropdownButtonFormField<String>(
+                  decoration: const InputDecoration(
+                      labelText: 'Select Staff Member',
+                      border: OutlineInputBorder()),
+                  value: SafeDropdown.value(_staffId, staffItems),
+                  items: staffItems,
+                  onChanged: (v) => setState(() => _staffId = v),
+                );
+              },
+            ),
+            const SizedBox(height: 16),
+
+            // Leave type & paid/unpaid
+            Row(children: [
+              Expanded(
+                child: DropdownButtonFormField<LeaveType>(
+                  value: _leaveType,
+                  decoration: const InputDecoration(
+                      labelText: 'Leave Type', border: OutlineInputBorder()),
+                  items: LeaveType.values
+                      .map((t) =>
+                          DropdownMenuItem(value: t, child: Text(t.label)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        _leaveType = v;
+                        _isPaid = v != LeaveType.unpaid;
+                      });
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 16),
+              Column(children: [
+                Text('Paid Leave',
+                    style: TextStyle(fontSize: 12, color: theme.hintColor)),
+                Switch(
+                    value: _isPaid,
+                    onChanged: (v) => setState(() => _isPaid = v),
+                    activeColor: primary),
+              ]),
+            ]),
+            const SizedBox(height: 16),
+
+            // Date range
+            Row(children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () async {
+                    final d = await showDatePicker(
+                        context: context,
+                        initialDate: _startDate,
+                        firstDate: DateTime(2024),
+                        lastDate: TimeUtils.nowQatar()
+                            .add(const Duration(days: 365)));
+                    if (d != null) setState(() => _startDate = d);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 14),
+                    decoration: BoxDecoration(
+                        border: Border.all(color: theme.dividerColor),
+                        borderRadius: BorderRadius.circular(8)),
+                    child: Row(children: [
+                      Icon(Icons.calendar_today, size: 16, color: primary),
+                      const SizedBox(width: 8),
+                      Text('Start: ${_fmtDate(_startDate)}',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ]),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: InkWell(
+                  onTap: () async {
+                    final d = await showDatePicker(
+                        context: context,
+                        initialDate: _endDate,
+                        firstDate: _startDate,
+                        lastDate: _startDate.add(const Duration(days: 60)));
+                    if (d != null) setState(() => _endDate = d);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 14),
+                    decoration: BoxDecoration(
+                        border: Border.all(color: theme.dividerColor),
+                        borderRadius: BorderRadius.circular(8)),
+                    child: Row(children: [
+                      Icon(Icons.calendar_today, size: 16, color: primary),
+                      const SizedBox(width: 8),
+                      Text('End: ${_fmtDate(_endDate)}',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ]),
+                  ),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 16),
+
+            TextField(
+              controller: _reasonCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Reason / Notes (required)',
+                border: OutlineInputBorder(),
+                hintText: 'e.g. Medical appointment, family emergency',
+              ),
+              maxLines: 3,
+            ),
+            const SizedBox(height: 20),
+
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _saving ? null : _submit,
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12))),
+                child: _saving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white))
+                    : const Text('SUBMIT LEAVE REQUEST',
+                        style: TextStyle(fontWeight: FontWeight.w900)),
+              ),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+}

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -6,15 +7,32 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import 'package:file_saver/file_saver.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:csv/csv.dart';
+import 'package:excel/excel.dart' as excel_lib;
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/CashFlowPanel.dart';
 import '../../main.dart'; // UserScopeService
 import '../../constants.dart';
-import '../../services/staff/staff_service.dart';
+import '../../services/analytics/profit_loss_service.dart';
+import '../../services/aggregators/aggregator_service.dart';
+import '../../services/staff/payroll_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/ExportReportDialog.dart';
+import '../analytics/CashFlowFullScreen.dart';
+import '../../theme/app_theme_tokens.dart';
+
+enum AnalyticsReportView { sales, finance, operations }
 
 class AnalyticsScreenLarge extends StatefulWidget {
-  const AnalyticsScreenLarge({super.key});
+  final AnalyticsReportView reportView;
+
+  const AnalyticsScreenLarge({
+    super.key,
+    this.reportView = AnalyticsReportView.sales,
+  });
 
   @override
   State<AnalyticsScreenLarge> createState() => _AnalyticsScreenLargeState();
@@ -24,11 +42,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   final GlobalKey<SfCartesianChartState> _chartKey = GlobalKey();
 
   DateTimeRange _dateRange = DateTimeRange(
-    start: DateTime.now().subtract(const Duration(days: 7)),
-    end: DateTime.now(),
+    start: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
+    end: TimeUtils.nowQatar(),
   );
   String _orderTypeFilter = 'All';
   String _statusFilter = 'All';
+  late Future<List<AggregatorConfig>> _aggregatorConfigsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _aggregatorConfigsFuture = AggregatorService().getConfigsOnce();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,64 +63,70 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         branchFilter.getFilterBranchIds(userScope.branchIds);
 
     final theme = Theme.of(context);
-    final textTheme = theme.textTheme;
     final primaryColor = theme.colorScheme.primary;
     final isDark = theme.brightness == Brightness.dark;
+    final colors = context.appColors;
 
     // ✅ Premium Design Tokens (Google Dark Mode Palette)
     final Color scaffoldBg = Colors.transparent; // Let parent handle background
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color innerBoxBg =
-        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
-    final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final Color cardBg = colors.surface;
+    final Color innerBoxBg = colors.surfaceSubtle;
+    final Color glassBorder = colors.border;
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
-        color: isDark
-            ? Colors.black.withOpacity(0.4)
-            : Colors.black.withOpacity(0.06),
+        color: colors.shadow,
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
       )
     ];
 
-    final Color chartLabelColor =
-        isDark ? const Color(0xFF9AA0A6) : Colors.grey[600]!;
+    final Color chartLabelColor = colors.textMuted;
     final Color chartGridColor = glassBorder;
-    final Color appText = isDark ? const Color(0xFFE8EAED) : Colors.black87;
-    final Color appTextVariant = isDark ? const Color(0xFF9AA0A6) : Colors.grey;
+    final Color appText = colors.textPrimary;
+    final Color appTextVariant = colors.textMuted;
+    final queryStart = DateTime(
+        _dateRange.start.year, _dateRange.start.month, _dateRange.start.day);
+    final queryEndExclusive =
+        DateTime(_dateRange.end.year, _dateRange.end.month, _dateRange.end.day)
+            .add(const Duration(days: 1));
+    Query<Map<String, dynamic>> ordersQuery = FirebaseFirestore.instance
+        .collection('Orders')
+        .where('timestamp', isGreaterThanOrEqualTo: queryStart)
+        .where('timestamp', isLessThan: queryEndExclusive);
+    // Keep the Firestore query date-bounded, then apply branch scope locally
+    // against the canonical branchIds array.
 
     return Scaffold(
       backgroundColor: scaffoldBg,
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('Orders')
-            .where('timestamp', isGreaterThanOrEqualTo: _dateRange.start)
-            .where('timestamp', isLessThanOrEqualTo: _dateRange.end)
-            .snapshots(),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: ordersQuery.snapshots(),
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Text(
+                  'Unable to load report data. ${snapshot.error}',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: colors.danger, fontSize: 14),
+                ),
+              ),
+            );
+          }
           if (snapshot.connectionState == ConnectionState.waiting) {
             return Center(
                 child: CircularProgressIndicator(color: primaryColor));
           }
 
           final allOrders = snapshot.data?.docs.where((doc) {
-                final data = doc.data() as Map<String, dynamic>;
+                final data = _docData(doc);
 
                 // 1. Branch Filter
-                final docBranchIds = (data['branchIds'] as List?)
-                        ?.map((e) => e.toString())
-                        .toList() ??
-                    [];
-                bool matchesBranch = false;
-                for (var id in effectiveBranchIds) {
-                  if (docBranchIds.contains(id)) {
-                    matchesBranch = true;
-                    break;
-                  }
+                if (!_matchesBranchScope(
+                    data, effectiveBranchIds, userScope.isSuperAdmin)) {
+                  return false;
                 }
-                if (!matchesBranch) return false;
 
                 // 2. Order Type Filter
                 if (_orderTypeFilter != 'All') {
@@ -112,14 +143,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   final normalizedDocStatus =
                       AppConstants.normalizeStatus(rawStatus).toLowerCase();
                   if (_statusFilter == 'Completed') {
-                    const completedStatuses = {
-                      AppConstants.statusDelivered, // 'delivered'
-                      AppConstants.statusPaid, // 'paid'
-                      AppConstants.statusCollected, // 'collected'
-                    };
-                    if (!completedStatuses.contains(normalizedDocStatus)) {
-                      return false;
-                    }
+                    if (!AggregatorService.isBillableOrder(data)) return false;
                   } else {
                     final normalizedFilter = _statusFilter.toLowerCase();
                     if (normalizedDocStatus != normalizedFilter) return false;
@@ -130,146 +154,318 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               }).toList() ??
               [];
 
-          if (allOrders.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.analytics_outlined,
-                      size: 80, color: appTextVariant.withOpacity(0.2)),
-                  const SizedBox(height: 24),
-                  Text(
-                    'No Data Available',
-                    style: textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.bold, color: appTextVariant),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Try adjusting your date range or filters.',
-                    style: textTheme.bodyMedium
-                        ?.copyWith(color: appTextVariant.withOpacity(0.7)),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return Scaffold(
-            backgroundColor: scaffoldBg,
-            body: Column(
-              children: [
-                _buildMasterFilterCard(primaryColor, userScope, branchFilter,
-                    isDark, cardBg, innerBoxBg, glassBorder, premiumShadow),
-                // ── Scrollable body ────────────────────────────────
-                Expanded(
-                  child: allOrders.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.analytics_outlined,
-                                  size: 80,
-                                  color: appTextVariant.withOpacity(0.2)),
-                              const SizedBox(height: 24),
-                              Text(
-                                'No Data Available',
-                                style: textTheme.headlineSmall?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                    color: appTextVariant),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                'Try adjusting your date range or filters.',
-                                style: textTheme.bodyMedium?.copyWith(
-                                    color: appTextVariant.withOpacity(0.7)),
-                              ),
-                            ],
-                          ),
-                        )
-                      : SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 32, vertical: 32),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const SizedBox(height: 12),
-                              _buildKPIGrid(
-                                  allOrders,
-                                  primaryColor,
-                                  isDark,
-                                  cardBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  appTextVariant,
-                                  appText),
-                              const SizedBox(height: 32),
-                              _buildBentoMain(
-                                  allOrders,
-                                  primaryColor,
-                                  isDark,
-                                  cardBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  appText,
-                                  appTextVariant,
-                                  chartLabelColor,
-                                  chartGridColor),
-                              const SizedBox(height: 32),
-                              _buildLeaderboardsRow(
-                                  allOrders,
-                                  primaryColor,
-                                  isDark,
-                                  cardBg,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  appText,
-                                  appTextVariant),
-                              const SizedBox(height: 32),
-                              _buildLiveTransactionTable(
-                                  allOrders,
-                                  primaryColor,
-                                  isDark,
-                                  cardBg,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  appText,
-                                  appTextVariant),
-                              const SizedBox(height: 32),
-                              _buildPayrollExpensesReport(
-                                  primaryColor,
-                                  effectiveBranchIds,
-                                  isDark,
-                                  cardBg,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  appText,
-                                  appTextVariant),
-                              const SizedBox(height: 32),
-                              _buildAttendanceAnalytics(
-                                  primaryColor,
-                                  effectiveBranchIds,
-                                  isDark,
-                                  cardBg,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  appText,
-                                  appTextVariant,
-                                  chartLabelColor,
-                                  chartGridColor),
-                              const SizedBox(height: 48),
-                            ],
-                          ),
-                        ),
+          return FutureBuilder<List<AggregatorConfig>>(
+            future: _aggregatorConfigsFuture,
+            builder: (context, aggregatorSnapshot) {
+              final aggregatorConfigs =
+                  aggregatorSnapshot.data ?? const <AggregatorConfig>[];
+              return Scaffold(
+                backgroundColor: scaffoldBg,
+                body: Column(
+                  children: [
+                    _buildMasterFilterCard(
+                        primaryColor,
+                        userScope,
+                        branchFilter,
+                        isDark,
+                        cardBg,
+                        innerBoxBg,
+                        glassBorder,
+                        premiumShadow),
+                    // ── Scrollable body ────────────────────────────────
+                    Expanded(
+                      child: _buildReportContent(
+                        allOrders: allOrders,
+                        aggregatorConfigs: aggregatorConfigs,
+                        effectiveBranchIds: effectiveBranchIds,
+                        primaryColor: primaryColor,
+                        isDark: isDark,
+                        cardBg: cardBg,
+                        innerBoxBg: innerBoxBg,
+                        glassBorder: glassBorder,
+                        premiumShadow: premiumShadow,
+                        appText: appText,
+                        appTextVariant: appTextVariant,
+                        chartLabelColor: chartLabelColor,
+                        chartGridColor: chartGridColor,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           );
         },
       ),
+    );
+  }
+
+  Widget _buildReportContent({
+    required List<QueryDocumentSnapshot> allOrders,
+    required List<AggregatorConfig> aggregatorConfigs,
+    required List<String> effectiveBranchIds,
+    required Color primaryColor,
+    required bool isDark,
+    required Color cardBg,
+    required Color innerBoxBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+    required Color appText,
+    required Color appTextVariant,
+    required Color chartLabelColor,
+    required Color chartGridColor,
+  }) {
+    final width = MediaQuery.sizeOf(context).width;
+    final horizontalPadding = width < 900 ? 16.0 : 32.0;
+    final orderMetrics = _calculateOrderMetrics(allOrders, aggregatorConfigs);
+    final children = <Widget>[];
+
+    void addSection(Widget section, {double gap = 32}) {
+      children.add(section);
+      children.add(SizedBox(height: gap));
+    }
+
+    switch (widget.reportView) {
+      case AnalyticsReportView.sales:
+        addSection(
+            _buildKPIGrid(
+              orderMetrics,
+              primaryColor,
+              isDark,
+              cardBg,
+              glassBorder,
+              premiumShadow,
+              appTextVariant,
+              appText,
+            ),
+            gap: 24);
+        addSection(_buildSalesDetailPanel(
+          orderMetrics,
+          primaryColor,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(_buildBentoMain(
+          allOrders,
+          aggregatorConfigs,
+          primaryColor,
+          isDark,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+          chartLabelColor,
+          chartGridColor,
+        ));
+        addSection(_buildLeaderboardsRow(
+          allOrders,
+          primaryColor,
+          isDark,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        break;
+      case AnalyticsReportView.finance:
+        addSection(
+            _buildKPIGrid(
+              orderMetrics,
+              primaryColor,
+              isDark,
+              cardBg,
+              glassBorder,
+              premiumShadow,
+              appTextVariant,
+              appText,
+            ),
+            gap: 24);
+        addSection(_buildFinanceSettlementPanel(
+          orderMetrics,
+          primaryColor,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(_buildAggregatorPerformanceSection(
+          allOrders,
+          aggregatorConfigs,
+          isDark,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(_buildFoodCostPanel(
+          effectiveBranchIds,
+          primaryColor,
+          isDark,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(CashFlowPanel(
+          branchIds: effectiveBranchIds,
+          dateRange: _dateRange,
+          isDark: isDark,
+          cardBg: cardBg,
+          innerBoxBg: innerBoxBg,
+          glassBorder: glassBorder,
+          appText: appText,
+          appTextVariant: appTextVariant,
+          shadows: premiumShadow,
+          onExpand: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CashFlowFullScreen()),
+            );
+          },
+        ));
+        addSection(_buildPayrollExpensesReport(
+          primaryColor,
+          effectiveBranchIds,
+          isDark,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        break;
+      case AnalyticsReportView.operations:
+        addSection(_buildOperationsDetailPanel(
+          orderMetrics,
+          primaryColor,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(_buildLiveTransactionTable(
+          allOrders,
+          primaryColor,
+          isDark,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(_buildLeaderboardsRow(
+          allOrders,
+          primaryColor,
+          isDark,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+        ));
+        addSection(_buildAttendanceAnalytics(
+          primaryColor,
+          effectiveBranchIds,
+          isDark,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+          chartLabelColor,
+          chartGridColor,
+        ));
+        break;
+    }
+
+    if (children.isNotEmpty) {
+      children.add(const SizedBox(height: 16));
+    }
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPadding,
+        vertical: width < 900 ? 20 : 32,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+
+  Widget _responsiveWrap(
+    List<Widget> children, {
+    double minItemWidth = 240,
+    double spacing = 16,
+    double runSpacing = 16,
+  }) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        var columns = (maxWidth / minItemWidth).floor();
+        if (columns < 1) columns = 1;
+        if (columns > children.length) columns = children.length;
+        final itemWidth = (maxWidth - spacing * (columns - 1)) / columns;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: runSpacing,
+          children: children
+              .map((child) => SizedBox(width: itemWidth, child: child))
+              .toList(),
+        );
+      },
+    );
+  }
+
+  Widget _responsiveSplit({
+    required Widget left,
+    required Widget right,
+    double breakpoint = 1040,
+    double spacing = 24,
+    int leftFlex = 1,
+    int rightFlex = 1,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < breakpoint) {
+          return Column(
+            children: [
+              left,
+              SizedBox(height: spacing),
+              right,
+            ],
+          );
+        }
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(flex: leftFlex, child: left),
+              SizedBox(width: spacing),
+              Expanded(flex: rightFlex, child: right),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -306,9 +502,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       items: [
                         const DropdownMenuItem(
                             value: 'All', child: Text('All Branches')),
-                        ...branchFilter.branchNames.entries.map((e) =>
-                            DropdownMenuItem(
-                                value: e.key, child: Text(e.value))),
+                        ...{
+                          for (final id in userScope.branchIds.toSet())
+                            id: branchFilter.getBranchName(id),
+                          ...branchFilter.branchNames,
+                        }.entries.map((e) => DropdownMenuItem(
+                            value: e.key,
+                            child: Text(
+                              e.value,
+                              overflow: TextOverflow.ellipsis,
+                            ))),
                       ],
                       onChanged: (val) {
                         branchFilter.selectBranch(val == 'All' ? null : val);
@@ -360,6 +563,81 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   const SizedBox(width: 8),
                   _buildCustomRangeButton(
                       primaryColor, innerBoxBg, glassBorder),
+                  const SizedBox(width: 16),
+                  Container(width: 1, height: 32, color: glassBorder),
+                  const SizedBox(width: 16),
+                  // ✅ Import Graph Button
+                  InkWell(
+                    onTap: () => _showImportGraphDialog(context),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border:
+                            Border.all(color: primaryColor.withOpacity(0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.area_chart_outlined,
+                              size: 14, color: primaryColor),
+                          const SizedBox(width: 8),
+                          Text('Import Graph',
+                              style: TextStyle(
+                                  color: primaryColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  // ✅ Export Report Button
+                  InkWell(
+                    onTap: () => ExportReportDialog.show(
+                      context,
+                      initialDateRange: _dateRange,
+                      orderTypeFilter: _orderTypeFilter,
+                      statusFilter: _statusFilter,
+                      preSelectedSections: const {
+                        'sales_summary',
+                        'order_details',
+                        'revenue_by_source',
+                        'aggregator_summary',
+                        'aggregator_commission',
+                        'aggregator_sales_history',
+                        'cash_flow',
+                        'balance_sheet',
+                      },
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border:
+                            Border.all(color: primaryColor.withOpacity(0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.download_rounded,
+                              size: 14, color: primaryColor),
+                          const SizedBox(width: 8),
+                          Text('Export Report',
+                              style: TextStyle(
+                                  color: primaryColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -376,6 +654,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       required void Function(String?) onChanged,
       required Color innerBoxBg,
       required Color glassBorder}) {
+    final seenValues = <String>{};
+    final safeItems = items.where((item) {
+      final itemValue = item.value;
+      return itemValue != null && seenValues.add(itemValue);
+    }).toList();
+    final safeValue = safeItems.any((item) => item.value == value)
+        ? value
+        : (safeItems.isNotEmpty ? safeItems.first.value : null);
+
     return Container(
       height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -394,9 +681,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   color: Theme.of(context).hintColor)),
           DropdownButtonHideUnderline(
             child: DropdownButton<String>(
-              value: value,
-              items: items,
-              onChanged: onChanged,
+              value: safeValue,
+              items: safeItems,
+              onChanged: safeItems.isEmpty ? null : onChanged,
               dropdownColor: Theme.of(context).cardColor,
               style: TextStyle(
                   fontSize: 13,
@@ -412,21 +699,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   bool _isLast24h() {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     return _dateRange.end.isAfter(now.subtract(const Duration(minutes: 5))) &&
         _dateRange.start
             .isAfter(now.subtract(const Duration(hours: 24, minutes: 5)));
   }
 
   bool _isLast7Days() {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     return !_isLast24h() &&
         _dateRange.start
             .isAfter(now.subtract(const Duration(days: 7, hours: 1)));
   }
 
   bool _isLast30Days() {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     return !_isLast7Days() &&
         !_isLast24h() &&
         _dateRange.start
@@ -440,18 +727,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         setState(() {
           if (label == 'Last 24h') {
             _dateRange = DateTimeRange(
-                start: DateTime.now().subtract(const Duration(hours: 24)),
-                end: DateTime.now());
+                start: TimeUtils.nowQatar().subtract(const Duration(hours: 24)),
+                end: TimeUtils.nowQatar());
           }
           if (label == 'Last 7 Days') {
             _dateRange = DateTimeRange(
-                start: DateTime.now().subtract(const Duration(days: 7)),
-                end: DateTime.now());
+                start: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
+                end: TimeUtils.nowQatar());
           }
           if (label == 'Last 30 Days') {
             _dateRange = DateTimeRange(
-                start: DateTime.now().subtract(const Duration(days: 30)),
-                end: DateTime.now());
+                start: TimeUtils.nowQatar().subtract(const Duration(days: 30)),
+                end: TimeUtils.nowQatar());
           }
         });
       },
@@ -459,15 +746,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected ? primaryColor.withOpacity(0.1) : innerBoxBg,
+          color: isSelected ? primaryColor : innerBoxBg,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-              color: isSelected ? primaryColor.withOpacity(0.5) : glassBorder),
+          border: Border.all(color: isSelected ? primaryColor : glassBorder),
         ),
         child: Text(
           label,
           style: TextStyle(
-              color: isSelected ? primaryColor : Theme.of(context).hintColor,
+              color: isSelected ? Colors.white : Theme.of(context).hintColor,
               fontSize: 12,
               fontWeight: isSelected ? FontWeight.w900 : FontWeight.w600),
         ),
@@ -482,7 +768,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         final picked = await showDateRangePicker(
             context: context,
             firstDate: DateTime(2020),
-            lastDate: DateTime.now(),
+            lastDate: TimeUtils.nowQatar(),
             initialDateRange: _dateRange);
         if (picked != null) setState(() => _dateRange = picked);
       },
@@ -513,7 +799,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   }
 
   Widget _buildKPIGrid(
-      List<QueryDocumentSnapshot> orders,
+      _OrderReportMetrics metrics,
       Color primaryColor,
       bool isDark,
       Color cardBg,
@@ -521,111 +807,1146 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       List<BoxShadow> premiumShadow,
       Color appTextVariant,
       Color appText) {
-    double totalRevenue = 0;
-    int totalOrders = orders.length;
-    int cancelledOrders = 0;
-
-    for (var doc in orders) {
-      final data = doc.data() as Map<String, dynamic>;
-      final status = (data['status']?.toString() ?? '').toLowerCase();
-
-      // Accuracy: Only successful/in-progress orders contribute to revenue
-      bool isSuccessful = status != 'cancelled' && status != 'failed';
-
-      if (isSuccessful) {
-        totalRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0;
-      } else {
-        cancelledOrders++;
-      }
-    }
-
-    double avgOrder =
-        totalOrders > 0 ? totalRevenue / (totalOrders - cancelledOrders) : 0;
-    if (totalOrders - cancelledOrders <= 0) avgOrder = 0;
-
-    double problemRate =
-        totalOrders > 0 ? (cancelledOrders / totalOrders) * 100 : 0;
-
-    // Robust Repeat Customer Rate Calculation
-    final Map<String, int> userOrderCounts = {};
-    for (var doc in orders) {
-      final data = doc.data() as Map<String, dynamic>;
-      final userId = data['userEmail']?.toString() ??
-          data['customerPhone']?.toString() ??
-          data['userId']?.toString();
-      if (userId != null && userId.isNotEmpty) {
-        userOrderCounts[userId] = (userOrderCounts[userId] ?? 0) + 1;
-      }
-    }
-
-    int repeatCustomers =
-        userOrderCounts.values.where((count) => count > 1).length;
-    double repeatRate = userOrderCounts.isNotEmpty
-        ? (repeatCustomers / userOrderCounts.length) * 100
-        : 0;
-
-    return Row(
-      children: [
-        Expanded(
-            child: _buildKPICard(
-                'Total Revenue',
-                CurrencyFormatter.format(totalRevenue),
-                '+8.2%',
-                Colors.orange,
-                Icons.payments,
-                0.8,
-                isDark,
-                cardBg,
-                glassBorder,
-                premiumShadow,
-                appTextVariant,
-                appText)),
-        const SizedBox(width: 24),
-        Expanded(
-            child: _buildKPICard(
-                'Avg Order Value',
-                CurrencyFormatter.format(avgOrder),
-                '+3.1%',
-                primaryColor,
-                Icons.shopping_basket,
-                0.65,
-                isDark,
-                cardBg,
-                glassBorder,
-                premiumShadow,
-                appTextVariant,
-                appText)),
-        const SizedBox(width: 24),
-        Expanded(
-            child: _buildKPICard(
-                'Problem Rate',
-                '${problemRate.toStringAsFixed(1)}%',
-                '-2.4%',
-                Colors.red,
-                Icons.report_problem,
-                0.15,
-                isDark,
-                cardBg,
-                glassBorder,
-                premiumShadow,
-                appTextVariant,
-                appText)),
-        const SizedBox(width: 24),
-        Expanded(
-            child: _buildKPICard(
-                'Repeat Customers',
-                '${repeatRate.toStringAsFixed(1)}%',
-                '+12.5%',
-                Colors.blue,
-                Icons.person_add,
-                0.4,
-                isDark,
-                cardBg,
-                glassBorder,
-                premiumShadow,
-                appTextVariant,
-                appText)),
+    return _responsiveWrap(
+      [
+        _buildKPICard(
+            'Total Revenue',
+            CurrencyFormatter.format(metrics.grossRevenue),
+            '${metrics.billableOrders} billable',
+            Colors.orange,
+            Icons.payments,
+            metrics.grossRevenue > 0 ? 0.86 : 0.0,
+            isDark,
+            cardBg,
+            glassBorder,
+            premiumShadow,
+            appTextVariant,
+            appText),
+        _buildKPICard(
+            'Avg Order Value',
+            CurrencyFormatter.format(metrics.avgOrderValue),
+            'Per paid order',
+            primaryColor,
+            Icons.shopping_basket,
+            (metrics.avgOrderValue / 250).clamp(0.0, 1.0),
+            isDark,
+            cardBg,
+            glassBorder,
+            premiumShadow,
+            appTextVariant,
+            appText),
+        _buildKPICard(
+            'Completion Rate',
+            '${metrics.completionRate.toStringAsFixed(1)}%',
+            '${metrics.openOrders} open',
+            metrics.completionRate >= 85 ? Colors.green : Colors.orange,
+            Icons.task_alt_rounded,
+            (metrics.completionRate / 100).clamp(0.0, 1.0),
+            isDark,
+            cardBg,
+            glassBorder,
+            premiumShadow,
+            appTextVariant,
+            appText),
+        _buildKPICard(
+            'Repeat Customers',
+            '${metrics.repeatCustomerRate.toStringAsFixed(1)}%',
+            '${metrics.repeatCustomers} repeat',
+            Colors.blue,
+            Icons.person_add,
+            (metrics.repeatCustomerRate / 100).clamp(0.0, 1.0),
+            isDark,
+            cardBg,
+            glassBorder,
+            premiumShadow,
+            appTextVariant,
+            appText),
+        _buildKPICard(
+            'Problem Rate',
+            '${metrics.problemRate.toStringAsFixed(1)}%',
+            '${metrics.cancelledOrders} orders',
+            metrics.problemRate <= 3 ? Colors.green : Colors.red,
+            Icons.report_problem,
+            (metrics.problemRate / 25).clamp(0.0, 1.0),
+            isDark,
+            cardBg,
+            glassBorder,
+            premiumShadow,
+            appTextVariant,
+            appText),
       ],
+      minItemWidth: 220,
+      spacing: 20,
+      runSpacing: 20,
+    );
+  }
+
+  Widget _buildSalesDetailPanel(
+      _OrderReportMetrics metrics,
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
+    return _buildDetailMetricsPanel(
+      title: 'Sales Detail',
+      subtitle:
+          'Order quality, deductions, fees, and customer mix for the selected range.',
+      icon: Icons.query_stats_rounded,
+      accent: primaryColor,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appText: appText,
+      appTextVariant: appTextVariant,
+      tiles: [
+        _DetailMetricTile(
+          label: 'Billable Orders',
+          value: '${metrics.billableOrders}',
+          note: '${metrics.totalOrders} total orders',
+          icon: Icons.receipt_long_rounded,
+          color: primaryColor,
+        ),
+        _DetailMetricTile(
+          label: 'Open Orders',
+          value: '${metrics.openOrders}',
+          note: CurrencyFormatter.format(metrics.openOrderValue),
+          icon: Icons.pending_actions_rounded,
+          color: Colors.amber,
+        ),
+        _DetailMetricTile(
+          label: 'Discounts Given',
+          value: CurrencyFormatter.format(metrics.discountTotal),
+          note: metrics.grossRevenue > 0
+              ? '${(metrics.discountTotal / metrics.grossRevenue * 100).toStringAsFixed(1)}% of revenue'
+              : 'No revenue impact',
+          icon: Icons.local_offer_rounded,
+          color: Colors.pink,
+        ),
+        _DetailMetricTile(
+          label: 'Fees & Packaging',
+          value: CurrencyFormatter.format(metrics.feesTotal),
+          note: 'Service, packaging, and platform fields',
+          icon: Icons.request_quote_rounded,
+          color: Colors.indigo,
+        ),
+        _DetailMetricTile(
+          label: 'Delivery Fees',
+          value: CurrencyFormatter.format(metrics.deliveryFeeTotal),
+          note: '${metrics.deliveryOrders} delivery orders',
+          icon: Icons.delivery_dining_rounded,
+          color: Colors.teal,
+        ),
+        _DetailMetricTile(
+          label: 'Unique Customers',
+          value: '${metrics.uniqueCustomers}',
+          note: '${metrics.repeatCustomers} repeated in range',
+          icon: Icons.people_alt_rounded,
+          color: Colors.blue,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFinanceSettlementPanel(
+      _OrderReportMetrics metrics,
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
+    return _buildDetailMetricsPanel(
+      title: 'Settlement Detail',
+      subtitle:
+          'Cash, card, online, unpaid balance, and marketplace deductions before P&L.',
+      icon: Icons.account_balance_wallet_rounded,
+      accent: primaryColor,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appText: appText,
+      appTextVariant: appTextVariant,
+      tiles: [
+        _DetailMetricTile(
+          label: 'Net After Aggregators',
+          value: CurrencyFormatter.format(metrics.netAfterAggregatorAndRider),
+          note: 'After commission and own rider cost',
+          icon: Icons.savings_rounded,
+          color: Colors.green,
+        ),
+        _DetailMetricTile(
+          label: 'Aggregator Gross',
+          value: CurrencyFormatter.format(metrics.aggregatorGrossSales),
+          note:
+              '${metrics.aggregatorShare.toStringAsFixed(1)}% of order volume',
+          icon: Icons.storefront_rounded,
+          color: Colors.teal,
+        ),
+        _DetailMetricTile(
+          label: 'Aggregator Deductions',
+          value: CurrencyFormatter.format(metrics.aggregatorDeductions),
+          note: '${metrics.aggregatorOrders} marketplace orders',
+          icon: Icons.percent_rounded,
+          color: Colors.red,
+        ),
+        _DetailMetricTile(
+          label: 'Own Rider Cost',
+          value: CurrencyFormatter.format(metrics.ownRiderCost),
+          note: 'Restaurant-paid delivery cost',
+          icon: Icons.two_wheeler_rounded,
+          color: Colors.orange,
+        ),
+        _DetailMetricTile(
+          label: 'Cash Sales',
+          value: CurrencyFormatter.format(metrics.cashRevenue),
+          note: '${metrics.cashOrderCount} orders',
+          icon: Icons.payments_rounded,
+          color: Colors.green,
+        ),
+        _DetailMetricTile(
+          label: 'Card Sales',
+          value: CurrencyFormatter.format(metrics.cardRevenue),
+          note: '${metrics.cardOrderCount} orders',
+          icon: Icons.credit_card_rounded,
+          color: Colors.blue,
+        ),
+        _DetailMetricTile(
+          label: 'Online / Wallet',
+          value: CurrencyFormatter.format(metrics.onlineRevenue),
+          note: '${metrics.onlineOrderCount} orders',
+          icon: Icons.account_balance_rounded,
+          color: Colors.purple,
+        ),
+        _DetailMetricTile(
+          label: 'Unpaid Balance',
+          value: CurrencyFormatter.format(metrics.unpaidRevenue),
+          note: '${metrics.unpaidOrderCount} orders need settlement',
+          icon: Icons.warning_amber_rounded,
+          color: metrics.unpaidRevenue > 0 ? Colors.amber : Colors.green,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOperationsDetailPanel(
+      _OrderReportMetrics metrics,
+      Color primaryColor,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
+    return _buildDetailMetricsPanel(
+      title: 'Operations Snapshot',
+      subtitle:
+          'Channel load, QR table adoption, marketplace share, and exceptions.',
+      icon: Icons.tune_rounded,
+      accent: primaryColor,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appText: appText,
+      appTextVariant: appTextVariant,
+      tiles: [
+        _DetailMetricTile(
+          label: 'Dine-in Orders',
+          value: '${metrics.dineInOrders}',
+          note:
+              '${metrics.totalOrders > 0 ? (metrics.dineInOrders / metrics.totalOrders * 100).toStringAsFixed(1) : '0.0'}% of flow',
+          icon: Icons.table_restaurant_rounded,
+          color: Colors.indigo,
+        ),
+        _DetailMetricTile(
+          label: 'Delivery Orders',
+          value: '${metrics.deliveryOrders}',
+          note: '${metrics.deliveryShare.toStringAsFixed(1)}% of order volume',
+          icon: Icons.delivery_dining_rounded,
+          color: Colors.teal,
+        ),
+        _DetailMetricTile(
+          label: 'Takeaway Orders',
+          value: '${metrics.takeawayOrders}',
+          note: 'Pickup and takeaway combined',
+          icon: Icons.takeout_dining_rounded,
+          color: Colors.orange,
+        ),
+        _DetailMetricTile(
+          label: 'QR Table Orders',
+          value: '${metrics.qrOrders}',
+          note: 'Customer self-ordering orders',
+          icon: Icons.qr_code_2_rounded,
+          color: Colors.blue,
+        ),
+        _DetailMetricTile(
+          label: 'Aggregator Share',
+          value: '${metrics.aggregatorShare.toStringAsFixed(1)}%',
+          note: '${metrics.aggregatorOrders} orders',
+          icon: Icons.hub_rounded,
+          color: Colors.teal,
+        ),
+        _DetailMetricTile(
+          label: 'Exceptions',
+          value: '${metrics.cancelledOrders}',
+          note: '${metrics.problemRate.toStringAsFixed(1)}% problem rate',
+          icon: Icons.report_problem_rounded,
+          color: metrics.problemRate <= 3 ? Colors.green : Colors.red,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDetailMetricsPanel({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color accent,
+    required Color cardBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+    required Color appText,
+    required Color appTextVariant,
+    required List<_DetailMetricTile> tiles,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: accent, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: TextStyle(
+                            color: appText,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 3),
+                    Text(subtitle,
+                        style: TextStyle(color: appTextVariant, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          _responsiveWrap(
+            tiles
+                .map((tile) => _buildDetailMetricTile(
+                      tile,
+                      glassBorder,
+                      appText,
+                      appTextVariant,
+                    ))
+                .toList(),
+            minItemWidth: 210,
+            spacing: 12,
+            runSpacing: 12,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetailMetricTile(
+    _DetailMetricTile tile,
+    Color glassBorder,
+    Color appText,
+    Color appTextVariant,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: tile.color.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: tile.color.withValues(alpha: 0.16)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: tile.color.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: glassBorder.withValues(alpha: 0.6)),
+            ),
+            child: Icon(tile.icon, color: tile.color, size: 19),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(tile.label.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: appTextVariant,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6)),
+                const SizedBox(height: 5),
+                Text(tile.value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: appText,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900)),
+                const SizedBox(height: 3),
+                Text(tile.note,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: appTextVariant, fontSize: 11)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAggregatorPerformanceSection(
+      List<QueryDocumentSnapshot> orders,
+      List<AggregatorConfig> aggregatorConfigs,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
+    final orderMaps = orders
+        .map((doc) =>
+            Map<String, dynamic>.from(doc.data() as Map)..['docId'] = doc.id)
+        .toList();
+    final summary = AggregatorService.summarizeOrders(
+      orderMaps,
+      configs: aggregatorConfigs,
+    );
+    final aggregatorOrders = orderMaps
+        .where(_isBillableOrderData)
+        .map((order) => MapEntry(
+              order,
+              AggregatorService.calculateOrderCharge(
+                order,
+                configs: aggregatorConfigs,
+              ),
+            ))
+        .where((entry) => entry.value.isAggregator)
+        .toList()
+      ..sort((a, b) {
+        final at = (a.key['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final bt = (b.key['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0);
+        return bt.compareTo(at);
+      });
+    final recentRows = aggregatorOrders.take(6).toList();
+    final sourceRows = summary.countBySource.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    Widget metricTile(String label, String value, Color color, IconData icon) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: color.withOpacity(isDark ? 0.16 : 0.08),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withOpacity(0.16)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: appTextVariant.withOpacity(0.7),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5)),
+                  const SizedBox(height: 4),
+                  Text(value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: appText,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget sourceBreakdown() {
+      if (sourceRows.isEmpty) {
+        return Center(
+          child: Text('No aggregator sales in this period',
+              style: TextStyle(color: appTextVariant)),
+        );
+      }
+      return Column(
+        children: sourceRows.take(5).map((entry) {
+          final gross = summary.grossBySource[entry.key] ?? 0.0;
+          final fees = summary.deductionsBySource[entry.key] ?? 0.0;
+          final share = summary.orderCount > 0
+              ? (entry.value / summary.orderCount * 100)
+              : 0.0;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: Text(entry.key,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: appText, fontWeight: FontWeight.w700)),
+                ),
+                Expanded(
+                  child: Text('${entry.value} orders',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(color: appTextVariant, fontSize: 12)),
+                ),
+                Expanded(
+                  child: Text(CurrencyFormatter.format(gross),
+                      textAlign: TextAlign.right,
+                      style: TextStyle(color: appText, fontSize: 12)),
+                ),
+                Expanded(
+                  child: Text('-${CurrencyFormatter.format(fees)}',
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700)),
+                ),
+                SizedBox(
+                  width: 48,
+                  child: Text('${share.toStringAsFixed(0)}%',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(color: appTextVariant, fontSize: 12)),
+                ),
+              ],
+            ),
+          );
+        }).toList(),
+      );
+    }
+
+    Widget orderHistory() {
+      if (recentRows.isEmpty) {
+        return Center(
+          child: Text('No aggregator order history',
+              style: TextStyle(color: appTextVariant)),
+        );
+      }
+      return Column(
+        children: recentRows.map((entry) {
+          final data = entry.key;
+          final charge = entry.value;
+          final ts = (data['timestamp'] as Timestamp?)?.toDate();
+          final orderId =
+              (data['docId'] ?? data['orderId'] ?? data['id'] ?? '').toString();
+          final shortId = orderId.length > 8
+              ? orderId.substring(0, 8).toUpperCase()
+              : orderId;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 76,
+                  child: Text(
+                      ts != null ? DateFormat('dd MMM').format(ts) : '-',
+                      style: TextStyle(color: appTextVariant, fontSize: 12)),
+                ),
+                Expanded(
+                  child: Text(charge.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: appText, fontWeight: FontWeight.w700)),
+                ),
+                SizedBox(
+                  width: 78,
+                  child: Text(shortId.isEmpty ? '-' : '#$shortId',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(color: appTextVariant, fontSize: 12)),
+                ),
+                SizedBox(
+                  width: 112,
+                  child: Text(CurrencyFormatter.format(charge.grossOrderAmount),
+                      textAlign: TextAlign.right,
+                      style: TextStyle(color: appText, fontSize: 12)),
+                ),
+                SizedBox(
+                  width: 112,
+                  child: Text(
+                      '-${CurrencyFormatter.format(charge.totalAggregatorDeduction)}',
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          );
+        }).toList(),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Aggregator Performance',
+                    style: TextStyle(
+                        color: appText,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold)),
+                Text('Sales, order history, commission and rider impact',
+                    style: TextStyle(
+                        color: appTextVariant.withOpacity(0.65), fontSize: 13)),
+              ]),
+              Icon(Icons.hub_outlined, color: Colors.teal.shade400, size: 26),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _responsiveWrap(
+            [
+              metricTile('Orders', '${summary.orderCount}', Colors.teal,
+                  Icons.receipt_long),
+              metricTile(
+                  'Total Sales',
+                  CurrencyFormatter.format(summary.grossSales),
+                  Colors.green,
+                  Icons.payments),
+              metricTile(
+                  'Commission',
+                  '-${CurrencyFormatter.format(summary.aggregatorDeductions)}',
+                  Colors.red,
+                  Icons.percent),
+              metricTile(
+                  'Net After Rider',
+                  CurrencyFormatter.format(summary.netAfterOwnRiderCost),
+                  Colors.blue,
+                  Icons.account_balance_wallet),
+            ],
+            minItemWidth: 210,
+            spacing: 12,
+            runSpacing: 12,
+          ),
+          const SizedBox(height: 22),
+          _responsiveSplit(
+            breakpoint: 920,
+            spacing: 28,
+            left: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('By Aggregator',
+                    style: TextStyle(
+                        color: appText,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14)),
+                const SizedBox(height: 10),
+                sourceBreakdown(),
+              ],
+            ),
+            right: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Recent Aggregator Orders',
+                    style: TextStyle(
+                        color: appText,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14)),
+                const SizedBox(height: 10),
+                orderHistory(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── FOOD COST / COGS PANEL ──────────────────────────────────────────────
+
+  Widget _buildFoodCostPanel(
+      List<String> branchIds,
+      Color primaryColor,
+      bool isDark,
+      Color cardBg,
+      Color innerBoxBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      Color appText,
+      Color appTextVariant) {
+    final start = DateTime(
+        _dateRange.start.year, _dateRange.start.month, _dateRange.start.day);
+    final end = DateTime(
+        _dateRange.end.year, _dateRange.end.month, _dateRange.end.day, 23, 59);
+    final pnlFuture = ProfitLossService().getPnLSnapshot(branchIds, start, end);
+
+    return Container(
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                    color: Colors.green.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(12)),
+                child: const Icon(Icons.restaurant_menu_rounded,
+                    color: Colors.green, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Food Cost & Profitability',
+                      style: TextStyle(
+                          color: appText,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800)),
+                  Text('COGS calculated from recipe dish costs',
+                      style: TextStyle(
+                          color: appTextVariant.withOpacity(0.6),
+                          fontSize: 13)),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          FutureBuilder<ProfitLossSnapshot>(
+            future: pnlFuture,
+            builder: (context, snap) {
+              if (!snap.hasData) {
+                return const Center(
+                    child: Padding(
+                  padding: EdgeInsets.all(32),
+                  child: CircularProgressIndicator(),
+                ));
+              }
+              if (snap.hasError) {
+                return Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('Failed to load P&L data.',
+                      style: TextStyle(color: appTextVariant.withOpacity(0.6))),
+                );
+              }
+              final pnl = snap.data!;
+              final hasData = pnl.totalRevenue > 0 || pnl.totalCogs > 0;
+              if (!hasData) {
+                return Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Center(
+                    child: Column(
+                      children: [
+                        Icon(Icons.bar_chart_outlined,
+                            size: 48, color: appTextVariant.withOpacity(0.2)),
+                        const SizedBox(height: 12),
+                        Text(
+                          'No completed orders in this period.',
+                          style:
+                              TextStyle(color: appTextVariant.withOpacity(0.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+
+              final fcColor = pnl.foodCostPct <= 30
+                  ? Colors.green
+                  : pnl.foodCostPct <= 40
+                      ? Colors.orange
+                      : Colors.red;
+              final profitColor =
+                  pnl.netProfit >= 0 ? Colors.green : Colors.red;
+
+              return Column(
+                children: [
+                  // KPI row
+                  _responsiveWrap(
+                    [
+                      _buildPnlCard(
+                          'Total Revenue',
+                          CurrencyFormatter.format(pnl.totalRevenue),
+                          Icons.payments_outlined,
+                          Colors.blue,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant),
+                      _buildPnlCard(
+                          'Cost of Goods (COGS)',
+                          CurrencyFormatter.format(pnl.totalCogs),
+                          Icons.production_quantity_limits_outlined,
+                          Colors.orange,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant),
+                      _buildPnlCard(
+                          'Gross Profit',
+                          CurrencyFormatter.format(pnl.grossProfit),
+                          Icons.trending_up_rounded,
+                          pnl.grossProfit >= 0 ? Colors.green : Colors.red,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant),
+                      _buildPnlCard(
+                          'Food Cost %',
+                          '${pnl.foodCostPct.toStringAsFixed(1)}%',
+                          Icons.percent_rounded,
+                          fcColor,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant),
+                      _buildPnlCard(
+                          'Net Profit',
+                          CurrencyFormatter.format(pnl.netProfit),
+                          Icons.account_balance_wallet_outlined,
+                          profitColor,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant),
+                    ],
+                    minItemWidth: 190,
+                    spacing: 16,
+                    runSpacing: 16,
+                  ),
+                  const SizedBox(height: 20),
+                  // Benchmark bar
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 20, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: fcColor.withOpacity(0.07),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: fcColor.withOpacity(0.2)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          pnl.foodCostPct <= 30
+                              ? Icons.check_circle_outline
+                              : Icons.warning_amber_rounded,
+                          color: fcColor,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            pnl.foodCostPct <= 30
+                                ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — within the healthy benchmark (≤ 30%). Keep it up!'
+                                : pnl.foodCostPct <= 40
+                                    ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — slightly above the 30% benchmark. Review high-cost menu items.'
+                                    : 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — above the 40% danger zone. Urgent review of COGS recommended.',
+                            style: TextStyle(
+                                color: fcColor,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPnlCard(
+      String label,
+      String value,
+      IconData icon,
+      Color color,
+      bool isDark,
+      Color innerBoxBg,
+      Color glassBorder,
+      Color appText,
+      Color appTextVariant) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glassBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+                color: color.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(10)),
+            child: Icon(icon, color: color, size: 18),
+          ),
+          const SizedBox(height: 12),
+          Text(label,
+              style: TextStyle(
+                  fontSize: 11,
+                  color: appTextVariant.withOpacity(0.7),
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value,
+                style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                    color: appText,
+                    letterSpacing: -0.5)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── IMPORT GRAPH DIALOG ──────────────────────────────────────────────────
+
+  Future<void> _showImportGraphDialog(BuildContext context) async {
+    final List<_ChartDataPoint> dataPoints = [];
+
+    double? parseGraphValue(dynamic raw) {
+      final text = raw?.toString().trim() ?? '';
+      if (text.isEmpty) return null;
+      final cleaned = text
+          .replaceAll(',', '')
+          .replaceAll(RegExp(r'[%\s]'), '')
+          .replaceAll(RegExp(r'[^0-9.\-]'), '');
+      if (cleaned.isEmpty || cleaned == '-' || cleaned == '.') return null;
+      return double.tryParse(cleaned);
+    }
+
+    void addImportedRows(Iterable<List<dynamic>> rows) {
+      for (final row in rows) {
+        if (row.length < 2) continue;
+        final label = row[0].toString().trim();
+        final value = parseGraphValue(row[1]);
+        if (label.isNotEmpty && value != null) {
+          dataPoints.add(_ChartDataPoint(label, value));
+        }
+      }
+    }
+
+    FilePickerResult? result;
+    try {
+      result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['csv', 'xlsx', 'xls'],
+        withData: true,
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('Could not open file picker: $e'),
+        );
+      }
+      return;
+    }
+
+    if (result == null || result.files.isEmpty) return;
+    final file = result.files.first;
+    if (file.bytes == null) return;
+
+    String chartTitle = file.name
+        .replaceAll('.csv', '')
+        .replaceAll('.xlsx', '')
+        .replaceAll('.xls', '');
+
+    try {
+      final ext = (file.extension ?? '').toLowerCase();
+      if (ext == 'csv') {
+        final csvString = utf8.decode(file.bytes!);
+        final rows = const CsvToListConverter(shouldParseNumbers: false)
+            .convert(csvString);
+        addImportedRows(rows);
+      } else {
+        final xlsx = excel_lib.Excel.decodeBytes(file.bytes!);
+        if (xlsx.tables.isEmpty) {
+          throw Exception('No sheets found in workbook.');
+        }
+        final sheets = xlsx.tables.values
+            .where((sheet) => sheet.rows.any((row) => row.any((cell) =>
+                (cell?.value?.toString().trim().isNotEmpty ?? false))))
+            .toList();
+        if (sheets.isEmpty) {
+          throw Exception('No readable rows found in workbook.');
+        }
+        addImportedRows(sheets.first.rows.map(
+          (row) => row.map((cell) => cell?.value?.toString() ?? '').toList(),
+        ));
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to parse file: $e'));
+      }
+      return;
+    }
+
+    if (dataPoints.isEmpty) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            'No valid data found. Ensure the file has 2 columns: Label, Value.',
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: context.appColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 40),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+              maxWidth: 900, minWidth: 600, minHeight: 500),
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.area_chart_outlined, color: primary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        chartTitle,
+                        style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 20,
+                            color: theme.textTheme.bodyLarge?.color),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${dataPoints.length} data points imported from ${file.name}',
+                  style: TextStyle(color: theme.hintColor, fontSize: 13),
+                ),
+                const SizedBox(height: 24),
+                Expanded(
+                  child: SfCartesianChart(
+                    primaryXAxis: CategoryAxis(
+                      labelRotation: dataPoints.length > 10 ? -45 : 0,
+                      majorGridLines: const MajorGridLines(width: 0),
+                      axisLine: const AxisLine(width: 0),
+                    ),
+                    primaryYAxis: NumericAxis(
+                      axisLine: const AxisLine(width: 0),
+                      numberFormat: NumberFormat.compactCurrency(symbol: ''),
+                      majorGridLines: MajorGridLines(
+                          width: 0.5, color: Colors.grey.withOpacity(0.3)),
+                    ),
+                    tooltipBehavior: TooltipBehavior(enable: true),
+                    series: <CartesianSeries>[
+                      SplineAreaSeries<_ChartDataPoint, String>(
+                        dataSource: dataPoints,
+                        xValueMapper: (p, _) => p.label,
+                        yValueMapper: (p, _) => p.value,
+                        color: primary.withValues(alpha: 0.2),
+                        borderColor: primary,
+                        borderWidth: 3,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            primary.withValues(alpha: 0.3),
+                            primary.withValues(alpha: 0),
+                          ],
+                        ),
+                        markerSettings: const MarkerSettings(isVisible: true),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -638,7 +1959,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       final Uint8List imageBytes = byteData!.buffer.asUint8List();
 
       final String fileName =
-          "Sales_Trend_${DateTime.now().millisecondsSinceEpoch}";
+          "Sales_Trend_${TimeUtils.nowQatar().millisecondsSinceEpoch}";
 
       // Use file_saver instead of dart:io File for web compatibility
       await FileSaver.instance.saveFile(
@@ -657,11 +1978,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Failed to export graph: $e'),
-              backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Failed to export graph: $e'));
       }
     }
   }
@@ -679,6 +1996,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       List<BoxShadow> premiumShadow,
       Color appTextVariant,
       Color appText) {
+    final trendIcon = trend.startsWith('+')
+        ? Icons.trending_up
+        : trend.startsWith('-')
+            ? Icons.trending_down
+            : Icons.info_outline_rounded;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
       decoration: BoxDecoration(
@@ -708,14 +2030,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     borderRadius: BorderRadius.circular(20)),
                 child: Row(
                   children: [
-                    Icon(
-                        trend.startsWith('+')
-                            ? Icons.trending_up
-                            : (trend == 'Static'
-                                ? Icons.remove
-                                : Icons.trending_down),
-                        color: color,
-                        size: 12),
+                    Icon(trendIcon, color: color, size: 12),
                     const SizedBox(width: 6),
                     Text(trend,
                         style: TextStyle(
@@ -764,6 +2079,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   Widget _buildBentoMain(
       List<QueryDocumentSnapshot> orders,
+      List<AggregatorConfig> aggregatorConfigs,
       Color primaryColor,
       bool isDark,
       Color cardBg,
@@ -773,38 +2089,32 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       Color appTextVariant,
       Color chartLabelColor,
       Color chartGridColor) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-              flex: 2,
-              child: _buildSalesTrendSection(
-                  orders,
-                  primaryColor,
-                  isDark,
-                  cardBg,
-                  glassBorder,
-                  premiumShadow,
-                  appText,
-                  appTextVariant,
-                  chartLabelColor,
-                  chartGridColor)),
-          const SizedBox(width: 24),
-          Expanded(
-              flex: 1,
-              child: _buildChannelDistributionSection(
-                  orders,
-                  primaryColor,
-                  isDark,
-                  cardBg,
-                  glassBorder,
-                  premiumShadow,
-                  appText,
-                  appTextVariant,
-                  chartLabelColor)),
-        ],
-      ),
+    return _responsiveSplit(
+      breakpoint: 1100,
+      leftFlex: 2,
+      rightFlex: 1,
+      left: _buildSalesTrendSection(
+          orders,
+          primaryColor,
+          isDark,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+          chartLabelColor,
+          chartGridColor),
+      right: _buildChannelDistributionSection(
+          orders,
+          aggregatorConfigs,
+          primaryColor,
+          isDark,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          appText,
+          appTextVariant,
+          chartLabelColor),
     );
   }
 
@@ -833,7 +2143,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
       for (var doc in orders) {
         final data = doc.data() as Map<String, dynamic>;
-        final timestamp = (data['timestamp'] as Timestamp).toDate();
+        final timestamp = _safeTimestamp(data['timestamp']);
+        if (timestamp == null) continue;
         final label = DateFormat('HH:00').format(timestamp);
         if (salesData.containsKey(label)) {
           salesData[label] = salesData[label]! +
@@ -849,7 +2160,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
       for (var doc in orders) {
         final data = doc.data() as Map<String, dynamic>;
-        final timestamp = (data['timestamp'] as Timestamp).toDate();
+        final timestamp = _safeTimestamp(data['timestamp']);
+        if (timestamp == null) continue;
         final label = DateFormat('MMM dd').format(timestamp);
         if (salesData.containsKey(label)) {
           salesData[label] = salesData[label]! +
@@ -947,6 +2259,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   Widget _buildChannelDistributionSection(
       List<QueryDocumentSnapshot> orders,
+      List<AggregatorConfig> aggregatorConfigs,
       Color primaryColor,
       bool isDark,
       Color cardBg,
@@ -955,14 +2268,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       Color appText,
       Color appTextVariant,
       Color chartLabelColor) {
-    int delivery = 0, takeaway = 0, dinein = 0, qrtable = 0, whatsapp = 0;
+    int delivery = 0,
+        takeaway = 0,
+        dinein = 0,
+        qrtable = 0,
+        whatsapp = 0,
+        aggregator = 0;
     for (var doc in orders) {
       final data = doc.data() as Map<String, dynamic>;
       final type =
           AppConstants.normalizeOrderType(data['Order_type']?.toString());
       final source = data['orderSource']?.toString();
+      final isAggregator = AggregatorService.isAggregatorOrderData(data,
+          configs: aggregatorConfigs);
 
-      if (source == 'qr_table') {
+      if (isAggregator) {
+        aggregator++;
+      } else if (source == 'qr_table') {
         qrtable++;
       } else if (type == AppConstants.orderTypeDelivery) {
         delivery++;
@@ -995,6 +2317,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         'value': total > 0 ? (delivery / total * 100).toDouble() : 0.0,
         'color': Colors.blue,
         'raw': delivery
+      },
+      {
+        'label': 'Aggregator',
+        'value': total > 0 ? (aggregator / total * 100).toDouble() : 0.0,
+        'color': Colors.teal,
+        'raw': aggregator
       },
       {
         'label': 'QR Table',
@@ -1075,8 +2403,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               Colors.blue,
               appText),
           _buildChannelLegend(
-              'QR Table',
+              'Aggregator',
               '${(channelData[3]['value'] as num).toStringAsFixed(0)}%',
+              Colors.teal,
+              appText),
+          _buildChannelLegend(
+              'QR Table',
+              '${(channelData[4]['value'] as num).toStringAsFixed(0)}%',
               Colors.cyan,
               appText),
         ],
@@ -1120,47 +2453,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       List<BoxShadow> premiumShadow,
       Color appText,
       Color appTextVariant) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-              child: _buildRiderLeaderboard(
-                  orders,
-                  primaryColor,
-                  isDark,
-                  cardBg,
-                  innerBoxBg,
-                  glassBorder,
-                  premiumShadow,
-                  appText,
-                  appTextVariant)),
-          const SizedBox(width: 24),
-          Expanded(
-              child: _buildProductLeaderboard(
-                  orders,
-                  primaryColor,
-                  isDark,
-                  cardBg,
-                  innerBoxBg,
-                  glassBorder,
-                  premiumShadow,
-                  appText,
-                  appTextVariant)),
-          const SizedBox(width: 24),
-          Expanded(
-              child: _buildCustomerLeaderboard(
-                  orders,
-                  primaryColor,
-                  isDark,
-                  cardBg,
-                  innerBoxBg,
-                  glassBorder,
-                  premiumShadow,
-                  appText,
-                  appTextVariant)),
-        ],
-      ),
+    return _responsiveWrap(
+      [
+        _buildRiderLeaderboard(orders, primaryColor, isDark, cardBg, innerBoxBg,
+            glassBorder, premiumShadow, appText, appTextVariant),
+        _buildProductLeaderboard(orders, primaryColor, isDark, cardBg,
+            innerBoxBg, glassBorder, premiumShadow, appText, appTextVariant),
+        _buildCustomerLeaderboard(orders, primaryColor, isDark, cardBg,
+            innerBoxBg, glassBorder, premiumShadow, appText, appTextVariant),
+      ],
+      minItemWidth: 300,
+      spacing: 24,
+      runSpacing: 24,
     );
   }
 
@@ -1465,22 +2769,25 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       List<BoxShadow> premiumShadow,
       Color appText,
       Color appTextVariant) {
-    final now = DateTime.now();
-    final startOfToday = DateTime(now.year, now.month, now.day);
+    final now = TimeUtils.nowQatar();
+    final startOfToday = TimeUtils.startOfRestaurantDay(now);
 
     // Filter only current day transactions
     final todayOrders = orders.where((doc) {
       final data = doc.data() as Map<String, dynamic>;
-      final ts = (data['timestamp'] as Timestamp?)?.toDate();
+      final ts = _safeTimestamp(data['timestamp']);
       return ts != null && ts.isAfter(startOfToday);
     }).toList();
 
     // Sort by timestamp descending
     todayOrders.sort((a, b) {
-      final aTs = ((a.data() as Map<String, dynamic>)['timestamp'] as Timestamp)
-          .toDate();
-      final bTs = ((b.data() as Map<String, dynamic>)['timestamp'] as Timestamp)
-          .toDate();
+      final aTs =
+          _safeTimestamp((a.data() as Map<String, dynamic>)['timestamp']);
+      final bTs =
+          _safeTimestamp((b.data() as Map<String, dynamic>)['timestamp']);
+      if (aTs == null && bTs == null) return 0;
+      if (aTs == null) return 1;
+      if (bTs == null) return -1;
       return bTs.compareTo(aTs);
     });
 
@@ -1536,40 +2843,50 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ),
             )
           else
-            Table(
-              columnWidths: const {
-                0: FlexColumnWidth(1.2),
-                1: FlexColumnWidth(2),
-                2: FlexColumnWidth(1.5),
-                3: FlexColumnWidth(1.2),
-                4: FlexColumnWidth(1.2),
-                5: FlexColumnWidth(1)
-              },
-              children: [
-                _buildTableRow([
-                  'Order ID',
-                  'Customer',
-                  'Status',
-                  'Channel',
-                  'Time',
-                  'Amount'
-                ], primaryColor, isDark, innerBoxBg, glassBorder, appText,
-                    appTextVariant, isHeader: true),
-                ...recentOrders.map((doc) {
-                  final data = doc.data() as Map<String, dynamic>;
-                  final timestamp = (data['timestamp'] as Timestamp).toDate();
-                  return _buildTableRow([
-                    data['orderId']?.toString().substring(0, 8) ?? 'Unknown',
-                    data['customerName']?.toString() ?? 'Guest',
-                    data['status']?.toString() ?? 'Pending',
-                    data['Order_source']?.toString() ?? 'POS',
-                    timeago(timestamp),
-                    CurrencyFormatter.format(
-                        ((data['totalAmount'] as num?)?.toDouble() ?? 0))
-                  ], primaryColor, isDark, innerBoxBg, glassBorder, appText,
-                      appTextVariant);
-                }),
-              ],
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 860),
+                child: Table(
+                  columnWidths: const {
+                    0: FlexColumnWidth(1.2),
+                    1: FlexColumnWidth(2),
+                    2: FlexColumnWidth(1.5),
+                    3: FlexColumnWidth(1.2),
+                    4: FlexColumnWidth(1.2),
+                    5: FlexColumnWidth(1)
+                  },
+                  children: [
+                    _buildTableRow([
+                      'Order ID',
+                      'Customer',
+                      'Status',
+                      'Channel',
+                      'Time',
+                      'Amount'
+                    ], primaryColor, isDark, innerBoxBg, glassBorder, appText,
+                        appTextVariant, isHeader: true),
+                    ...recentOrders.map((doc) {
+                      final data = doc.data() as Map<String, dynamic>;
+                      final timestamp = _safeTimestamp(data['timestamp']);
+                      final rawOrderId = (data['orderId'] ?? doc.id).toString();
+                      final displayOrderId = rawOrderId.length > 8
+                          ? rawOrderId.substring(0, 8)
+                          : rawOrderId;
+                      return _buildTableRow([
+                        displayOrderId.isEmpty ? 'Unknown' : displayOrderId,
+                        data['customerName']?.toString() ?? 'Guest',
+                        data['status']?.toString() ?? 'Pending',
+                        data['Order_source']?.toString() ?? 'POS',
+                        timestamp == null ? '--' : timeago(timestamp),
+                        CurrencyFormatter.format(
+                            ((data['totalAmount'] as num?)?.toDouble() ?? 0))
+                      ], primaryColor, isDark, innerBoxBg, glassBorder, appText,
+                          appTextVariant);
+                    }),
+                  ],
+                ),
+              ),
             ),
           const SizedBox(height: 16),
         ],
@@ -1577,6 +2894,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
+  // ✅ Component 8: Wired to PayrollService.getHRAnalyticsSnapshot() for real data
   Widget _buildPayrollExpensesReport(
       Color primaryColor,
       List<String> effectiveBranchIds,
@@ -1587,6 +2905,20 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       List<BoxShadow> premiumShadow,
       Color appText,
       Color appTextVariant) {
+    // Anchor HR/payroll to the report end date. The default rolling range can
+    // cross a month boundary (for example Apr 30-May 7), but payroll is a
+    // calendar-month artifact and users expect the current visible month.
+    final payrollAnchor = _dateRange.end;
+    final month = payrollAnchor.month;
+    final year = payrollAnchor.year;
+    final hrFuture = PayrollService().getHRAnalyticsSnapshot(
+      branchIds: effectiveBranchIds,
+      month: month,
+      year: year,
+    );
+    // Also get revenue from the order stream for payroll-% calculation
+    // We derive it from the parent StreamBuilder's allOrders. Since we can't
+    // access it here directly we re-read it via FutureBuilder as a snapshot.
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -1595,22 +2927,35 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         boxShadow: premiumShadow,
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.all(32),
+            padding: const EdgeInsets.fromLTRB(28, 28, 28, 16),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Payroll & Expenses Report',
-                        style: TextStyle(
-                            color: appText,
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold)),
-                    SizedBox(height: 4),
-                    Text('Estimated staff costs based on attendance',
+                    Row(children: [
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: primaryColor.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.payments_rounded,
+                            color: primaryColor, size: 20),
+                      ),
+                      const SizedBox(width: 12),
+                      Text('Payroll & HR Report',
+                          style: TextStyle(
+                              color: appText,
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold)),
+                    ]),
+                    const SizedBox(height: 6),
+                    Text('Saved payroll with attendance projection fallback',
                         style: TextStyle(
                             color: appTextVariant.withOpacity(0.6),
                             fontSize: 13)),
@@ -1618,12 +2963,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
                 Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
-                      color: primaryColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12)),
+                    color: primaryColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   child: Text(
-                    '${DateFormat('MMM dd').format(_dateRange.start)} - ${DateFormat('MMM dd').format(_dateRange.end)}',
+                    '${_getMonthName(month)} $year',
                     style: TextStyle(
                         color: primaryColor,
                         fontSize: 13,
@@ -1633,209 +2979,350 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ],
             ),
           ),
-          StreamBuilder<QuerySnapshot>(
-              stream: StaffService().getAttendanceByDateRange(
-                  _dateRange.start, _dateRange.end),
-              builder: (context, attendanceSnap) {
-                if (attendanceSnap.connectionState == ConnectionState.waiting) {
-                  return const Padding(
-                      padding: EdgeInsets.all(48),
-                      child: Center(child: CircularProgressIndicator()));
-                }
-
-                if (attendanceSnap.hasError) {
-                  return Padding(
-                      padding: const EdgeInsets.all(48),
-                      child: Center(
-                          child: Text('Error loading attendance data: ${attendanceSnap.error}',
-                              style: const TextStyle(color: Colors.red))));
-                }
-
-                final allAttendanceDocs = attendanceSnap.data?.docs ?? [];
-                
-                // Client-side filtering to avoid Firestore composite index requirement
-                final attendanceDocs = effectiveBranchIds.isEmpty 
-                    ? allAttendanceDocs 
-                    : allAttendanceDocs.where((doc) {
-                        final data = doc.data() as Map<String, dynamic>;
-                        final bIds = List<String>.from(data['branchIds'] ?? []);
-                        return bIds.any((id) => effectiveBranchIds.contains(id));
-                      }).toList();
-
-                // Calculate attendance days per staff member
-                // Map<staffId, Set<String> of Dates>
-                final Map<String, Set<String>> staffAttendanceDays = {};
-                for (var doc in attendanceDocs) {
-                  final data = doc.data() as Map<String, dynamic>;
-                  final staffId = data['staffId'] as String?;
-                  final date = data['date'] as String?;
-
-                  if (staffId != null && date != null) {
-                    staffAttendanceDays
-                        .putIfAbsent(staffId, () => <String>{})
-                        .add(date);
-                  }
-                }
-
-                return StreamBuilder<QuerySnapshot>(
-                    stream: StaffService()
-                        .getStaffStream(branchIds: []), // Pass empty to fetch all, filter locally
-                    builder: (context, staffSnap) {
-                      if (staffSnap.connectionState ==
-                          ConnectionState.waiting) {
-                        return const Padding(
-                            padding: EdgeInsets.all(48),
-                            child: Center(child: CircularProgressIndicator()));
-                      }
-                      
-                      if (staffSnap.hasError) {
-                        return Padding(
-                            padding: const EdgeInsets.all(48),
-                            child: Center(
-                                child: Text('Error loading staff data: ${staffSnap.error}',
-                                    style: const TextStyle(color: Colors.red))));
-                      }
-
-                      final allStaffDocs = staffSnap.data?.docs ?? [];
-                      final staffDocs = effectiveBranchIds.isEmpty 
-                          ? allStaffDocs 
-                          : allStaffDocs.where((doc) {
-                              final data = doc.data() as Map<String, dynamic>;
-                              final bIds = List<String>.from(data['branchIds'] ?? []);
-                              return bIds.any((id) => effectiveBranchIds.contains(id));
-                            }).toList();
-
-                      double totalEstimatedCost = 0;
-                      final List<Map<String, dynamic>> payrollRows = [];
-
-                      for (var staff in staffDocs) {
-                        final data = staff.data() as Map<String, dynamic>;
-                        final staffId = staff.id;
-                        final name = data['name'] ?? 'Unknown';
-                        final role = data['role'] ?? 'Staff';
-
-                        // Salary handling (assuming salary is monthly)
-                        final double salary = double.tryParse(
-                                data['salary']?.toString() ?? '0') ??
-                            0.0;
-                        final double dailyRate = salary / 30; // 30 days assumed
-
-                        final daysWorked =
-                            staffAttendanceDays[staffId]?.length ?? 0;
-                        final double estimatedCost = daysWorked * dailyRate;
-
-                        totalEstimatedCost += estimatedCost;
-                        payrollRows.add({
-                          'name': name,
-                          'role': role,
-                          'salary': salary,
-                          'days Worked': daysWorked,
-                          'estimatedCost': estimatedCost,
-                        });
-                      }
-
-                      // Sort by highest cost, then by name
-                      payrollRows.sort((a, b) {
-                        final costCompare =
-                            b['estimatedCost'].compareTo(a['estimatedCost']);
-                        if (costCompare != 0) return costCompare;
-                        return (a['name'] as String)
-                            .compareTo(b['name'] as String);
-                      });
-
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 32, vertical: 16),
-                            decoration: BoxDecoration(
-                              color: innerBoxBg,
-                              border: Border(
-                                  bottom: BorderSide(color: glassBorder),
-                                  top: BorderSide(color: glassBorder)),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      Text('TOTAL EST. COST',
-                                          style: TextStyle(
-                                              color:
-                                                  Theme.of(context).hintColor,
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w900,
-                                              letterSpacing: 1)),
-                                      Text(
-                                          CurrencyFormatter.format(
-                                              totalEstimatedCost),
-                                          style: TextStyle(
-                                              color: Colors.red,
-                                              fontSize: 24,
-                                              fontWeight: FontWeight.bold)),
-                                    ])
-                              ],
-                            ),
+          FutureBuilder<HRAnalyticsSnapshot>(
+            future: hrFuture,
+            builder: (context, snap) {
+              if (snap.connectionState == ConnectionState.waiting) {
+                return Padding(
+                  padding: const EdgeInsets.all(48),
+                  child: Center(
+                      child: CircularProgressIndicator(color: primaryColor)),
+                );
+              }
+              if (snap.hasError) {
+                return Padding(
+                  padding: const EdgeInsets.all(48),
+                  child: Center(
+                      child: Text('Error: ${snap.error}',
+                          style: const TextStyle(color: Colors.red))),
+                );
+              }
+              final hr = snap.data!;
+              if (!hr.hasData) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 8, 28, 36),
+                  child: Container(
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: innerBoxBg,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                          color: primaryColor.withValues(alpha: 0.1)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded,
+                            color: primaryColor.withValues(alpha: 0.4),
+                            size: 36),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                  'No payroll run found for ${_getMonthName(month)} $year',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: appText,
+                                      fontSize: 15)),
+                              const SizedBox(height: 4),
+                              Text(
+                                  'Go to Payroll → Run Payroll to compute and save this month\'s payroll.',
+                                  style: TextStyle(
+                                      color: appTextVariant, fontSize: 13)),
+                            ],
                           ),
-                          if (payrollRows.isEmpty)
-                            Padding(
-                                padding: const EdgeInsets.all(48),
-                                child: Center(
-                                    child: Text(
-                                        'No staff attendance or salary data found for this period.',
-                                        style:
-                                            TextStyle(color: appTextVariant))))
-                          else
-                            Table(
-                              columnWidths: const {
-                                0: FlexColumnWidth(2),
-                                1: FlexColumnWidth(1.5),
-                                2: FlexColumnWidth(1.5),
-                                3: FlexColumnWidth(1.5),
-                                4: FlexColumnWidth(1.5)
-                              },
-                              children: [
-                                _buildTableRow([
-                                  'Staff Name',
-                                  'Role',
-                                  'Monthly Base',
-                                  'Days Present',
-                                  'Est. Cost'
-                                ], primaryColor, isDark, innerBoxBg,
-                                    glassBorder, appText, appTextVariant,
-                                    isHeader: true),
-                                ...payrollRows.map((row) {
-                                  return _buildTableRow([
-                                    row['name'].toString(),
-                                    row['role'].toString().capitalize(),
-                                    CurrencyFormatter.format(
-                                        ((row['salary'] as num?)?.toDouble() ??
-                                            0)),
-                                    '${row['days Worked']} days',
-                                    CurrencyFormatter.format(
-                                        ((row['estimatedCost'] as num?)
-                                                ?.toDouble() ??
-                                            0))
-                                  ], primaryColor, isDark, innerBoxBg,
-                                      glassBorder, appText, appTextVariant,
-                                      useBadges: false);
-                                }),
-                              ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+
+              return Column(
+                children: [
+                  // KPI Grid — row 1: payroll
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
+                    child: _responsiveWrap(
+                      [
+                        _buildHRKpiCard(
+                          'Active Staff',
+                          '${hr.staffCount}',
+                          Icons.groups_rounded,
+                          Colors.blue,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                        _buildHRKpiCard(
+                          'Total Net Pay',
+                          CurrencyFormatter.format(hr.totalPayrollCost),
+                          Icons.payments_rounded,
+                          Colors.green,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                        _buildHRKpiCard(
+                          'Avg Net Pay',
+                          CurrencyFormatter.format(hr.avgNetPay),
+                          Icons.person_rounded,
+                          Colors.orange,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                        _buildHRKpiCard(
+                          'Attendance Rate',
+                          '${(hr.attendanceRate * 100).toStringAsFixed(1)}%',
+                          Icons.how_to_reg_rounded,
+                          hr.attendanceRate >= 0.85
+                              ? Colors.green
+                              : Colors.orange,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                      ],
+                      minItemWidth: 210,
+                      spacing: 16,
+                      runSpacing: 16,
+                    ),
+                  ),
+                  // KPI Grid — row 2: leave management
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 0, 28, 20),
+                    child: _responsiveWrap(
+                      [
+                        _buildHRKpiCard(
+                          'Approved Leave Days',
+                          '${hr.approvedLeaveDays}',
+                          Icons.event_available_rounded,
+                          const Color(0xFF22C55E),
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                        _buildHRKpiCard(
+                          'Unpaid Leave Days',
+                          '${hr.unpaidLeaveDays}',
+                          Icons.event_busy_rounded,
+                          const Color(0xFFEF4444),
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                        _buildHRKpiCard(
+                          'Pending Leave Req.',
+                          '${hr.pendingLeaveCount}',
+                          Icons.pending_actions_rounded,
+                          hr.pendingLeaveCount > 0 ? Colors.amber : Colors.grey,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                        _buildHRKpiCard(
+                          'Total Leave Days',
+                          '${hr.approvedLeaveDays + hr.unpaidLeaveDays}',
+                          Icons.calendar_month_rounded,
+                          primaryColor,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                        ),
+                      ],
+                      minItemWidth: 210,
+                      spacing: 16,
+                      runSpacing: 16,
+                    ),
+                  ),
+                  // Payroll + leave summary hint bar
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 0, 28, 24),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 14),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withValues(alpha: 0.05),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                            color: primaryColor.withValues(alpha: 0.12)),
+                      ),
+                      child: Wrap(
+                        spacing: 24,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.bar_chart_rounded,
+                                color: primaryColor, size: 18),
+                            const SizedBox(width: 8),
+                            Text(
+                                hr.isProjected
+                                    ? 'Projected payroll: '
+                                    : 'Payroll: ',
+                                style: TextStyle(
+                                    color: appTextVariant, fontSize: 13)),
+                            Text(CurrencyFormatter.format(hr.totalPayrollCost),
+                                style: TextStyle(
+                                    color: primaryColor,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14)),
+                          ]),
+                          Container(
+                              width: 1,
+                              height: 16,
+                              color: primaryColor.withValues(alpha: 0.2)),
+                          Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.trending_down_rounded,
+                                color: hr.absenteeRate > 0.15
+                                    ? Colors.red
+                                    : Colors.green,
+                                size: 16),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Absentee: ${(hr.absenteeRate * 100).toStringAsFixed(1)}%',
+                              style: TextStyle(
+                                  color: hr.absenteeRate > 0.15
+                                      ? Colors.red
+                                      : Colors.green,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13),
                             ),
-                          const SizedBox(height: 16),
+                          ]),
+                          if (hr.approvedLeaveDays + hr.unpaidLeaveDays >
+                              0) ...[
+                            Container(
+                                width: 1,
+                                height: 16,
+                                color: primaryColor.withValues(alpha: 0.2)),
+                            Row(mainAxisSize: MainAxisSize.min, children: [
+                              const Icon(Icons.beach_access_rounded,
+                                  color: Color(0xFF22C55E), size: 16),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${hr.approvedLeaveDays}d paid · ${hr.unpaidLeaveDays}d unpaid leave',
+                                style: const TextStyle(
+                                    color: Color(0xFF22C55E),
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13),
+                              ),
+                            ]),
+                          ],
+                          if (hr.pendingLeaveCount > 0) ...[
+                            Container(
+                                width: 1,
+                                height: 16,
+                                color: primaryColor.withValues(alpha: 0.2)),
+                            Row(mainAxisSize: MainAxisSize.min, children: [
+                              const Icon(Icons.pending_actions_rounded,
+                                  color: Colors.amber, size: 16),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${hr.pendingLeaveCount} pending approval',
+                                style: const TextStyle(
+                                    color: Colors.amber,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13),
+                              ),
+                            ]),
+                          ],
                         ],
-                      );
-                    });
-              }),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _getMonthName(int month) {
+    const months = [
+      '',
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December'
+    ];
+    return month >= 1 && month <= 12 ? months[month] : '';
+  }
+
+  Widget _buildHRKpiCard(
+    String label,
+    String value,
+    IconData icon,
+    Color color,
+    bool isDark,
+    Color innerBoxBg,
+    Color glassBorder,
+    Color appText,
+    Color appTextVariant,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glassBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(icon, color: color, size: 16),
+              ),
+              const Spacer(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(value,
+              style: TextStyle(
+                  color: appText, fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 3),
+          Text(label, style: TextStyle(color: appTextVariant, fontSize: 12)),
         ],
       ),
     );
   }
 
   String timeago(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
+    final diff = TimeUtils.nowQatar().difference(dt);
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     return DateFormat('MMM dd').format(dt);
@@ -1916,8 +3403,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     // Last 7 days using Qatar Time to prevent timezone offset mismatches
     final now = TimeUtils.nowQatar();
     final sevenDaysAgo = now.subtract(const Duration(days: 6));
-    final startStr = '${sevenDaysAgo.year}-${sevenDaysAgo.month.toString().padLeft(2, '0')}-${sevenDaysAgo.day.toString().padLeft(2, '0')}';
-    final endStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final startStr =
+        '${sevenDaysAgo.year}-${sevenDaysAgo.month.toString().padLeft(2, '0')}-${sevenDaysAgo.day.toString().padLeft(2, '0')}';
+    final endStr =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
     Query query = FirebaseFirestore.instance
         .collection('attendance')
@@ -1948,10 +3437,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             .where((d) {
               final data = d.data() as Map<String, dynamic>;
               if (branchIds.isEmpty) return true;
-              final docBranches =
-                  List<String>.from((data['branchIds'] as List?) ?? []);
-              if (docBranches.isEmpty)
+              final docBranches = _branchIdsFromData(data);
+              if (docBranches.isEmpty) {
                 return true; // include unassigned records
+              }
               return branchIds.any((id) => docBranches.contains(id));
             })
             .map((d) => d.data() as Map<String, dynamic>)
@@ -1987,16 +3476,20 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         // ── Compute KPIs ────────────────────────────────────────────────────
         int totalRecords = records.length;
         int presentCount = records
-            .where((r) => ['present', 'early', 'regularized', 'overtime', 'unscheduled_present']
-                .contains(r['status']))
+            .where((r) => [
+                  'present',
+                  'early',
+                  'regularized',
+                  'overtime',
+                  'unscheduled_present',
+                  'approved_leave',
+                ].contains(r['status']))
             .length;
         int lateCount = records
             .where((r) =>
                 ['late', 'very_late', 'partial_shift'].contains(r['status']))
             .length;
         int absentCount = records.where((r) => r['status'] == 'absent').length;
-        int earlyLeaveCount =
-            records.where((r) => r['status'] == 'early_leave').length;
 
         double attendanceRate =
             totalRecords > 0 ? (presentCount / totalRecords) * 100 : 0;
@@ -2026,8 +3519,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           final label = '$m/$day';
           if (!dayData.containsKey(label)) continue;
           final status = r['status'] as String? ?? '';
-          if (['present', 'early', 'regularized', 'overtime', 'unscheduled_present']
-              .contains(status)) {
+          if ([
+            'present',
+            'early',
+            'regularized',
+            'overtime',
+            'unscheduled_present'
+          ].contains(status)) {
             dayData[label]!['present'] = (dayData[label]!['present'] ?? 0) + 1;
           } else if (['late', 'very_late', 'partial_shift'].contains(status)) {
             dayData[label]!['late'] = (dayData[label]!['late'] ?? 0) + 1;
@@ -2063,6 +3561,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           'unscheduled_present': const Color(0xFFFCD34D),
           'regularized': const Color(0xFF14B8A6),
           'rejected': const Color(0xFF9CA3AF),
+          'approved_leave': const Color(0xFF22C55E), // LMS: paid leave
+          'unpaid_leave': const Color(0xFFEF4444), // LMS: unpaid leave
         };
         final statusLabels = {
           'present': 'Present',
@@ -2076,6 +3576,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           'unscheduled_present': 'Unscheduled',
           'regularized': 'Regularized',
           'rejected': 'Rejected',
+          'approved_leave': 'Paid Leave',
+          'unpaid_leave': 'Unpaid Leave',
         };
 
         // ── Top late-comers leaderboard ───────────────────────────────────
@@ -2104,139 +3606,113 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             const SizedBox(height: 24),
 
             // KPI row
-            Row(
-              children: [
-                Expanded(
-                    child: _attKpi(
-                        'Attendance Rate',
-                        '${attendanceRate.toStringAsFixed(1)}%',
-                        Icons.how_to_reg,
-                        attendanceRate >= 90
-                            ? const Color(0xFF22C55E)
-                            : attendanceRate >= 70
-                                ? const Color(0xFFF59E0B)
-                                : const Color(0xFFEF4444),
-                        attendanceRate / 100,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appTextVariant)),
-                const SizedBox(width: 16),
-                Expanded(
-                    child: _attKpi(
-                        'Late Rate',
-                        '${lateRate.toStringAsFixed(1)}%',
-                        Icons.timer_off_rounded,
-                        const Color(0xFFF59E0B),
-                        lateRate / 100,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appTextVariant)),
-                const SizedBox(width: 16),
-                Expanded(
-                    child: _attKpi(
-                        'Absent (7d)',
-                        '$absentCount',
-                        Icons.person_off_rounded,
-                        const Color(0xFFEF4444),
-                        absentCount > 0
-                            ? (absentCount / totalRecords).clamp(0.0, 1.0)
-                            : 0.0,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appTextVariant)),
-                const SizedBox(width: 16),
-                Expanded(
-                    child: _attKpi(
-                        'Avg Hours/Shift',
-                        '${avgHours.toStringAsFixed(1)}h',
-                        Icons.access_time_rounded,
-                        primaryColor,
-                        (avgHours / 10).clamp(0.0, 1.0),
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appTextVariant)),
+            _responsiveWrap(
+              [
+                _attKpi(
+                    'Attendance Rate',
+                    '${attendanceRate.toStringAsFixed(1)}%',
+                    Icons.how_to_reg,
+                    attendanceRate >= 90
+                        ? const Color(0xFF22C55E)
+                        : attendanceRate >= 70
+                            ? const Color(0xFFF59E0B)
+                            : const Color(0xFFEF4444),
+                    attendanceRate / 100,
+                    cardBg,
+                    glassBorder,
+                    premiumShadow,
+                    appTextVariant),
+                _attKpi(
+                    'Late Rate',
+                    '${lateRate.toStringAsFixed(1)}%',
+                    Icons.timer_off_rounded,
+                    const Color(0xFFF59E0B),
+                    lateRate / 100,
+                    cardBg,
+                    glassBorder,
+                    premiumShadow,
+                    appTextVariant),
+                _attKpi(
+                    'Absent (7d)',
+                    '$absentCount',
+                    Icons.person_off_rounded,
+                    const Color(0xFFEF4444),
+                    absentCount > 0
+                        ? (absentCount / totalRecords).clamp(0.0, 1.0)
+                        : 0.0,
+                    cardBg,
+                    glassBorder,
+                    premiumShadow,
+                    appTextVariant),
+                _attKpi(
+                    'Avg Hours/Shift',
+                    '${avgHours.toStringAsFixed(1)}h',
+                    Icons.access_time_rounded,
+                    primaryColor,
+                    (avgHours / 10).clamp(0.0, 1.0),
+                    cardBg,
+                    glassBorder,
+                    premiumShadow,
+                    appTextVariant),
               ],
+              minItemWidth: 210,
+              spacing: 16,
+              runSpacing: 16,
             ),
 
             const SizedBox(height: 24),
 
             // Charts row
-            SizedBox(
-              height: 380, // Fixed height allows Expanded charts to render
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // 7-day trend chart
-                  Expanded(
-                    flex: 3,
-                    child: _buildAttTrendChart(
-                        trendList,
-                        primaryColor,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appText,
-                        appTextVariant,
-                        chartLabelColor,
-                        chartGridColor),
-                  ),
-                  const SizedBox(width: 24),
-                  // Status breakdown donut
-                  Expanded(
-                    flex: 2,
-                    child: _buildStatusDonut(
-                        statusMap,
-                        statusColors,
-                        statusLabels,
-                        primaryColor,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appText,
-                        appTextVariant),
-                  ),
-                ],
+            _responsiveSplit(
+              breakpoint: 1000,
+              leftFlex: 3,
+              rightFlex: 2,
+              left: SizedBox(
+                height: 380,
+                child: _buildAttTrendChart(
+                    trendList,
+                    primaryColor,
+                    cardBg,
+                    glassBorder,
+                    premiumShadow,
+                    appText,
+                    appTextVariant,
+                    chartLabelColor,
+                    chartGridColor),
+              ),
+              right: SizedBox(
+                height: 380,
+                child: _buildStatusDonut(
+                    statusMap,
+                    statusColors,
+                    statusLabels,
+                    primaryColor,
+                    cardBg,
+                    glassBorder,
+                    premiumShadow,
+                    appText,
+                    appTextVariant),
               ),
             ),
 
             const SizedBox(height: 24),
 
             // Top late-comers & early-leave summary
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: _buildTopLateLeaderboard(
-                        top5Late,
-                        nameMap,
-                        primaryColor,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        appText,
-                        appTextVariant),
-                  ),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    child: _buildAttendanceSummaryTable(
-                        records,
-                        statusColors,
-                        statusLabels,
-                        primaryColor,
-                        cardBg,
-                        innerBoxBg,
-                        glassBorder,
-                        premiumShadow,
-                        appText,
-                        appTextVariant),
-                  ),
-                ],
-              ),
+            _responsiveSplit(
+              breakpoint: 1000,
+              left: _buildTopLateLeaderboard(top5Late, nameMap, primaryColor,
+                  cardBg, glassBorder, premiumShadow, appText, appTextVariant),
+              right: _buildAttendanceSummaryTable(
+                  records,
+                  statusColors,
+                  statusLabels,
+                  primaryColor,
+                  cardBg,
+                  innerBoxBg,
+                  glassBorder,
+                  premiumShadow,
+                  appText,
+                  appTextVariant),
             ),
           ],
         );
@@ -2751,10 +4227,459 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
+  double _safeDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    }
+    return 0.0;
+  }
+
+  DateTime? _safeTimestamp(dynamic value) {
+    if (value is Timestamp) {
+      return TimeUtils.getRestaurantTime(value.toDate());
+    }
+    if (value is DateTime) {
+      return TimeUtils.getRestaurantTime(value);
+    }
+    if (value is String) {
+      final parsed = DateTime.tryParse(value);
+      return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+    }
+    return null;
+  }
+
+  Map<String, dynamic> _docData(QueryDocumentSnapshot doc) {
+    final data = doc.data();
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((id) => id.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toList();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
+  }
+
+  List<String> _branchIdsFromData(Map<String, dynamic> data) {
+    final ids = <String>{};
+    for (final key in const ['branchIds']) {
+      ids.addAll(_stringList(data[key]));
+    }
+    return ids.toList();
+  }
+
+  bool _matchesBranchScope(
+    Map<String, dynamic> data,
+    List<String> effectiveBranchIds,
+    bool isSuperAdmin,
+  ) {
+    if (isSuperAdmin && effectiveBranchIds.isEmpty) return true;
+    if (effectiveBranchIds.isEmpty) return false;
+
+    final docBranchIds = _branchIdsFromData(data);
+    if (docBranchIds.isEmpty) return false;
+
+    return effectiveBranchIds.any(docBranchIds.contains);
+  }
+
+  bool _isBillableOrderData(Map<String, dynamic> data) {
+    return AggregatorService.isBillableOrder(data);
+  }
+
+  _OrderReportMetrics _calculateOrderMetrics(
+    List<QueryDocumentSnapshot> orders,
+    List<AggregatorConfig> aggregatorConfigs,
+  ) {
+    var billableOrders = 0;
+    var cancelledOrders = 0;
+    var openOrders = 0;
+    var dineInOrders = 0;
+    var deliveryOrders = 0;
+    var takeawayOrders = 0;
+    var qrOrders = 0;
+    var aggregatorOrders = 0;
+    var cashOrderCount = 0;
+    var cardOrderCount = 0;
+    var onlineOrderCount = 0;
+    var unpaidOrderCount = 0;
+
+    var grossRevenue = 0.0;
+    var openOrderValue = 0.0;
+    var discountTotal = 0.0;
+    var feesTotal = 0.0;
+    var deliveryFeeTotal = 0.0;
+    var aggregatorDeductions = 0.0;
+    var ownRiderCost = 0.0;
+    var aggregatorGrossSales = 0.0;
+    var cashRevenue = 0.0;
+    var cardRevenue = 0.0;
+    var onlineRevenue = 0.0;
+    var unpaidRevenue = 0.0;
+
+    final customerOrderCounts = <String, int>{};
+
+    for (final doc in orders) {
+      final data = _docData(doc);
+      final orderTotal = _orderTotal(data);
+      final isBillable = _isBillableOrderData(data);
+      final isProblem = _isProblemOrderData(data);
+      final isOpen = _isOpenOrderData(data);
+
+      if (isBillable) {
+        billableOrders++;
+        grossRevenue += orderTotal;
+        discountTotal += _firstMoney(data, const [
+          'discountAmount',
+          'discount',
+          'totalDiscount',
+          'couponDiscount',
+          'promoDiscount',
+        ]);
+        feesTotal += _firstMoney(data, const [
+          'serviceChargeAmount',
+          'serviceCharge',
+        ]);
+        feesTotal += _firstMoney(data, const [
+          'packagingFee',
+          'packingCharge',
+          'platformFee',
+        ]);
+        deliveryFeeTotal += _firstMoney(data, const [
+          'deliveryFee',
+          'deliveryCharge',
+          'deliveryCharges',
+          'shippingFee',
+        ]);
+
+        final paymentMethod = _paymentMethodKey(data);
+        if (paymentMethod.contains('cash')) {
+          cashOrderCount++;
+          cashRevenue += orderTotal;
+        } else if (paymentMethod.contains('card') ||
+            paymentMethod.contains('visa') ||
+            paymentMethod.contains('master') ||
+            paymentMethod.contains('debit') ||
+            paymentMethod.contains('credit')) {
+          cardOrderCount++;
+          cardRevenue += orderTotal;
+        } else if (paymentMethod.contains('online') ||
+            paymentMethod.contains('wallet') ||
+            paymentMethod.contains('upi') ||
+            paymentMethod.contains('bank') ||
+            paymentMethod.contains('tap') ||
+            paymentMethod.contains('stripe')) {
+          onlineOrderCount++;
+          onlineRevenue += orderTotal;
+        }
+
+        if (!_isPaidOrderData(data)) {
+          unpaidOrderCount++;
+          unpaidRevenue += orderTotal;
+        }
+
+        final charge = AggregatorService.calculateOrderCharge(
+          data,
+          configs: aggregatorConfigs,
+        );
+        if (charge.isAggregator) {
+          aggregatorOrders++;
+          aggregatorGrossSales += charge.grossOrderAmount;
+          aggregatorDeductions += charge.totalAggregatorDeduction;
+          ownRiderCost += charge.ownRiderCost;
+        }
+      } else if (isProblem) {
+        cancelledOrders++;
+      }
+
+      if (isOpen) {
+        openOrders++;
+        openOrderValue += orderTotal;
+      }
+
+      final type =
+          AppConstants.normalizeOrderType(data['Order_type']?.toString())
+              .toLowerCase();
+      if (type == AppConstants.orderTypeDineIn) {
+        dineInOrders++;
+      } else if (type == AppConstants.orderTypeDelivery) {
+        deliveryOrders++;
+      } else if (type == AppConstants.orderTypeTakeaway ||
+          type == AppConstants.orderTypePickup) {
+        takeawayOrders++;
+      }
+
+      final source = [
+        data['orderSource'],
+        data['Order_source'],
+        data['source'],
+        data['platform'],
+      ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
+      if (source.contains('qr')) {
+        qrOrders++;
+      }
+
+      final customerKey = _customerKey(data);
+      if (customerKey.isNotEmpty) {
+        customerOrderCounts[customerKey] =
+            (customerOrderCounts[customerKey] ?? 0) + 1;
+      }
+    }
+
+    final repeatCustomers =
+        customerOrderCounts.values.where((count) => count > 1).length;
+    final totalOrders = orders.length;
+    final netAfterAggregatorAndRider =
+        grossRevenue - aggregatorDeductions - ownRiderCost;
+
+    return _OrderReportMetrics(
+      totalOrders: totalOrders,
+      billableOrders: billableOrders,
+      cancelledOrders: cancelledOrders,
+      openOrders: openOrders,
+      dineInOrders: dineInOrders,
+      deliveryOrders: deliveryOrders,
+      takeawayOrders: takeawayOrders,
+      qrOrders: qrOrders,
+      aggregatorOrders: aggregatorOrders,
+      uniqueCustomers: customerOrderCounts.length,
+      repeatCustomers: repeatCustomers,
+      cashOrderCount: cashOrderCount,
+      cardOrderCount: cardOrderCount,
+      onlineOrderCount: onlineOrderCount,
+      unpaidOrderCount: unpaidOrderCount,
+      grossRevenue: _roundMoney(grossRevenue),
+      openOrderValue: _roundMoney(openOrderValue),
+      discountTotal: _roundMoney(discountTotal),
+      feesTotal: _roundMoney(feesTotal),
+      deliveryFeeTotal: _roundMoney(deliveryFeeTotal),
+      aggregatorDeductions: _roundMoney(aggregatorDeductions),
+      ownRiderCost: _roundMoney(ownRiderCost),
+      aggregatorGrossSales: _roundMoney(aggregatorGrossSales),
+      netAfterAggregatorAndRider: _roundMoney(netAfterAggregatorAndRider),
+      cashRevenue: _roundMoney(cashRevenue),
+      cardRevenue: _roundMoney(cardRevenue),
+      onlineRevenue: _roundMoney(onlineRevenue),
+      unpaidRevenue: _roundMoney(unpaidRevenue),
+    );
+  }
+
+  double _orderTotal(Map<String, dynamic> data) {
+    return _firstMoney(data, const [
+      'totalAmount',
+      'grandTotal',
+      'finalTotal',
+      'netTotal',
+      'amount',
+    ]);
+  }
+
+  double _firstMoney(Map<String, dynamic> data, List<String> keys) {
+    for (final key in keys) {
+      final value = _safeDouble(data[key]);
+      if (value > 0) return value;
+    }
+    return 0.0;
+  }
+
+  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
+
+  String _paymentMethodKey(Map<String, dynamic> data) {
+    return [
+      data['paymentMethod'],
+      data['paymentMode'],
+      data['payment_mode'],
+      data['tenderType'],
+      data['paidBy'],
+    ].map((v) => v?.toString().toLowerCase().trim() ?? '').join(' ');
+  }
+
+  String _customerKey(Map<String, dynamic> data) {
+    for (final key in const [
+      'customerPhone',
+      'phoneNumber',
+      'userEmail',
+      'customerEmail',
+      'userId',
+      'customerId',
+    ]) {
+      final value = data[key]?.toString().trim().toLowerCase() ?? '';
+      if (value.isNotEmpty && value != 'guest' && value != 'walk-in') {
+        return value;
+      }
+    }
+    return '';
+  }
+
+  bool _isProblemOrderData(Map<String, dynamic> data) {
+    final status = (data['status']?.toString() ?? '')
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    const problemStatuses = {
+      'cancelled',
+      'canceled',
+      'failed',
+      'refunded',
+      'void',
+      'rejected',
+    };
+    return problemStatuses.contains(status);
+  }
+
+  bool _isOpenOrderData(Map<String, dynamic> data) {
+    final status = (data['status']?.toString() ?? '')
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    const openStatuses = {
+      'pending',
+      'accepted',
+      'confirmed',
+      'preparing',
+      'ready',
+      'prepared',
+      'served',
+      'out_for_delivery',
+    };
+    return openStatuses.contains(status) && !_isPaidOrderData(data);
+  }
+
+  bool _isPaidOrderData(Map<String, dynamic> data) {
+    final paymentStatus = (data['paymentStatus']?.toString() ?? '')
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    final status = (data['status']?.toString() ?? '')
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    const paidStatuses = {
+      'paid',
+      'settled',
+      'collected',
+      'completed',
+      'closed',
+    };
+    return paidStatuses.contains(paymentStatus) ||
+        paidStatuses.contains(status);
+  }
+
   Widget _th(String text, Color appTextVariant) => Text(text,
       style: TextStyle(
           fontSize: 10,
           fontWeight: FontWeight.w900,
           letterSpacing: 1,
           color: appTextVariant.withOpacity(0.6)));
+}
+
+/// Data point for imported CSV/Excel chart data.
+class _ChartDataPoint {
+  final String label;
+  final double value;
+  const _ChartDataPoint(this.label, this.value);
+}
+
+class _DetailMetricTile {
+  final String label;
+  final String value;
+  final String note;
+  final IconData icon;
+  final Color color;
+
+  const _DetailMetricTile({
+    required this.label,
+    required this.value,
+    required this.note,
+    required this.icon,
+    required this.color,
+  });
+}
+
+class _OrderReportMetrics {
+  final int totalOrders;
+  final int billableOrders;
+  final int cancelledOrders;
+  final int openOrders;
+  final int dineInOrders;
+  final int deliveryOrders;
+  final int takeawayOrders;
+  final int qrOrders;
+  final int aggregatorOrders;
+  final int uniqueCustomers;
+  final int repeatCustomers;
+  final int cashOrderCount;
+  final int cardOrderCount;
+  final int onlineOrderCount;
+  final int unpaidOrderCount;
+  final double grossRevenue;
+  final double openOrderValue;
+  final double discountTotal;
+  final double feesTotal;
+  final double deliveryFeeTotal;
+  final double aggregatorDeductions;
+  final double ownRiderCost;
+  final double aggregatorGrossSales;
+  final double netAfterAggregatorAndRider;
+  final double cashRevenue;
+  final double cardRevenue;
+  final double onlineRevenue;
+  final double unpaidRevenue;
+
+  const _OrderReportMetrics({
+    required this.totalOrders,
+    required this.billableOrders,
+    required this.cancelledOrders,
+    required this.openOrders,
+    required this.dineInOrders,
+    required this.deliveryOrders,
+    required this.takeawayOrders,
+    required this.qrOrders,
+    required this.aggregatorOrders,
+    required this.uniqueCustomers,
+    required this.repeatCustomers,
+    required this.cashOrderCount,
+    required this.cardOrderCount,
+    required this.onlineOrderCount,
+    required this.unpaidOrderCount,
+    required this.grossRevenue,
+    required this.openOrderValue,
+    required this.discountTotal,
+    required this.feesTotal,
+    required this.deliveryFeeTotal,
+    required this.aggregatorDeductions,
+    required this.ownRiderCost,
+    required this.aggregatorGrossSales,
+    required this.netAfterAggregatorAndRider,
+    required this.cashRevenue,
+    required this.cardRevenue,
+    required this.onlineRevenue,
+    required this.unpaidRevenue,
+  });
+
+  double get avgOrderValue =>
+      billableOrders > 0 ? grossRevenue / billableOrders : 0.0;
+
+  double get completionRate =>
+      totalOrders > 0 ? (billableOrders / totalOrders) * 100 : 0.0;
+
+  double get problemRate =>
+      totalOrders > 0 ? (cancelledOrders / totalOrders) * 100 : 0.0;
+
+  double get repeatCustomerRate =>
+      uniqueCustomers > 0 ? (repeatCustomers / uniqueCustomers) * 100 : 0.0;
+
+  double get aggregatorShare =>
+      totalOrders > 0 ? (aggregatorOrders / totalOrders) * 100 : 0.0;
+
+  double get deliveryShare =>
+      totalOrders > 0 ? (deliveryOrders / totalOrders) * 100 : 0.0;
 }

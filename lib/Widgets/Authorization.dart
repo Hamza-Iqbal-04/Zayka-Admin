@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import '../firebase_options.dart';
@@ -8,8 +10,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../Screens/core/LoginScreen.dart';
 import '../main.dart';
 import '../constants.dart';
+import 'AppErrorDialog.dart';
+import 'BranchFilterService.dart';
 import 'FCM_Service.dart'; // ✅ Import FCM Service for token cleanup
-import 'notification.dart'; 
+import 'RestaurantStatusService.dart';
+import 'notification.dart';
+import '../services/inventory/ck_alert_service.dart';
 import '../services/pos/pos_service.dart';
 
 // Auth Service
@@ -22,6 +28,9 @@ class AuthService {
   // DESTROY HomeScreen — resetting _currentIndex to 0 on every route pop.
   late final Stream<User?> userStream = _auth.authStateChanges();
   User? get currentUser => _auth.currentUser;
+  DateTime? _lastActivityWrite;
+  bool _isSigningOut = false;
+  static const Duration _activityWriteInterval = Duration(minutes: 1);
 
   /// Creates a new staff authentication account without signing out the current admin.
   /// Uses a temporary secondary Firebase app instance.
@@ -78,24 +87,40 @@ class AuthService {
   Future<String?> signInWithEmailAndPassword(
       String email, String password) async {
     try {
+      final normalizedEmail = email.trim().toLowerCase();
+      if (normalizedEmail.isEmpty || password.isEmpty) {
+        return 'Email and password are required.';
+      }
       if (kIsWeb) {
         await _auth.setPersistence(
             Persistence.LOCAL); // ✅ Ensure persistence only on web
       }
-      await _auth.signInWithEmailAndPassword(email: email, password: password);
+      await _auth
+          .signInWithEmailAndPassword(
+              email: normalizedEmail, password: password)
+          .timeout(const Duration(seconds: 20));
 
       // ✅ Record login activity for session timeout
       await _updateLastActivity();
 
       return null;
     } on FirebaseException catch (e) {
-      if (e.code == 'user-not-found' ||
-          e.code == 'wrong-password' ||
-          e.code == 'invalid-credential') {
-        return 'Invalid email or password.';
-      } else {
-        return 'An error occurred. Please try again. (${e.code})';
+      switch (e.code) {
+        case 'user-not-found':
+        case 'wrong-password':
+        case 'invalid-credential':
+          return 'Invalid email or password.';
+        case 'user-disabled':
+          return 'This login has been disabled. Please contact your administrator.';
+        case 'too-many-requests':
+          return 'Too many attempts. Please wait a few minutes and try again.';
+        case 'network-request-failed':
+          return 'Network error. Please check your internet connection and try again.';
+        default:
+          return 'An error occurred. Please try again. (${e.code})';
       }
+    } on TimeoutException {
+      return 'Login timed out. Please check your internet connection and try again.';
     } catch (e) {
       return 'An unexpected error occurred: $e';
     }
@@ -105,8 +130,9 @@ class AuthService {
   Future<void> _updateLastActivity() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      _lastActivityWrite = DateTime.now();
       await prefs.setInt(
-          _lastActivityKey, DateTime.now().millisecondsSinceEpoch);
+          _lastActivityKey, _lastActivityWrite!.millisecondsSinceEpoch);
     } catch (e) {
       debugPrint('⚠️ Error updating last activity: $e');
     }
@@ -143,6 +169,11 @@ class AuthService {
 
   // ✅ Session Timeout: Update activity on user interaction
   Future<void> recordActivity() async {
+    final now = DateTime.now();
+    if (_lastActivityWrite != null &&
+        now.difference(_lastActivityWrite!) < _activityWriteInterval) {
+      return;
+    }
     await _updateLastActivity();
   }
 
@@ -151,34 +182,100 @@ class AuthService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_lastActivityKey);
+      _lastActivityWrite = null;
     } catch (e) {
       debugPrint('⚠️ Error clearing session: $e');
     }
   }
 
-  // ✅ UPDATED: Sign Out with Token Cleanup & Safety
-  Future<void> signOut() async {
-    // Capture user context BEFORE sign-out for safe async cleanup
-    final user = _auth.currentUser;
-    if (user == null) {
-      await _auth.signOut();
-      return;
+  Future<void> _resetLiveAppServicesBeforeLogout() async {
+    final context = navigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+
+    try {
+      context.read<OrderNotificationService>().reset();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped order notifications: $e');
     }
 
     try {
-      // 1. Delete the specific device token from Firestore
-      debugPrint("🚪 Attempting to delete FCM token for ${user.uid}...");
-      await FcmService().deleteToken();
+      context.read<RestaurantStatusService>().resetForLogout();
     } catch (e) {
-      debugPrint("⚠️ Error deleting token (likely offline): $e");
+      debugPrint('⚠️ Logout cleanup skipped restaurant status: $e');
     }
 
-    // 2. Clear session data
-    await _clearSession();
+    try {
+      context.read<CKAlertService>().stopListening();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped CK alerts: $e');
+    }
 
-    // 3. Perform Firebase Sign Out
-    // This triggers the userStream, which AuthWrapper listens to.
-    await _auth.signOut();
+    try {
+      context.read<PosService>().reset();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped POS: $e');
+    }
+
+    try {
+      context.read<BranchFilterService>().reset();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped branch filter: $e');
+    }
+
+    try {
+      await context.read<UserScopeService>().clearScope();
+    } catch (e) {
+      debugPrint('⚠️ Logout cleanup skipped user scope: $e');
+    }
+  }
+
+  // ✅ UPDATED: Sign Out with Token Cleanup & Safety
+  Future<void> signOut() async {
+    if (_isSigningOut) {
+      AppErrorDialog.suppressTransientErrors(reason: 'logout already running');
+      return;
+    }
+    _isSigningOut = true;
+    AppErrorDialog.suppressTransientErrors(reason: 'logout');
+
+    // Capture user context BEFORE sign-out for safe async cleanup
+    final user = _auth.currentUser;
+
+    try {
+      // 1. Stop screen/listener state while the user is still authenticated.
+      // This prevents stale Firestore streams from throwing permission-denied
+      // after FirebaseAuth has already removed the session.
+      await _resetLiveAppServicesBeforeLogout();
+
+      if (user != null) {
+        try {
+          debugPrint("🚪 Attempting to delete FCM token for ${user.uid}...");
+          await FcmService().deleteToken();
+        } catch (e) {
+          debugPrint("⚠️ Error deleting token during logout: $e");
+        }
+      } else {
+        await FcmService().deleteToken();
+      }
+
+      // 2. Clear session data
+      await _clearSession();
+
+      // 3. Perform Firebase Sign Out
+      // This triggers the userStream, which AuthWrapper listens to.
+      await _auth.signOut();
+    } catch (e) {
+      debugPrint("⚠️ Logout completed with cleanup warning: $e");
+      try {
+        await _auth.signOut();
+      } catch (signOutError) {
+        debugPrint("❌ Firebase sign-out failed: $signOutError");
+      }
+    } finally {
+      Future.delayed(const Duration(seconds: 2), () {
+        _isSigningOut = false;
+      });
+    }
   }
 }
 
@@ -191,7 +288,9 @@ class AuthWrapper extends StatefulWidget {
 
 class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
   bool _isCheckingSession = true;
-  bool _sessionExpired = false;
+  bool _sessionCheckInFlight = false;
+  bool _didResetSignedOutState = false;
+  String? _sessionError;
 
   @override
   void initState() {
@@ -214,25 +313,43 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
   }
 
   Future<void> _checkSession() async {
+    if (_sessionCheckInFlight) return;
+    _sessionCheckInFlight = true;
     final authService = context.read<AuthService>();
-    if (authService.currentUser != null) {
-      final isValid = await authService.isSessionValid();
-      if (!isValid && mounted) {
-        setState(() => _sessionExpired = true);
-        // Sign out the user
-        await authService.signOut();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Session expired. Please log in again.'),
-              backgroundColor: Colors.orange,
-            ),
-          );
+    try {
+      if (authService.currentUser != null) {
+        final isValid = await authService.isSessionValid();
+        if (!isValid && mounted) {
+          await authService.signOut();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Session expired. Please log in again.'),
+                backgroundColor: Colors.orange,
+              ),
+            );
+          }
+        } else if (isValid) {
+          await authService.recordActivity();
         }
       }
-    }
-    if (mounted) {
-      setState(() => _isCheckingSession = false);
+      if (mounted) {
+        setState(() {
+          _isCheckingSession = false;
+          _sessionError = null;
+        });
+      }
+    } catch (e) {
+      debugPrint('⚠️ Session check failed: $e');
+      if (mounted) {
+        setState(() {
+          _isCheckingSession = false;
+          _sessionError =
+              'Could not verify the saved session. Please try again.';
+        });
+      }
+    } finally {
+      _sessionCheckInFlight = false;
     }
   }
 
@@ -248,32 +365,86 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
 
           // ✅ FIX: User is signed out
           if (user == null) {
+            _isCheckingSession = true;
+            _sessionError = null;
             // We use addPostFrameCallback to ensure we don't modify the
             // provider state (notifyListeners) while the widget tree is still building.
             // This prevents the "Access Denied" glitch and "setState during build" errors.
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (context.mounted) {
-                // ✅ CRITICAL FIX: Reset all services to stop background listeners 
+            if (!_didResetSignedOutState) {
+              _didResetSignedOutState = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!context.mounted) return;
+                // ✅ CRITICAL FIX: Reset all services to stop background listeners
                 // BEFORE the user is nulled out in the UI tree.
                 context.read<UserScopeService>().clearScope();
                 context.read<OrderNotificationService>().reset();
                 context.read<PosService>().reset();
-              }
-            });
+              });
+            }
 
             return const LoginScreen();
           }
 
+          _didResetSignedOutState = false;
+
           // ✅ Check session on first load
           if (_isCheckingSession) {
-            _checkSession();
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _checkSession();
+            });
+            return const Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text('Restoring session...'),
+                  ],
+                ),
+              ),
+            );
           }
 
-          // ✅ Record activity when user is active
-          authService.recordActivity();
+          if (_sessionError != null) {
+            return Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.error_outline,
+                          color: Colors.red, size: 56),
+                      const SizedBox(height: 16),
+                      Text(
+                        _sessionError!,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: () {
+                          setState(() {
+                            _isCheckingSession = true;
+                            _sessionError = null;
+                          });
+                        },
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
 
           // User is signed in
-          return ScopeLoader(user: user);
+          return Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => authService.recordActivity(),
+            onPointerSignal: (_) => authService.recordActivity(),
+            child: ScopeLoader(user: user),
+          );
         }
 
         return const Scaffold(

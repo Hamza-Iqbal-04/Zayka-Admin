@@ -4,15 +4,17 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
+import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../services/qr/qr_token_service.dart';
-import '../../services/pos/pos_order_lifecycle.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../management/TableDialogHelper.dart';
 import 'TableReservationPanel.dart';
 import 'GenerateQrDialog.dart';
+import 'TableOrdersDialog.dart';
 
 class DineInFloorPlanPanel extends StatefulWidget {
   final VoidCallback onSwitchToPos;
@@ -75,23 +77,10 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
         ? [currentBranchId]
         : branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
-    final List<BoxShadow> premiumShadow = [
-      BoxShadow(
-        color: isDark
-            ? Colors.black.withOpacity(0.25)
-            : Colors.black.withOpacity(0.06),
-        blurRadius: 32,
-        spreadRadius: -4,
-        offset: const Offset(0, 12),
-      )
-    ];
+    final colors = context.appColors;
+    final Color cardBg = colors.surface;
+    final Color glassBorder = colors.border;
+    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
 
     return Padding(
         padding: const EdgeInsets.all(24.0),
@@ -113,27 +102,30 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+                      color: colors.primary.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Icon(Icons.table_bar,
-                        color: Color(0xFF8AB4F8), size: 28),
+                    child:
+                        Icon(Icons.table_bar, color: colors.primary, size: 28),
                   ),
                   const SizedBox(width: 16),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Floor Plan',
+                      Text('Floor Plan',
                           style: TextStyle(
-                              fontSize: 24, fontWeight: FontWeight.bold)),
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                              color: colors.textPrimary)),
                       Text(
                         _isEditMode
                             ? 'Edit mode: Tap tables to modify or add new ones'
                             : 'Select a table to manage orders',
                         style: TextStyle(
                             fontSize: 14,
-                            color:
-                                _isEditMode ? Colors.orange[800] : Colors.grey),
+                            color: _isEditMode
+                                ? Colors.orange[800]
+                                : colors.textMuted),
                       ),
                     ],
                   ),
@@ -216,11 +208,10 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     icon: const Icon(Icons.event_available_rounded, size: 18),
                     label: const Text('Reservations'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF8AB4F8).withOpacity(0.1),
-                      foregroundColor: const Color(0xFF8AB4F8),
+                      backgroundColor: colors.primary.withOpacity(0.1),
+                      foregroundColor: colors.primary,
                       elevation: 0,
-                      side:
-                          const BorderSide(color: Color(0xFF8AB4F8), width: 1),
+                      side: BorderSide(color: colors.primary, width: 1),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10)),
                     ),
@@ -235,8 +226,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                         icon: const Icon(Icons.add),
                         label: const Text('Add Table'),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF8AB4F8),
-                          foregroundColor: Colors.white,
+                          backgroundColor: colors.primary,
+                          foregroundColor: colors.onPrimary,
                         ),
                       ),
                     const SizedBox(width: 12),
@@ -253,7 +244,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                         backgroundColor:
                             _isEditMode ? Colors.green : Colors.white,
                         foregroundColor:
-                            _isEditMode ? Colors.white : const Color(0xFF8AB4F8),
+                            _isEditMode ? Colors.white : colors.primary,
                       ),
                     ),
                     const SizedBox(width: 24),
@@ -265,7 +256,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   const SizedBox(width: 16),
                   _buildLegendDot(Colors.orange, 'Reserved'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(Colors.brown, 'Needs Bussing'),
+                  _buildLegendDot(Colors.brown, 'Needs Cleaning'),
                   const SizedBox(width: 16),
                   _buildLegendDot(Colors.cyan, 'QR Active'),
                 ],
@@ -283,186 +274,224 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                       for (final doc in ordersSnapshot.data!.docs) {
                         final data = doc.data();
                         final tid = data['tableId']?.toString();
-                        if (tid != null && tid.isNotEmpty) {
+                        if (tid != null &&
+                            tid.isNotEmpty &&
+                            PosService.isActiveTableOccupyingOrderData(
+                              data,
+                              tableId: tid,
+                            )) {
                           occupiedTableIds.add(tid);
                         }
                       }
                     }
 
-                    return StreamBuilder(
-                      stream: _getTablesStream(context, effectiveBranchIds),
-                      builder: (context, AsyncSnapshot snapshot) {
-                        if (snapshot.connectionState ==
-                                ConnectionState.waiting &&
-                            !snapshot.hasData) {
-                          return const Center(
-                              child: CircularProgressIndicator(
-                                  color: Color(0xFF8AB4F8)));
+                    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: QrTokenService()
+                          .pendingServiceRequestsStream(currentBranchId),
+                      builder: (context, requestSnapshot) {
+                        final requestsByTable =
+                            <String, List<Map<String, dynamic>>>{};
+                        for (final doc in requestSnapshot.data?.docs ?? []) {
+                          final data = doc.data();
+                          final tableId = data['tableId']?.toString() ?? '';
+                          if (tableId.isEmpty) continue;
+                          requestsByTable
+                              .putIfAbsent(tableId, () => [])
+                              .add({'id': doc.id, ...data});
                         }
 
-                        if (!snapshot.hasData || snapshot.data == null) {
-                          return _buildEmptyState('No tables configured',
-                              'Set up tables to start managing dine-in orders');
-                        }
+                        return StreamBuilder(
+                          stream: _getTablesStream(context, effectiveBranchIds),
+                          builder: (context, AsyncSnapshot snapshot) {
+                            if (snapshot.connectionState ==
+                                    ConnectionState.waiting &&
+                                !snapshot.hasData) {
+                              return const Center(
+                                  child: CircularProgressIndicator(
+                                      color: Color(0xFF8AB4F8)));
+                            }
 
-                        final branchData =
-                            snapshot.data!.data() as Map<String, dynamic>?;
-                        final tables =
-                            (branchData?['Tables'] ?? branchData?['tables'])
-                                    as Map<String, dynamic>? ??
-                                {};
+                            if (!snapshot.hasData || snapshot.data == null) {
+                              return _buildEmptyState('No tables configured',
+                                  'Set up tables to start managing dine-in orders');
+                            }
 
-                        if (tables.isEmpty) {
-                          return _buildEmptyState('No tables found',
-                              'Use the Edit Floor Plan button to add tables');
-                        }
+                            final branchData =
+                                snapshot.data!.data() as Map<String, dynamic>?;
+                            final tables =
+                                (branchData?['Tables'] ?? branchData?['tables'])
+                                        as Map<String, dynamic>? ??
+                                    {};
 
-                        final tableEntries = tables.entries.toList()
-                          ..sort((a, b) => (a.value['name'] ?? a.key)
-                              .toString()
-                              .compareTo(
-                                  (b.value['name'] ?? b.key).toString()));
+                            if (tables.isEmpty) {
+                              return _buildEmptyState('No tables found',
+                                  'Use the Edit Floor Plan button to add tables');
+                            }
 
-                        // Extract unique zones/floors
-                        final zones = <String>{'All'};
-                        for (final entry in tableEntries) {
-                          final zone =
-                              (entry.value as Map<String, dynamic>)['zone']
+                            final tableEntries = tables.entries.toList()
+                              ..sort((a, b) => (a.value['name'] ?? a.key)
+                                  .toString()
+                                  .compareTo(
+                                      (b.value['name'] ?? b.key).toString()));
+
+                            // Extract unique zones/floors
+                            final zones = <String>{'All'};
+                            for (final entry in tableEntries) {
+                              final zone = (entry.value
+                                          as Map<String, dynamic>)['zone']
                                       ?.toString() ??
                                   (entry.value as Map<String, dynamic>)['floor']
                                       ?.toString() ??
                                   '';
-                          if (zone.isNotEmpty) zones.add(zone);
-                        }
+                              if (zone.isNotEmpty) zones.add(zone);
+                            }
 
-                        // Filter by selected floor/zone
-                        final filtered = _selectedFloor == 'All'
-                            ? tableEntries
-                            : tableEntries.where((e) {
-                                final data = e.value as Map<String, dynamic>;
-                                final zone = data['zone']?.toString() ??
-                                    data['floor']?.toString() ??
-                                    '';
-                                return zone == _selectedFloor;
-                              }).toList();
+                            // Filter by selected floor/zone
+                            final filtered = _selectedFloor == 'All'
+                                ? tableEntries
+                                : tableEntries.where((e) {
+                                    final data =
+                                        e.value as Map<String, dynamic>;
+                                    final zone = data['zone']?.toString() ??
+                                        data['floor']?.toString() ??
+                                        '';
+                                    return zone == _selectedFloor;
+                                  }).toList();
 
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Zone/Floor tabs
-                            if (zones.length > 1)
-                              SizedBox(
-                                height: 44,
-                                child: ListView(
-                                  scrollDirection: Axis.horizontal,
-                                  children: zones.map((zone) {
-                                    final isSelected = _selectedFloor == zone;
-                                    return Padding(
-                                      padding: const EdgeInsets.only(right: 12),
-                                      child: FilterChip(
-                                        showCheckmark: false,
-                                        label: Text(zone),
-                                        selected: isSelected,
-                                        selectedColor: const Color(0xFF8AB4F8),
-                                        backgroundColor:
-                                            Theme.of(context).brightness ==
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Zone/Floor tabs
+                                if (zones.length > 1)
+                                  SizedBox(
+                                    height: 44,
+                                    child: ListView(
+                                      scrollDirection: Axis.horizontal,
+                                      children: zones.map((zone) {
+                                        final isSelected =
+                                            _selectedFloor == zone;
+                                        return Padding(
+                                          padding:
+                                              const EdgeInsets.only(right: 12),
+                                          child: FilterChip(
+                                            showCheckmark: false,
+                                            label: Text(zone),
+                                            selected: isSelected,
+                                            selectedColor:
+                                                const Color(0xFF8AB4F8),
+                                            backgroundColor: Theme.of(context)
+                                                        .brightness ==
                                                     Brightness.dark
                                                 ? Colors.white.withOpacity(0.02)
-                                                : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                                        labelStyle: TextStyle(
-                                          color: isSelected
-                                              ? Colors.white
-                                              : Colors.grey[700],
-                                          fontWeight: isSelected
-                                              ? FontWeight.bold
-                                              : FontWeight.w500,
-                                          fontSize: 14,
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 16, vertical: 10),
-                                        onSelected: (_) => setState(
-                                            () => _selectedFloor = zone),
-                                        shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(24),
-                                            side: BorderSide(
+                                                : Theme.of(context)
+                                                            .brightness ==
+                                                        Brightness.dark
+                                                    ? const Color(0xFF303134)
+                                                    : Colors.white,
+                                            labelStyle: TextStyle(
                                               color: isSelected
-                                                  ? const Color(0xFF8AB4F8)
-                                                  : Colors.grey[300]!,
-                                            )),
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                              ),
-                            if (zones.length > 1) const SizedBox(height: 20),
+                                                  ? Colors.white
+                                                  : Colors.grey[700],
+                                              fontWeight: isSelected
+                                                  ? FontWeight.bold
+                                                  : FontWeight.w500,
+                                              fontSize: 14,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 16, vertical: 10),
+                                            onSelected: (_) => setState(
+                                                () => _selectedFloor = zone),
+                                            shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(24),
+                                                side: BorderSide(
+                                                  color: isSelected
+                                                      ? const Color(0xFF8AB4F8)
+                                                      : Colors.grey[300]!,
+                                                )),
+                                          ),
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ),
+                                if (zones.length > 1)
+                                  const SizedBox(height: 20),
 
-                            // Tables grid
-                            Expanded(
-                              child: GridView.builder(
-                                gridDelegate:
-                                    const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 180,
-                                  crossAxisSpacing: 20,
-                                  mainAxisSpacing: 20,
-                                  childAspectRatio: 1.0,
+                                // Tables grid
+                                Expanded(
+                                  child: GridView.builder(
+                                    gridDelegate:
+                                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                                      maxCrossAxisExtent: 180,
+                                      crossAxisSpacing: 20,
+                                      mainAxisSpacing: 20,
+                                      childAspectRatio: 1.0,
+                                    ),
+                                    itemCount: filtered.length,
+                                    itemBuilder: (context, index) {
+                                      final entry = filtered[index];
+                                      final tableData =
+                                          entry.value as Map<String, dynamic>;
+                                      return _FullScreenFloorPlanTable(
+                                        tableId: entry.key,
+                                        tableData: tableData,
+                                        occupiedTableIds: occupiedTableIds,
+                                        serviceRequests:
+                                            requestsByTable[entry.key] ??
+                                                const [],
+                                        isEditMode: _isEditMode,
+                                        branchId: currentBranchId,
+                                        onSelect: (tableId, tableName) {
+                                          if (_isEditMode) {
+                                            _showEditTableDialog(
+                                                context,
+                                                currentBranchId,
+                                                tableId,
+                                                tableData,
+                                                tables);
+                                          } else {
+                                            _handleTableSelect(context, tableId,
+                                                tableName, currentBranchId,
+                                                maxSeats:
+                                                    tableData['seats'] != null
+                                                        ? int.tryParse(
+                                                            tableData['seats']
+                                                                .toString())
+                                                        : null);
+                                          }
+                                        },
+                                        onOccupiedTap: (tableId, tableName) {
+                                          if (_isEditMode) {
+                                            _showEditTableDialog(
+                                                context,
+                                                currentBranchId,
+                                                tableId,
+                                                tableData,
+                                                tables);
+                                          } else {
+                                            _handleOccupiedTableTap(
+                                                context,
+                                                tableId,
+                                                tableName,
+                                                currentBranchId);
+                                          }
+                                        },
+                                        onLongPress: (tableId, tableName) {
+                                          if (!_isEditMode) {
+                                            _showForceClearDialog(
+                                                context,
+                                                tableId,
+                                                tableName,
+                                                currentBranchId);
+                                          }
+                                        },
+                                      );
+                                    },
+                                  ),
                                 ),
-                                itemCount: filtered.length,
-                                itemBuilder: (context, index) {
-                                  final entry = filtered[index];
-                                  final tableData =
-                                      entry.value as Map<String, dynamic>;
-                                  return _FullScreenFloorPlanTable(
-                                    tableId: entry.key,
-                                    tableData: tableData,
-                                    occupiedTableIds: occupiedTableIds,
-                                    isEditMode: _isEditMode,
-                                    branchId: currentBranchId,
-                                    onSelect: (tableId, tableName) {
-                                      if (_isEditMode) {
-                                        _showEditTableDialog(
-                                            context,
-                                            currentBranchId,
-                                            tableId,
-                                            tableData,
-                                            tables);
-                                      } else {
-                                        _handleTableSelect(context, tableId,
-                                            tableName, currentBranchId,
-                                            maxSeats: tableData['seats'] != null
-                                                ? int.tryParse(
-                                                    tableData['seats']
-                                                        .toString())
-                                                : null);
-                                      }
-                                    },
-                                    onOccupiedTap: (tableId, tableName) {
-                                      if (_isEditMode) {
-                                        _showEditTableDialog(
-                                            context,
-                                            currentBranchId,
-                                            tableId,
-                                            tableData,
-                                            tables);
-                                      } else {
-                                        _handleOccupiedTableTap(
-                                            context,
-                                            tableId,
-                                            tableName,
-                                            currentBranchId);
-                                      }
-                                    },
-                                    onLongPress: (tableId, tableName) {
-                                      if (!_isEditMode) {
-                                        _showForceClearDialog(context, tableId,
-                                            tableName, currentBranchId);
-                                      }
-                                    },
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
+                              ],
+                            );
+                          },
                         );
                       },
                     );
@@ -648,151 +677,374 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   void _showServiceRequestsDialog(BuildContext context) {
     showDialog(
       context: context,
-      builder: (ctx) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        child: Container(
-          width: 500,
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+      builder: (ctx) {
+        String selectedStatus = 'pending';
+        final statusOptions = <String, String>{
+          'pending': 'Pending',
+          'acknowledged': 'Acknowledged',
+          'resolved': 'Resolved',
+        };
+
+        return StatefulBuilder(
+          builder: (context, setDialogState) => Dialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            child: Container(
+              width: 680,
+              constraints: const BoxConstraints(maxHeight: 720),
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.notifications_active,
-                      color: Color(0xFF8AB4F8)),
-                  const SizedBox(width: 12),
-                  Text('Service Requests',
-                      style: GoogleFonts.outfit(
-                          fontSize: 20, fontWeight: FontWeight.bold)),
-                  const Spacer(),
-                  IconButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close)),
-                ],
-              ),
-              const Divider(height: 32),
-              Flexible(
-                child: StreamBuilder<QuerySnapshot>(
-                  stream: QrTokenService()
-                      .pendingServiceRequestsStream(_currentBranchId),
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final docs = snapshot.data?.docs.toList() ?? [];
-                    docs.sort((a, b) {
-                      final ta = (a.data() as Map)['createdAt'] as Timestamp?;
-                      final tb = (b.data() as Map)['createdAt'] as Timestamp?;
-                      if (ta == null && tb == null) return 0;
-                      if (ta == null) return 1;
-                      if (tb == null) return -1;
-                      return tb.compareTo(ta); // Descending
-                    });
-
-                    if (docs.isEmpty) {
-                      return const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 40),
-                        child: Center(child: Text('No pending requests')),
+                  Row(
+                    children: [
+                      const Icon(Icons.notifications_active,
+                          color: Color(0xFF8AB4F8)),
+                      const SizedBox(width: 12),
+                      Text('Service Requests',
+                          style: GoogleFonts.outfit(
+                              fontSize: 20, fontWeight: FontWeight.bold)),
+                      const Spacer(),
+                      IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close)),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: statusOptions.entries.map((entry) {
+                      final selected = selectedStatus == entry.key;
+                      return ChoiceChip(
+                        label: Text(entry.value),
+                        selected: selected,
+                        onSelected: (_) =>
+                            setDialogState(() => selectedStatus = entry.key),
                       );
-                    }
-                    return ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: docs.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 12),
-                      itemBuilder: (ctx, i) {
-                        final data = docs[i].data() as Map<String, dynamic>;
-                        final type = data['type'] ?? 'call_waiter';
-                        final tableName = data['tableName'] ?? 'Table';
-                        final createdAt =
-                            (data['createdAt'] as Timestamp?)?.toDate() ??
-                                TimeUtils.nowQatar();
+                    }).toList(),
+                  ),
+                  const Divider(height: 32),
+                  Flexible(
+                    child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: QrTokenService().serviceRequestsStream(
+                        _currentBranchId,
+                        status: selectedStatus,
+                      ),
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState ==
+                                ConnectionState.waiting &&
+                            !snapshot.hasData) {
+                          return const Center(
+                              child: CircularProgressIndicator());
+                        }
+                        final docs = snapshot.data?.docs.toList() ?? [];
+                        docs.sort((a, b) {
+                          final ta = a.data()['createdAt'] as Timestamp?;
+                          final tb = b.data()['createdAt'] as Timestamp?;
+                          if (ta == null && tb == null) return 0;
+                          if (ta == null) return 1;
+                          if (tb == null) return -1;
+                          return tb.compareTo(ta);
+                        });
 
-                        IconData icon;
-                        String label;
-                        Color color;
-
-                        if (type == 'call_waiter') {
-                          icon = Icons.person_search;
-                          label = 'Call Waiter';
-                          color = Colors.orange;
-                        } else if (type == 'request_bill') {
-                          icon = Icons.receipt_long;
-                          label = 'Request Bill';
-                          color = Colors.green;
-                        } else {
-                          icon = Icons.report_problem;
-                          label = 'Issue Reported';
-                          color = Colors.red;
+                        if (docs.isEmpty) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 40),
+                            child: Center(
+                              child: Text(
+                                  'No ${statusOptions[selectedStatus]!.toLowerCase()} requests'),
+                            ),
+                          );
                         }
 
-                        return Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: color.withOpacity(0.05),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: color.withOpacity(0.2)),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                    color: color.withOpacity(0.1),
-                                    shape: BoxShape.circle),
-                                child: Icon(icon, color: color, size: 20),
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('$tableName — $label',
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 15)),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                        'Requested ${TimeUtils.nowQatar().difference(createdAt).inMinutes}m ago',
-                                        style: TextStyle(
-                                            color: Colors.grey[600],
-                                            fontSize: 12)),
-                                  ],
-                                ),
-                              ),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: color,
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 16, vertical: 8),
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8)),
-                                ),
-                                onPressed: () async {
-                                  final userScope =
-                                      context.read<UserScopeService>();
-                                  await QrTokenService()
-                                      .acknowledgeServiceRequest(
-                                    requestId: docs[i].id,
-                                    staffEmail: userScope.userEmail,
-                                  );
-                                },
-                                child: const Text('Resolve'),
-                              ),
-                            ],
-                          ),
+                        return ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: docs.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (itemContext, i) {
+                            final data = docs[i].data();
+                            return _buildServiceRequestCard(
+                              context,
+                              requestId: docs[i].id,
+                              data: data,
+                              status: selectedStatus,
+                            );
+                          },
                         );
                       },
-                    );
-                  },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildServiceRequestCard(
+    BuildContext dialogContext, {
+    required String requestId,
+    required Map<String, dynamic> data,
+    required String status,
+  }) {
+    final type = (data['type'] ?? 'call_waiter').toString();
+    final tableId = (data['tableId'] ?? '').toString();
+    final tableName = (data['tableName'] ?? tableId).toString();
+    final sessionId = (data['sessionId'] ?? '').toString();
+    final message = (data['message'] ?? '').toString().trim();
+    final createdAt = (data['createdAt'] as Timestamp?)?.toDate() ??
+        DateTime.fromMillisecondsSinceEpoch(
+          data['createdAtMs'] is num ? (data['createdAtMs'] as num).toInt() : 0,
+        );
+    final acknowledgedAt = (data['acknowledgedAt'] as Timestamp?)?.toDate();
+    final resolvedAt = (data['resolvedAt'] as Timestamp?)?.toDate();
+    final color = _serviceRequestColor(type);
+    final userScope = dialogContext.read<UserScopeService>();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(_serviceRequestIcon(type), color: color, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$tableName - ${_serviceRequestLabel(type)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      [
+                        'Created ${_relativeAge(createdAt)}',
+                        if (sessionId.isNotEmpty) 'Session $sessionId',
+                      ].join('  |  '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                    ),
+                  ],
                 ),
               ),
+              _buildRequestStatusPill(status),
             ],
           ),
+          if (message.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(message, style: const TextStyle(fontSize: 13)),
+          ],
+          if (acknowledgedAt != null || resolvedAt != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              children: [
+                if (acknowledgedAt != null)
+                  Text(
+                    'Acknowledged ${_relativeAge(acknowledgedAt)} by ${data['acknowledgedBy'] ?? 'staff'}',
+                    style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                  ),
+                if (resolvedAt != null)
+                  Text(
+                    'Resolved ${_relativeAge(resolvedAt)} by ${data['resolvedBy'] ?? 'staff'}',
+                    style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
+            children: [
+              if (status == 'pending')
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    try {
+                      await QrTokenService().acknowledgeServiceRequest(
+                        requestId: requestId,
+                        staffEmail: userScope.userEmail,
+                      );
+                    } catch (e) {
+                      if (dialogContext.mounted) {
+                        showAppErrorDialog(
+                          dialogContext,
+                          Exception('Could not acknowledge request: $e'),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.visibility_rounded, size: 18),
+                  label: const Text('Acknowledge'),
+                ),
+              ElevatedButton.icon(
+                onPressed: tableId.isEmpty
+                    ? null
+                    : () => _openRequestTable(
+                          dialogContext,
+                          tableId: tableId,
+                          tableName: tableName,
+                        ),
+                icon: Icon(
+                  type == 'request_bill'
+                      ? Icons.payments_rounded
+                      : Icons.table_bar_rounded,
+                  size: 18,
+                ),
+                label:
+                    Text(type == 'request_bill' ? 'Open Bill' : 'Open Table'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: color,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+              if (status != 'resolved')
+                TextButton.icon(
+                  onPressed: () async {
+                    try {
+                      await QrTokenService().resolveServiceRequest(
+                        requestId: requestId,
+                        staffEmail: userScope.userEmail,
+                        resolution: 'resolved_from_floor_plan',
+                      );
+                    } catch (e) {
+                      if (dialogContext.mounted) {
+                        showAppErrorDialog(
+                          dialogContext,
+                          Exception('Could not resolve request: $e'),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.check_rounded, size: 18),
+                  label: const Text('Resolve'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRequestStatusPill(String status) {
+    final MaterialColor color = status == 'resolved'
+        ? Colors.green
+        : status == 'acknowledged'
+            ? Colors.blue
+            : Colors.orange;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        status.toUpperCase(),
+        style: TextStyle(
+          color: color.shade700,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
         ),
       ),
     );
+  }
+
+  void _openRequestTable(
+    BuildContext dialogContext, {
+    required String tableId,
+    required String tableName,
+  }) {
+    Navigator.pop(dialogContext);
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (tableContext) => TableOrdersDialog(
+        tableId: tableId,
+        tableName: tableName,
+        branchIds: [_currentBranchId],
+        onAddItems: () {
+          final pos = tableContext.read<PosService>();
+          pos.clearCart();
+          pos.loadTableContext(tableId, tableName,
+              branchIds: [_currentBranchId]);
+          Navigator.pop(tableContext);
+          widget.onSwitchToPos();
+        },
+      ),
+    );
+  }
+
+  IconData _serviceRequestIcon(String type) {
+    switch (type) {
+      case 'request_bill':
+        return Icons.receipt_long_rounded;
+      case 'report_issue':
+        return Icons.report_problem_rounded;
+      case 'call_waiter':
+      default:
+        return Icons.person_search_rounded;
+    }
+  }
+
+  String _serviceRequestLabel(String type) {
+    switch (type) {
+      case 'request_bill':
+        return 'Request Bill';
+      case 'report_issue':
+        return 'Issue Reported';
+      case 'call_waiter':
+      default:
+        return 'Call Waiter';
+    }
+  }
+
+  Color _serviceRequestColor(String type) {
+    switch (type) {
+      case 'request_bill':
+        return Colors.green;
+      case 'report_issue':
+        return Colors.red;
+      case 'call_waiter':
+      default:
+        return Colors.orange;
+    }
+  }
+
+  String _relativeAge(DateTime dateTime) {
+    if (dateTime.millisecondsSinceEpoch <= 0) return 'just now';
+    final diff = TimeUtils.nowQatar().difference(dateTime);
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
   }
 
   void _showForceClearDialog(
@@ -823,84 +1075,29 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
             onPressed: () async {
               Navigator.pop(ctx);
               try {
-                // First, resolve any stuck orders for this table
-                final activeOrders = await FirebaseFirestore.instance
-                    .collection(AppConstants.collectionOrders)
-                    .where('branchIds', arrayContains: branchId)
-                    .where('tableId', isEqualTo: tableId)
-                    .where('Order_type', isEqualTo: 'dine_in')
-                    .where('status', whereIn: [
-                  AppConstants.statusPending,
-                  AppConstants.statusPreparing,
-                  AppConstants.statusPrepared,
-                  AppConstants.statusServed,
-                ]).get();
-
-                final batch = FirebaseFirestore.instance.batch();
-                for (var doc in activeOrders.docs) {
-                  final data = doc.data();
-                  final isPaid = data['isPaid'] == true ||
-                      data['paymentStatus'] == PosOrderLifecycle.paymentPaid;
-
-                  // If paid, consider it completed (ghost after payment), else cancelled.
-                  if (isPaid) {
-                    batch.update(doc.reference, {
-                      'status': AppConstants.statusPaid,
-                      'orderStatus': PosOrderLifecycle.stageCompleted,
-                      'completedAt': FieldValue.serverTimestamp(),
-                      'forceClearedAt': FieldValue.serverTimestamp(),
-                    });
-                  } else {
-                    batch.update(doc.reference, {
-                      'status': AppConstants.statusCancelled,
-                      'orderStatus': PosOrderLifecycle.stageCancelled,
-                      'cancelledAt': FieldValue.serverTimestamp(),
-                      'cancellationReason': 'Table forcefully cleared',
-                      'forceClearedAt': FieldValue.serverTimestamp(),
-                    });
-                  }
-                }
-
-                // Update the table in the Branch document
-                final branchRef = FirebaseFirestore.instance
-                    .collection('Branch')
-                    .doc(branchId);
-                batch.update(branchRef, {
-                  'Tables.$tableId.status': 'available',
-                  'Tables.$tableId.currentOrderId': FieldValue.delete(),
-                  'Tables.$tableId.qrSessionActive': false,
-                  'Tables.$tableId.qrSessionId': FieldValue.delete(),
-                  'Tables.$tableId.occupiedAt': FieldValue.delete(),
-                  'Tables.$tableId.dirtyAt': FieldValue.delete(),
-                });
-
-                // If there are any active qr_sessions, close them
-                final sessions = await FirebaseFirestore.instance
-                    .collection('qr_sessions')
-                    .where('restaurantId', isEqualTo: branchId)
-                    .where('tableId', isEqualTo: tableId)
-                    .where('status',
-                        whereIn: ['open', 'ordering', 'waiting_payment']).get();
-                for (var doc in sessions.docs) {
-                  batch.update(doc.reference, {
-                    'status': 'closed',
-                    'closedAt': FieldValue.serverTimestamp(),
-                    'forceCleared': true,
-                  });
-                }
-
-                await batch.commit();
+                final userScope = context.read<UserScopeService>();
+                final pos = context.read<PosService>();
+                final result = await pos.forceClearTable(
+                  branchId: branchId,
+                  tableId: tableId,
+                  tableName: tableName,
+                  userScope: userScope,
+                );
 
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                        content: Text('Table $tableName forcefully cleared.')),
+                      content: Text(
+                        'Table $tableName cleared. Closed ${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s).',
+                      ),
+                    ),
                   );
                 }
               } catch (e) {
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Error clearing table: $e')),
+                  showAppErrorDialog(
+                    context,
+                    Exception('Error clearing table: $e'),
                   );
                 }
               }
@@ -917,6 +1114,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final String tableId;
   final Map<String, dynamic> tableData;
   final Set<String> occupiedTableIds;
+  final List<Map<String, dynamic>> serviceRequests;
   final bool isEditMode;
   final String branchId;
   final void Function(String tableId, String tableName) onSelect;
@@ -927,6 +1125,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.tableId,
     required this.tableData,
     required this.occupiedTableIds,
+    required this.serviceRequests,
     required this.isEditMode,
     required this.branchId,
     required this.onSelect,
@@ -948,16 +1147,14 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final bool isReserved = tableStatus == 'reserved';
     final bool isDirty = tableStatus == 'dirty';
     final bool isQrActive = tableData['qrSessionActive'] == true;
-    final bool isOccupied = isOccupiedByOrder && !isReserved && !isDirty;
+    final bool isStaleOccupied =
+        tableStatus == 'occupied' && !isOccupiedByOrder;
+    final bool isOccupied =
+        (isOccupiedByOrder || isStaleOccupied) && !isReserved && !isDirty;
     final bool isAvailable = !isOccupiedByOrder &&
         !isReserved &&
         !isDirty &&
         tableStatus != 'occupied';
-
-    DateTime? occupiedAt;
-    if (tableData['occupiedAt'] is Timestamp) {
-      occupiedAt = (tableData['occupiedAt'] as Timestamp).toDate();
-    }
 
     // Color coding
     Color borderColor;
@@ -1015,12 +1212,14 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       message: isEditMode
           ? 'Tap to edit'
           : isDirty
-              ? 'Needs Bussing — tap Mark Clean when ready'
+              ? 'Needs Cleaning - tap Mark Clean when ready'
               : isAvailable
                   ? 'Tap to select'
                   : isReserved
                       ? 'Reserved'
-                      : 'Occupied',
+                      : isStaleOccupied
+                          ? 'Stuck occupied - tap to force clear'
+                          : 'Occupied',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -1044,7 +1243,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     ],
                   ),
                   content: Text(
-                      'Table $tableName needs bussing.\n\nMark it as clean and make it available?',
+                      'Table $tableName needs cleaning.\n\nMark it as clean and make it available?',
                       style: GoogleFonts.inter()),
                   actions: [
                     TextButton(
@@ -1119,6 +1318,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               }
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
+            } else if (isStaleOccupied && onLongPress != null) {
+              onLongPress!(tableId, tableName);
             }
           },
           onLongPress: onLongPress != null
@@ -1152,6 +1353,17 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             ),
             child: Stack(
               children: [
+                if (serviceRequests.isNotEmpty && !isEditMode)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    right: 44,
+                    child: Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: _buildRequestBadges(),
+                    ),
+                  ),
                 if (isEditMode)
                   Positioned(
                     top: 10,
@@ -1222,11 +1434,20 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                           shape: BoxShape.circle,
                         ),
                         child: IconButton(
-                          icon:
-                              const Icon(Icons.receipt_long_rounded, size: 18),
+                          icon: Icon(
+                              isStaleOccupied
+                                  ? Icons.cleaning_services_rounded
+                                  : Icons.receipt_long_rounded,
+                              size: 18),
                           color: textColor,
-                          tooltip: 'Print Invoice',
+                          tooltip: isStaleOccupied
+                              ? 'Force clear stuck table'
+                              : 'Print Invoice',
                           onPressed: () async {
+                            if (isStaleOccupied && onLongPress != null) {
+                              onLongPress!(tableId, tableName);
+                              return;
+                            }
                             final userScope = context.read<UserScopeService>();
                             final branchFilter =
                                 context.read<BranchFilterService>();
@@ -1248,9 +1469,18 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                   .limit(1)
                                   .get();
 
-                              if (snapshot.docs.isNotEmpty && context.mounted) {
+                              final activeDocs = snapshot.docs
+                                  .where((doc) => PosService
+                                          .isActiveTableOccupyingOrderData(
+                                        doc.data(),
+                                        tableId: tableId,
+                                        tableName: tableName,
+                                      ))
+                                  .toList(growable: false);
+
+                              if (activeDocs.isNotEmpty && context.mounted) {
                                 PrintingService.printReceipt(
-                                    context, snapshot.docs.first);
+                                    context, activeDocs.first);
                               } else if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
@@ -1260,8 +1490,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                               }
                             } catch (e) {
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Error printing: $e')),
+                                showAppErrorDialog(
+                                  context,
+                                  Exception('Error printing: $e'),
                                 );
                               }
                             }
@@ -1339,7 +1570,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                       ? 'AVAILABLE'
                                       : isReserved
                                           ? 'RESERVED'
-                                          : 'ACTIVE ORDER',
+                                          : isStaleOccupied
+                                              ? 'STUCK'
+                                              : 'ACTIVE ORDER',
                           style: GoogleFonts.inter(
                             fontSize: 10,
                             fontWeight: FontWeight.w800,
@@ -1418,5 +1651,102 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  List<Widget> _buildRequestBadges() {
+    final types = serviceRequests
+        .map((request) => (request['type'] ?? 'call_waiter').toString())
+        .toSet()
+        .toList();
+    final visibleTypes = types.take(3).toList();
+    final badges = visibleTypes.map((type) {
+      final color = _requestColor(type);
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(_requestIcon(type), size: 11, color: Colors.white),
+            const SizedBox(width: 3),
+            Text(
+              _requestShortLabel(type),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      );
+    }).toList();
+
+    if (types.length > visibleTypes.length) {
+      badges.add(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: Colors.blueGrey,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            '+${types.length - visibleTypes.length}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      );
+    }
+    return badges;
+  }
+
+  IconData _requestIcon(String type) {
+    switch (type) {
+      case 'request_bill':
+        return Icons.receipt_long_rounded;
+      case 'report_issue':
+        return Icons.report_problem_rounded;
+      case 'call_waiter':
+      default:
+        return Icons.person_search_rounded;
+    }
+  }
+
+  Color _requestColor(String type) {
+    switch (type) {
+      case 'request_bill':
+        return Colors.green.shade600;
+      case 'report_issue':
+        return Colors.red.shade600;
+      case 'call_waiter':
+      default:
+        return Colors.orange.shade700;
+    }
+  }
+
+  String _requestShortLabel(String type) {
+    switch (type) {
+      case 'request_bill':
+        return 'Bill';
+      case 'report_issue':
+        return 'Issue';
+      case 'call_waiter':
+      default:
+        return 'Waiter';
+    }
   }
 }

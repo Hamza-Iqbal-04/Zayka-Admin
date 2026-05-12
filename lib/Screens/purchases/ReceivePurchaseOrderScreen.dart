@@ -3,9 +3,11 @@ import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class ReceivePurchaseOrderScreen extends StatefulWidget {
   final Map<String, dynamic> purchaseOrder;
@@ -82,40 +84,46 @@ class _ReceivePurchaseOrderScreenState
     bool required = false,
     ValueChanged<String>? onChanged,
   }) {
+    final colors = context.appColors;
+    final primary = colors.primary;
     return TextFormField(
       controller: controller,
       focusNode: focusNode,
       onChanged: onChanged,
       keyboardType: keyboardType,
       maxLines: maxLines,
-      style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w500),
+      style: GoogleFonts.inter(
+          fontSize: 14, fontWeight: FontWeight.w500, color: colors.textPrimary),
       decoration: InputDecoration(
         labelText: label,
         labelStyle: GoogleFonts.inter(
-            color: Colors.grey.shade600, fontSize: 13, fontWeight: FontWeight.w400),
+            color: colors.textSecondary,
+            fontSize: 13,
+            fontWeight: FontWeight.w400),
         prefixIcon: icon != null
-            ? Icon(icon, color: Theme.of(context).colorScheme.primary.withOpacity(0.5), size: 18)
+            ? Icon(icon, color: primary.withValues(alpha: 0.55), size: 18)
             : null,
         filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        fillColor: colors.surface,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey.shade200),
+          borderSide: BorderSide(color: colors.border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey.shade200),
+          borderSide: BorderSide(color: colors.border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1.5),
+          borderSide: BorderSide(color: primary, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: Colors.redAccent, width: 1),
         ),
-        hintStyle: GoogleFonts.inter(color: Colors.grey.shade400, fontSize: 13),
+        hintStyle: GoogleFonts.inter(color: colors.textMuted, fontSize: 13),
       ),
       validator: required
           ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
@@ -126,142 +134,154 @@ class _ReceivePurchaseOrderScreenState
   void _handleBarcodeScanned(String barcode) async {
     final ingService = Provider.of<IngredientService>(context, listen: false);
     final userScope = Provider.of<UserScopeService>(context, listen: false);
-    
-    final ingredient = await ingService.findByBarcode(barcode, userScope.branchIds);
+
+    final ingredient =
+        await ingService.findByBarcode(barcode, userScope.branchIds);
     if (!mounted) return;
-    
+
     if (ingredient == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Scanned barcode not found in inventory'), backgroundColor: Colors.red));
+      showAppErrorDialog(
+        context,
+        Exception('Scanned barcode not found in inventory'),
+      );
       return;
     }
-    
+
     // Find in line items
-    final index = _lineItems.indexWhere((item) => item['ingredientId'] == ingredient.id);
+    final index =
+        _lineItems.indexWhere((item) => item['ingredientId'] == ingredient.id);
     if (index != -1) {
       final focusNode = _receivedQtyFocusNodes[index]!;
       final ctrl = _receivedQtyCtrls[index]!;
-      
+
       focusNode.requestFocus();
-      ctrl.selection = TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
-      
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Matched: ${ingredient.name}'), backgroundColor: Colors.green));
+      ctrl.selection =
+          TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
+
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Matched: ${ingredient.name}'),
+          backgroundColor: Colors.green));
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${ingredient.name} is not in this Purchase Order!'), backgroundColor: Colors.orange));
+      showAppErrorDialog(
+        context,
+        Exception('${ingredient.name} is not in this Purchase Order!'),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return BarcodeScannerListener(
       onBarcodeScanned: _handleBarcodeScanned,
       child: Scaffold(
-        backgroundColor: Colors.grey[50],
-      appBar: AppBar(
-        title: Text('Receive Purchase Order',
-            style: GoogleFonts.outfit(
-                fontWeight: FontWeight.w600, color: Colors.black87)),
-        backgroundColor: Colors.white,
-        elevation: 0.5,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.black87, size: 20),
-          onPressed: () => Navigator.pop(context),
+        backgroundColor: colors.pageBackground,
+        appBar: AppBar(
+          title: Text('Receive Purchase Order',
+              style: GoogleFonts.outfit(
+                  fontWeight: FontWeight.w600, color: colors.textPrimary)),
+          backgroundColor: colors.surface,
+          foregroundColor: colors.textPrimary,
+          elevation: 0.5,
+          leading: IconButton(
+            icon: Icon(Icons.arrow_back_ios_new,
+                color: colors.textPrimary, size: 20),
+            onPressed: () => Navigator.pop(context),
+          ),
         ),
-      ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final isWide = constraints.maxWidth > 950;
-          if (isWide) {
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Left Column: Scrollable Line Items
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 800),
-                        child: _buildLineItemsSection(),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth > 950;
+            if (isWide) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Left Column: Scrollable Line Items
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 800),
+                          child: _buildLineItemsSection(),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                // Right Column: Fixed Sidebar
-                Container(
-                  width: 380,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border(left: BorderSide(color: Colors.grey.shade200)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.02),
-                        blurRadius: 10,
-                        offset: const Offset(-4, 0),
-                      ),
-                    ],
-                  ),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: [
-                        _buildOrderSummaryCard(),
-                        const SizedBox(height: 24),
-                        _buildReceiptSettingsCard(),
-                        const SizedBox(height: 32),
-                        _buildActionArea(),
+                  // Right Column: Fixed Sidebar
+                  Container(
+                    width: 380,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      border:
+                          Border(left: BorderSide(color: Colors.grey.shade200)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.02),
+                          blurRadius: 10,
+                          offset: const Offset(-4, 0),
+                        ),
                       ],
                     ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        children: [
+                          _buildOrderSummaryCard(),
+                          const SizedBox(height: 24),
+                          _buildReceiptSettingsCard(),
+                          const SizedBox(height: 32),
+                          _buildActionArea(),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            );
-          }
-
-          // Mobile/Narrow Layout (Existing)
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 850),
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-                children: [
-                  _buildOrderSummaryCard(),
-                  const SizedBox(height: 24),
-                  _buildLineItemsSection(),
-                  const SizedBox(height: 24),
-                  _buildReceiptSettingsCard(),
-                  const SizedBox(height: 32),
-                  _buildActionArea(),
-                  const SizedBox(height: 40),
                 ],
+              );
+            }
+
+            // Mobile/Narrow Layout (Existing)
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 850),
+                child: ListView(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+                  children: [
+                    _buildOrderSummaryCard(),
+                    const SizedBox(height: 24),
+                    _buildLineItemsSection(),
+                    const SizedBox(height: 24),
+                    _buildReceiptSettingsCard(),
+                    const SizedBox(height: 32),
+                    _buildActionArea(),
+                    const SizedBox(height: 40),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
-    ),
     );
   }
 
   Widget _card({required Widget child, Color? color, EdgeInsets? padding}) {
+    final colors = context.appColors;
     return Container(
       padding: padding ?? const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: color ?? Colors.white,
+        color: color ?? colors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.03),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 10, y: 4),
       ),
       child: child,
     );
   }
 
   Widget _kv(String k, String v, {bool isStatus = false}) {
+    final colors = context.appColors;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -293,7 +313,7 @@ class _ReceivePurchaseOrderScreenState
               child: Text(v,
                   style: GoogleFonts.inter(
                       fontWeight: FontWeight.w600,
-                      color: Colors.black87,
+                      color: colors.textPrimary,
                       fontSize: 14)),
             ),
         ],
@@ -302,6 +322,8 @@ class _ReceivePurchaseOrderScreenState
   }
 
   Widget _buildOrderSummaryCard() {
+    final colors = context.appColors;
+    final primary = colors.primary;
     return _card(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -312,11 +334,11 @@ class _ReceivePurchaseOrderScreenState
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                  color: primary.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.description_outlined,
-                    color: Theme.of(context).colorScheme.primary, size: 24),
+                child:
+                    Icon(Icons.description_outlined, color: primary, size: 24),
               ),
               const SizedBox(width: 16),
               Column(
@@ -326,10 +348,10 @@ class _ReceivePurchaseOrderScreenState
                       style: GoogleFonts.outfit(
                           fontSize: 18,
                           fontWeight: FontWeight.w600,
-                          color: Colors.black87)),
+                          color: colors.textPrimary)),
                   Text('Purchase Order Information',
                       style: GoogleFonts.inter(
-                          fontSize: 12, color: Colors.grey.shade500)),
+                          fontSize: 12, color: colors.textMuted)),
                 ],
               ),
             ],
@@ -357,6 +379,7 @@ class _ReceivePurchaseOrderScreenState
   }
 
   Widget _buildLineItemsSection() {
+    final colors = context.appColors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -366,7 +389,7 @@ class _ReceivePurchaseOrderScreenState
               style: GoogleFonts.outfit(
                   fontSize: 18,
                   fontWeight: FontWeight.w600,
-                  color: Colors.black87)),
+                  color: colors.textPrimary)),
         ),
         ..._lineItems.asMap().entries.map((entry) {
           final index = entry.key;
@@ -393,14 +416,14 @@ class _ReceivePurchaseOrderScreenState
                           width: 40,
                           height: 40,
                           decoration: BoxDecoration(
-                            color: Colors.grey.shade50,
+                            color: colors.surfaceSubtle,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Center(
                             child: Text('${index + 1}',
                                 style: GoogleFonts.inter(
                                     fontWeight: FontWeight.bold,
-                                    color: Colors.grey.shade400)),
+                                    color: colors.textMuted)),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -412,19 +435,20 @@ class _ReceivePurchaseOrderScreenState
                                   style: GoogleFonts.inter(
                                       fontWeight: FontWeight.w600,
                                       fontSize: 15,
-                                      color: Colors.black87)),
+                                      color: colors.textPrimary)),
                               const SizedBox(height: 4),
                               Row(
                                 children: [
                                   Text('Ordered: ',
                                       style: GoogleFonts.inter(
                                           fontSize: 12,
-                                          color: Colors.grey.shade500)),
-                                  Text('${orderedQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
+                                          color: colors.textMuted)),
+                                  Text(
+                                      '${orderedQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
                                       style: GoogleFonts.inter(
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold,
-                                          color: Colors.grey.shade700)),
+                                          color: colors.textSecondary)),
                                 ],
                               ),
                             ],
@@ -449,9 +473,10 @@ class _ReceivePurchaseOrderScreenState
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: Colors.orange.shade50.withOpacity(0.3),
+                        color: colors.warning.withValues(alpha: 0.08),
                         border: Border(
-                            top: BorderSide(color: Colors.orange.shade100)),
+                            top: BorderSide(
+                                color: colors.warning.withValues(alpha: 0.2))),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -498,6 +523,8 @@ class _ReceivePurchaseOrderScreenState
   }
 
   Widget _buildReceiptSettingsCard() {
+    final colors = context.appColors;
+    final primary = colors.primary;
     return _card(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -507,26 +534,28 @@ class _ReceivePurchaseOrderScreenState
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             title: Text('Full receipt',
                 style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w600, fontSize: 14)),
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    color: colors.textPrimary)),
             subtitle: Text('Turn off for partial receiving',
-                style: GoogleFonts.inter(fontSize: 12)),
+                style:
+                    GoogleFonts.inter(fontSize: 12, color: colors.textMuted)),
             value: _fullReceipt,
             onChanged: (v) => setState(() => _fullReceipt = v),
             secondary: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: _fullReceipt
-                    ? Colors.green.shade50
-                    : Colors.orange.shade50,
+                color: (_fullReceipt ? colors.success : colors.warning)
+                    .withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Icon(
                 _fullReceipt ? Icons.inventory : Icons.inventory_2_outlined,
-                color: _fullReceipt ? Colors.green : Colors.orange,
+                color: _fullReceipt ? colors.success : colors.warning,
                 size: 20,
               ),
             ),
-            activeColor: Theme.of(context).colorScheme.primary,
+            activeColor: primary,
           ),
           const Divider(height: 1, indent: 16, endIndent: 16),
           ListTile(
@@ -535,23 +564,25 @@ class _ReceivePurchaseOrderScreenState
             leading: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                color: primary.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Icon(Icons.calendar_today,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
+              child: Icon(Icons.calendar_today, color: primary, size: 20),
             ),
             title: Text('Received date',
                 style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w600, fontSize: 13)),
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    color: colors.textPrimary)),
             subtitle: Text(
               DateFormat('dd MMM, yyyy').format(_receivedDate),
               style: GoogleFonts.inter(
                   fontSize: 15,
                   fontWeight: FontWeight.bold,
-                  color: Colors.black87),
+                  color: colors.textPrimary),
             ),
-            trailing: const Icon(Icons.edit_calendar_outlined, size: 20),
+            trailing: Icon(Icons.edit_calendar_outlined,
+                size: 20, color: colors.textMuted),
             onTap: () async {
               final picked = await showDatePicker(
                 context: context,
@@ -578,6 +609,8 @@ class _ReceivePurchaseOrderScreenState
   }
 
   Widget _buildActionArea() {
+    final colors = context.appColors;
+    final primary = colors.primary;
     return Column(
       children: [
         SizedBox(
@@ -586,14 +619,14 @@ class _ReceivePurchaseOrderScreenState
           child: ElevatedButton(
             onPressed: _isSaving ? null : _confirmReceive,
             style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
+              backgroundColor: primary,
               foregroundColor: Colors.white,
               elevation: 0,
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
             child: _isSaving
-                ? const SizedBox(
+                ? SizedBox(
                     width: 20,
                     height: 20,
                     child: CircularProgressIndicator(
@@ -612,11 +645,11 @@ class _ReceivePurchaseOrderScreenState
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.info_outline, color: Colors.grey.shade400, size: 14),
+                Icon(Icons.info_outline, color: colors.textMuted, size: 14),
                 const SizedBox(width: 4),
                 Text('Partial receipt will keep this PO open',
                     style: GoogleFonts.inter(
-                        fontSize: 12, color: Colors.grey.shade500)),
+                        fontSize: 12, color: colors.textMuted)),
               ],
             ),
           ),
@@ -624,8 +657,8 @@ class _ReceivePurchaseOrderScreenState
     );
   }
 
-
   Widget _flagChip(int index, String label, String value) {
+    final colors = context.appColors;
     final selected = _discrepancyFlags[index]!.contains(value);
     return FilterChip(
       label: Text(label),
@@ -639,21 +672,21 @@ class _ReceivePurchaseOrderScreenState
           }
         });
       },
-      selectedColor: Colors.orange.shade100,
-      checkmarkColor: Colors.orange.shade800,
-      backgroundColor: Colors.white,
+      selectedColor: colors.warning,
+      checkmarkColor: Colors.white,
+      backgroundColor: colors.surface,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
         side: BorderSide(
-          color: selected ? Colors.orange.shade300 : Colors.grey.shade300,
+          color: selected ? colors.warning : colors.border,
           width: 1,
         ),
       ),
       labelStyle: GoogleFonts.inter(
         fontSize: 12,
         fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-        color: selected ? Colors.orange.shade900 : Colors.grey.shade700,
+        color: selected ? Colors.white : colors.textSecondary,
       ),
     );
   }
@@ -673,9 +706,8 @@ class _ReceivePurchaseOrderScreenState
           'receivedQty': receivedQty,
           'discrepancyFlags':
               hasDiscrepancy ? _discrepancyFlags[i]!.toList() : <String>[],
-          'discrepancyNote': hasDiscrepancy
-              ? _discrepancyNoteCtrls[i]!.text.trim()
-              : '',
+          'discrepancyNote':
+              hasDiscrepancy ? _discrepancyNoteCtrls[i]!.text.trim() : '',
         };
       }).toList();
       final user = context.read<UserScopeService>();
@@ -702,10 +734,7 @@ class _ReceivePurchaseOrderScreenState
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Receive failed: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Receive failed: $e'));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);

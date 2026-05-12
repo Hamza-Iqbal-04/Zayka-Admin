@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../services/core/global_search_service.dart';
 
 import '../../Widgets/Authorization.dart'; // For AuthService
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart'; // For permission constants
 import '../../Widgets/BugReportDialog.dart'; // ✅ Bug Reporting
 import '../../main.dart'; // UserScopeService
@@ -10,26 +11,16 @@ import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
 import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../../Widgets/notification.dart'; // ✅ Added
 
-import 'analytics_screen_large.dart';
 import 'promotions_screen_large.dart';
 import '../management/BranchManagement.dart';
 import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
-import 'staff_management_screen_large.dart';
 import '../management/TableManagement.dart';
 import 'BranchManagementScreenLarge.dart';
 import '../settings/ThemeSettingsScreen.dart'; // ✅ Added
+import '../settings/AggregatorSettingsScreen.dart';
 import '../../Widgets/ExportReportDialog.dart';
-
-class _SidebarColors {
-  // ── Google Dark Mode Palette ──────────────────────────────────────────────────────
-  static const Color surfaceVariant    = Color(0xFF303134);
-  static const Color outlineVariant    = Color(0xFF303134);
-  static const Color onSurfaceVariant  = Color(0xFF9AA0A6);
-  static const Color primary           = Color(0xFF8AB4F8);
-  static const Color onPrimary         = Color(0xFF202124);
-  static const Color primaryContainer  = Color(0xFF303134);
-}
+import '../../theme/app_theme_tokens.dart';
 
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
@@ -41,24 +32,25 @@ class SettingsScreenLarge extends StatefulWidget {
 class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   static const double _expandedSidebarWidth = 280;
   static const double _collapsedSidebarWidth = 88;
-  static const double _sidebarExpandedThreshold = 220;
+  static const double _sidebarExpandedThreshold = 1120;
 
   String _selectedSection = 'timings';
   bool _isSidebarCollapsed = false;
+
+  bool get _settingsSidebarCollapsed =>
+      _isSidebarCollapsed ||
+      MediaQuery.sizeOf(context).width < _sidebarExpandedThreshold;
 
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final authService = context.read<AuthService>();
     final allowedSections = _availableSections(userScope);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
 
     // ✅ Define the premium card theme here so we can apply it to the main content wrapper
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white; // Google Surface
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.5) // Google Outline
-        : Colors.black.withOpacity(0.06);
+    final Color cardBg = colors.surface;
+    final Color glassBorder = colors.border;
 
     final effectiveSelectedSection = allowedSections.contains(_selectedSection)
         ? _selectedSection
@@ -69,8 +61,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     _ensureValidSelectedSection(allowedSections);
 
     return Scaffold(
-      backgroundColor:
-          isDark ? const Color(0xFF202124) : const Color(0xFFF3F4F6),
+      backgroundColor: colors.pageBackground,
       body: SafeArea(
         child: Row(
           children: [
@@ -82,7 +73,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 child: Column(
                   children: [
                     _buildContentHeader(
-                        effectiveSelectedSection, isDark, cardBg, glassBorder),
+                        effectiveSelectedSection, cardBg, glassBorder),
                     const SizedBox(height: 16),
                     Expanded(
                       // ✅ Added the premium elevated container wrapper around the inner pages
@@ -93,9 +84,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                           border: Border.all(color: glassBorder, width: 1),
                           boxShadow: [
                             BoxShadow(
-                              color: isDark
-                                  ? Colors.black.withOpacity(0.25)
-                                  : Colors.black.withOpacity(0.06),
+                              color: colors.shadow,
                               blurRadius: 32,
                               spreadRadius: -4,
                               offset: const Offset(0, 12),
@@ -145,7 +134,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       sections.add('history');
     }
     if (userScope.isSuperAdmin) {
-      sections.addAll(['staff', 'branches', 'analytics', 'app_theme']);
+      sections.addAll(['branches', 'aggregators', 'app_theme']);
     }
     if (userScope.can(Permissions.canManageCoupons)) {
       sections.add('promotions');
@@ -186,12 +175,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Restaurant Timings';
       case 'history':
         return 'Order History';
-      case 'staff':
-        return 'Staff Management';
       case 'branches':
         return 'Branch Settings';
-      case 'analytics':
-        return 'Analytics';
+      case 'aggregators':
+        return 'Aggregator Setup';
       case 'promotions':
         return 'Promotions';
       case 'tables':
@@ -209,12 +196,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Control open hours and service windows across branches.';
       case 'history':
         return 'Review historical orders with operational context and filters.';
-      case 'staff':
-        return 'Manage internal teams, permissions, and role assignments.';
       case 'branches':
         return 'Maintain branch-level configuration and business information.';
-      case 'analytics':
-        return 'Track operational performance and business trends.';
+      case 'aggregators':
+        return 'Manage third-party order fees, rider mode, and settlement rules.';
       case 'promotions':
         return 'Configure offers, campaigns, and discount rules.';
       case 'tables':
@@ -232,11 +217,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return '';
       case 'history':
         return '';
-      case 'staff':
-        return '';
       case 'branches':
         return '';
-      case 'analytics':
+      case 'aggregators':
         return '';
       case 'promotions':
         return '';
@@ -292,7 +275,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       {required String hint,
       required ValueChanged<String> onChanged,
       double width = 300}) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
     return Container(
       width: width,
       margin: const EdgeInsets.only(right: 16),
@@ -300,11 +283,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         onChanged: onChanged,
         decoration: InputDecoration(
           hintText: hint,
-          prefixIcon: Icon(Icons.search,
-              color: Theme.of(context).disabledColor, size: 18),
+          prefixIcon: Icon(Icons.search, color: colors.textMuted, size: 18),
           filled: true,
-          fillColor:
-              isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF1F5F9),
+          fillColor: colors.surfaceSubtle,
           border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
               borderSide: BorderSide.none),
@@ -312,199 +293,218 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
               const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
           isDense: true,
         ),
-        style: const TextStyle(fontSize: 14),
+        style: TextStyle(fontSize: 14, color: colors.textPrimary),
       ),
     );
   }
 
   Widget _buildContentHeader(
-      String selectedSection, bool isDark, Color cardBg, Color glassBorder) {
-    final primary = Theme.of(context).colorScheme.primary;
+      String selectedSection, Color cardBg, Color glassBorder) {
+    final colors = context.appColors;
+    final primary = colors.primary;
 
-    return Container(
-      height: 80, // ✅ Matches exact height of MainScreen App Bar
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder, width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withOpacity(0.4)
-                : Colors.black.withOpacity(0.06),
-            blurRadius: 32,
-            spreadRadius: -4,
-            offset: const Offset(0, 12),
-          ),
-        ],
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+    Widget titleBlock() {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Title & Subtitle ──
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _sectionTitle(selectedSection),
-                        style: TextStyle(
-                          color: primary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 26, // ✅ Matches MainScreen Title
-                          letterSpacing: -0.5,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (_sectionTag(selectedSection).isNotEmpty) ...[
-                      const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: primary.withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          _sectionTag(selectedSection),
-                          style: TextStyle(
-                            color: primary,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 10,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                      ),
-                    ]
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _sectionSubtitle(selectedSection),
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  _sectionTitle(selectedSection),
                   style: TextStyle(
-                    fontSize: 14,
-                    color: Colors.grey.shade500,
-                    fontWeight: FontWeight.normal,
+                    color: primary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 26,
+                    letterSpacing: 0,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-              ],
-            ),
-          ),
-
-          // ── Actions ──
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (selectedSection == 'tables')
-                  _buildAppBarSearch(
-                    hint: 'Search branches or tables...',
-                    onChanged: (v) => TableManagementScreen
-                        .globalKey.currentState
-                        ?.updateSearchQuery(v),
-                    width: 240,
+              ),
+              if (_sectionTag(selectedSection).isNotEmpty) ...[
+                const SizedBox(width: 12),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                if (selectedSection == 'history') ...[
-                  _buildAppBarSearch(
-                    hint: 'Search orders...',
-                    onChanged: (v) => context
-                        .read<GlobalSearchService>()
-                        .updateQuery(v.trim().toLowerCase()),
-                    width: 220,
-                  ),
-                  _buildAppBarButton(
-                    icon: Icons.calendar_month_rounded,
-                    label: 'Filter Date',
-                    primary: primary,
-                    onTap: () => OrderHistoryScreen.globalKey.currentState
-                        ?.selectDateRange(context),
-                  ),
-                ],
-                if (selectedSection == 'branches' ||
-                    selectedSection == 'analytics' ||
-                    selectedSection == 'promotions') ...[
-                  TextButton.icon(
-                    onPressed: () {
-                      ExportReportDialog.show(context, preSelectedSections: {
-                        if (selectedSection == 'branches') ...{
-                          'revenue_by_branch',
-                          'sales_summary',
-                        },
-                        if (selectedSection == 'analytics') ...{
-                          'sales_summary',
-                          'revenue_by_source',
-                          'item_wise_sales',
-                        },
-                        if (selectedSection == 'promotions') ...{
-                          'promotions_performance',
-                          'sales_summary',
-                        }
-                      });
-                    },
-                    icon:
-                        Icon(Icons.download_rounded, color: primary, size: 20),
-                    label: Text(
-                      'Export Report',
-                      style: TextStyle(
-                        color: primary,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                      ),
-                    ),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    _sectionTag(selectedSection),
+                    style: TextStyle(
+                      color: primary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 10,
+                      letterSpacing: 1.0,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  if (selectedSection == 'branches')
-                    _buildAppBarButton(
-                      icon: Icons.add,
-                      label: 'New Branch',
-                      filled: true,
-                      primary: primary,
-                      onTap: () => showDialog(
-                          context: context,
-                          builder: (_) => const BranchDialog()),
-                    ),
-                  if (selectedSection == 'promotions')
-                    _buildAppBarButton(
-                      icon: Icons.rocket_launch_rounded,
-                      label: 'New Campaign',
-                      filled: true,
-                      primary: primary,
-                      onTap: () => PromotionsScreenLargeState
-                          .globalKey.currentState
-                          ?.launchCampaign(),
-                    ),
-                  Container(
-                    height: 24,
-                    width: 1,
-                    margin: const EdgeInsets.only(left: 4, right: 12),
-                    color: Theme.of(context).dividerColor,
-                  ),
-                ],
-                _buildAppBarButton(
-                  icon: Icons.arrow_back_rounded,
-                  label: 'Back to Home',
-                  primary: primary,
-                  onTap: _handleBackToHome,
                 ),
-              ],
+              ]
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            _sectionSubtitle(selectedSection),
+            style: TextStyle(
+              fontSize: 14,
+              color: colors.textMuted,
+              fontWeight: FontWeight.normal,
             ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
         ],
-      ),
+      );
+    }
+
+    Widget actionsRow() {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selectedSection == 'tables')
+              _buildAppBarSearch(
+                hint: 'Search branches or tables...',
+                onChanged: (v) => TableManagementScreen.globalKey.currentState
+                    ?.updateSearchQuery(v),
+                width: 240,
+              ),
+            if (selectedSection == 'history') ...[
+              _buildAppBarSearch(
+                hint: 'Search orders...',
+                onChanged: (v) => context
+                    .read<GlobalSearchService>()
+                    .updateQuery(v.trim().toLowerCase()),
+                width: 220,
+              ),
+              _buildAppBarButton(
+                icon: Icons.calendar_month_rounded,
+                label: 'Filter Date',
+                primary: primary,
+                onTap: () => OrderHistoryScreen.globalKey.currentState
+                    ?.selectDateRange(context),
+              ),
+            ],
+            if (selectedSection == 'branches' ||
+                selectedSection == 'promotions') ...[
+              TextButton.icon(
+                onPressed: () {
+                  ExportReportDialog.show(context, preSelectedSections: {
+                    if (selectedSection == 'branches') ...{
+                      'revenue_by_branch',
+                      'sales_summary',
+                    },
+                    if (selectedSection == 'promotions') ...{
+                      'promotions_performance',
+                      'customer_summary',
+                      'sales_summary',
+                    }
+                  });
+                },
+                icon: Icon(Icons.download_rounded, color: primary, size: 20),
+                label: Text(
+                  'Export Report',
+                  style: TextStyle(
+                    color: primary,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (selectedSection == 'branches')
+                _buildAppBarButton(
+                  icon: Icons.add,
+                  label: 'New Branch',
+                  filled: true,
+                  primary: primary,
+                  onTap: () => showDialog(
+                      context: context, builder: (_) => const BranchDialog()),
+                ),
+              if (selectedSection == 'promotions')
+                _buildAppBarButton(
+                  icon: Icons.rocket_launch_rounded,
+                  label: 'New Campaign',
+                  filled: true,
+                  primary: primary,
+                  onTap: () => PromotionsScreenLargeState.globalKey.currentState
+                      ?.launchCampaign(),
+                ),
+              Container(
+                height: 24,
+                width: 1,
+                margin: const EdgeInsets.only(left: 4, right: 12),
+                color: Theme.of(context).dividerColor,
+              ),
+            ],
+            _buildAppBarButton(
+              icon: Icons.arrow_back_rounded,
+              label: 'Back to Home',
+              primary: primary,
+              onTap: _handleBackToHome,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompactHeader = constraints.maxWidth < 860;
+        return Container(
+          width: double.infinity,
+          constraints: const BoxConstraints(minHeight: 80),
+          padding: EdgeInsets.symmetric(
+            horizontal: isCompactHeader ? 18 : 24,
+            vertical: 12,
+          ),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: glassBorder, width: 1),
+            boxShadow: [
+              BoxShadow(
+                color: colors.shadow,
+                blurRadius: 32,
+                spreadRadius: -4,
+                offset: const Offset(0, 12),
+              ),
+            ],
+          ),
+          child: isCompactHeader
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    titleBlock(),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: actionsRow(),
+                    ),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(child: titleBlock()),
+                    const SizedBox(width: 16),
+                    Flexible(
+                        child: Align(
+                      alignment: Alignment.centerRight,
+                      child: actionsRow(),
+                    )),
+                  ],
+                ),
+        );
+      },
     );
   }
 
@@ -527,12 +527,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return const RestaurantTimingScreen();
       case 'history':
         return OrderHistoryScreen(key: OrderHistoryScreen.globalKey);
-      case 'staff':
-        return const StaffManagementScreenLarge();
       case 'branches':
         return const BranchManagementScreenLarge();
-      case 'analytics':
-        return const AnalyticsScreenLarge();
+      case 'aggregators':
+        return const AggregatorSettingsScreen();
       case 'promotions':
         return PromotionsScreenLarge(key: PromotionsScreenLargeState.globalKey);
       case 'tables':
@@ -551,19 +549,17 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   Widget _buildModernSettingsSidebar(BuildContext context,
       UserScopeService userScope, AuthService authService) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
 
-    final Color sidebarBg = isDark
-        ? const Color(0xFF303134) // Google Surface
-        : Colors.white;
-
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.5) // Google Outline
-        : Colors.black.withOpacity(0.06);
+    final Color sidebarBg = colors.surface;
+    final Color glassBorder = colors.border;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
-      width: _isSidebarCollapsed ? 80 : 280,
+      width: _settingsSidebarCollapsed
+          ? _collapsedSidebarWidth
+          : _expandedSidebarWidth,
       margin: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: sidebarBg,
@@ -572,9 +568,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         boxShadow: [
           // ✅ Deep premium shadow matching MainScreen
           BoxShadow(
-            color: isDark
-                ? Colors.black.withOpacity(0.4)
-                : Colors.black.withOpacity(0.06),
+            color: colors.shadow,
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -586,17 +580,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         child: Column(
           children: [
             _buildSettingsSidebarHeader(isDark),
-            Divider(
-                height: 1,
-                color: isDark
-                    ? const Color(0xFF303134)
-                    : Colors.black.withOpacity(0.06),
-                thickness: 1),
+            Divider(height: 1, color: colors.border, thickness: 1),
             Expanded(
               child: ListView(
                 padding: EdgeInsets.symmetric(
                   vertical: 16,
-                  horizontal: _isSidebarCollapsed ? 0 : 16,
+                  horizontal: _settingsSidebarCollapsed ? 0 : 16,
                 ),
                 children: [
                   _buildSidebarSectionHeader('Administration', isDark),
@@ -621,14 +610,6 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     ),
                   if (userScope.isSuperAdmin) ...[
                     _buildSettingsNavItem(
-                      icon: Icons.people_alt,
-                      label: 'Staff',
-                      id: 'staff',
-                      isSelected: _selectedSection == 'staff',
-                      isDark: isDark,
-                      onTap: () => setState(() => _selectedSection = 'staff'),
-                    ),
-                    _buildSettingsNavItem(
                       icon: Icons.business_outlined,
                       label: 'Branches',
                       id: 'branches',
@@ -638,13 +619,13 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                           setState(() => _selectedSection = 'branches'),
                     ),
                     _buildSettingsNavItem(
-                      icon: Icons.analytics_outlined,
-                      label: 'Analytics',
-                      id: 'analytics',
-                      isSelected: _selectedSection == 'analytics',
+                      icon: Icons.hub_outlined,
+                      label: 'Aggregators',
+                      id: 'aggregators',
+                      isSelected: _selectedSection == 'aggregators',
                       isDark: isDark,
                       onTap: () =>
-                          setState(() => _selectedSection = 'analytics'),
+                          setState(() => _selectedSection = 'aggregators'),
                     ),
                     _buildSettingsNavItem(
                       icon: Icons.color_lens_outlined,
@@ -712,12 +693,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 ],
               ),
             ),
-            Divider(
-                height: 1,
-                color: isDark
-                    ? const Color(0xFF303134)
-                    : Colors.black.withOpacity(0.06),
-                thickness: 1),
+            Divider(height: 1, color: colors.border, thickness: 1),
             _buildSettingsSidebarFooter(isDark, userScope, authService),
           ],
         ),
@@ -726,45 +702,38 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   }
 
   Widget _buildSettingsSidebarHeader(bool isDark) {
+    final colors = context.appColors;
     return Container(
       height: 80,
       padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 24,
+        horizontal: _settingsSidebarCollapsed ? 0 : 24,
         vertical: 12,
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
         child: SizedBox(
-          width: _isSidebarCollapsed ? 80 : 232,
+          width: _settingsSidebarCollapsed ? 80 : 232,
           child: Row(
-            mainAxisAlignment: _isSidebarCollapsed
+            mainAxisAlignment: _settingsSidebarCollapsed
                 ? MainAxisAlignment.center
                 : MainAxisAlignment.start,
             children: [
-              if (!_isSidebarCollapsed) ...[
+              if (!_settingsSidebarCollapsed) ...[
                 Container(
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
                     gradient: LinearGradient(
-                      colors: isDark
-                          ? [const Color(0xFF8AB4F8), const Color(0xFF4A148C)]
-                          : [
-                              Theme.of(context)
-                                  .colorScheme
-                                  .primary
-                                  .withOpacity(0.5),
-                              Theme.of(context).colorScheme.primary
-                            ],
+                      colors: [
+                        colors.primary.withValues(alpha: 0.6),
+                        colors.primary,
+                      ],
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withOpacity(0.3),
+                        color: colors.primary.withValues(alpha: 0.3),
                         blurRadius: 8,
                         offset: const Offset(0, 2),
                       ),
@@ -790,7 +759,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                           fontSize: 24,
                           fontWeight: FontWeight.w600,
                           letterSpacing: -1,
-                          color: isDark ? Colors.white : Colors.black,
+                          color: colors.textPrimary,
                         ),
                       ),
                       Text(
@@ -799,9 +768,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 2,
-                          color: isDark
-                              ? const Color(0xFFA1A1A1)
-                              : Colors.grey.shade600,
+                          color: colors.textMuted,
                         ),
                       ),
                     ],
@@ -817,15 +784,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
                       gradient: LinearGradient(
-                        colors: isDark
-                            ? [const Color(0xFF8AB4F8), const Color(0xFF4A148C)]
-                            : [
-                                Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withOpacity(0.5),
-                                Theme.of(context).colorScheme.primary
-                              ],
+                        colors: [
+                          colors.primary.withValues(alpha: 0.6),
+                          colors.primary,
+                        ],
                       ),
                     ),
                     child: ClipRRect(
@@ -838,18 +800,16 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   ),
                 ),
               ],
-              if (!_isSidebarCollapsed)
+              if (!_settingsSidebarCollapsed)
                 IconButton(
                   onPressed: () => setState(
                       () => _isSidebarCollapsed = !_isSidebarCollapsed),
                   icon: Icon(
-                    _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
-                    color: isDark
-                        ? const Color(0xFFA1A1A1)
-                        : Theme.of(context).colorScheme.primary,
+                    _settingsSidebarCollapsed ? Icons.menu : Icons.menu_open,
+                    color: isDark ? colors.textMuted : colors.primary,
                     size: 22,
                   ),
-                  tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
+                  tooltip: _settingsSidebarCollapsed ? 'Expand' : 'Collapse',
                   padding: EdgeInsets.zero,
                   constraints:
                       const BoxConstraints(minWidth: 36, minHeight: 36),
@@ -871,9 +831,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     Color? iconColor,
     Widget? trailing,
   }) {
-    final Color activeColor = Theme.of(context).colorScheme.primary;
-    final Color inactiveColor =
-        isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+    final colors = context.appColors;
+    final Color activeColor = colors.primary;
+    final Color inactiveColor = colors.textMuted;
     final Color effectiveIconColor =
         iconColor ?? (isSelected ? activeColor : inactiveColor);
 
@@ -887,40 +847,36 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
             padding: EdgeInsets.symmetric(
-              horizontal: _isSidebarCollapsed ? 0 : 16,
+              horizontal: _settingsSidebarCollapsed ? 0 : 16,
               vertical: 12,
             ),
             decoration: BoxDecoration(
-              color: isSelected
-                  ? activeColor.withOpacity(0.1)
-                  : Colors.transparent,
+              color: isSelected ? activeColor : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
-                color: isSelected 
-                    ? activeColor.withOpacity(0.5) 
-                    : Colors.transparent,
+                color: isSelected ? activeColor : Colors.transparent,
               ),
             ),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               physics: const NeverScrollableScrollPhysics(),
               child: SizedBox(
-                width: _isSidebarCollapsed ? 80 : 216,
+                width: _settingsSidebarCollapsed ? 80 : 216,
                 child: Row(
-                  mainAxisAlignment: _isSidebarCollapsed
+                  mainAxisAlignment: _settingsSidebarCollapsed
                       ? MainAxisAlignment.center
                       : MainAxisAlignment.start,
                   children: [
                     Icon(icon,
-                        size: _isSidebarCollapsed ? 24 : 20,
-                        color: effectiveIconColor),
-                    if (!_isSidebarCollapsed) ...[
+                        size: _settingsSidebarCollapsed ? 24 : 20,
+                        color: isSelected ? Colors.white : effectiveIconColor),
+                    if (!_settingsSidebarCollapsed) ...[
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
                           label,
                           style: TextStyle(
-                            color: isSelected ? activeColor : inactiveColor,
+                            color: isSelected ? Colors.white : inactiveColor,
                             fontWeight:
                                 isSelected ? FontWeight.w700 : FontWeight.w500,
                             fontSize: 14,
@@ -942,6 +898,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   }
 
   Widget _buildDarkModeToggle(bool isDark) {
+    final colors = context.appColors;
     return _buildSettingsNavItem(
       icon: context.watch<DashboardThemeService>().isDarkMode
           ? Icons.dark_mode_rounded
@@ -956,9 +913,11 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         onChanged: (value) {
           context.read<DashboardThemeService>().toggleDarkMode();
         },
-        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
-        activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(isDark ? 0.2 : 0.1),
-        inactiveTrackColor: isDark ? Colors.white10 : Colors.grey[200],
+        thumbColor: WidgetStateProperty.resolveWith(
+            (s) => s.contains(WidgetState.selected) ? colors.primary : null),
+        activeTrackColor:
+            colors.primary.withValues(alpha: isDark ? 0.25 : 0.14),
+        inactiveTrackColor: colors.surfaceSubtle,
         trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
       ),
       onTap: () {
@@ -968,15 +927,14 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   }
 
   Widget _buildSidebarSectionHeader(String title, bool isDark) {
-    if (!_isSidebarCollapsed) {
+    final colors = context.appColors;
+    if (!_settingsSidebarCollapsed) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
         child: Text(
           title.toUpperCase(),
           style: TextStyle(
-            color: isDark
-                ? const Color(0xFFA1A1A1).withOpacity(0.5)
-                : Colors.grey.shade500,
+            color: colors.textMuted.withValues(alpha: 0.75),
             fontSize: 11,
             fontWeight: FontWeight.w800,
             letterSpacing: 1.2,
@@ -984,19 +942,15 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         ),
       );
     }
-    return Divider(
-        height: 32,
-        indent: 16,
-        endIndent: 16,
-        color:
-            isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06));
+    return Divider(height: 32, indent: 16, endIndent: 16, color: colors.border);
   }
 
   Widget _buildSettingsSidebarFooter(
       bool isDark, UserScopeService userScope, AuthService authService) {
+    final colors = context.appColors;
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 20,
+        horizontal: _settingsSidebarCollapsed ? 0 : 20,
         vertical: 20,
       ),
       child: Column(
@@ -1005,29 +959,24 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             scrollDirection: Axis.horizontal,
             physics: const NeverScrollableScrollPhysics(),
             child: SizedBox(
-              width: _isSidebarCollapsed ? 80 : 220,
+              width: _settingsSidebarCollapsed ? 80 : 220,
               child: Row(
-                mainAxisAlignment: _isSidebarCollapsed
+                mainAxisAlignment: _settingsSidebarCollapsed
                     ? MainAxisAlignment.center
                     : MainAxisAlignment.start,
                 children: [
                   CircleAvatar(
                     radius: 16,
                     backgroundColor: isDark
-                        ? Colors.black.withOpacity(0.4)
-                        : Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withOpacity(0.1),
+                        ? colors.surfaceSubtle
+                        : colors.primary.withValues(alpha: 0.1),
                     child: Icon(
                       Icons.person,
-                      color: isDark
-                          ? const Color(0xFF8AB4F8)
-                          : Theme.of(context).colorScheme.primary,
+                      color: colors.primary,
                       size: 18,
                     ),
                   ),
-                  if (!_isSidebarCollapsed) ...[
+                  if (!_settingsSidebarCollapsed) ...[
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -1040,7 +989,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
-                              color: isDark ? Colors.white : Colors.black,
+                              color: colors.textPrimary,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -1049,9 +998,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                                 ? 'Super Admin'
                                 : 'Branch Admin',
                             style: TextStyle(
-                              color: isDark
-                                  ? const Color(0xFFA1A1A1)
-                                  : Colors.grey.shade600,
+                              color: colors.textMuted,
                               fontSize: 11,
                             ),
                           ),
@@ -1064,7 +1011,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             ),
           ),
           const SizedBox(height: 16),
-          if (!_isSidebarCollapsed)
+          if (!_settingsSidebarCollapsed)
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
@@ -1155,7 +1102,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'This will immediately clear the cache and reload the app for ALL active users.\n\nUse this after deploying a new version.',
+              'This will clear deploy caches, preserve user sign-in, and reload the app for every active web user.\n\nUse this after deploying a new version.',
             ),
             const SizedBox(height: 16),
             TextField(
@@ -1175,31 +1122,33 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
           ),
           ElevatedButton.icon(
             onPressed: () async {
+              final hostContext = context;
+              final triggeredBy =
+                  hostContext.read<UserScopeService>().userIdentifier;
+              final reason = reasonController.text.trim().isNotEmpty
+                  ? reasonController.text.trim()
+                  : 'App updated';
               Navigator.pop(ctx);
               try {
-                final userScope = context.read<UserScopeService>();
                 await AppUpdateService().triggerForceUpdate(
-                  triggeredBy: userScope.userIdentifier,
-                  reason: reasonController.text.trim().isNotEmpty
-                      ? reasonController.text.trim()
-                      : 'App updated',
+                  triggeredBy: triggeredBy,
+                  reason: reason,
                 );
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
+                if (hostContext.mounted) {
+                  ScaffoldMessenger.of(hostContext).showSnackBar(
                     const SnackBar(
                       content:
-                          Text('✅ Force update triggered for all clients!'),
+                          Text('Force update triggered for active clients.'),
                       backgroundColor: Colors.green,
                     ),
                   );
                 }
               } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('❌ Failed to trigger update: $e'),
-                      backgroundColor: Colors.red,
-                    ),
+                if (AppErrorDialog.isFirebaseShutdownNoise(e)) return;
+                if (hostContext.mounted) {
+                  showAppErrorDialog(
+                    hostContext,
+                    Exception('Failed to trigger update: $e'),
                   );
                 }
               }
@@ -1208,6 +1157,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             label: const Text('Trigger Update'),
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.cyan,
+              foregroundColor: Colors.white,
             ),
           ),
         ],
@@ -1261,9 +1211,15 @@ class _NotificationSettingItem extends StatelessWidget {
       trailing: Switch(
         value: value,
         onChanged: onChanged,
-        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
-        activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
-        inactiveTrackColor: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
+        thumbColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.selected)
+                ? Theme.of(context).colorScheme.primary
+                : null),
+        activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(
+            Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
+        inactiveTrackColor: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white10
+            : Colors.grey[200],
         trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
       ),
     );

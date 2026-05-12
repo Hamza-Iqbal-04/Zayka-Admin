@@ -1,98 +1,1003 @@
+// lib/services/analytics/profit_loss_service.dart
+// Industry-grade P&L engine: Revenue → COGS → Gross Profit → Expenses → Labour → Net Profit
+
 import 'package:cloud_firestore/cloud_firestore.dart';
-import '../../Models/expense_model.dart';
-import '../../Widgets/OrderService.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import '../../Models/expense_model.dart';
+import '../expenses/expense_service.dart';
+import '../staff/payroll_service.dart';
+import '../staff/payroll_config_service.dart';
+import '../aggregators/aggregator_service.dart';
 
+// ─── Snapshot Models ────────────────────────────────────────────────────────
+
+/// Full P&L snapshot for a date range and branch set.
 class ProfitLossSnapshot {
+  // ── Revenue ────────────────────────────────────────────────────────────────
   final double totalRevenue;
-  final double totalExpenses;
-  final double netProfit;
 
-  ProfitLossSnapshot({
+  // ── COGS (Cost of Goods Sold from dish costs) ──────────────────────────────
+  final double totalCogs;
+  final double grossProfit; // Revenue − COGS
+  final double foodCostPct; // COGS / Revenue * 100
+
+  // ── Operating Expenses (from expenses.paymentHistory) ──────────────────────
+  final double totalOperatingExpenses; // all expense payments in range
+  final Map<String, double>
+      expensesByCategory; // {rent: 3000, utilities: 500, ...}
+  final int aggregatorOrderCount;
+  final double aggregatorGrossSales;
+  final double aggregatorDeductions;
+  final double aggregatorOwnRiderCost;
+  final Map<String, double> aggregatorDeductionsBySource;
+
+  // ── Labour Cost (from saved payroll run or prorated projection) ─────────────
+  final double totalLabourCost;
+  final int staffCount; // number of active staff included
+  final int rangeDays; // number of days in the date range
+  // Whether labour cost came from a saved (locked) payroll run
+  final bool labourCostFromSavedRun;
+
+  // ── Net Profit ─────────────────────────────────────────────────────────────
+  final double
+      netProfit; // grossProfit − totalOperatingExpenses − totalLabourCost
+  final double netMarginPct; // netProfit / revenue * 100
+
+  // ── Legacy ────────────────────────────────────────────────────────────────
+  /// @deprecated Use totalOperatingExpenses. Kept for backward compatibility.
+  double get totalExpenses => totalOperatingExpenses + totalLabourCost;
+
+  const ProfitLossSnapshot({
     required this.totalRevenue,
-    required this.totalExpenses,
+    required this.totalCogs,
+    required this.grossProfit,
+    required this.foodCostPct,
+    required this.totalOperatingExpenses,
+    required this.expensesByCategory,
+    this.aggregatorOrderCount = 0,
+    this.aggregatorGrossSales = 0,
+    this.aggregatorDeductions = 0,
+    this.aggregatorOwnRiderCost = 0,
+    this.aggregatorDeductionsBySource = const {},
+    required this.totalLabourCost,
+    required this.staffCount,
+    required this.rangeDays,
     required this.netProfit,
+    required this.netMarginPct,
+    this.labourCostFromSavedRun = false,
   });
+
+  factory ProfitLossSnapshot.empty() => const ProfitLossSnapshot(
+        totalRevenue: 0,
+        totalCogs: 0,
+        grossProfit: 0,
+        foodCostPct: 0,
+        totalOperatingExpenses: 0,
+        expensesByCategory: {},
+        aggregatorOrderCount: 0,
+        aggregatorGrossSales: 0,
+        aggregatorDeductions: 0,
+        aggregatorOwnRiderCost: 0,
+        aggregatorDeductionsBySource: {},
+        totalLabourCost: 0,
+        staffCount: 0,
+        rangeDays: 0,
+        netProfit: 0,
+        netMarginPct: 0,
+      );
 }
+
+// ─── Service ────────────────────────────────────────────────────────────────
 
 class ProfitLossService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
-  /// Get live P&L for the current month by merging live streams for Dashboard
-  Stream<ProfitLossSnapshot> streamCurrentMonthPnL(List<String> branchIds) {
-    if (branchIds.isEmpty) {
-      return Stream.value(ProfitLossSnapshot(totalRevenue: 0, totalExpenses: 0, netProfit: 0));
-    }
-
-    final now = DateTime.now();
-    final startOfMonth = DateTime(now.year, now.month, 1);
-    final endOfMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
-
-    final ordersStream = _db
-        .collection(AppConstants.collectionOrders)
-        .where('branchIds', arrayContainsAny: branchIds)
-        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfMonth))
-        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(endOfMonth))
-        .snapshots();
-
-    final expensesStream = _db
-        .collection(AppConstants.collectionExpenses)
-        .where('branchIds', arrayContainsAny: branchIds)
-        .snapshots();
-
-    // Custom combine stream approach via mapped generator or listening
-    // We can use a simpler approach by combining using async map if needed, 
-    // or return a combined stream using RxDart, but we don't have rxdart listed.
-    // Let's implement a manual merger or just a simple async generator if requested.
-    
-    // Instead of full combining stream here, for dashboard performance usually
-    // we fetch them asynchronously side-by-side or use a StreamBuilder wrapping multiple.
-    throw UnimplementedError('Internal stream mapper requires RxDart. Using Future for P&L is recommended instead for Dashboard.');
-  }
-
-  /// Get static P&L snapshot for a specific date range (for reports or dashboard)
-  Future<ProfitLossSnapshot> getPnLSnapshot(List<String> branchIds, DateTime start, DateTime end) async {
-    if (branchIds.isEmpty) {
-      return ProfitLossSnapshot(totalRevenue: 0, totalExpenses: 0, netProfit: 0);
-    }
-
+  /// Compute a full P&L snapshot for [branchIds] over [start]...[end].
+  ///
+  /// Labour Cost Strategy (in priority order):
+  ///  1. If a saved payroll_run exists for the period → use its stored totalNetPay
+  ///     (locked, immune to config changes, immune to new staff additions)
+  ///  2. Otherwise → project using live config from Firestore directly
+  ///     (only includes staff who have attendance records in the range)
+  Future<ProfitLossSnapshot> getPnLSnapshot(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
     try {
-      // 1. Get Revenue
-      final ordersSnap = await _db
-          .collection(AppConstants.collectionOrders)
-          .where('branchIds', arrayContainsAny: branchIds)
-          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-          .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end))
-          .get();
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      if (end.isBefore(start)) return ProfitLossSnapshot.empty();
 
-      double totalRevenue = OrderService.calculateRevenue(ordersSnap.docs);
+      final startOfDay = DateTime(start.year, start.month, start.day);
+      final endOfDay = DateTime(end.year, end.month, end.day, 23, 59, 59);
+      final rangeDays = endOfDay.difference(startOfDay).inDays + 1;
 
-      // 2. Get Expenses (from payment history in that range)
-      final expensesSnap = await _db
-          .collection(AppConstants.collectionExpenses)
-          .where('branchIds', arrayContainsAny: branchIds)
-          .get();
+      // ── 1. Revenue + COGS from completed orders ───────────────────────────
+      final orders =
+          await _fetchOrders(normalizedBranchIds, startOfDay, endOfDay);
 
-      double totalExpenses = 0;
-      for (final doc in expensesSnap.docs) {
-        final expense = ExpenseModel.fromFirestore(doc);
-        
-        for (final payment in expense.paymentHistory) {
-          if (payment.paidAt.isAfter(start) && payment.paidAt.isBefore(end)) {
-            totalExpenses += payment.amount;
-          }
+      const terminalStatuses = {
+        'delivered',
+        'paid',
+        'completed',
+        'collected',
+        'done',
+        'served'
+      };
+      double totalRevenue = 0.0;
+      final billableOrderData = <Map<String, dynamic>>[];
+      for (final orderDoc in orders) {
+        final orderData = orderDoc.data();
+        final status = (orderData['status'] ?? '').toString().toLowerCase();
+        final isExchange = orderData['isExchange'] == true;
+        final isBillable = terminalStatuses.contains(status) ||
+            (isExchange && status == AppConstants.statusPreparing);
+        if (isBillable) {
+          totalRevenue += _doubleFromValue(orderData['totalAmount'] ??
+              orderData['grandTotal'] ??
+              orderData['amount']);
+          billableOrderData.add(orderData);
         }
       }
 
-      // Add COGS (Cost of Goods Sold) here eventually if available as direct array in order...
-      // For now, pure Revenue - Operating Expenses
+      // COGS: read dishCost from menu_items for each completed order item
+      final Map<String, double> dishCostCache = {};
+      double totalCogs = 0.0;
+
+      for (final orderDoc in orders) {
+        final orderData = orderDoc.data();
+        final status = (orderData['status'] ?? '').toString().toLowerCase();
+        final isExchange = orderData['isExchange'] == true;
+        if (!terminalStatuses.contains(status) &&
+            !(isExchange && status == AppConstants.statusPreparing)) {
+          continue;
+        }
+
+        final rawItems = orderData['items'] ?? orderData['orderItems'] ?? [];
+        final items = rawItems is List ? rawItems : [];
+
+        for (final rawItem in items) {
+          if (rawItem is! Map) continue;
+          final item = Map<String, dynamic>.from(rawItem);
+          final menuItemId =
+              (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
+                  .toString();
+          final qty = _doubleFromValue(item['quantity']);
+          final safeQty = qty > 0 ? qty : 1.0;
+
+          final itemCostSnapshot = _firstPositive([
+            item['dishCost'],
+            item['recipeCost'],
+            item['costOfDish'],
+            item['foodCost'],
+            item['unitCost'],
+            item['costPerUnit'],
+            item['cost'],
+          ]);
+
+          if (itemCostSnapshot > 0) {
+            totalCogs += itemCostSnapshot * safeQty;
+            continue;
+          }
+
+          if (menuItemId.isEmpty) continue;
+          if (!dishCostCache.containsKey(menuItemId)) {
+            dishCostCache[menuItemId] = await _resolveDishCost(menuItemId);
+          }
+          totalCogs += (dishCostCache[menuItemId] ?? 0.0) * safeQty;
+        }
+      }
+
+      final grossProfit = totalRevenue - totalCogs;
+      final foodCostPct =
+          totalRevenue > 0 ? (totalCogs / totalRevenue) * 100 : 0.0;
+
+      // ── 2. Operating Expenses (by category, from paymentHistory) ─────────
+      final Map<String, double> expensesByCategory = {};
+      double totalOperatingExpenses = 0.0;
+
+      final expenseRows = await _getExpensePaymentRowsForScope(
+        normalizedBranchIds,
+        startOfDay,
+        endOfDay,
+      );
+
+      for (final row in expenseRows) {
+        final categoryStr = row['category']?.toString() ?? 'other';
+        final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
+        expensesByCategory[categoryStr] =
+            (expensesByCategory[categoryStr] ?? 0) + amount;
+        totalOperatingExpenses += amount;
+      }
+
+      final aggregatorConfigs = await AggregatorService().getConfigsOnce();
+      final aggregatorSummary = AggregatorService.summarizeOrders(
+        billableOrderData,
+        configs: aggregatorConfigs,
+        billableOnly: false,
+      );
+      final aggregatorCostImpact = aggregatorSummary.aggregatorDeductions +
+          aggregatorSummary.ownRiderCost;
+      totalOperatingExpenses += aggregatorCostImpact;
+
+      // ── 3. Labour Cost — Priority: Saved Run > Live Projection ─────────────
+      // BUG FIX: Never use a new PayrollConfigService() — its cache is empty.
+      // Instead: use saved payroll run data when available, or fetch config
+      // directly from Firestore.
+
+      double accruedLabourCost = 0.0;
+      int staffCount = 0;
+      bool labourFromSavedRun = false;
+
+      // Determine if the range spans a single month or multiple months.
+      // We handle multi-month ranges by summing per-month labour costs.
+      final monthsInRange = _getMonthsInRange(startOfDay, endOfDay);
+
+      for (final monthYear in monthsInRange) {
+        final month = monthYear.$1;
+        final year = monthYear.$2;
+
+        // Try to find saved payroll runs for this month.
+        final savedRuns =
+            await _findSavedPayrollRuns(normalizedBranchIds, month, year);
+
+        if (savedRuns.isNotEmpty) {
+          // Use the saved run snapshot so config changes, staff edits, and
+          // allowance removals do not mutate historical labour.
+          final monthStart = DateTime(year, month, 1);
+          final monthEnd = DateTime(year, month + 1, 0);
+          final overlapStart =
+              startOfDay.isAfter(monthStart) ? startOfDay : monthStart;
+          final overlapEnd = endOfDay.isBefore(monthEnd) ? endOfDay : monthEnd;
+
+          final coversWholeMonth = _sameDate(overlapStart, monthStart) &&
+              _sameDate(overlapEnd, monthEnd);
+          if (coversWholeMonth) {
+            final monthLabour = savedRuns.fold<double>(
+                0, (runningTotal, run) => runningTotal + _payrollRunTotal(run));
+            accruedLabourCost += monthLabour;
+          } else {
+            accruedLabourCost += await _savedPayrollRunsTotalForRange(
+              runs: savedRuns,
+              start: overlapStart,
+              end: overlapEnd,
+              branchIds: normalizedBranchIds,
+              month: month,
+              year: year,
+            );
+          }
+          final runStaffCount = _payrollRunsStaffCount(savedRuns);
+          staffCount = staffCount < runStaffCount ? runStaffCount : staffCount;
+          labourFromSavedRun = true;
+        } else {
+          // No saved run — project using live data.
+          // ✅ BUG FIX (Bug 4): Only include staff with attendance records in range.
+          // Fetch attendance records for this month's overlap with the requested range.
+          final monthStart = DateTime(year, month, 1);
+          final monthEnd = DateTime(year, month + 1, 0);
+          final overlapStart =
+              startOfDay.isAfter(monthStart) ? startOfDay : monthStart;
+          final overlapEnd = endOfDay.isBefore(monthEnd) ? endOfDay : monthEnd;
+
+          final startStr = _dateStr(overlapStart);
+          final endStr = _dateStr(overlapEnd);
+
+          List<QueryDocumentSnapshot> allAttDocs = [];
+          final baseAttendanceQuery = _db
+              .collection('attendance')
+              .where('date', isGreaterThanOrEqualTo: startStr)
+              .where('date', isLessThanOrEqualTo: endStr);
+          if (normalizedBranchIds.isEmpty) {
+            final snap = await _db
+                .collection('attendance')
+                .where('date', isGreaterThanOrEqualTo: startStr)
+                .where('date', isLessThanOrEqualTo: endStr)
+                .get();
+            allAttDocs = snap.docs;
+          } else {
+            for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+              final chunk = normalizedBranchIds.sublist(
+                  i, (i + 10).clamp(0, normalizedBranchIds.length));
+              final snap = await baseAttendanceQuery
+                  .where('branchIds', arrayContainsAny: chunk)
+                  .get();
+              final existing = allAttDocs.map((d) => d.id).toSet();
+              allAttDocs
+                  .addAll(snap.docs.where((d) => !existing.contains(d.id)));
+            }
+          }
+
+          // Group attendance by staffId — only staff with records count
+          final Map<String, List<Map<String, dynamic>>> attendanceByStaff = {};
+          final Set<String> staffIdsWithAttendance = {};
+          for (final doc in allAttDocs) {
+            final data = doc.data() as Map<String, dynamic>;
+            final sId = data['staffId'] as String? ?? '';
+            if (sId.isNotEmpty) {
+              attendanceByStaff.putIfAbsent(sId, () => []).add(data);
+              staffIdsWithAttendance.add(sId);
+            }
+          }
+
+          if (staffIdsWithAttendance.isEmpty) continue;
+
+          final payrollService = PayrollService();
+          final configService = PayrollConfigService();
+          final periodEnd = DateTime(year, month + 1, 0, 23, 59, 59, 999);
+          int monthStaffCount = 0;
+
+          for (final staffId in staffIdsWithAttendance) {
+            final staffDoc = await _db.collection('staff').doc(staffId).get();
+            if (!staffDoc.exists) continue;
+            final sd = staffDoc.data() as Map<String, dynamic>;
+
+            final staffBranchIds = ExpenseService.normalizeBranchIds(
+                (sd['branchIds'] as List? ?? []).map((id) => id.toString()));
+            final staffRecords = attendanceByStaff[staffId] ?? [];
+            final recordBranchIds = ExpenseService.normalizeBranchIds(
+              staffRecords.expand((record) =>
+                  (record['branchIds'] as List? ?? const [])
+                      .map((id) => id.toString())),
+            );
+            final payrollBranchIds = ExpenseService.normalizeBranchIds(
+                [...staffBranchIds, ...recordBranchIds]);
+            if (normalizedBranchIds.isNotEmpty &&
+                (payrollBranchIds.isEmpty ||
+                    !payrollBranchIds.any(normalizedBranchIds.contains))) {
+              continue;
+            }
+            monthStaffCount++;
+
+            final staffConfig = await payrollService.resolveConfigForPeriod(
+              config: configService,
+              branchId:
+                  payrollBranchIds.isNotEmpty ? payrollBranchIds.first : null,
+              periodEnd: periodEnd,
+            );
+            final salary = await payrollService.resolveSalaryForPeriod(
+              staffId: staffId,
+              currentSalary: _doubleFromValue(sd['salary']),
+              periodEnd: periodEnd,
+            );
+
+            final projection = payrollService.computePnlPayrollProjection(
+              staffId: staffId,
+              staffName: sd['name'] ?? 'Unknown',
+              staffEmail: sd['email'] ?? '',
+              staffRole: sd['role'] ?? '',
+              salary: salary,
+              records: staffRecords,
+              month: month,
+              year: year,
+              config: staffConfig,
+              branchIds: payrollBranchIds.isNotEmpty
+                  ? payrollBranchIds
+                  : normalizedBranchIds,
+            );
+
+            accruedLabourCost += projection.netPay;
+          }
+          staffCount =
+              staffCount < monthStaffCount ? monthStaffCount : staffCount;
+        }
+      }
+
+      final totalLabourCost = accruedLabourCost;
+
+      // ── 4. Net Profit ──────────────────────────────────────────────────────
+      final netProfit = grossProfit - totalOperatingExpenses - totalLabourCost;
+      final netMarginPct =
+          totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0.0;
+
       return ProfitLossSnapshot(
         totalRevenue: totalRevenue,
-        totalExpenses: totalExpenses,
-        netProfit: totalRevenue - totalExpenses,
+        totalCogs: totalCogs,
+        grossProfit: grossProfit,
+        foodCostPct: foodCostPct,
+        totalOperatingExpenses: totalOperatingExpenses,
+        expensesByCategory: expensesByCategory,
+        aggregatorOrderCount: aggregatorSummary.orderCount,
+        aggregatorGrossSales: aggregatorSummary.grossSales,
+        aggregatorDeductions: aggregatorSummary.aggregatorDeductions,
+        aggregatorOwnRiderCost: aggregatorSummary.ownRiderCost,
+        aggregatorDeductionsBySource: aggregatorSummary.deductionsBySource,
+        totalLabourCost: totalLabourCost,
+        staffCount: staffCount,
+        rangeDays: rangeDays,
+        netProfit: netProfit,
+        netMarginPct: netMarginPct,
+        labourCostFromSavedRun: labourFromSavedRun,
       );
-    } catch (e) {
-      return ProfitLossSnapshot(totalRevenue: 0, totalExpenses: 0, netProfit: 0);
+    } catch (e, st) {
+      debugPrint('⚠️ [ProfitLossService] getPnLSnapshot error: $e\n$st');
+      return ProfitLossSnapshot.empty();
     }
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────────────
+
+  Future<List<Map<String, dynamic>>> _getExpensePaymentRowsForScope(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    final expenseDocs = await _fetchExpenseDocsForScope(normalizedBranchIds);
+    final rows = <Map<String, dynamic>>[];
+    for (final doc in expenseDocs) {
+      final expense = ExpenseModel.fromFirestore(doc);
+      if (expense.category == ExpenseCategory.salaries) continue;
+      if (_isInventoryPurchaseExpense(expense)) continue;
+      final proration = normalizedBranchIds.isEmpty
+          ? 1.0
+          : ExpenseService.prorationFactorForBranches(
+              expense.branchIds,
+              normalizedBranchIds,
+            );
+      if (proration <= 0) continue;
+      for (final payment in expense.paymentHistory) {
+        if (payment.paidAt.isBefore(start) || payment.paidAt.isAfter(end)) {
+          continue;
+        }
+        rows.add({
+          'expenseId': expense.id,
+          'title': expense.title,
+          'category': expense.category.name,
+          'amount': payment.amount * proration,
+          'rawAmount': payment.amount,
+          'date': payment.paidAt,
+          'branchIds': expense.branchIds,
+          'paymentId': payment.id,
+        });
+      }
+    }
+    return rows;
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchExpenseDocsForScope(List<String> branchIds) async {
+    if (branchIds.isEmpty) {
+      final snapshot =
+          await _db.collection(AppConstants.collectionExpenses).get();
+      return snapshot.docs;
+    }
+
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    for (var i = 0; i < branchIds.length; i += 10) {
+      final chunk = branchIds.sublist(
+        i,
+        (i + 10).clamp(0, branchIds.length),
+      );
+      final snapshot = await _db
+          .collection(AppConstants.collectionExpenses)
+          .where('branchIds', arrayContainsAny: chunk)
+          .get();
+      for (final doc in snapshot.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+    return docsById.values.toList();
+  }
+
+  bool _isInventoryPurchaseExpense(ExpenseModel expense) {
+    final tags = expense.tags.map((tag) => tag.toLowerCase()).toSet();
+    return tags.contains('purchase_order') ||
+        expense.id.startsWith('po_') ||
+        expense.title.toLowerCase().contains('supplier purchase');
+  }
+
+  Future<List<Map<String, dynamic>>> _findSavedPayrollRuns(
+    List<String> branchIds,
+    int month,
+    int year,
+  ) async {
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    if (normalizedBranchIds.isNotEmpty) {
+      final run = await _findSavedPayrollRun(normalizedBranchIds, month, year);
+      return run == null ? [] : [run];
+    }
+
+    try {
+      Query<Map<String, dynamic>> base = _db
+          .collection('payroll_runs')
+          .where('month', isEqualTo: month)
+          .where('year', isEqualTo: year);
+
+      QuerySnapshot<Map<String, dynamic>> snap;
+      try {
+        snap = await base.orderBy('runAt', descending: true).limit(250).get();
+      } catch (_) {
+        snap = await base.limit(250).get();
+      }
+
+      Map<String, dynamic>? latestAllScope;
+      final latestByScope = <String, Map<String, dynamic>>{};
+      final latestAtByScope = <String, DateTime>{};
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final runBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((id) => id.toString()));
+        final scopeKey = data['scopeKey']?.toString() ??
+            PayrollService.buildScopeKey(runBranches);
+        final runAt = _dateFromValue(data['runAt']) ?? DateTime(0);
+
+        if (runBranches.isEmpty ||
+            scopeKey == PayrollService.buildScopeKey(const <String>[])) {
+          final currentAt = latestAllScope == null
+              ? null
+              : _dateFromValue(latestAllScope['runAt']);
+          if (currentAt == null || runAt.isAfter(currentAt)) {
+            latestAllScope = data;
+          }
+          continue;
+        }
+
+        final previousAt = latestAtByScope[scopeKey];
+        if (previousAt == null || runAt.isAfter(previousAt)) {
+          latestByScope[scopeKey] = data;
+          latestAtByScope[scopeKey] = runAt;
+        }
+      }
+
+      if (latestAllScope != null) return [latestAllScope];
+      return latestByScope.values.toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  int _payrollRunsStaffCount(List<Map<String, dynamic>> runs) {
+    final staffIds = <String>{};
+    int fallbackCount = 0;
+    for (final run in runs) {
+      fallbackCount += (run['staffCount'] as num?)?.toInt() ?? 0;
+      final summaries = run['summaries'];
+      if (summaries is! List) continue;
+      for (final rawSummary in summaries) {
+        if (rawSummary is! Map) continue;
+        final staffId = rawSummary['staffId']?.toString() ?? '';
+        if (staffId.isNotEmpty) staffIds.add(staffId);
+      }
+    }
+    return staffIds.isNotEmpty ? staffIds.length : fallbackCount;
+  }
+
+  DateTime? _dateFromValue(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
+  /// Try to find a saved payroll run for the given month/year and branch scope.
+  /// Returns the run data map if found, or null.
+  Future<Map<String, dynamic>?> _findSavedPayrollRun(
+    List<String> branchIds,
+    int month,
+    int year,
+  ) async {
+    try {
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      final targetScopeKey = PayrollService.buildScopeKey(normalizedBranchIds);
+      final deterministicId = PayrollService.buildPayrollRunId(
+        month: month,
+        year: year,
+        branchIds: normalizedBranchIds,
+      );
+      final deterministicDoc =
+          await _db.collection('payroll_runs').doc(deterministicId).get();
+      if (deterministicDoc.exists) {
+        return deterministicDoc.data() as Map<String, dynamic>;
+      }
+
+      try {
+        final exactSnap = await _db
+            .collection('payroll_runs')
+            .where('month', isEqualTo: month)
+            .where('year', isEqualTo: year)
+            .where('scopeKey', isEqualTo: targetScopeKey)
+            .orderBy('runAt', descending: true)
+            .limit(1)
+            .get();
+        if (exactSnap.docs.isNotEmpty) {
+          return exactSnap.docs.first.data();
+        }
+      } catch (_) {}
+
+      final fallback = await _db
+          .collection('payroll_runs')
+          .where('month', isEqualTo: month)
+          .where('year', isEqualTo: year)
+          .orderBy('runAt', descending: true)
+          .limit(100)
+          .get();
+      for (final doc in fallback.docs) {
+        final data = doc.data();
+        final sk = data['scopeKey'] as String? ??
+            PayrollService.buildScopeKey(ExpenseService.normalizeBranchIds(
+                (data['branchIds'] as List? ?? []).map((id) => id.toString())));
+        if (sk == targetScopeKey) return data;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _fetchOrders(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+
+    Query<Map<String, dynamic>> baseQuery = _db
+        .collection(AppConstants.collectionOrders)
+        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+    if (normalizedBranchIds.isEmpty) {
+      final snap = await baseQuery.get();
+      return snap.docs;
+    }
+
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+      final chunk = normalizedBranchIds.sublist(
+        i,
+        (i + 10).clamp(0, normalizedBranchIds.length),
+      );
+      final snap =
+          await baseQuery.where('branchIds', arrayContainsAny: chunk).get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+    return docsById.values.toList();
+  }
+
+  Future<double> _resolveDishCost(String menuItemId) async {
+    if (menuItemId.trim().isEmpty) return 0.0;
+    try {
+      final menuSnap = await _db
+          .collection(AppConstants.collectionMenuItems)
+          .doc(menuItemId)
+          .get();
+      final menuData = menuSnap.data();
+      final menuCost = _firstPositive([
+        menuData?['dishCost'],
+        menuData?['recipeCost'],
+        menuData?['costOfDish'],
+        menuData?['foodCost'],
+        menuData?['cost'],
+      ]);
+      if (menuCost > 0) return menuCost;
+
+      final recipeSnap = await _db
+          .collection(AppConstants.collectionRecipes)
+          .where('linkedMenuItemId', isEqualTo: menuItemId)
+          .limit(1)
+          .get();
+      if (recipeSnap.docs.isEmpty) return 0.0;
+      return _firstPositive([
+        recipeSnap.docs.first.data()['totalCost'],
+        recipeSnap.docs.first.data()['dishCost'],
+        recipeSnap.docs.first.data()['cost'],
+      ]);
+    } catch (e) {
+      debugPrint('⚠️ [ProfitLossService] dish cost lookup failed: $e');
+      return 0.0;
+    }
+  }
+
+  Future<double> _savedPayrollRunsTotalForRange({
+    required List<Map<String, dynamic>> runs,
+    required DateTime start,
+    required DateTime end,
+    required List<String> branchIds,
+    required int month,
+    required int year,
+  }) async {
+    final payrollService = PayrollService();
+    double total = 0.0;
+
+    for (final run in runs) {
+      final rawSummaries = run['summaries'];
+      if (rawSummaries is! List) continue;
+
+      for (final rawSummary in rawSummaries) {
+        if (rawSummary is! Map) continue;
+        final summary =
+            PayrollSummary.fromMap(Map<String, dynamic>.from(rawSummary));
+        if (summary.staffId.isEmpty) continue;
+        if (!_summaryBelongsToScope(summary, branchIds)) continue;
+
+        final records = summary.attendanceSnapshot.isNotEmpty
+            ? _filterSavedAttendanceSnapshot(
+                summary.attendanceSnapshot,
+                start,
+                end,
+                branchIds,
+              )
+            : await _fetchAttendanceForStaffRange(
+                staffId: summary.staffId,
+                start: start,
+                end: end,
+                branchIds: branchIds,
+              );
+        if (records.isEmpty) continue;
+
+        final config = _configFromSavedPayrollSummary(run, summary);
+        final projection = payrollService.computePnlPayrollProjection(
+          staffId: summary.staffId,
+          staffName: summary.staffName,
+          staffEmail: summary.staffEmail,
+          staffRole: summary.staffRole,
+          salary: summary.monthlySalary,
+          records: records,
+          month: month,
+          year: year,
+          config: config,
+          branchIds:
+              summary.branchIds.isNotEmpty ? summary.branchIds : branchIds,
+        );
+
+        final trackedMonthDays =
+            (summary.presentDays + summary.absentDays).clamp(0, 31);
+        final trackedRangeDays =
+            (projection.presentDays + projection.absentDays).clamp(0, 31);
+        final adjustmentFactor = trackedMonthDays > 0
+            ? (trackedRangeDays / trackedMonthDays).clamp(0.0, 1.0)
+            : 0.0;
+        final staffAdjustments =
+            _staffAdjustmentTotal(run['adjustments'], summary.staffId);
+        final staffTotal =
+            projection.netPay + (staffAdjustments * adjustmentFactor);
+        total += staffTotal < 0 ? 0.0 : staffTotal;
+      }
+    }
+
+    return total;
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchAttendanceForStaffRange({
+    required String staffId,
+    required DateTime start,
+    required DateTime end,
+    required List<String> branchIds,
+  }) async {
+    final startStr = _dateStr(start);
+    final endStr = _dateStr(end);
+    final snap = await _db
+        .collection('attendance')
+        .where('staffId', isEqualTo: staffId)
+        .where('date', isGreaterThanOrEqualTo: startStr)
+        .where('date', isLessThanOrEqualTo: endStr)
+        .get();
+
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    final records = <Map<String, dynamic>>[];
+    for (final doc in snap.docs) {
+      final data = doc.data();
+      if (normalizedBranchIds.isNotEmpty) {
+        final recordBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((id) => id.toString()));
+        if (recordBranches.isNotEmpty &&
+            !recordBranches.any(normalizedBranchIds.contains)) {
+          continue;
+        }
+      }
+      records.add(data);
+    }
+    return records;
+  }
+
+  List<Map<String, dynamic>> _filterSavedAttendanceSnapshot(
+    List<Map<String, dynamic>> records,
+    DateTime start,
+    DateTime end,
+    List<String> branchIds,
+  ) {
+    final startStr = _dateStr(start);
+    final endStr = _dateStr(end);
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    return records.where((record) {
+      final date = record['date']?.toString() ?? '';
+      if (date.compareTo(startStr) < 0 || date.compareTo(endStr) > 0) {
+        return false;
+      }
+      if (normalizedBranchIds.isEmpty) return true;
+      final recordBranches = ExpenseService.normalizeBranchIds(
+          (record['branchIds'] as List? ?? []).map((id) => id.toString()));
+      return recordBranches.isEmpty ||
+          recordBranches.any(normalizedBranchIds.contains);
+    }).map((record) {
+      return Map<String, dynamic>.from(record);
+    }).toList();
+  }
+
+  PayrollConfigData _configFromSavedPayrollSummary(
+    Map<String, dynamic> run,
+    PayrollSummary summary,
+  ) {
+    Map<String, dynamic> snapshot = {};
+    final byBranch = run['configSnapshotsByBranch'];
+    if (byBranch is Map) {
+      for (final branchId in summary.branchIds) {
+        final raw = byBranch[branchId];
+        if (raw is Map) {
+          snapshot = Map<String, dynamic>.from(raw);
+          break;
+        }
+      }
+    }
+    if (snapshot.isEmpty && run['configSnapshot'] is Map) {
+      snapshot = Map<String, dynamic>.from(run['configSnapshot'] as Map);
+    }
+
+    final base = PayrollConfigData.fromMap(snapshot);
+    final inferredWorkingDays =
+        summary.dailyRate > 0 && summary.monthlySalary > 0
+            ? (summary.monthlySalary / summary.dailyRate)
+                .round()
+                .clamp(1, 31)
+                .toInt()
+            : base.workingDaysPerMonth;
+
+    return PayrollConfigData(
+      workingDaysPerMonth: inferredWorkingDays,
+      overtimeMultiplier: base.overtimeMultiplier,
+      absentDeductionEnabled: base.absentDeductionEnabled,
+      partialShiftDeductionType: base.partialShiftDeductionType,
+      lateDeductionEnabled: base.lateDeductionEnabled,
+      lateDeductionPerMinute: base.lateDeductionPerMinute,
+      lateDeductionFractionBased: base.lateDeductionFractionBased,
+      lateDeductionMaxFraction: base.lateDeductionMaxFraction,
+      maxHoursPerDay: base.maxHoursPerDay,
+      earlyLeaveDeductionEnabled: base.earlyLeaveDeductionEnabled,
+      enableOvertime: base.enableOvertime,
+      housingAllowance: summary.monthlyHousingAllowance > 0
+          ? summary.monthlyHousingAllowance
+          : base.housingAllowance,
+      transportAllowance: summary.monthlyTransportAllowance > 0
+          ? summary.monthlyTransportAllowance
+          : base.transportAllowance,
+      currency: summary.currency.isNotEmpty ? summary.currency : base.currency,
+      minimumWageFloor: base.minimumWageFloor,
+      enableMinimumWage: base.enableMinimumWage,
+      payrollGracePeriodMinutes: base.payrollGracePeriodMinutes,
+      payrollApprovalMode: base.payrollApprovalMode,
+      weekendDays: base.weekendDays,
+      annualLeaveQuota: base.annualLeaveQuota,
+      sickLeaveQuota: base.sickLeaveQuota,
+      updatedAt: base.updatedAt,
+    );
+  }
+
+  bool _summaryBelongsToScope(PayrollSummary summary, List<String> branchIds) {
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    if (normalizedBranchIds.isEmpty) return true;
+    final summaryBranches =
+        ExpenseService.normalizeBranchIds(summary.branchIds);
+    return summaryBranches.isEmpty ||
+        summaryBranches.any(normalizedBranchIds.contains);
+  }
+
+  double _staffAdjustmentTotal(dynamic rawAdjustments, String staffId) {
+    if (rawAdjustments is! Map) return 0.0;
+    final rawList = rawAdjustments[staffId];
+    if (rawList is! List) return 0.0;
+    double total = 0.0;
+    for (final raw in rawList) {
+      if (raw is! Map) continue;
+      final amount = _doubleFromValue(raw['amount']);
+      total += raw['type'] == 'bonus' ? amount : -amount;
+    }
+    return total;
+  }
+
+  double _payrollRunTotal(Map<String, dynamic> data) {
+    final adjustedRaw = data['adjustedTotalNetPay'];
+    final adjusted = adjustedRaw == null ? null : _doubleFromValue(adjustedRaw);
+    if (adjusted != null) return adjusted;
+
+    double total = _doubleFromValue(data['totalNetPay']);
+    final rawAdjustments = data['adjustments'];
+    if (rawAdjustments is Map) {
+      for (final value in rawAdjustments.values) {
+        if (value is! List) continue;
+        for (final raw in value) {
+          if (raw is! Map) continue;
+          final amount = _doubleFromValue(raw['amount']);
+          total += raw['type'] == 'bonus' ? amount : -amount;
+        }
+      }
+    }
+    return total < 0 ? 0.0 : total;
+  }
+
+  bool _sameDate(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  /// Returns a list of (month, year) tuples covering [start]...[end].
+  List<(int, int)> _getMonthsInRange(DateTime start, DateTime end) {
+    final result = <(int, int)>[];
+    var cursor = DateTime(start.year, start.month);
+    final endMonth = DateTime(end.year, end.month);
+    while (!cursor.isAfter(endMonth)) {
+      result.add((cursor.month, cursor.year));
+      cursor = DateTime(cursor.year, cursor.month + 1);
+    }
+    return result;
+  }
+
+  String _dateStr(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  double _firstPositive(Iterable<dynamic> values) {
+    for (final value in values) {
+      final parsed = _doubleFromValue(value);
+      if (parsed > 0) return parsed;
+    }
+    return 0.0;
+  }
+
+  double _doubleFromValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    }
+    return 0.0;
+  }
+
+  /// Human-readable label for an expense category key.
+  static String categoryLabel(String key) {
+    const labels = {
+      'rent': 'Rent',
+      'utilities': 'Utilities (LPG / Electric / Water)',
+      'salaries': 'Salary Payments',
+      'maintenance': 'Maintenance & Repairs',
+      'marketing': 'Marketing & Ads',
+      'supplies': 'Supplies',
+      'insurance': 'Insurance',
+      'licenses': 'Licenses & Permits',
+      'delivery': 'Delivery Costs',
+      'equipment': 'Equipment',
+      'cleaning': 'Cleaning',
+      'security': 'Security',
+      'internet': 'Internet',
+      'phone': 'Phone',
+      'packaging': 'Packaging',
+      'aggregator_commission': 'Aggregator Deductions',
+      'aggregator_own_rider': 'Own Rider Delivery Cost',
+      'other': 'Other',
+    };
+    return labels[key] ?? key.replaceAll('_', ' ').toUpperCase();
+  }
+
+  /// Icon for each expense category (for UI use).
+  static String categoryEmoji(String key) {
+    const icons = {
+      'rent': '🏠',
+      'utilities': '⚡',
+      'salaries': '💼',
+      'maintenance': '🔧',
+      'marketing': '📣',
+      'supplies': '📦',
+      'insurance': '🛡',
+      'licenses': '📋',
+      'delivery': '🚚',
+      'equipment': '🖥',
+      'cleaning': '🧹',
+      'security': '🔒',
+      'internet': '🌐',
+      'phone': '📱',
+      'packaging': '📫',
+      'aggregator_commission': '🏷️',
+      'aggregator_own_rider': '🛵',
+      'other': '💰',
+    };
+    return icons[key] ?? '💰';
   }
 }

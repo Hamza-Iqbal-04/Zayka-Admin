@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Models/expense_model.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../services/expenses/expense_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
@@ -24,27 +25,21 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
   final List<UploadedDocument> _attachments = [];
 
   DateTime _simulateNextDate(DateTime baseDate, ExpenseFrequency frequency) {
-    switch (frequency) {
-      case ExpenseFrequency.daily: return baseDate.add(const Duration(days: 1));
-      case ExpenseFrequency.weekly: return baseDate.add(const Duration(days: 7));
-      case ExpenseFrequency.monthly: return DateTime(baseDate.year, baseDate.month + 1, baseDate.day);
-      case ExpenseFrequency.quarterly: return DateTime(baseDate.year, baseDate.month + 3, baseDate.day);
-      case ExpenseFrequency.yearly: return DateTime(baseDate.year + 1, baseDate.month, baseDate.day);
-      case ExpenseFrequency.oneTime: return baseDate;
-    }
+    return ExpenseService.nextDueDateForFrequency(baseDate, frequency);
   }
 
   String _generateCoverageNotes(int cycles) {
-    if (widget.expense.frequency == ExpenseFrequency.oneTime || cycles <= 0) return '';
-    
+    if (widget.expense.frequency == ExpenseFrequency.oneTime || cycles <= 0)
+      return '';
+
     List<String> covered = [];
     DateTime current = widget.expense.nextDueDate ?? widget.expense.startDate;
-    
-    for (int i=0; i<cycles; i++) {
-       covered.add(DateFormat('MMM yyyy').format(current));
-       current = _simulateNextDate(current, widget.expense.frequency);
+
+    for (int i = 0; i < cycles; i++) {
+      covered.add(DateFormat('MMM yyyy').format(current));
+      current = _simulateNextDate(current, widget.expense.frequency);
     }
-    
+
     return 'Covers: ${covered.join(', ')}';
   }
 
@@ -92,6 +87,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
   }
 
   void _submit() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
     final amount = double.parse(_amountController.text.trim());
 
@@ -102,9 +98,9 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
 
       final cyclesText = _generateCoverageNotes(_cycles);
       final userNotes = _notesController.text.trim();
-      final finalNotes = cyclesText.isNotEmpty 
-              ? (userNotes.isNotEmpty ? '$cyclesText. $userNotes' : cyclesText)
-              : (userNotes.isEmpty ? null : userNotes);
+      final finalNotes = cyclesText.isNotEmpty
+          ? (userNotes.isNotEmpty ? '$cyclesText. $userNotes' : cyclesText)
+          : (userNotes.isEmpty ? null : userNotes);
 
       final payment = ExpensePayment(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
@@ -118,15 +114,15 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
         attachments: _attachments.map((a) => a.toMap()).toList(),
       );
 
-      await service.recordPayment(widget.expense.id, payment, cyclesPaid: _cycles);
+      await service.recordPayment(widget.expense.id, payment,
+          cyclesPaid: _cycles);
 
       if (mounted) {
         Navigator.pop(context);
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Error: $e')));
+        showAppErrorDialog(context, e);
       }
     } finally {
       if (mounted) {
@@ -159,42 +155,53 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('Paying: ${widget.expense.title}',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyLarge?.color)),
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Theme.of(context).textTheme.bodyLarge?.color)),
                 const SizedBox(height: 16),
                 _buildAttachmentsSection(userScope),
                 const SizedBox(height: 16),
-                
                 if (widget.expense.frequency != ExpenseFrequency.oneTime) ...[
-                  Row(
-                    children: [
-                      const Text('Cycles Paid: '),
-                      const SizedBox(width: 8),
-                      DropdownButton<int>(
-                         value: _cycles,
-                         isDense: true,
-                         items: List.generate(12, (i) => DropdownMenuItem(value: i+1, child: Text('${i+1}'))),
-                          onChanged: (v) {
-                            if (v != null) {
-                              setState(() {
-                                _cycles = v;
-                                _amountController.text = (widget.expense.amount * _cycles).toStringAsFixed(2);
-                              });
-                            }
-                          },
-                          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                       ),
-                    ]
-                  ),
+                  Row(children: [
+                    const Text('Cycles Paid: '),
+                    const SizedBox(width: 8),
+                    DropdownButton<int>(
+                      value: _cycles,
+                      isDense: true,
+                      items: List.generate(
+                          12,
+                          (i) => DropdownMenuItem(
+                              value: i + 1, child: Text('${i + 1}'))),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() {
+                            _cycles = v;
+                            _amountController.text =
+                                (widget.expense.amount * _cycles)
+                                    .toStringAsFixed(2);
+                          });
+                        }
+                      },
+                      dropdownColor:
+                          Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
+                    ),
+                  ]),
                   const SizedBox(height: 8),
-                  Text(_generateCoverageNotes(_cycles), style: const TextStyle(color: Color(0xFF8AB4F8), fontSize: 13, fontWeight: FontWeight.bold)),
+                  Text(_generateCoverageNotes(_cycles),
+                      style: const TextStyle(
+                          color: Color(0xFF8AB4F8),
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold)),
                   const SizedBox(height: 16),
                 ],
-
                 TextFormField(
                   controller: _amountController,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Amount Paid (QAR)'),
+                  decoration:
+                      const InputDecoration(labelText: 'Amount Paid (QAR)'),
                   validator: (v) {
                     if (v == null || v.trim().isEmpty) return 'Required';
                     final val = double.tryParse(v.trim());
@@ -205,23 +212,27 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                 ),
                 const SizedBox(height: 16),
                 InkWell(
-              onTap: _pickDate,
-              child: InputDecorator(
-                decoration: const InputDecoration(labelText: 'Payment Date'),
-                child: Text(DateFormat('MMM dd, yyyy').format(_paymentDate), style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color)),
-              ),
+                  onTap: _pickDate,
+                  child: InputDecorator(
+                    decoration:
+                        const InputDecoration(labelText: 'Payment Date'),
+                    child: Text(DateFormat('MMM dd, yyyy').format(_paymentDate),
+                        style: TextStyle(
+                            color:
+                                Theme.of(context).textTheme.bodyLarge?.color)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _notesController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                      labelText: 'Notes / Reference Number'),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _notesController,
-              maxLines: 2,
-              decoration:
-                  const InputDecoration(labelText: 'Notes / Reference Number'),
-            ),
-          ],
+          ),
         ),
-      ),
-      ),
         actions: [
           TextButton(
               onPressed: _isLoading ? null : () => Navigator.pop(context),
@@ -248,19 +259,26 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Receipts', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            const Text('Receipts',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
             TextButton.icon(
-              onPressed: _isLoading ? null : () async {
-                final doc = await DocumentUploadService().pickAndUploadDocument(
-                  context: context,
-                  storageFolder: 'expenses/${userScope.userIdentifier}/payments',
-                );
-                if (doc != null) {
-                  setState(() => _attachments.add(doc));
-                }
-              },
+              onPressed: _isLoading
+                  ? null
+                  : () async {
+                      final doc =
+                          await DocumentUploadService().pickAndUploadDocument(
+                        context: context,
+                        storageFolder:
+                            'expenses/${userScope.userIdentifier}/payments',
+                      );
+                      if (doc != null) {
+                        setState(() => _attachments.add(doc));
+                      }
+                    },
               icon: const Icon(Icons.add_link, size: 18),
-              label: Text('Attach', style: TextStyle(fontSize: 12, color: Theme.of(context).primaryColor)),
+              label: Text('Attach',
+                  style: TextStyle(
+                      fontSize: 12, color: Theme.of(context).primaryColor)),
             ),
           ],
         ),
@@ -274,19 +292,26 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                 final index = entry.key;
                 final doc = entry.value;
                 return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF8AB4F8).withOpacity(0.1)
+                        : Colors.deepPurple.shade50,
                     borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.2)),
+                    border: Border.all(
+                        color: const Color(0xFF8AB4F8).withOpacity(0.2)),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        ['jpg', 'jpeg', 'png'].contains(doc.extension.toLowerCase()) 
-                          ? Icons.image 
-                          : (doc.extension.toLowerCase() == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
+                        ['jpg', 'jpeg', 'png']
+                                .contains(doc.extension.toLowerCase())
+                            ? Icons.image
+                            : (doc.extension.toLowerCase() == 'pdf'
+                                ? Icons.picture_as_pdf
+                                : Icons.insert_drive_file),
                         size: 14,
                         color: const Color(0xFF8AB4F8),
                       ),
@@ -295,14 +320,21 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                         constraints: const BoxConstraints(maxWidth: 80),
                         child: Text(
                           doc.fileName,
-                          style: TextStyle(fontSize: 10, color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple[200] : Colors.black87),
+                          style: TextStyle(
+                              fontSize: 10,
+                              color: Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? Colors.deepPurple[200]
+                                  : Colors.black87),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       const SizedBox(width: 4),
                       InkWell(
-                        onTap: () => setState(() => _attachments.removeAt(index)),
-                        child: const Icon(Icons.close, size: 14, color: Colors.grey),
+                        onTap: () =>
+                            setState(() => _attachments.removeAt(index)),
+                        child: const Icon(Icons.close,
+                            size: 14, color: Colors.grey),
                       ),
                     ],
                   ),

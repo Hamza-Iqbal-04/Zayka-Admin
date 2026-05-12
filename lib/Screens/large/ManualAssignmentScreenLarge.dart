@@ -5,14 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/global_search_service.dart';
+import '../../services/aggregators/aggregator_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Date Preset Enum
@@ -34,7 +38,6 @@ class _ManualAssignmentScreenLargeState
     extends State<ManualAssignmentScreenLarge> {
   String? _selectedOrderId;
   bool _selectionDismissed = false;
-  final String _searchQuery = '';
   _DatePreset _datePreset = _DatePreset.today;
   late DateTimeRange _customDateRange;
 
@@ -102,24 +105,13 @@ class _ManualAssignmentScreenLargeState
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
     final theme = Theme.of(context);
-    final primaryColor = theme.primaryColor;
+    final colors = context.appColors;
+    final primaryColor = colors.primary;
     final bool isDark = theme.brightness == Brightness.dark;
 
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
-    final List<BoxShadow> premiumShadow = [
-      BoxShadow(
-        color: isDark
-            ? Colors.black.withOpacity(0.25)
-            : Colors.black.withOpacity(0.06),
-        blurRadius: 32,
-        spreadRadius: -4,
-        offset: const Offset(0, 12),
-      )
-    ];
+    final Color cardBg = colors.surface;
+    final Color glassBorder = colors.border;
+    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (userScope.branchIds.length > 1 && !branchFilter.isLoaded) {
@@ -140,19 +132,16 @@ class _ManualAssignmentScreenLargeState
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.error_outline_rounded,
-                      size: 48, color: theme.colorScheme.error.withOpacity(0.5)),
+                      size: 48, color: colors.danger.withValues(alpha: 0.55)),
                   const SizedBox(height: 16),
                   Text('Unable to load assignments',
                       style: TextStyle(
-                          color: theme.textTheme.bodyLarge?.color,
+                          color: colors.textPrimary,
                           fontSize: 16,
                           fontWeight: FontWeight.w600)),
                   const SizedBox(height: 8),
                   Text('${snapshot.error}',
-                      style: TextStyle(
-                          color: theme.textTheme.bodyMedium?.color
-                              ?.withOpacity(0.5),
-                          fontSize: 13)),
+                      style: TextStyle(color: colors.textMuted, fontSize: 13)),
                 ],
               ),
             );
@@ -176,7 +165,8 @@ class _ManualAssignmentScreenLargeState
 
           final overdueCount = filteredDocs.where((doc) {
             final ts = (doc.data()['timestamp'] as Timestamp?)?.toDate();
-            return ts != null && DateTime.now().difference(ts).inMinutes >= 25;
+            return ts != null &&
+                TimeUtils.nowQatar().difference(ts).inMinutes >= 25;
           }).length;
 
           final avgWait = _calculateAvgWait(filteredDocs);
@@ -284,6 +274,7 @@ class _ManualAssignmentScreenLargeState
     required Color cardBg,
     required List<BoxShadow> premiumShadow,
   }) {
+    final colors = context.appColors;
     final pendingProgress = (pending / 20).clamp(0.0, 1.0);
     final waitMinutes =
         double.tryParse(avgWait.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
@@ -314,8 +305,9 @@ class _ManualAssignmentScreenLargeState
                 title: 'Overdue (25m+)',
                 value: '$overdue',
                 change: overdue > 0 ? 'Attention' : 'Stable',
-                progress: pending > 0 ? (overdue / pending).clamp(0.0, 1.0) : 0.0,
-                color: overdue > 0 ? Colors.red : primary,
+                progress:
+                    pending > 0 ? (overdue / pending).clamp(0.0, 1.0) : 0.0,
+                color: overdue > 0 ? colors.danger : primary,
                 isIncident: overdue > 0,
                 icon: Icons.access_time_filled_rounded,
                 cardBg: cardBg,
@@ -328,7 +320,7 @@ class _ManualAssignmentScreenLargeState
                 value: avgWait,
                 change: isWaitHigh ? 'Slow' : 'Good',
                 progress: waitProgress,
-                color: isWaitHigh ? Colors.orange : primary,
+                color: isWaitHigh ? colors.warning : primary,
                 icon: Icons.hourglass_empty_rounded,
                 cardBg: cardBg,
                 premiumShadow: premiumShadow,
@@ -340,7 +332,7 @@ class _ManualAssignmentScreenLargeState
                 value: branchLabel,
                 change: 'Active',
                 progress: 1.0,
-                color: Colors.blueAccent,
+                color: primary,
                 icon: Icons.store_mall_directory_outlined,
                 cardBg: cardBg,
                 premiumShadow: premiumShadow,
@@ -416,7 +408,7 @@ class _ManualAssignmentScreenLargeState
             style: OutlinedButton.styleFrom(
               foregroundColor: primary,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              side: BorderSide(color: primary.withOpacity(0.3)),
+              side: BorderSide(color: primary.withValues(alpha: 0.3)),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
@@ -437,6 +429,7 @@ class _ManualAssignmentScreenLargeState
     Color glassBorder,
     List<BoxShadow> premiumShadow,
   ) {
+    final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -460,18 +453,14 @@ class _ManualAssignmentScreenLargeState
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          color: colors.textPrimary,
                         ),
                       ),
                       const SizedBox(height: 4),
                       Text(
                         '${docs.length} orders • ${_dateRangeLabel()}',
                         style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.color
-                              ?.withOpacity(0.5),
+                          color: colors.textMuted,
                           fontSize: 13,
                         ),
                       ),
@@ -482,7 +471,7 @@ class _ManualAssignmentScreenLargeState
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: primary.withOpacity(0.1),
+                    color: primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Text(
@@ -497,7 +486,7 @@ class _ManualAssignmentScreenLargeState
               ],
             ),
           ),
-          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+          Divider(height: 1, color: colors.border),
           Expanded(
             child: docs.isEmpty
                 ? Center(
@@ -505,16 +494,12 @@ class _ManualAssignmentScreenLargeState
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(Icons.assignment_turned_in_outlined,
-                            size: 48, color: Theme.of(context).dividerColor),
+                            size: 48, color: colors.borderStrong),
                         const SizedBox(height: 16),
                         Text(
                           'No pending assignments',
                           style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyLarge
-                                ?.color
-                                ?.withOpacity(0.5),
+                            color: colors.textMuted,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -522,11 +507,7 @@ class _ManualAssignmentScreenLargeState
                         Text(
                           'Adjust filters to see more orders.',
                           style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.4),
+                            color: colors.textMuted.withValues(alpha: 0.75),
                             fontSize: 13,
                           ),
                         ),
@@ -563,6 +544,7 @@ class _ManualAssignmentScreenLargeState
   // ── Empty Detail State ───────────────────────────────────────────────────
   Widget _buildEmptyDetail(Color primary, Color cardBg, Color glassBorder,
       List<BoxShadow> premiumShadow) {
+    final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -574,29 +556,17 @@ class _ManualAssignmentScreenLargeState
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.touch_app_rounded,
-                size: 64, color: Theme.of(context).dividerColor),
+            Icon(Icons.touch_app_rounded, size: 64, color: colors.borderStrong),
             const SizedBox(height: 16),
             Text(
               'Select an order to view details',
-              style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.color
-                      ?.withOpacity(0.5),
-                  fontSize: 16),
+              style: TextStyle(color: colors.textMuted, fontSize: 16),
             ),
             const SizedBox(height: 8),
             Text(
               'Order info, customer details, and rider selection will appear here.',
               style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.color
-                      ?.withOpacity(0.3),
-                  fontSize: 13),
+                  color: colors.textMuted.withValues(alpha: 0.7), fontSize: 13),
               textAlign: TextAlign.center,
             ),
           ],
@@ -614,6 +584,8 @@ class _ManualAssignmentScreenLargeState
   ) {
     return docs.where((doc) {
       final data = doc.data();
+      final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
+      if (aggregatorCharge.isThirdPartyRiderFlow) return false;
       final ts = (data['timestamp'] as Timestamp?)?.toDate();
       if (!_matchesDateRange(ts)) return false;
       if (!_matchesSearch(data, doc.id, branchFilter, currentSearchQuery)) {
@@ -668,26 +640,23 @@ class _ManualAssignmentScreenLargeState
       case _DatePreset.today:
         return _todayRange();
       case _DatePreset.yesterday:
-        final now = DateTime.now();
-        final start = DateTime(now.year, now.month, now.day)
-            .subtract(const Duration(days: 1));
+        final start =
+            TimeUtils.startOfRestaurantDay().subtract(const Duration(days: 1));
         return DateTimeRange(
           start: start,
-          end: DateTime(start.year, start.month, start.day, 23, 59, 59, 999),
+          end: TimeUtils.endOfRestaurantDay(start),
         );
       case _DatePreset.last7:
-        final now = DateTime.now();
+        final today = TimeUtils.startOfRestaurantDay();
         return DateTimeRange(
-          start: DateTime(now.year, now.month, now.day)
-              .subtract(const Duration(days: 6)),
-          end: DateTime(now.year, now.month, now.day, 23, 59, 59, 999),
+          start: today.subtract(const Duration(days: 6)),
+          end: TimeUtils.endOfRestaurantDay(today),
         );
       case _DatePreset.last30:
-        final now = DateTime.now();
+        final today = TimeUtils.startOfRestaurantDay();
         return DateTimeRange(
-          start: DateTime(now.year, now.month, now.day)
-              .subtract(const Duration(days: 29)),
-          end: DateTime(now.year, now.month, now.day, 23, 59, 59, 999),
+          start: today.subtract(const Duration(days: 29)),
+          end: TimeUtils.endOfRestaurantDay(today),
         );
       case _DatePreset.allTime:
         return DateTimeRange(
@@ -700,10 +669,10 @@ class _ManualAssignmentScreenLargeState
   }
 
   DateTimeRange _todayRange() {
-    final now = DateTime.now();
+    final now = TimeUtils.startOfRestaurantDay();
     return DateTimeRange(
-      start: DateTime(now.year, now.month, now.day),
-      end: DateTime(now.year, now.month, now.day, 23, 59, 59, 999),
+      start: now,
+      end: TimeUtils.endOfRestaurantDay(now),
     );
   }
 
@@ -742,7 +711,7 @@ class _ManualAssignmentScreenLargeState
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
   ) {
     if (docs.isEmpty) return '0m';
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     double total = 0;
     int count = 0;
     for (final doc in docs) {
@@ -762,16 +731,23 @@ class _ManualAssignmentScreenLargeState
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      lastDate: TimeUtils.nowQatar().add(const Duration(days: 365)),
       initialDateRange: _customDateRange,
       helpText: 'Select Assignment Date Range',
     );
     if (picked == null || !mounted) return;
     setState(() {
       _customDateRange = DateTimeRange(
-        start: DateTime(picked.start.year, picked.start.month, picked.start.day),
+        start:
+            DateTime(picked.start.year, picked.start.month, picked.start.day),
         end: DateTime(
-          picked.end.year, picked.end.month, picked.end.day, 23, 59, 59, 999,
+          picked.end.year,
+          picked.end.month,
+          picked.end.day,
+          23,
+          59,
+          59,
+          999,
         ),
       );
       _datePreset = _DatePreset.custom;
@@ -856,8 +832,8 @@ class _MetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final statusColor = isIncident ? Colors.red : color;
+    final colors = context.appColors;
+    final statusColor = isIncident ? colors.danger : color;
 
     return Container(
       width: 220,
@@ -866,9 +842,8 @@ class _MetricCard extends StatelessWidget {
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : statusColor.withOpacity(0.15),
+          color:
+              isIncident ? statusColor.withValues(alpha: 0.24) : colors.border,
           width: 1,
         ),
         boxShadow: premiumShadow,
@@ -888,15 +863,14 @@ class _MetricCard extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: theme.textTheme.bodyMedium?.color
-                        ?.withOpacity(isDark ? 0.8 : 0.5),
+                    color: colors.textSecondary,
                   ),
                 ),
               ),
               if (icon != null)
                 Icon(
                   icon,
-                  color: statusColor.withOpacity(isDark ? 0.8 : 0.6),
+                  color: statusColor.withValues(alpha: isDark ? 0.8 : 0.65),
                   size: 20,
                 ),
             ],
@@ -914,8 +888,8 @@ class _MetricCard extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 32,
                     fontWeight: FontWeight.w900,
-                    color: theme.textTheme.bodyLarge?.color,
-                    letterSpacing: -1.0,
+                    color: colors.textPrimary,
+                    letterSpacing: 0,
                   ),
                 ),
               ),
@@ -923,7 +897,7 @@ class _MetricCard extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
-                  color: statusColor.withOpacity(0.12),
+                  color: statusColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
@@ -932,7 +906,7 @@ class _MetricCard extends StatelessWidget {
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
                     color: statusColor,
-                    letterSpacing: 0.5,
+                    letterSpacing: 0,
                   ),
                 ),
               ),
@@ -944,9 +918,7 @@ class _MetricCard extends StatelessWidget {
             child: LinearProgressIndicator(
               minHeight: 6,
               value: progress.clamp(0.0, 1.0),
-              backgroundColor: isDark
-                  ? Colors.white.withOpacity(0.08)
-                  : Colors.grey[200]!.withOpacity(0.5),
+              backgroundColor: colors.surfaceSubtle,
               valueColor: AlwaysStoppedAnimation<Color>(statusColor),
             ),
           ),
@@ -975,6 +947,7 @@ class _DateChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),
@@ -984,12 +957,10 @@ class _DateChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected
               ? primary
-              : primary.withOpacity(isDark ? 0.05 : 0.08),
+              : primary.withValues(alpha: isDark ? 0.05 : 0.08),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: selected
-                ? primary
-                : Theme.of(context).dividerColor.withOpacity(0.5),
+            color: selected ? primary : colors.border,
           ),
         ),
         child: Text(
@@ -997,13 +968,7 @@ class _DateChip extends StatelessWidget {
           style: TextStyle(
             color: selected
                 ? Colors.white
-                : (isDark
-                    ? Theme.of(context)
-                        .textTheme
-                        .bodyMedium
-                        ?.color
-                        ?.withOpacity(0.7)
-                    : primary),
+                : (isDark ? colors.textSecondary : primary),
             fontWeight: FontWeight.bold,
             fontSize: 12,
           ),
@@ -1044,10 +1009,13 @@ class _OrderTile extends StatelessWidget {
         OrderNumberHelper.getDisplayNumber(data, orderId: doc.id);
     final branchLabel = _branchLabel(data);
     final manualNote = (data['assignmentNotes'] ?? '').toString().trim();
-    final waitDuration =
-        timestamp != null ? DateTime.now().difference(timestamp) : null;
+    final orderTimestamp = timestamp;
+    final waitDuration = orderTimestamp != null
+        ? TimeUtils.nowQatar().difference(orderTimestamp)
+        : null;
     final waitColor = _waitColor(waitDuration, context);
-    final primary = Theme.of(context).primaryColor;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return Material(
       color: Colors.transparent,
@@ -1059,7 +1027,7 @@ class _OrderTile extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: isSelected
-                ? primary.withOpacity(isDark ? 0.15 : 0.08)
+                ? primary.withValues(alpha: isDark ? 0.15 : 0.08)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
@@ -1080,9 +1048,7 @@ class _OrderTile extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
-                        color: isSelected
-                            ? primary
-                            : Theme.of(context).textTheme.bodyLarge?.color,
+                        color: isSelected ? primary : colors.textPrimary,
                       ),
                     ),
                   ),
@@ -1090,7 +1056,7 @@ class _OrderTile extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
-                      color: waitColor.withOpacity(0.12),
+                      color: waitColor.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
@@ -1110,11 +1076,7 @@ class _OrderTile extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.color
-                      ?.withOpacity(0.6),
+                  color: colors.textSecondary,
                   fontWeight: FontWeight.w600,
                   fontSize: 13,
                 ),
@@ -1146,16 +1108,20 @@ class _OrderTile extends StatelessWidget {
                   width: double.infinity,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(isDark ? 0.12 : 0.06),
+                    color:
+                        colors.warning.withValues(alpha: isDark ? 0.12 : 0.07),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.orange.withOpacity(isDark ? 0.25 : 0.12)),
+                    border: Border.all(
+                      color: colors.warning
+                          .withValues(alpha: isDark ? 0.25 : 0.16),
+                    ),
                   ),
                   child: Text(
                     manualNote,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: isDark ? Colors.orange[300] : Colors.orange.shade900,
+                      color: colors.warning,
                       fontWeight: FontWeight.w500,
                       fontSize: 11,
                       height: 1.4,
@@ -1180,10 +1146,11 @@ class _OrderTile extends StatelessWidget {
   }
 
   static Color _waitColor(Duration? d, BuildContext context) {
-    if (d == null) return Theme.of(context).hintColor.withOpacity(0.5);
-    if (d.inMinutes >= 25) return Colors.red;
-    if (d.inMinutes >= 12) return Colors.orange;
-    return Colors.green;
+    final colors = context.appColors;
+    if (d == null) return colors.textMuted.withValues(alpha: 0.65);
+    if (d.inMinutes >= 25) return colors.danger;
+    if (d.inMinutes >= 12) return colors.warning;
+    return colors.success;
   }
 
   static String _formatWait(Duration d) {
@@ -1204,22 +1171,17 @@ class _Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: const Color(0xFF5F6368),
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon,
-              size: 13,
-              color: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.color
-                  ?.withOpacity(0.5)),
+          Icon(icon, size: 13, color: colors.textMuted),
           const SizedBox(width: 5),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 130),
@@ -1227,11 +1189,7 @@ class _Pill extends StatelessWidget {
               label,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.color
-                    ?.withOpacity(0.7),
+                color: colors.textSecondary,
                 fontWeight: FontWeight.w600,
                 fontSize: 11,
               ),
@@ -1277,8 +1235,8 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final primary = theme.primaryColor;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return Container(
       decoration: BoxDecoration(
@@ -1297,13 +1255,14 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
           final doc = snapshot.data;
           final fallbackData = widget.initialOrderDoc.data();
           final data = doc?.data() ?? fallbackData;
+          final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
 
           if (snapshot.hasError) {
             return _StateCard(
               icon: Icons.error_outline_rounded,
               title: 'Unable to open order details',
               subtitle: '${snapshot.error}',
-              color: Colors.red,
+              color: colors.danger,
               actionLabel: 'Close',
               onAction: widget.onClose,
             );
@@ -1319,20 +1278,32 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
               title: 'Order no longer available',
               subtitle:
                   'This assignment was removed or completed from another screen.',
-              color: Colors.grey,
+              color: colors.textMuted,
               actionLabel: 'Close',
               onAction: widget.onClose,
             );
           }
 
           final status = (data['status'] ?? '').toString();
+          if (aggregatorCharge.isThirdPartyRiderFlow) {
+            return _StateCard(
+              icon: Icons.handshake_outlined,
+              title: 'Handled by aggregator rider',
+              subtitle:
+                  '${aggregatorCharge.displayName} is responsible for rider assignment and delivery.',
+              color: colors.warning,
+              actionLabel: 'Back to Queue',
+              onAction: widget.onClose,
+            );
+          }
+
           if (status.isNotEmpty && status != 'needs_rider_assignment') {
             return _StateCard(
               icon: Icons.check_circle_outline_rounded,
               title: 'Assignment no longer required',
               subtitle:
                   'This order is now in "$status" status and has left the manual assignment queue.',
-              color: Colors.green,
+              color: colors.success,
               actionLabel: 'Back to Queue',
               onAction: widget.onClose,
             );
@@ -1344,8 +1315,9 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
           final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
           final targetBranchId = _resolveTargetBranchId(data);
           final branchLabel = _resolveBranchLabel(data);
-          final waitDuration =
-              timestamp != null ? DateTime.now().difference(timestamp) : null;
+          final waitDuration = timestamp != null
+              ? TimeUtils.nowQatar().difference(timestamp)
+              : null;
 
           return Column(
             children: [
@@ -1368,7 +1340,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                             style: TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.w800,
-                              color: theme.textTheme.bodyLarge?.color,
+                              color: colors.textPrimary,
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -1404,14 +1376,14 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                           ? const SizedBox(
                               width: 16,
                               height: 16,
-                              child:
-                                  CircularProgressIndicator(strokeWidth: 2))
+                              child: CircularProgressIndicator(strokeWidth: 2))
                           : const Icon(Icons.cancel_outlined, size: 18),
                       label: Text(
                           _isCancelling ? 'Cancelling...' : 'Cancel Order'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red,
-                        side: BorderSide(color: Colors.red.withOpacity(0.3)),
+                        foregroundColor: colors.danger,
+                        side: BorderSide(
+                            color: colors.danger.withValues(alpha: 0.3)),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 12),
                         shape: RoundedRectangleBorder(
@@ -1422,7 +1394,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                   ],
                 ),
               ),
-              Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+              Divider(height: 1, color: colors.border),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -1451,13 +1423,12 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                                     branchLabel: branchLabel,
                                     timestamp: timestamp,
                                     items: items,
-                                    theme: theme,
                                   ),
                                 ],
                               ),
                             ),
                           ),
-                          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+                          Divider(height: 1, color: colors.border),
                           Expanded(
                             flex: 3,
                             child: Padding(
@@ -1496,13 +1467,12 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                                   branchLabel: branchLabel,
                                   timestamp: timestamp,
                                   items: items,
-                                  theme: theme,
                                 ),
                               ],
                             ),
                           ),
                         ),
-                        VerticalDivider(width: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+                        VerticalDivider(width: 1, color: colors.border),
                         SizedBox(
                           width: math.min(380, constraints.maxWidth * 0.36),
                           child: Padding(
@@ -1573,19 +1543,17 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Order cancelled successfully'),
-          backgroundColor: Colors.green,
+        SnackBar(
+          content: const Text('Order cancelled successfully'),
+          backgroundColor: context.appColors.success,
         ),
       );
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to cancel order: $e'),
-          backgroundColor: Colors.red,
-        ),
+      showAppErrorDialog(
+        context,
+        Exception('Failed to cancel order: $e'),
       );
     } finally {
       if (mounted) setState(() => _isCancelling = false);
@@ -1601,6 +1569,12 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
     );
 
     if (!mounted) return;
+
+    if (!result.isSuccess) {
+      showAppErrorDialog(context, Exception(result.message));
+      setState(() => _assigningRiderId = null);
+      return;
+    }
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1626,23 +1600,21 @@ class _OrderOverview extends StatelessWidget {
   final String branchLabel;
   final DateTime? timestamp;
   final List<Map<String, dynamic>> items;
-  final ThemeData theme;
 
   const _OrderOverview({
     required this.data,
     required this.branchLabel,
     required this.timestamp,
     required this.items,
-    required this.theme,
   });
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final customerName =
         (data['customerName'] ?? 'Unknown Customer').toString();
     final customerPhone = (data['customerPhone'] ?? 'No phone').toString();
-    final paymentMethod =
-        (data['paymentMethod'] ?? 'Not specified').toString();
+    final paymentMethod = (data['paymentMethod'] ?? 'Not specified').toString();
     final manualNote =
         (data['assignmentNotes'] ?? data['autoAssignError'] ?? '')
             .toString()
@@ -1655,8 +1627,10 @@ class _OrderOverview extends StatelessWidget {
             data['deliveryCharge'] as num? ??
             0)
         .toDouble();
-    final waitDuration =
-        timestamp != null ? DateTime.now().difference(timestamp!) : null;
+    final DateTime? orderTimestamp = timestamp;
+    final waitDuration = orderTimestamp != null
+        ? TimeUtils.nowQatar().difference(orderTimestamp)
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1697,15 +1671,13 @@ class _OrderOverview extends StatelessWidget {
                   ),
                   SizedBox(
                     width: tileWidth,
-                    child:
-                        _SummaryTile(label: 'Payment', value: paymentMethod),
+                    child: _SummaryTile(label: 'Payment', value: paymentMethod),
                   ),
                   SizedBox(
                     width: tileWidth,
                     child: _SummaryTile(
                         label: 'Order Type',
-                        value:
-                            (data['Order_type'] ?? 'delivery').toString()),
+                        value: (data['Order_type'] ?? 'delivery').toString()),
                   ),
                   SizedBox(
                     width: tileWidth,
@@ -1749,18 +1721,14 @@ class _OrderOverview extends StatelessWidget {
             children: [
               if (items.isEmpty)
                 Text('No line items available.',
-                    style: TextStyle(
-                        color: theme.textTheme.bodyMedium?.color
-                            ?.withOpacity(0.5)))
+                    style: TextStyle(color: colors.textMuted))
               else
                 ...items.take(8).map((item) => _buildItemRow(context, item)),
               if (items.length > 8) ...[
                 const SizedBox(height: 10),
                 Text('+${items.length - 8} more items',
                     style: TextStyle(
-                        color: theme.textTheme.bodyMedium?.color
-                            ?.withOpacity(0.5),
-                        fontWeight: FontWeight.w600)),
+                        color: colors.textMuted, fontWeight: FontWeight.w600)),
               ],
               if (orderNotes.isNotEmpty) ...[
                 const SizedBox(height: 14),
@@ -1768,13 +1736,12 @@ class _OrderOverview extends StatelessWidget {
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.blue.withOpacity(0.04),
+                    color: colors.info.withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(orderNotes,
-                      style: TextStyle(
-                          color: theme.textTheme.bodyLarge?.color,
-                          height: 1.45)),
+                      style:
+                          TextStyle(color: colors.textPrimary, height: 1.45)),
                 ),
               ],
             ],
@@ -1792,7 +1759,7 @@ class _OrderOverview extends StatelessWidget {
                 _AmountRow(label: 'Delivery Fee', amount: deliveryCharge),
               ],
               const SizedBox(height: 10),
-              Divider(height: 1, color: theme.dividerColor),
+              Divider(height: 1, color: colors.border),
               const SizedBox(height: 10),
               _AmountRow(label: 'Total', amount: totalAmount, emphasize: true),
             ],
@@ -1804,21 +1771,19 @@ class _OrderOverview extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.orange.withOpacity(0.07),
+              color: colors.warning.withValues(alpha: 0.08),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.orange.withOpacity(0.15)),
+              border: Border.all(color: colors.warning.withValues(alpha: 0.18)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('Manual Assignment Reason',
                     style: TextStyle(
-                        color: Colors.orange.shade900,
-                        fontWeight: FontWeight.w800)),
+                        color: colors.warning, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 8),
                 Text(manualNote,
-                    style:
-                        TextStyle(color: Colors.orange.shade900, height: 1.45)),
+                    style: TextStyle(color: colors.warning, height: 1.45)),
               ],
             ),
           ),
@@ -1831,7 +1796,8 @@ class _OrderOverview extends StatelessWidget {
     final name = (item['name'] ?? item['title'] ?? 'Unknown Item').toString();
     final qty = item['quantity'] ?? item['qty'] ?? 1;
     final note = (item['note'] ?? '').toString();
-    final primary = Theme.of(context).primaryColor;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -1842,7 +1808,7 @@ class _OrderOverview extends StatelessWidget {
             width: 28,
             height: 28,
             decoration: BoxDecoration(
-              color: primary.withOpacity(0.08),
+              color: primary.withValues(alpha: 0.08),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Center(
@@ -1859,18 +1825,13 @@ class _OrderOverview extends StatelessWidget {
                 Text(name,
                     style: TextStyle(
                         fontWeight: FontWeight.w700,
-                        color: Theme.of(context).textTheme.bodyLarge?.color)),
+                        color: colors.textPrimary)),
                 if (note.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(note,
-                        style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.5),
-                            fontSize: 13)),
+                        style:
+                            TextStyle(color: colors.textMuted, fontSize: 13)),
                   ),
               ],
             ),
@@ -1925,8 +1886,8 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final primary = Theme.of(context).primaryColor;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     if (widget.branchId.isEmpty) {
       return _StateCard(
@@ -1934,7 +1895,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
         title: 'Branch missing on order',
         subtitle:
             'This order has no branch assigned, so rider availability cannot be scoped correctly.',
-        color: Colors.orange,
+        color: colors.warning,
       );
     }
 
@@ -1951,18 +1912,12 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
           style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w800,
-              color: Theme.of(context).textTheme.bodyLarge?.color),
+              color: colors.textPrimary),
         ),
         const SizedBox(height: 6),
         Text(
           'Riders from ${widget.branchLabel}',
-          style: TextStyle(
-              color: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.color
-                  ?.withOpacity(0.5),
-              fontSize: 13),
+          style: TextStyle(color: colors.textMuted, fontSize: 13),
         ),
         const SizedBox(height: 14),
         TextField(
@@ -1970,14 +1925,13 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
               setState(() => _searchQuery = v.trim().toLowerCase()),
           decoration: InputDecoration(
             hintText: 'Search rider...',
-            prefixIcon:
-                Icon(Icons.search, size: 18, color: Theme.of(context).hintColor),
+            prefixIcon: Icon(Icons.search, size: 18, color: colors.textMuted),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
               borderSide: BorderSide.none,
             ),
             filled: true,
-            fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+            fillColor: colors.surfaceSubtle,
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           ),
@@ -1992,7 +1946,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                   icon: Icons.error_outline_rounded,
                   title: 'Rider feed unavailable',
                   subtitle: '${snapshot.error}',
-                  color: Colors.red,
+                  color: colors.danger,
                 );
               }
 
@@ -2047,15 +2001,18 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
 
                   final isOnline = data['status'] == 'online';
                   final isAvailable = data['isAvailable'] ?? false;
+                  final riderStateColor = (isOnline && isAvailable)
+                      ? colors.success
+                      : isOnline
+                          ? colors.warning
+                          : colors.textMuted;
 
                   return Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: isDark
-                          ? Colors.white.withOpacity(0.02)
-                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                      color: colors.surfaceRaised,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Theme.of(context).dividerColor),
+                      border: Border.all(color: colors.border),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2066,7 +2023,8 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                               children: [
                                 CircleAvatar(
                                   radius: 20,
-                                  backgroundColor: primary.withOpacity(0.1),
+                                  backgroundColor:
+                                      primary.withValues(alpha: 0.1),
                                   child: Icon(Icons.person_outline_rounded,
                                       color: primary, size: 20),
                                 ),
@@ -2077,14 +2035,10 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                     width: 12,
                                     height: 12,
                                     decoration: BoxDecoration(
-                                      color: (isOnline && isAvailable)
-                                          ? Colors.green
-                                          : isOnline
-                                              ? Colors.orange
-                                              : Colors.grey,
+                                      color: riderStateColor,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                                          color: colors.surfaceRaised,
                                           width: 2),
                                     ),
                                   ),
@@ -2099,16 +2053,13 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                   Text(name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
+                                          color: colors.textPrimary,
                                           fontWeight: FontWeight.w800)),
                                   const SizedBox(height: 2),
                                   Text(phone,
                                       style: TextStyle(
-                                          color: Theme.of(context)
-                                              .textTheme
-                                              .bodyMedium
-                                              ?.color
-                                              ?.withOpacity(0.5),
+                                          color: colors.textMuted,
                                           fontSize: 13)),
                                 ],
                               ),
@@ -2117,14 +2068,13 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 8, vertical: 4),
                               decoration: BoxDecoration(
-                                color: (isOnline ? Colors.green : Colors.grey)
-                                    .withOpacity(0.08),
+                                color: riderStateColor.withValues(alpha: 0.08),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
                                 isOnline ? 'ONLINE' : 'OFFLINE',
                                 style: TextStyle(
-                                  color: isOnline ? Colors.green : Colors.grey,
+                                  color: riderStateColor,
                                   fontWeight: FontWeight.w800,
                                   fontSize: 10,
                                 ),
@@ -2176,7 +2126,8 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                             style: ElevatedButton.styleFrom(
                               backgroundColor: primary,
                               foregroundColor: Colors.white,
-                              disabledBackgroundColor: primary.withOpacity(0.5),
+                              disabledBackgroundColor:
+                                  primary.withValues(alpha: 0.5),
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
@@ -2214,17 +2165,16 @@ class _Section extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final primary = Theme.of(context).primaryColor;
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: colors.surfaceRaised,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.dividerColor),
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2239,7 +2189,7 @@ class _Section extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
-                    color: theme.textTheme.bodyLarge?.color,
+                    color: colors.textPrimary,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -2262,16 +2212,17 @@ class _SummaryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final primary = Theme.of(context).primaryColor;
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: primary.withOpacity(isDark ? 0.08 : 0.04),
+        color: primary.withValues(
+          alpha: Theme.of(context).brightness == Brightness.dark ? 0.08 : 0.04,
+        ),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFF5F6368)),
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2279,10 +2230,10 @@ class _SummaryTile extends StatelessWidget {
           Text(
             label.toUpperCase(),
             style: TextStyle(
-              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4),
+              color: colors.textMuted,
               fontSize: 10,
               fontWeight: FontWeight.w800,
-              letterSpacing: 1.0,
+              letterSpacing: 0,
             ),
           ),
           const SizedBox(height: 6),
@@ -2291,7 +2242,7 @@ class _SummaryTile extends StatelessWidget {
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: theme.textTheme.bodyLarge?.color,
+              color: colors.textPrimary,
               fontSize: 13,
               fontWeight: FontWeight.w700,
               height: 1.35,
@@ -2316,20 +2267,18 @@ class _DetailRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon,
-            size: 18,
-            color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+        Icon(icon, size: 18, color: colors.textMuted),
         const SizedBox(width: 12),
         ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 72, maxWidth: 110),
           child: Text(
             label,
             style: TextStyle(
-              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+              color: colors.textSecondary,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -2341,7 +2290,7 @@ class _DetailRow extends StatelessWidget {
             style: TextStyle(
                 fontWeight: FontWeight.w600,
                 height: 1.45,
-                color: theme.textTheme.bodyLarge?.color),
+                color: colors.textPrimary),
           ),
         ),
       ],
@@ -2362,24 +2311,22 @@ class _AmountRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final primary = theme.primaryColor;
+    final colors = context.appColors;
+    final primary = colors.primary;
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
           style: TextStyle(
-            color: emphasize
-                ? theme.textTheme.bodyLarge?.color
-                : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+            color: emphasize ? colors.textPrimary : colors.textSecondary,
             fontWeight: emphasize ? FontWeight.w800 : FontWeight.w600,
           ),
         ),
         Text(
           CurrencyFormatter.format(amount),
           style: TextStyle(
-            color: emphasize ? primary : theme.textTheme.bodyLarge?.color,
+            color: emphasize ? primary : colors.textPrimary,
             fontWeight: emphasize ? FontWeight.w800 : FontWeight.w700,
             fontSize: emphasize ? 16 : 14,
           ),
@@ -2408,14 +2355,15 @@ class _StateCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return Center(
       child: Container(
         constraints: const BoxConstraints(maxWidth: 400),
         padding: const EdgeInsets.all(32),
         decoration: BoxDecoration(
-          color: color.withOpacity(0.05),
+          color: color.withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: color.withOpacity(0.15)),
+          border: Border.all(color: color.withValues(alpha: 0.15)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2427,29 +2375,24 @@ class _StateCard extends StatelessWidget {
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyLarge
-                      ?.color
-                      ?.withOpacity(0.87)),
+                  color: colors.textPrimary),
             ),
             const SizedBox(height: 8),
             Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.color
-                      ?.withOpacity(0.5)),
+              style: TextStyle(color: colors.textMuted),
             ),
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 18),
-              FilledButton.tonalIcon(
+              FilledButton.icon(
                 onPressed: onAction,
                 icon: const Icon(Icons.arrow_back_rounded),
                 label: Text(actionLabel!),
+                style: FilledButton.styleFrom(
+                  backgroundColor: color,
+                  foregroundColor: Colors.white,
+                ),
               ),
             ],
           ],

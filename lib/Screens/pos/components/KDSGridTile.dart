@@ -4,8 +4,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../../../../constants.dart';
-import '../../../../../Widgets/TimeUtils.dart';
+import '../../../../../services/aggregators/aggregator_service.dart';
 import 'kds_constants.dart';
+import 'kds_utils.dart';
 
 class KDSGridTile extends StatelessWidget {
   final QueryDocumentSnapshot<Map<String, dynamic>> orderDoc;
@@ -26,12 +27,14 @@ class KDSGridTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final data = orderDoc.data();
-    final status = data['status']?.toString() ?? 'pending';
-    final items = (data['items'] ?? []) as List<dynamic>;
-    final timestamp = data['timestamp'] as Timestamp?;
-    final elapsed = timestamp != null
-        ? TimeUtils.nowQatar().difference(timestamp.toDate()).inMinutes
-        : 0;
+    final normalizedStatus = AppConstants.normalizeStatus(
+      data['orderStatus']?.toString() ?? data['status']?.toString(),
+    );
+    final status = normalizedStatus.isEmpty
+        ? AppConstants.statusPending
+        : normalizedStatus;
+    final items = KdsData.mapList(data['items'] ?? data['orderItems']);
+    final elapsed = KdsData.elapsedMinutes(data['timestamp']);
 
     final orderNum = OrderNumberHelper.getDisplayNumber(
       data,
@@ -45,7 +48,11 @@ class KDSGridTile extends StatelessWidget {
     final customerName = data['customerName']?.toString() ?? 'Guest';
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? 'delivery').toString();
-    final addOnRound = (data['addOnRound'] as int?) ?? 0;
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
+    final orderTypeLabel = aggregatorCharge.isAggregator
+        ? '${orderType.toUpperCase()} · ${aggregatorCharge.displayName.toUpperCase()}'
+        : orderType.toUpperCase();
+    final addOnRound = KdsData.intValue(data['addOnRound']);
     final hasActiveAddOns = data['hasActiveAddOns'] == true;
 
     final tileColor = KDSConfig.getGridTileColor(elapsed);
@@ -147,7 +154,7 @@ class KDSGridTile extends StatelessWidget {
 
                     // Order type
                     Text(
-                      orderType.toUpperCase(),
+                      orderTypeLabel,
                       style: TextStyle(
                         fontSize: 10,
                         color: isDark ? Colors.white30 : Colors.grey,
@@ -187,7 +194,11 @@ class KDSGridTile extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.timer_outlined,
-                                  size: 11, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
+                                  size: 11,
+                                  color: Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? const Color(0xFF303134)
+                                      : Colors.white),
                               const SizedBox(width: 2),
                               Text(
                                 '${elapsed}m',
@@ -195,7 +206,10 @@ class KDSGridTile extends StatelessWidget {
                                   color: Theme.of(context).brightness ==
                                           Brightness.dark
                                       ? Colors.white
-                                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                                      : Theme.of(context).brightness ==
+                                              Brightness.dark
+                                          ? const Color(0xFF303134)
+                                          : Colors.white,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 11,
                                 ),
@@ -295,13 +309,17 @@ class KDSGridTile extends StatelessWidget {
                   child: CircularProgressIndicator(
                       color: Theme.of(context).brightness == Brightness.dark
                           ? Colors.white
-                          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                          : Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
                       strokeWidth: 2),
                 )
               : Icon(icon,
                   color: Theme.of(context).brightness == Brightness.dark
                       ? Colors.white
-                      : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                      : Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF303134)
+                          : Colors.white,
                   size: 18),
         ),
       ),

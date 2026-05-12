@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../utils/responsive_helper.dart'; // ✅ Added
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../large/promotions_screen_large.dart';
 
@@ -19,7 +20,8 @@ class CouponManagementScreen extends StatelessWidget {
     final couponCollection = FirebaseFirestore.instance.collection('coupons');
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
 
     Query query = couponCollection;
     if (filterBranchIds.isNotEmpty) {
@@ -30,18 +32,21 @@ class CouponManagementScreen extends StatelessWidget {
       }
     }
 
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
+        iconTheme: IconThemeData(color: colorScheme.primary),
         title: Text(
           'Manage Coupons',
           style: GoogleFonts.outfit(
             fontWeight: FontWeight.bold,
-            color: const Color(0xFF8AB4F8),
+            color: colorScheme.primary,
             fontSize: 24,
           ),
         ),
@@ -52,14 +57,15 @@ class CouponManagementScreen extends StatelessWidget {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                  color: colorScheme.primary.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
+                child: Icon(Icons.add, color: colorScheme.primary),
               ),
               onPressed: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const CouponAddEditScreen()),
+                  MaterialPageRoute(
+                      builder: (_) => const CouponAddEditScreen()),
                 );
               },
             ),
@@ -79,20 +85,20 @@ class CouponManagementScreen extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(Icons.card_giftcard_outlined,
-                      size: 80, color: Colors.grey[400]),
+                      size: 80, color: theme.hintColor),
                   const SizedBox(height: 16),
                   Text(
                     'No coupons found',
                     style: TextStyle(
                       fontSize: 18,
-                      color: Colors.grey[600],
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Add your first coupon',
-                    style: TextStyle(fontSize: 14, color: Colors.grey[500]),
+                    style: TextStyle(fontSize: 14, color: theme.hintColor),
                   ),
                 ],
               ),
@@ -165,24 +171,17 @@ class _CouponCard extends StatelessWidget {
     final titleEn = data['title'] ?? '';
     final titleAr = data['title_ar'] ?? '';
 
-    // Display Title logic: Show Title (EN) if exists, else Code.
-    final displayTitle =
-        (titleEn != null && titleEn.isNotEmpty) ? titleEn : code;
-
     final value = data['value'] ?? 0;
     final type = data['type'] ?? 'fixed';
     final minSubtotal = data['min_subtotal'];
     final isActive = data['active'] ?? false;
 
-    // Robust branch parsing
+    // Canonical branch parsing
     List<String> bIds = [];
     if (data['branchIds'] is List) {
       bIds = List<String>.from(data['branchIds']);
     } else if (data['branchids'] is List) {
       bIds = List<String>.from(data['branchids']);
-    } else if (data['branchId'] is String &&
-        (data['branchId'] as String).isNotEmpty) {
-      bIds = [data['branchId'] as String];
     }
     final branchIds = bIds;
     final branchesText =
@@ -193,11 +192,18 @@ class _CouponCard extends StatelessWidget {
         ? "Min. order: QAR $minSubtotal"
         : "No minimum";
 
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final cardColor = colorScheme.surface;
+    final textColor = theme.textTheme.bodyLarge?.color;
+    final mutedColor = theme.hintColor;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: cardColor,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: theme.dividerColor),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.05),
@@ -251,7 +257,10 @@ class _CouponCard extends StatelessWidget {
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [const Color(0xFF8AB4F8), Colors.deepPurple.shade300],
+                      colors: [
+                        const Color(0xFF8AB4F8),
+                        Colors.deepPurple.shade300
+                      ],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
@@ -279,7 +288,7 @@ class _CouponCard extends StatelessWidget {
                 style: GoogleFonts.inter(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
-                    color: Colors.black87),
+                    color: textColor),
               ),
               if (titleAr.isNotEmpty)
                 Text(
@@ -287,7 +296,7 @@ class _CouponCard extends StatelessWidget {
                   style: GoogleFonts.inter(
                       fontWeight: FontWeight.w500,
                       fontSize: 14,
-                      color: Colors.grey[700]),
+                      color: mutedColor),
                   textDirection: TextDirection.rtl,
                 ),
               const SizedBox(height: 8),
@@ -321,17 +330,17 @@ class _CouponCard extends StatelessWidget {
                       'Discount',
                       style: TextStyle(
                         fontSize: 12,
-                        color: Colors.grey[600],
+                        color: mutedColor,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       valueLabel,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 20,
-                        color: Colors.black87,
+                        color: textColor,
                       ),
                     ),
                   ],
@@ -369,20 +378,19 @@ class _CouponCard extends StatelessWidget {
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.grey[100],
+                color: colorScheme.surfaceContainerHighest,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.location_on_outlined,
-                      size: 16, color: Colors.grey[600]),
+                  Icon(Icons.location_on_outlined, size: 16, color: mutedColor),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       branchesText,
                       style: TextStyle(
                         fontSize: 13,
-                        color: Colors.grey[700],
+                        color: mutedColor,
                         fontWeight: FontWeight.w500,
                       ),
                       overflow: TextOverflow.ellipsis,
@@ -597,7 +605,6 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
 
   List<String> _selectedBranchIds = [];
   Map<String, String> _allBranches = {};
-  bool _branchesLoading = true;
 
   @override
   void initState() {
@@ -607,9 +614,12 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
     _codeCtrl = TextEditingController(text: data['code'] ?? '');
     _typeCtrl = TextEditingController(text: data['type'] ?? 'percentage');
     _valueCtrl = TextEditingController(text: data['value']?.toString() ?? '');
-    _minSubtotalCtrl = TextEditingController(text: data['min_subtotal']?.toString() ?? '');
-    _maxDiscountCtrl = TextEditingController(text: data['max_discount']?.toString() ?? '0');
-    _maxUsesPerUserCtrl = TextEditingController(text: data['maxUsesPerUser']?.toString() ?? '');
+    _minSubtotalCtrl =
+        TextEditingController(text: data['min_subtotal']?.toString() ?? '');
+    _maxDiscountCtrl =
+        TextEditingController(text: data['max_discount']?.toString() ?? '0');
+    _maxUsesPerUserCtrl =
+        TextEditingController(text: data['maxUsesPerUser']?.toString() ?? '');
     _isActive = data['active'] ?? true;
 
     _titleEnCtrl = TextEditingController(text: data['title'] ?? '');
@@ -624,23 +634,43 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         ? (data['valid_until'] as Timestamp).toDate()
         : DateTime.now().add(const Duration(days: 7));
 
-    _selectedBranchIds = data['branchIds'] != null ? List<String>.from(data['branchIds']) : [];
+    _selectedBranchIds =
+        data['branchIds'] != null ? List<String>.from(data['branchIds']) : [];
     _fetchBranches();
   }
 
   Future<void> _fetchBranches() async {
     try {
-      final snapshot = await FirebaseFirestore.instance.collection('Branch').get();
-      final branches = {for (var doc in snapshot.docs) doc.id: doc.data()['name'] as String? ?? doc.id};
-      if (mounted) setState(() { _allBranches = branches; _branchesLoading = false; });
-    } catch (e) { setState(() => _branchesLoading = false); }
+      final snapshot =
+          await FirebaseFirestore.instance.collection('Branch').get();
+      final branches = {
+        for (var doc in snapshot.docs)
+          doc.id: doc.data()['name'] as String? ?? doc.id
+      };
+      if (mounted) {
+        setState(() {
+          _allBranches = branches;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Unable to load branches: $e'));
+      }
+    }
   }
 
   @override
   void dispose() {
-    _codeCtrl.dispose(); _typeCtrl.dispose(); _valueCtrl.dispose();
-    _minSubtotalCtrl.dispose(); _maxDiscountCtrl.dispose(); _maxUsesPerUserCtrl.dispose();
-    _titleEnCtrl.dispose(); _titleArCtrl.dispose(); _descEnCtrl.dispose(); _descArCtrl.dispose();
+    _codeCtrl.dispose();
+    _typeCtrl.dispose();
+    _valueCtrl.dispose();
+    _minSubtotalCtrl.dispose();
+    _maxDiscountCtrl.dispose();
+    _maxUsesPerUserCtrl.dispose();
+    _titleEnCtrl.dispose();
+    _titleArCtrl.dispose();
+    _descEnCtrl.dispose();
+    _descArCtrl.dispose();
     super.dispose();
   }
 
@@ -648,18 +678,28 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
   Widget build(BuildContext context) {
     final isWide = MediaQuery.of(context).size.width > 950;
     final isEdit = widget.docId != null;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
 
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
         title: Text(isEdit ? 'Edit Coupon' : 'Create Coupon',
-            style: GoogleFonts.outfit(color: Colors.black87, fontWeight: FontWeight.bold)),
-        iconTheme: const IconThemeData(color: Colors.black87),
+            style: GoogleFonts.outfit(
+                color: theme.textTheme.bodyLarge?.color,
+                fontWeight: FontWeight.bold)),
+        iconTheme: IconThemeData(color: theme.textTheme.bodyLarge?.color),
         actions: [
-          if (_loading) const Padding(padding: EdgeInsets.all(16), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)))
+          if (_loading)
+            const Padding(
+                padding: EdgeInsets.all(16),
+                child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2)))
         ],
       ),
       body: LayoutBuilder(
@@ -683,9 +723,14 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
                   width: 380,
                   height: double.infinity,
                   decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border(left: BorderSide(color: Colors.grey.shade200)),
-                    boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(-4, 0))],
+                    color: colorScheme.surface,
+                    border: Border(left: BorderSide(color: theme.dividerColor)),
+                    boxShadow: [
+                      BoxShadow(
+                          color: Colors.black.withOpacity(0.02),
+                          blurRadius: 10,
+                          offset: const Offset(-4, 0))
+                    ],
                   ),
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
@@ -698,7 +743,13 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: Form(key: _formKey, child: Column(children: [_buildMainForm(), const SizedBox(height: 32), _buildSidebar()])),
+            child: Form(
+                key: _formKey,
+                child: Column(children: [
+                  _buildMainForm(),
+                  const SizedBox(height: 32),
+                  _buildSidebar()
+                ])),
           );
         },
       ),
@@ -710,27 +761,60 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _sectionHeader('Identification', Icons.badge_outlined),
-        _buildTextInput(controller: _codeCtrl, label: 'Coupon Code (Unique)', icon: Icons.vpn_key_outlined, validator: (v) => v!.isEmpty ? 'Required' : null),
+        _buildTextInput(
+            controller: _codeCtrl,
+            label: 'Coupon Code (Unique)',
+            icon: Icons.vpn_key_outlined,
+            validator: (v) => v!.isEmpty ? 'Required' : null),
         const SizedBox(height: 24),
         _sectionHeader('Localization', Icons.translate),
         Row(
           children: [
-            Expanded(child: _buildTextInput(controller: _titleEnCtrl, label: 'Title (English)', icon: Icons.title, validator: (v) => v!.isEmpty ? 'Required' : null)),
+            Expanded(
+                child: _buildTextInput(
+                    controller: _titleEnCtrl,
+                    label: 'Title (English)',
+                    icon: Icons.title,
+                    validator: (v) => v!.isEmpty ? 'Required' : null)),
             const SizedBox(width: 16),
-            Expanded(child: _buildTextInput(controller: _titleArCtrl, label: 'Title (Arabic)', icon: Icons.translate, textDirection: TextDirection.rtl)),
+            Expanded(
+                child: _buildTextInput(
+                    controller: _titleArCtrl,
+                    label: 'Title (Arabic)',
+                    icon: Icons.translate,
+                    textDirection: TextDirection.rtl)),
           ],
         ),
         const SizedBox(height: 16),
-        _buildTextInput(controller: _descEnCtrl, label: 'Description (English)', icon: Icons.description_outlined, maxLines: 2),
+        _buildTextInput(
+            controller: _descEnCtrl,
+            label: 'Description (English)',
+            icon: Icons.description_outlined,
+            maxLines: 2),
         const SizedBox(height: 16),
-        _buildTextInput(controller: _descArCtrl, label: 'Description (Arabic)', icon: Icons.description_outlined, maxLines: 2, textDirection: TextDirection.rtl),
+        _buildTextInput(
+            controller: _descArCtrl,
+            label: 'Description (Arabic)',
+            icon: Icons.description_outlined,
+            maxLines: 2,
+            textDirection: TextDirection.rtl),
         const SizedBox(height: 32),
         _sectionHeader('Usage Limits', Icons.rule_outlined),
         Row(
           children: [
-            Expanded(child: _buildTextInput(controller: _minSubtotalCtrl, label: 'Min Subtotal (QAR)', icon: Icons.shopping_bag_outlined, keyboardType: TextInputType.number)),
+            Expanded(
+                child: _buildTextInput(
+                    controller: _minSubtotalCtrl,
+                    label: 'Min Subtotal (QAR)',
+                    icon: Icons.shopping_bag_outlined,
+                    keyboardType: TextInputType.number)),
             const SizedBox(width: 16),
-            Expanded(child: _buildTextInput(controller: _maxUsesPerUserCtrl, label: 'Max Uses Per User', icon: Icons.person_outline, keyboardType: TextInputType.number)),
+            Expanded(
+                child: _buildTextInput(
+                    controller: _maxUsesPerUserCtrl,
+                    label: 'Max Uses Per User',
+                    icon: Icons.person_outline,
+                    keyboardType: TextInputType.number)),
           ],
         ),
       ],
@@ -744,10 +828,15 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         _sectionHeader('Status', Icons.toggle_on_outlined),
         Card(
           elevation: 0,
-          color: Colors.grey[50],
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey[200]!)),
+          color: Theme.of(context).colorScheme.surface,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: Theme.of(context).dividerColor)),
           child: SwitchListTile(
-            title: Text('Active', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
+            title: Text('Active',
+                style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).textTheme.bodyLarge?.color)),
             value: _isActive,
             onChanged: (v) => setState(() => _isActive = v),
             activeColor: Theme.of(context).colorScheme.primary,
@@ -760,15 +849,21 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         _sectionHeader('Discount Value', Icons.sell_outlined),
         DropdownButtonFormField<String>(
           value: _typeCtrl.text.isEmpty ? 'percentage' : _typeCtrl.text,
-          style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
+          dropdownColor: Theme.of(context).colorScheme.surface,
+          style: GoogleFonts.inter(
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+              fontSize: 14),
           decoration: InputDecoration(
             labelText: 'Type',
             filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey[300]!)),
+            fillColor: Theme.of(context).colorScheme.surface,
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: Theme.of(context).dividerColor)),
           ),
           items: const [
-            DropdownMenuItem(value: 'percentage', child: Text('Percentage (%)')),
+            DropdownMenuItem(
+                value: 'percentage', child: Text('Percentage (%)')),
             DropdownMenuItem(value: 'fixed', child: Text('Fixed Amount (QAR)')),
           ],
           onChanged: (v) => setState(() => _typeCtrl.text = v!),
@@ -787,7 +882,11 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
           },
         ),
         const SizedBox(height: 12),
-        _buildTextInput(controller: _maxDiscountCtrl, label: 'Max Discount (QAR)', icon: Icons.money_off, keyboardType: TextInputType.number),
+        _buildTextInput(
+            controller: _maxDiscountCtrl,
+            label: 'Max Discount (QAR)',
+            icon: Icons.money_off,
+            keyboardType: TextInputType.number),
         const SizedBox(height: 24),
         _sectionHeader('Validity Period', Icons.calendar_month_outlined),
         _dateRow('Valid From', _validFrom, true),
@@ -798,14 +897,20 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
           width: double.infinity,
           height: 56,
           child: ElevatedButton(
-            onPressed: _loading ? null : (widget.docId != null ? _editCoupon : _addCoupon),
+            onPressed: _loading
+                ? null
+                : (widget.docId != null ? _editCoupon : _addCoupon),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF8AB4F8),
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
-            child: _loading ? const CircularProgressIndicator(color: Colors.white) : Text(widget.docId != null ? 'Update Coupon' : 'Create Coupon', style: const TextStyle(fontWeight: FontWeight.bold)),
+            child: _loading
+                ? const CircularProgressIndicator(color: Colors.white)
+                : Text(widget.docId != null ? 'Update Coupon' : 'Create Coupon',
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
           ),
         ),
       ],
@@ -819,28 +924,49 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         children: [
           Icon(icon, size: 20, color: const Color(0xFF8AB4F8)),
           const SizedBox(width: 8),
-          Text(title, style: GoogleFonts.outfit(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black87)),
+          Text(title,
+              style: GoogleFonts.outfit(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Theme.of(context).textTheme.bodyLarge?.color)),
         ],
       ),
     );
   }
 
-  Widget _buildTextInput({required TextEditingController controller, required String label, String? hint, IconData? icon, int maxLines = 1, TextInputType keyboardType = TextInputType.text, TextDirection? textDirection, String? Function(String?)? validator}) {
+  Widget _buildTextInput(
+      {required TextEditingController controller,
+      required String label,
+      String? hint,
+      IconData? icon,
+      int maxLines = 1,
+      TextInputType keyboardType = TextInputType.text,
+      TextDirection? textDirection,
+      String? Function(String?)? validator}) {
     return TextFormField(
       controller: controller,
       maxLines: maxLines,
       keyboardType: keyboardType,
       textDirection: textDirection,
-      style: GoogleFonts.inter(fontSize: 14),
+      style: GoogleFonts.inter(
+          fontSize: 14, color: Theme.of(context).textTheme.bodyLarge?.color),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
         prefixIcon: icon != null ? Icon(icon, size: 20) : null,
         filled: true,
-        fillColor: Colors.white,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey[200]!)),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey[200]!)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2)),
+        fillColor: Theme.of(context).colorScheme.surface,
+        labelStyle: TextStyle(color: Theme.of(context).hintColor),
+        hintStyle: TextStyle(color: Theme.of(context).hintColor),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Theme.of(context).dividerColor)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Theme.of(context).dividerColor)),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2)),
       ),
       validator: validator,
     );
@@ -856,17 +982,34 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
           children: _allBranches.entries.map((entry) {
             final isSelected = _selectedBranchIds.contains(entry.key);
             return FilterChip(
-              label: Text(entry.value, style: const TextStyle(fontSize: 11)),
+              label: Text(
+                entry.value,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: isSelected
+                      ? Colors.white
+                      : Theme.of(context).textTheme.bodyMedium?.color,
+                ),
+              ),
               selected: isSelected,
-              selectedColor: const Color(0xFF8AB4F8),
-              onSelected: (val) => setState(() => val ? _selectedBranchIds.add(entry.key) : _selectedBranchIds.remove(entry.key)),
+              selectedColor: Theme.of(context).colorScheme.primary,
+              backgroundColor: Theme.of(context).colorScheme.surface,
+              checkmarkColor: Colors.white,
+              side: BorderSide(color: Theme.of(context).dividerColor),
+              onSelected: (val) => setState(() => val
+                  ? _selectedBranchIds.add(entry.key)
+                  : _selectedBranchIds.remove(entry.key)),
             );
           }).toList(),
         ),
         if (_selectedBranchIds.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text('Please select at least one branch *', style: GoogleFonts.inter(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold)),
+            child: Text('Please select at least one branch *',
+                style: GoogleFonts.inter(
+                    color: Colors.red,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold)),
           ),
       ],
     );
@@ -875,31 +1018,75 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
   Widget _dateRow(String label, DateTime? date, bool isStart) {
     return InkWell(
       onTap: () async {
-        final d = await showDatePicker(context: context, initialDate: date ?? DateTime.now(), firstDate: DateTime(2022), lastDate: DateTime(2100));
+        final theme = Theme.of(context);
+        final d = await showDatePicker(
+            context: context,
+            initialDate: date ?? DateTime.now(),
+            firstDate: DateTime(2022),
+            lastDate: DateTime(2100),
+            builder: (context, child) => Theme(
+                  data: theme.copyWith(
+                    colorScheme: theme.colorScheme.copyWith(
+                      primary: theme.colorScheme.primary,
+                      onPrimary: theme.colorScheme.onPrimary,
+                      surface: theme.colorScheme.surface,
+                      onSurface: theme.textTheme.bodyLarge?.color,
+                    ),
+                  ),
+                  child: child!,
+                ));
         if (d != null) {
-          final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(date ?? DateTime.now()));
+          if (!mounted) return;
+          final t = await showTimePicker(
+              context: context,
+              initialTime: TimeOfDay.fromDateTime(date ?? DateTime.now()),
+              builder: (context, child) => Theme(
+                    data: theme.copyWith(
+                      colorScheme: theme.colorScheme.copyWith(
+                        primary: theme.colorScheme.primary,
+                        onPrimary: theme.colorScheme.onPrimary,
+                        surface: theme.colorScheme.surface,
+                        onSurface: theme.textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                    child: child!,
+                  ));
           if (t != null) {
+            if (!mounted) return;
             setState(() {
-            final next = DateTime(d.year, d.month, d.day, t.hour, t.minute);
-            if (isStart) {
-              _validFrom = next;
-            } else {
-              _validUntil = next;
-            }
-          });
+              final next = DateTime(d.year, d.month, d.day, t.hour, t.minute);
+              if (isStart) {
+                _validFrom = next;
+              } else {
+                _validUntil = next;
+              }
+            });
           }
         }
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey[300]!)),
+        decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Theme.of(context).dividerColor)),
         child: Row(
           children: [
-            Icon(Icons.calendar_today, size: 16, color: const Color(0xFF8AB4F8)),
+            Icon(Icons.calendar_today,
+                size: 16, color: const Color(0xFF8AB4F8)),
             const SizedBox(width: 8),
-            Text(label, style: const TextStyle(fontSize: 12)),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).textTheme.bodyMedium?.color)),
             const Spacer(),
-            Text(date != null ? '${date.day}/${date.month}/${date.year}' : 'Select', style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(
+                date != null
+                    ? '${date.day}/${date.month}/${date.year}'
+                    : 'Select',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context).textTheme.bodyLarge?.color)),
           ],
         ),
       ),
@@ -909,48 +1096,78 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
   Future<void> _addCoupon() async {
     if (!_formKey.currentState!.validate()) return;
     if (_selectedBranchIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select at least one branch.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please select at least one branch.')));
       return;
     }
     setState(() => _loading = true);
     final code = _codeCtrl.text.toUpperCase();
     try {
-      final snap = await FirebaseFirestore.instance.collection('coupons').doc(code).get();
+      final snap = await FirebaseFirestore.instance
+          .collection('coupons')
+          .doc(code)
+          .get();
       if (snap.exists) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Coupon $code exists')));
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Coupon $code exists')));
         return;
       }
-      await FirebaseFirestore.instance.collection('coupons').doc(code).set(_formData(newCoupon: true));
+      await FirebaseFirestore.instance
+          .collection('coupons')
+          .doc(code)
+          .set(_formData(newCoupon: true));
+      if (!mounted) return;
       Navigator.pop(context);
-    } catch (e) { print(e); }
-    finally { setState(() => _loading = false); }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to save coupon: $e'));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Future<void> _editCoupon() async {
     if (!_formKey.currentState!.validate()) return;
     if (_selectedBranchIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select at least one branch.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please select at least one branch.')));
       return;
     }
     setState(() => _loading = true);
     try {
-      await FirebaseFirestore.instance.collection('coupons').doc(widget.docId).update(_formData(newCoupon: false));
+      await FirebaseFirestore.instance
+          .collection('coupons')
+          .doc(widget.docId)
+          .update(_formData(newCoupon: false));
+      if (!mounted) return;
       Navigator.pop(context);
-    } catch (e) { print(e); }
-    finally { setState(() => _loading = false); }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to update coupon: $e'));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Map<String, dynamic> _formData({bool newCoupon = false}) {
     final data = {
-      'title': _titleEnCtrl.text, 'title_ar': _titleArCtrl.text,
-      'description': _descEnCtrl.text, 'description_ar': _descArCtrl.text,
-      'code': _codeCtrl.text.toUpperCase(), 'type': _typeCtrl.text,
+      'title': _titleEnCtrl.text,
+      'title_ar': _titleArCtrl.text,
+      'description': _descEnCtrl.text,
+      'description_ar': _descArCtrl.text,
+      'code': _codeCtrl.text.toUpperCase(),
+      'type': _typeCtrl.text,
       'value': num.tryParse(_valueCtrl.text) ?? 0,
       'min_subtotal': num.tryParse(_minSubtotalCtrl.text) ?? 0,
       'max_discount': num.tryParse(_maxDiscountCtrl.text) ?? 0,
       'maxUsesPerUser': num.tryParse(_maxUsesPerUserCtrl.text) ?? 0,
-      'valid_from': _validFrom, 'valid_until': _validUntil,
-      'active': _isActive, 'branchIds': _selectedBranchIds,
+      'valid_from': _validFrom,
+      'valid_until': _validUntil,
+      'active': _isActive,
+      'branchIds': _selectedBranchIds,
     };
     if (newCoupon) data['created_at'] = FieldValue.serverTimestamp();
     return data;

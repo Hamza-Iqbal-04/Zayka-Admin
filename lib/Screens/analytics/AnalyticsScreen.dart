@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:rxdart/rxdart.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import 'package:excel/excel.dart' as excel_lib;
 import 'package:path_provider/path_provider.dart';
@@ -19,10 +20,15 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/inventory/waste_service.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/CashFlowPanel.dart';
+import '../../Widgets/ExportReportDialog.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/TimeUtils.dart';
+import 'CashFlowFullScreen.dart';
 import '../../main.dart';
 import '../../constants.dart';
-
 
 class AnalyticsScreen extends StatefulWidget {
   static bool autoShowExportDialog = false;
@@ -37,8 +43,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   DateTimeRange _dateRange = DateTimeRange(
-    start: DateTime.now().subtract(const Duration(days: 7)),
-    end: DateTime.now(),
+    start: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
+    end: TimeUtils.nowQatar(),
   );
   String _selectedOrderType = 'all';
   Future<_InventoryAnalyticsData>? _inventoryAnalyticsFuture;
@@ -464,7 +470,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                         position: LegendPosition.bottom,
                       ),
                       tooltipBehavior: TooltipBehavior(enable: true),
-                      series: <CircularSeries<MapEntry<String, double>, String>>[
+                      series: <CircularSeries<MapEntry<String, double>,
+                          String>>[
                         DoughnutSeries<MapEntry<String, double>, String>(
                           dataSource: data.stockByCategory.entries.toList(),
                           xValueMapper: (entry, _) => entry.key,
@@ -529,12 +536,42 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Widget _buildFoodCostTab(List<String> effectiveBranchIds,
       UserScopeService userScope, BranchFilterService branchFilter) {
     final future = _getFoodCostAnalyticsFuture(effectiveBranchIds);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildDateRangeSelector(),
+          const SizedBox(height: 20),
+          // ✅ Cash Flow & P&L Waterfall — full expense/salary deduction breakdown
+          CashFlowPanel(
+            branchIds: effectiveBranchIds,
+            dateRange: _dateRange,
+            isDark: isDark,
+            cardBg: isDark ? const Color(0xFF1E1E2E) : Colors.white,
+            innerBoxBg:
+                isDark ? const Color(0xFF2A2A3E) : const Color(0xFFF8F8FC),
+            glassBorder: isDark
+                ? Colors.white.withOpacity(0.08)
+                : Colors.black.withOpacity(0.07),
+            appText: isDark ? Colors.white : Colors.black87,
+            appTextVariant: isDark ? Colors.white70 : Colors.black54,
+            shadows: [
+              BoxShadow(
+                  color: Colors.black.withOpacity(0.06),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4))
+            ],
+            onExpand: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const CashFlowFullScreen(),
+                ),
+              );
+            },
+          ),
           const SizedBox(height: 24),
           buildSectionHeader('Food Cost Analytics', Icons.attach_money),
           const SizedBox(height: 16),
@@ -554,17 +591,32 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 );
               }
               final data = snapshot.data!;
-              if (_selectedFoodIngredientId == null &&
-                  data.ingredients.isNotEmpty) {
+              final foodIngredientItems = SafeDropdown.uniqueItems(
+                data.ingredients.map(
+                  (i) => DropdownMenuItem<String>(
+                    value: i.id,
+                    child: Text(i.name),
+                  ),
+                ),
+              );
+              final safeFoodIngredientId = SafeDropdown.value(
+                  _selectedFoodIngredientId, foodIngredientItems);
+              if (safeFoodIngredientId == null &&
+                  foodIngredientItems.isNotEmpty) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _selectedFoodIngredientId == null) {
-                    setState(() =>
-                        _selectedFoodIngredientId = data.ingredients.first.id);
+                  if (mounted) {
+                    final currentValue = SafeDropdown.value(
+                      _selectedFoodIngredientId,
+                      foodIngredientItems,
+                    );
+                    if (currentValue != null) return;
+                    setState(() => _selectedFoodIngredientId =
+                        SafeDropdown.fallbackValue(foodIngredientItems));
                   }
                 });
               }
 
-              final selectedIngredientId = _selectedFoodIngredientId;
+              final selectedIngredientId = safeFoodIngredientId;
               final ingredientPricePoints = selectedIngredientId == null
                   ? <_TimeValuePoint>[]
                   : (data.ingredientPriceHistory[selectedIngredientId] ?? []);
@@ -769,14 +821,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                             labelText: 'Select Ingredient',
                             border: OutlineInputBorder(),
                           ),
-                          items: data.ingredients
-                              .map(
-                                (i) => DropdownMenuItem<String>(
-                                  value: i.id,
-                                  child: Text(i.name),
-                                ),
-                              )
-                              .toList(),
+                          items: foodIngredientItems,
                           onChanged: (v) =>
                               setState(() => _selectedFoodIngredientId = v),
                         ),
@@ -990,7 +1035,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     ),
                   ),
                   const SizedBox(height: 32),
-                  buildSectionHeader('Top Wasted Ingredients', Icons.playlist_remove_rounded),
+                  buildSectionHeader(
+                      'Top Wasted Ingredients', Icons.playlist_remove_rounded),
                   const SizedBox(height: 16),
                   _buildChartCard(
                     child: Column(
@@ -1002,15 +1048,20 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                               Container(
                                 width: 8,
                                 height: 8,
-                                decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                                decoration: const BoxDecoration(
+                                    color: Colors.red, shape: BoxShape.circle),
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Text(item.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                child: Text(item.name,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w600)),
                               ),
                               Text(
                                 'QAR ${item.value.toStringAsFixed(2)}',
-                                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.red),
                               ),
                             ],
                           ),
@@ -1097,19 +1148,34 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 );
               }
               final data = snapshot.data!;
-              if (_selectedPurchaseIngredientId == null &&
-                  data.ingredients.isNotEmpty) {
+              final purchaseIngredientItems = SafeDropdown.uniqueItems(
+                data.ingredients.map(
+                  (i) => DropdownMenuItem<String>(
+                    value: i.id,
+                    child: Text(i.name),
+                  ),
+                ),
+              );
+              final safePurchaseIngredientId = SafeDropdown.value(
+                _selectedPurchaseIngredientId,
+                purchaseIngredientItems,
+              );
+              if (safePurchaseIngredientId == null &&
+                  purchaseIngredientItems.isNotEmpty) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _selectedPurchaseIngredientId == null) {
-                    setState(
-                      () => _selectedPurchaseIngredientId =
-                          data.ingredients.first.id,
+                  if (mounted) {
+                    final currentValue = SafeDropdown.value(
+                      _selectedPurchaseIngredientId,
+                      purchaseIngredientItems,
                     );
+                    if (currentValue != null) return;
+                    setState(() => _selectedPurchaseIngredientId =
+                        SafeDropdown.fallbackValue(purchaseIngredientItems));
                   }
                 });
               }
 
-              final selectedIngredientId = _selectedPurchaseIngredientId;
+              final selectedIngredientId = safePurchaseIngredientId;
               final ingredientSupplierCosts = selectedIngredientId == null
                   ? <_SupplierCostPoint>[]
                   : (data.ingredientPriceBySupplier[selectedIngredientId] ??
@@ -1271,12 +1337,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                             labelText: 'Select Ingredient',
                             border: OutlineInputBorder(),
                           ),
-                          items: data.ingredients
-                              .map((i) => DropdownMenuItem<String>(
-                                    value: i.id,
-                                    child: Text(i.name),
-                                  ))
-                              .toList(),
+                          items: purchaseIngredientItems,
                           onChanged: (v) =>
                               setState(() => _selectedPurchaseIngredientId = v),
                         ),
@@ -1428,7 +1489,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           ),
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: height != null ? SizedBox(height: height, child: child) : child,
+            child:
+                height != null ? SizedBox(height: height, child: child) : child,
           ),
         ),
       ),
@@ -1462,20 +1524,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     required DateTime end,
   }) async {
     if (branchIds.isEmpty) return [];
-    Query<Map<String, dynamic>> q = FirebaseFirestore.instance
-        .collection('Orders')
-        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end));
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-    final snap = await q.orderBy('timestamp', descending: true).get();
-    return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final docs = await _getOrderDocsForRange(branchIds, start, end);
+    return docs.map((d) => {'id': d.id, ...d.data()}).toList();
   }
 
   Future<_InventoryAnalyticsData> _loadInventoryAnalytics(
@@ -1503,17 +1553,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     final totalValue = ingredients.fold<double>(
       0.0,
       (sum, i) {
-        final currentStock = i.getStock(branchIds.isNotEmpty ? branchIds.first : "default");
+        final currentStock =
+            i.getStock(branchIds.isNotEmpty ? branchIds.first : "default");
         final value = currentStock * i.costPerUnit;
-        
-        final threshold = i.getMinThreshold(branchIds.isNotEmpty ? branchIds.first : "default");
+
+        final threshold = i.getMinThreshold(
+            branchIds.isNotEmpty ? branchIds.first : "default");
         if (currentStock <= threshold) {
           lowStockCount++;
         }
-        
+
         final category = i.category ?? 'Uncategorized';
         stockByCategory[category] = (stockByCategory[category] ?? 0) + value;
-        
+
         return sum + value;
       },
     );
@@ -1574,8 +1626,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             !usedInRange.contains(i.id))
         .map((i) {
       final lastUsed = latestDeduction[i.id];
-      final days =
-          lastUsed == null ? null : DateTime.now().difference(lastUsed).inDays;
+      final days = lastUsed == null
+          ? null
+          : TimeUtils.nowQatar().difference(lastUsed).inDays;
       return _DeadStockRow(
         name: i.name,
         currentStock:
@@ -1639,17 +1692,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       start: _dateRange.start,
       end: _dateRange.end,
     );
-    Query<Map<String, dynamic>> menuQuery =
-        FirebaseFirestore.instance.collection('menu_items');
-    if (branchIds.length == 1) {
-      menuQuery = menuQuery.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      menuQuery = menuQuery.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-    final menuItemsSnap = await menuQuery.get();
+    final menuItemDocs = await _getDocsForBranchScope(
+      FirebaseFirestore.instance.collection('menu_items'),
+      branchIds,
+    );
     final menuById = <String, Map<String, dynamic>>{
-      for (final d in menuItemsSnap.docs) d.id: d.data(),
+      for (final d in menuItemDocs) d.id: d.data(),
     };
 
     final recipeIds = menuById.values
@@ -1683,16 +1731,26 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             (item['price'] as num?)?.toDouble() ??
             0.0;
         final menu = menuById[menuItemId];
-        final recipeId = (menu?['recipeId'] ?? '').toString();
-        if (recipeId.isEmpty || !recipeById.containsKey(recipeId)) continue;
-        final recipeCost = (recipeById[recipeId]!.totalCost) * qty;
+
+        // ✅ Use persisted dishCost if available, otherwise fallback to recipe cost
+        double recipeCost = 0.0;
+        if (menu != null && menu.containsKey('dishCost')) {
+          recipeCost = ((menu['dishCost'] as num?)?.toDouble() ?? 0.0) * qty;
+        } else {
+          final recipeId = (menu?['recipeId'] ?? '').toString();
+          if (recipeId.isNotEmpty && recipeById.containsKey(recipeId)) {
+            recipeCost = (recipeById[recipeId]!.totalCost) * qty;
+          }
+        }
+
         final revenue = unitPrice * qty;
         foodCostByDay[day] = (foodCostByDay[day] ?? 0.0) + recipeCost;
         revenueByDay[day] = (revenueByDay[day] ?? 0.0) + revenue;
         qtyByDay[day] = (qtyByDay[day] ?? 0) + qty;
-        
+
         final profit = revenue - recipeCost;
-        profitabilityByItem[itemName] = (profitabilityByItem[itemName] ?? 0) + profit;
+        profitabilityByItem[itemName] =
+            (profitabilityByItem[itemName] ?? 0) + profit;
       }
     }
 
@@ -2060,17 +2118,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     if (branchIds.isEmpty) return const _FoodCostSummary(foodCostTotal: 0.0);
     final recipeService = Provider.of<RecipeService>(context, listen: false);
     final orders = await _getOrdersForRange(branchIds, start: start, end: end);
-    Query<Map<String, dynamic>> menuQuery =
-        FirebaseFirestore.instance.collection('menu_items');
-    if (branchIds.length == 1) {
-      menuQuery = menuQuery.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      menuQuery = menuQuery.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-    final menuItemsSnap = await menuQuery.get();
+    final menuItemDocs = await _getDocsForBranchScope(
+      FirebaseFirestore.instance.collection('menu_items'),
+      branchIds,
+    );
     final menuById = <String, Map<String, dynamic>>{
-      for (final d in menuItemsSnap.docs) d.id: d.data(),
+      for (final d in menuItemDocs) d.id: d.data(),
     };
     final recipeIds = menuById.values
         .map((m) => (m['recipeId'] ?? '').toString())
@@ -2090,9 +2143,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             (item['menuItemId'] ?? item['itemId'] ?? '').toString();
         final qty = (item['quantity'] as num?)?.toInt() ?? 1;
         final menu = menuById[menuItemId];
-        final recipeId = (menu?['recipeId'] ?? '').toString();
-        if (recipeId.isEmpty || !recipeById.containsKey(recipeId)) continue;
-        total += recipeById[recipeId]!.totalCost * qty;
+
+        // ✅ Use persisted dishCost if available
+        if (menu != null && menu.containsKey('dishCost')) {
+          total += ((menu['dishCost'] as num?)?.toDouble() ?? 0.0) * qty;
+        } else {
+          final recipeId = (menu?['recipeId'] ?? '').toString();
+          if (recipeId.isNotEmpty && recipeById.containsKey(recipeId)) {
+            total += recipeById[recipeId]!.totalCost * qty;
+          }
+        }
       }
     }
     return _FoodCostSummary(foodCostTotal: total);
@@ -2158,7 +2218,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         labelColor: Theme.of(context).colorScheme.primary,
         unselectedLabelColor: Colors.white.withOpacity(0.85),
         labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-        unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+        unselectedLabelStyle:
+            const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
         dividerColor: Colors.transparent,
         padding: EdgeInsets.zero,
         labelPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -2216,7 +2277,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.location_on_rounded, size: 16, color: Colors.white),
+            const Icon(Icons.location_on_rounded,
+                size: 16, color: Colors.white),
             const SizedBox(width: 6),
             Text(
               branchFilter.selectedBranchId == null
@@ -2420,13 +2482,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              Expanded(child: _buildDatePresetChip('Last 24h', const Duration(hours: 24))),
+              Expanded(
+                  child: _buildDatePresetChip(
+                      'Last 24h', const Duration(hours: 24))),
               const SizedBox(width: 8),
-              Expanded(child: _buildDatePresetChip('Last 7 Days', const Duration(days: 7))),
+              Expanded(
+                  child: _buildDatePresetChip(
+                      'Last 7 Days', const Duration(days: 7))),
               const SizedBox(width: 8),
-              Expanded(child: _buildDatePresetChip('Last 15 Days', const Duration(days: 15))),
+              Expanded(
+                  child: _buildDatePresetChip(
+                      'Last 15 Days', const Duration(days: 15))),
               const SizedBox(width: 8),
-              Expanded(child: _buildDatePresetChip('Last 30 Days', const Duration(days: 30))),
+              Expanded(
+                  child: _buildDatePresetChip(
+                      'Last 30 Days', const Duration(days: 30))),
             ],
           ),
         ),
@@ -2458,7 +2528,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       context: context,
                       initialDateRange: _dateRange,
                       firstDate: DateTime(2020),
-                      lastDate: DateTime.now().add(const Duration(days: 1)),
+                      lastDate:
+                          TimeUtils.nowQatar().add(const Duration(days: 1)),
                       builder: (context, child) {
                         return Theme(
                           data: Theme.of(context).copyWith(
@@ -2526,8 +2597,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   onTap: () {
                     setState(() {
                       _dateRange = DateTimeRange(
-                        start: DateTime.now().subtract(const Duration(days: 7)),
-                        end: DateTime.now(),
+                        start: TimeUtils.nowQatar()
+                            .subtract(const Duration(days: 7)),
+                        end: TimeUtils.nowQatar(),
                       );
                     });
                   },
@@ -2546,7 +2618,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Widget _buildDatePresetChip(String label, Duration duration) {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final presetStart = now.subtract(duration);
     final isSelected = _dateRange.start.day == presetStart.day &&
         _dateRange.start.month == presetStart.month &&
@@ -2578,29 +2650,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Widget _buildAOVCard(List<String> branchIds) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('Orders')
-          .where('timestamp', isGreaterThanOrEqualTo: _dateRange.start)
-          .where('timestamp', isLessThanOrEqualTo: _dateRange.end)
-          .snapshots(),
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      stream: _getOrderDocsStream(branchIds),
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const SizedBox.shrink();
-        final allOrders = snapshot.data!.docs;
-        
-        // Filter by branch
-        final orders = allOrders.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
-          final docBranchIds = (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
-          return branchIds.any((id) => docBranchIds.contains(id));
-        }).toList();
+        final orders = snapshot.data ?? [];
 
         if (orders.isEmpty) return const SizedBox.shrink();
 
         double totalRevenue = 0;
         int activeOrders = 0;
         for (var doc in orders) {
-          final data = doc.data() as Map<String, dynamic>;
+          final data = doc.data();
           if (data['status'] == 'cancelled') continue;
           totalRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
           activeOrders++;
@@ -2619,14 +2680,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Widget _buildAnalyticsOverviewCards(List<String> branchIds) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: _getOrdersQuery(branchIds).snapshots(),
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      stream: _getOrderDocsStream(branchIds),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
         }
 
-        final orders = snapshot.data?.docs ?? [];
+        final orders = snapshot.data ?? [];
         final totalOrders = orders.length;
 
         // Define completed statuses for revenue calculation
@@ -2636,12 +2697,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         int cancelledCount = 0;
         int refundedCount = 0;
         int completedCount = 0;
-        List<QueryDocumentSnapshot> cancelledOrders = [];
-        List<QueryDocumentSnapshot> refundedOrders = [];
-        List<QueryDocumentSnapshot> completedOrders = [];
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> cancelledOrders = [];
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> refundedOrders = [];
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> completedOrders = [];
 
         for (var doc in orders) {
-          final data = doc.data() as Map<String, dynamic>;
+          final data = doc.data();
           final status = (data['status'] as String?)?.toLowerCase() ?? '';
           if (status == 'cancelled') {
             cancelledCount++;
@@ -2659,7 +2720,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         final totalRevenue = orders.fold<double>(
           0,
           (sum, doc) {
-            final data = doc.data() as Map<String, dynamic>;
+            final data = doc.data();
             final status = (data['status'] as String?)?.toLowerCase() ?? '';
             if (completedStatuses.contains(status)) {
               return sum + ((data['totalAmount'] as num?)?.toDouble() ?? 0);
@@ -2793,13 +2854,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         if (!snapshot.hasData) return const SizedBox.shrink();
 
         final prevRevenue = snapshot.data!;
-        return StreamBuilder<QuerySnapshot>(
-          stream: _getOrdersQuery(branchIds).snapshots(),
+        return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+          stream: _getOrderDocsStream(branchIds),
           builder: (context, currentSnap) {
-            final currentRevenue = (currentSnap.data?.docs ?? []).fold<double>(0, (sum, doc) {
-              final data = doc.data() as Map<String, dynamic>;
+            final currentRevenue =
+                (currentSnap.data ?? []).fold<double>(0, (sum, doc) {
+              final data = doc.data();
               final status = (data['status'] as String?)?.toLowerCase() ?? '';
-              const completedStatuses = {'delivered', 'paid', 'collected', 'served'};
+              const completedStatuses = {
+                'delivered',
+                'paid',
+                'collected',
+                'served'
+              };
               if (!completedStatuses.contains(status)) return sum;
               return sum + ((data['totalAmount'] as num?)?.toDouble() ?? 0);
             });
@@ -2814,14 +2881,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  colors: isPositive 
-                    ? [Colors.green.shade700, Colors.green.shade500]
-                    : [Colors.red.shade700, Colors.red.shade500],
+                  colors: isPositive
+                      ? [Colors.green.shade700, Colors.green.shade500]
+                      : [Colors.red.shade700, Colors.red.shade500],
                 ),
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: (isPositive ? Colors.green : Colors.red).withOpacity(0.3),
+                    color: (isPositive ? Colors.green : Colors.red)
+                        .withOpacity(0.3),
                     blurRadius: 12,
                     offset: const Offset(0, 6),
                   ),
@@ -2897,21 +2965,22 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Widget _buildCustomerRetentionCard(List<String> branchIds) {
     return _buildChartCard(
       height: 200,
-      child: StreamBuilder<QuerySnapshot>(
-        stream: _getOrdersQuery(branchIds).snapshots(),
+      child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+        stream: _getOrderDocsStream(branchIds),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
 
-          final orders = snapshot.data?.docs ?? [];
+          final orders = snapshot.data ?? [];
           final userOrderCounts = <String, int>{};
 
           for (var doc in orders) {
-            final data = doc.data() as Map<String, dynamic>;
-            final userId = data['userId'] as String? ?? 
-                         data['customerPhone'] as String? ?? 
-                         data['userEmail'] as String? ?? '';
+            final data = doc.data();
+            final userId = data['userId'] as String? ??
+                data['customerPhone'] as String? ??
+                data['userEmail'] as String? ??
+                '';
             if (userId.isNotEmpty) {
               userOrderCounts[userId] = (userOrderCounts[userId] ?? 0) + 1;
             }
@@ -2920,8 +2989,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           int repeatCount = 0;
           int newCount = 0;
           userOrderCounts.forEach((_, count) {
-            if (count > 1) repeatCount++;
-            else newCount++;
+            if (count > 1)
+              repeatCount++;
+            else
+              newCount++;
           });
 
           final total = repeatCount + newCount;
@@ -2937,7 +3008,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   children: [
                     const Text(
                       'Customer Retention',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -2949,7 +3021,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       children: [
                         _buildRetentionMetric('New', newCount, Colors.blue),
                         const SizedBox(width: 24),
-                        _buildRetentionMetric('Returning', repeatCount, Colors.deepPurple),
+                        _buildRetentionMetric(
+                            'Returning', repeatCount, Colors.deepPurple),
                       ],
                     ),
                   ],
@@ -2962,7 +3035,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     PieSeries<_PieData, String>(
                       dataSource: [
                         _PieData('New', newCount.toDouble(), Colors.blue),
-                        _PieData('Returning', repeatCount.toDouble(), Colors.deepPurple),
+                        _PieData('Returning', repeatCount.toDouble(),
+                            Colors.deepPurple),
                       ],
                       xValueMapper: (_PieData data, _) => data.xData,
                       yValueMapper: (_PieData data, _) => data.yData,
@@ -2985,27 +3059,25 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       children: [
         Text(
           label,
-          style: TextStyle(color: Colors.grey[500], fontSize: 11, fontWeight: FontWeight.bold),
+          style: TextStyle(
+              color: Colors.grey[500],
+              fontSize: 11,
+              fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 4),
         Text(
           value.toString(),
-          style: TextStyle(color: color, fontSize: 20, fontWeight: FontWeight.w900),
+          style: TextStyle(
+              color: color, fontSize: 20, fontWeight: FontWeight.w900),
         ),
       ],
     );
   }
 
-  Future<double> _getTotalRevenueForRange(List<String> branchIds, DateTime start, DateTime end) async {
-    if (branchIds.isEmpty) return 0;
-    final query = FirebaseFirestore.instance
-        .collection('Orders')
-        .where('branchIds', arrayContainsAny: branchIds)
-        .where('timestamp', isGreaterThanOrEqualTo: start)
-        .where('timestamp', isLessThanOrEqualTo: end);
-    
-    final snap = await query.get();
-    return snap.docs.fold<double>(0, (sum, doc) {
+  Future<double> _getTotalRevenueForRange(
+      List<String> branchIds, DateTime start, DateTime end) async {
+    final orders = await _getOrderDocsForRange(branchIds, start, end);
+    return orders.fold<double>(0, (sum, doc) {
       final data = doc.data();
       final status = (data['status'] as String?)?.toLowerCase() ?? '';
       const completedStatuses = {'delivered', 'paid', 'collected', 'served'};
@@ -3026,8 +3098,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           ),
           const SizedBox(height: 16),
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: _getOrdersQuery(branchIds).snapshots(),
+            child: StreamBuilder<
+                List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+              stream: _getOrderDocsStream(branchIds),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
@@ -3036,15 +3109,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 final methodCounts = <String, double>{};
                 double totalRev = 0;
 
-                for (var doc in snapshot.data?.docs ?? []) {
-                  final data = doc.data() as Map<String, dynamic>;
-                  final status = (data['status'] as String?)?.toLowerCase() ?? '';
-                  const completedStatuses = {'delivered', 'paid', 'collected', 'served'};
+                for (var doc in snapshot.data ?? []) {
+                  final data = doc.data();
+                  final status =
+                      (data['status'] as String?)?.toLowerCase() ?? '';
+                  const completedStatuses = {
+                    'delivered',
+                    'paid',
+                    'collected',
+                    'served'
+                  };
                   if (!completedStatuses.contains(status)) continue;
 
-                  final method = (data['paymentMethod'] as String?)?.toLowerCase() ?? 'unknown';
+                  final method =
+                      (data['paymentMethod'] as String?)?.toLowerCase() ??
+                          'unknown';
                   final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
-                  
+
                   methodCounts[method] = (methodCounts[method] ?? 0) + amount;
                   totalRev += amount;
                 }
@@ -3058,22 +3139,22 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
                 final chartData = methodCounts.entries
                     .map((e) => _PieData(
-                        e.key.toUpperCase(), 
-                        e.value, 
-                        _getPaymentColor(e.key)))
+                        e.key.toUpperCase(), e.value, _getPaymentColor(e.key)))
                     .toList();
 
                 return SfCircularChart(
-                  legend: const Legend(isVisible: true, position: LegendPosition.right),
+                  legend: const Legend(
+                      isVisible: true, position: LegendPosition.right),
                   series: <CircularSeries>[
                     DoughnutSeries<_PieData, String>(
                       dataSource: chartData,
                       xValueMapper: (_PieData data, _) => data.xData,
                       yValueMapper: (_PieData data, _) => data.yData,
                       pointColorMapper: (_PieData data, _) => data.color,
-                      dataLabelMapper: (_PieData data, _) => 
-                        '${(data.yData / totalRev * 100).toStringAsFixed(0)}%',
-                      dataLabelSettings: const DataLabelSettings(isVisible: true),
+                      dataLabelMapper: (_PieData data, _) =>
+                          '${(data.yData / totalRev * 100).toStringAsFixed(0)}%',
+                      dataLabelSettings:
+                          const DataLabelSettings(isVisible: true),
                       innerRadius: '65%',
                     ),
                   ],
@@ -3098,16 +3179,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           ),
           const SizedBox(height: 16),
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: _getOrdersQuery(branchIds).snapshots(),
+            child: StreamBuilder<
+                List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+              stream: _getOrderDocsStream(branchIds),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
                 }
 
                 final hourlyCounts = List.generate(24, (index) => 0);
-                for (var doc in snapshot.data?.docs ?? []) {
-                  final data = doc.data() as Map<String, dynamic>;
+                for (var doc in snapshot.data ?? []) {
+                  final data = doc.data();
                   final timestamp = data['timestamp'] as Timestamp?;
                   if (timestamp != null) {
                     final hour = timestamp.toDate().hour;
@@ -3115,25 +3197,27 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   }
                 }
 
-                final chartData = List.generate(24, (i) => 
-                  _TimeValuePoint(
-                    date: DateTime.now(), 
-                    label: '${i.toString().padLeft(2, '0')}:00', 
-                    value: hourlyCounts[i].toDouble()
-                  )
-                );
+                final chartData = List.generate(
+                    24,
+                    (i) => _TimeValuePoint(
+                        date: TimeUtils.nowQatar(),
+                        label: '${i.toString().padLeft(2, '0')}:00',
+                        value: hourlyCounts[i].toDouble()));
 
                 return SfCartesianChart(
                   plotAreaBorderWidth: 0,
-                  primaryXAxis: CategoryAxis(majorGridLines: const MajorGridLines(width: 0)),
-                  primaryYAxis: NumericAxis(majorGridLines: const MajorGridLines(width: 0.5)),
+                  primaryXAxis: CategoryAxis(
+                      majorGridLines: const MajorGridLines(width: 0)),
+                  primaryYAxis: NumericAxis(
+                      majorGridLines: const MajorGridLines(width: 0.5)),
                   series: <CartesianSeries>[
                     ColumnSeries<_TimeValuePoint, String>(
                       dataSource: chartData,
                       xValueMapper: (p, _) => p.label,
                       yValueMapper: (p, _) => p.value,
                       color: Colors.deepPurple,
-                      borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+                      borderRadius:
+                          const BorderRadius.vertical(top: Radius.circular(4)),
                     ),
                   ],
                 );
@@ -3165,15 +3249,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           const SizedBox(height: 16),
           Expanded(
             child: SfCircularChart(
-              legend: const Legend(isVisible: true, position: LegendPosition.right),
+              legend:
+                  const Legend(isVisible: true, position: LegendPosition.right),
               series: <CircularSeries>[
                 DoughnutSeries<_PieData, String>(
                   dataSource: chartData,
                   xValueMapper: (_PieData data, _) => data.xData,
                   yValueMapper: (_PieData data, _) => data.yData,
                   pointColorMapper: (_PieData data, _) => data.color,
-                  dataLabelMapper: (_PieData data, _) => 
-                    '${(data.yData / total * 100).toStringAsFixed(0)}%',
+                  dataLabelMapper: (_PieData data, _) =>
+                      '${(data.yData / total * 100).toStringAsFixed(0)}%',
                   dataLabelSettings: const DataLabelSettings(isVisible: true),
                   innerRadius: '65%',
                 ),
@@ -3202,8 +3287,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
   Color _getCategoryColor(String category) {
     final colors = [
-      Colors.blue, Colors.green, Colors.orange, Colors.purple, 
-      Colors.teal, Colors.pink, Colors.indigo, Colors.amber
+      Colors.blue,
+      Colors.green,
+      Colors.orange,
+      Colors.purple,
+      Colors.teal,
+      Colors.pink,
+      Colors.indigo,
+      Colors.amber
     ];
     return colors[category.hashCode % colors.length];
   }
@@ -3764,21 +3855,28 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     color: Colors.green.withOpacity(0.1),
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.star_rounded, color: Colors.green, size: 16),
+                  child: const Icon(Icons.star_rounded,
+                      color: Colors.green, size: 16),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(item.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      Text('Net Profit Contribution', style: TextStyle(color: Colors.grey[500], fontSize: 11)),
+                      Text(item.name,
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                      Text('Net Profit Contribution',
+                          style:
+                              TextStyle(color: Colors.grey[500], fontSize: 11)),
                     ],
                   ),
                 ),
                 Text(
                   'QAR ${item.value.toStringAsFixed(0)}',
-                  style: const TextStyle(fontWeight: FontWeight.w900, color: Colors.green, fontSize: 16),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      color: Colors.green,
+                      fontSize: 16),
                 ),
               ],
             ),
@@ -3859,14 +3957,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         padding: const EdgeInsets.all(20),
         child: SizedBox(
           height: 300,
-          child: StreamBuilder<QuerySnapshot>(
-            stream: _getOrdersQuery(branchIds).snapshots(),
+          child:
+              StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+            stream: _getOrderDocsStream(branchIds),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
 
-              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+              final orders = snapshot.data ?? [];
+              if (orders.isEmpty) {
                 return _buildEmptyState(
                   icon: Icons.bar_chart_outlined,
                   message: 'No sales data available for this range.',
@@ -3874,11 +3974,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               }
 
               // Aggregate sales by day
-              final ordersByDay =
-                  snapshot.data!.docs.fold<Map<DateTime, double>>(
+              final ordersByDay = orders.fold<Map<DateTime, double>>(
                 {},
                 (map, doc) {
-                  final data = doc.data() as Map<String, dynamic>;
+                  final data = doc.data();
                   final timestamp = data['timestamp'] as Timestamp;
                   final date = timestamp.toDate();
                   final day = DateTime(date.year, date.month, date.day);
@@ -3977,14 +4076,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       ),
       child: Padding(
         padding: const EdgeInsets.all(20),
-        child: StreamBuilder<QuerySnapshot>(
-          stream: _getOrdersQuery(branchIds).snapshots(),
+        child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+          stream: _getOrderDocsStream(branchIds),
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(child: CircularProgressIndicator());
             }
 
-            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+            final orders = snapshot.data ?? [];
+            if (orders.isEmpty) {
               return _buildEmptyState(
                 icon: Icons.restaurant_menu_outlined,
                 message: 'No items sold in selected range.',
@@ -4001,8 +4101,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             final itemCounts = <String, int>{};
             final itemRevenue = <String, double>{};
 
-            for (var doc in snapshot.data!.docs) {
-              final data = doc.data() as Map<String, dynamic>;
+            for (var doc in orders) {
+              final data = doc.data();
               final status = (data['status'] as String?)?.toLowerCase() ?? '';
 
               // Skip non-completed orders
@@ -4158,14 +4258,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         padding: const EdgeInsets.all(20),
         child: SizedBox(
           height: 300,
-          child: StreamBuilder<QuerySnapshot>(
-            stream: _getOrdersQuery(branchIds).snapshots(),
+          child:
+              StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+            stream: _getOrderDocsStream(branchIds),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
 
-              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+              final orders = snapshot.data ?? [];
+              if (orders.isEmpty) {
                 return _buildEmptyState(
                   icon: Icons.pie_chart_outline,
                   message: 'No order type data for the selected range.',
@@ -4182,12 +4284,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               };
               int totalOrders = 0;
 
-              for (var doc in snapshot.data!.docs) {
-                final data = doc.data() as Map<String, dynamic>;
+              for (var doc in orders) {
+                final data = doc.data();
                 String rawOrderType =
                     (data['Order_type'] as String?) ?? 'unknown';
-                String orderSource =
-                    (data['orderSource'] as String?) ?? '';
+                String orderSource = (data['orderSource'] as String?) ?? '';
                 String cleanedRaw = rawOrderType.trim().toLowerCase();
                 String normalizedKey;
 
@@ -4306,7 +4407,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 shape: BoxShape.circle,
                 border: Border.all(color: Colors.deepPurple.withOpacity(0.1)),
               ),
-              child: Icon(icon, size: 44, color: Colors.deepPurple.withOpacity(0.3)),
+              child: Icon(icon,
+                  size: 44, color: Colors.deepPurple.withOpacity(0.3)),
             ),
             const SizedBox(height: 20),
             Text(
@@ -4325,29 +4427,186 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     );
   }
 
-  Query<Map<String, dynamic>> _getOrdersQuery(List<String> branchIds) {
+  Query<Map<String, dynamic>> _buildOrdersBaseQuery(
+      {DateTime? start, DateTime? end}) {
     Query<Map<String, dynamic>> query = FirebaseFirestore.instance
         .collection('Orders')
         .where('timestamp',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(_dateRange.start))
+            isGreaterThanOrEqualTo:
+                Timestamp.fromDate(start ?? _dateRange.start))
         .where('timestamp',
-            isLessThanOrEqualTo: Timestamp.fromDate(_dateRange.end));
-
-    // Filter by branch - arrayContainsAny supports up to 30 values
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        query = query.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    query = query.orderBy('timestamp', descending: true);
+            isLessThanOrEqualTo: Timestamp.fromDate(end ?? _dateRange.end));
 
     if (_selectedOrderType != 'all') {
       query = query.where('Order_type', isEqualTo: _selectedOrderType);
     }
+
     return query;
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _getOrderDocsStream(
+      List<String> branchIds) {
+    final normalizedBranchIds = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final baseQuery = _buildOrdersBaseQuery();
+
+    if (normalizedBranchIds.isEmpty) {
+      return baseQuery
+          .orderBy('timestamp', descending: true)
+          .snapshots()
+          .map((snapshot) => snapshot.docs);
+    }
+
+    if (normalizedBranchIds.length == 1) {
+      return baseQuery
+          .where('branchIds', arrayContains: normalizedBranchIds.first)
+          .orderBy('timestamp', descending: true)
+          .snapshots()
+          .map((snapshot) => snapshot.docs);
+    }
+
+    final streams =
+        <Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>>[];
+    for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+      final end = (i + 10) > normalizedBranchIds.length
+          ? normalizedBranchIds.length
+          : i + 10;
+      final chunk = normalizedBranchIds.sublist(i, end);
+      streams.add(
+        baseQuery
+            .where('branchIds', arrayContainsAny: chunk)
+            .orderBy('timestamp', descending: true)
+            .snapshots()
+            .map((snapshot) => snapshot.docs),
+      );
+    }
+
+    return Rx.combineLatestList(streams).map((chunks) {
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final docs in chunks) {
+        for (final doc in docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+      final docs = docsById.values.toList()
+        ..sort((a, b) => _compareOrderDocsByTimestamp(a, b));
+      return docs;
+    });
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _getOrderDocsForRange(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final normalizedBranchIds = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final baseQuery = _buildOrdersBaseQuery(start: start, end: end);
+
+    if (normalizedBranchIds.isEmpty) {
+      final snapshot =
+          await baseQuery.orderBy('timestamp', descending: true).get();
+      return snapshot.docs;
+    }
+
+    if (normalizedBranchIds.length == 1) {
+      final snapshot = await baseQuery
+          .where('branchIds', arrayContains: normalizedBranchIds.first)
+          .orderBy('timestamp', descending: true)
+          .get();
+      return snapshot.docs;
+    }
+
+    final futures = <Future<QuerySnapshot<Map<String, dynamic>>>>[];
+    for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+      final endIndex = (i + 10) > normalizedBranchIds.length
+          ? normalizedBranchIds.length
+          : i + 10;
+      futures.add(
+        baseQuery
+            .where('branchIds',
+                arrayContainsAny: normalizedBranchIds.sublist(i, endIndex))
+            .orderBy('timestamp', descending: true)
+            .get(),
+      );
+    }
+
+    final snapshots = await Future.wait(futures);
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    for (final snapshot in snapshots) {
+      for (final doc in snapshot.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+    final docs = docsById.values.toList()
+      ..sort((a, b) => _compareOrderDocsByTimestamp(a, b));
+    return docs;
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _getDocsForBranchScope(
+    Query<Map<String, dynamic>> baseQuery,
+    List<String> branchIds,
+  ) async {
+    final normalizedBranchIds = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    if (normalizedBranchIds.isEmpty) {
+      final snapshot = await baseQuery.get();
+      return snapshot.docs;
+    }
+
+    if (normalizedBranchIds.length == 1) {
+      final snapshot = await baseQuery
+          .where('branchIds', arrayContains: normalizedBranchIds.first)
+          .get();
+      return snapshot.docs;
+    }
+
+    final futures = <Future<QuerySnapshot<Map<String, dynamic>>>>[];
+    for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+      final endIndex = (i + 10) > normalizedBranchIds.length
+          ? normalizedBranchIds.length
+          : i + 10;
+      futures.add(baseQuery
+          .where('branchIds',
+              arrayContainsAny: normalizedBranchIds.sublist(i, endIndex))
+          .get());
+    }
+
+    final snapshots = await Future.wait(futures);
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    for (final snapshot in snapshots) {
+      for (final doc in snapshot.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+    return docsById.values.toList();
+  }
+
+  int _compareOrderDocsByTimestamp(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    final aTimestamp = a.data()['timestamp'];
+    final bTimestamp = b.data()['timestamp'];
+    final aDate = aTimestamp is Timestamp
+        ? aTimestamp.toDate()
+        : DateTime.fromMillisecondsSinceEpoch(0);
+    final bDate = bTimestamp is Timestamp
+        ? bTimestamp.toDate()
+        : DateTime.fromMillisecondsSinceEpoch(0);
+    return bDate.compareTo(aDate);
   }
 
   Color _getOrderTypeColor(String orderType) {
@@ -4405,9 +4664,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       ),
       child: Padding(
         padding: const EdgeInsets.all(20),
-        child: StreamBuilder<QuerySnapshot>(
+        child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
           // Use branch-filtered query for consistency
-          stream: _getOrdersQuery(branchIds).snapshots(),
+          stream: _getOrderDocsStream(branchIds),
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return _buildEmptyState(
@@ -4419,7 +4678,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               return const Center(child: CircularProgressIndicator());
             }
 
-            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+            final orders = snapshot.data ?? [];
+            if (orders.isEmpty) {
               return _buildEmptyState(
                 icon: Icons.delivery_dining_outlined,
                 message: 'No delivery data for this range.',
@@ -4428,8 +4688,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
             // Aggregate by riderId - only count delivery orders with assigned riders
             final riderCounts = <String, int>{};
-            for (var doc in snapshot.data!.docs) {
-              final data = doc.data() as Map<String, dynamic>;
+            for (var doc in orders) {
+              final data = doc.data();
 
               // Use standardized normalization logic
               final rawType =
@@ -4601,14 +4861,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       ),
       child: Padding(
         padding: const EdgeInsets.all(20),
-        child: StreamBuilder<QuerySnapshot>(
-          stream: _getOrdersQuery(branchIds).snapshots(),
+        child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+          stream: _getOrderDocsStream(branchIds),
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(child: CircularProgressIndicator());
             }
 
-            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+            final orders = snapshot.data ?? [];
+            if (orders.isEmpty) {
               return _buildEmptyState(
                 icon: Icons.people_outline,
                 message: 'No customer data for this range.',
@@ -4616,8 +4877,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             }
 
             final customerData = <String, Map<String, dynamic>>{};
-            for (var doc in snapshot.data!.docs) {
-              final data = doc.data() as Map<String, dynamic>;
+            for (var doc in orders) {
+              final data = doc.data();
               final customerName = data['customerName'] as String? ??
                   data['customer_name'] as String? ??
                   'Unknown';
@@ -4743,6 +5004,30 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   // ── Import Graphs Feature ─────────────────────────────────────────────────
   /// Lets the user pick a CSV/Excel file and renders it as an interactive chart.
   Future<void> _showImportGraphDialog(BuildContext context) async {
+    final List<_ChartDataPoint> dataPoints = [];
+
+    double? parseGraphValue(dynamic raw) {
+      final text = raw?.toString().trim() ?? '';
+      if (text.isEmpty) return null;
+      final cleaned = text
+          .replaceAll(',', '')
+          .replaceAll(RegExp(r'[%\s]'), '')
+          .replaceAll(RegExp(r'[^0-9.\-]'), '');
+      if (cleaned.isEmpty || cleaned == '-' || cleaned == '.') return null;
+      return double.tryParse(cleaned);
+    }
+
+    void addImportedRows(Iterable<List<dynamic>> rows) {
+      for (final row in rows) {
+        if (row.length < 2) continue;
+        final label = row[0].toString().trim();
+        final value = parseGraphValue(row[1]);
+        if (label.isNotEmpty && value != null) {
+          dataPoints.add(_ChartDataPoint(label, value));
+        }
+      }
+    }
+
     // ── Step 1: Pick file ────────────────────────────────────────────────────
     FilePickerResult? result;
     try {
@@ -4753,10 +5038,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Could not open file picker: $e'),
-          backgroundColor: Colors.red,
-        ));
+        showAppErrorDialog(
+          context,
+          Exception('Could not open file picker: $e'),
+        );
       }
       return;
     }
@@ -4766,7 +5051,6 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     if (file.bytes == null) return;
 
     // ── Step 2: Parse data ───────────────────────────────────────────────────
-    final List<_ChartDataPoint> dataPoints = [];
     String chartTitle = file.name
         .replaceAll('.csv', '')
         .replaceAll('.xlsx', '')
@@ -4776,61 +5060,41 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final ext = (file.extension ?? '').toLowerCase();
       if (ext == 'csv') {
         final csvString = utf8.decode(file.bytes!);
-        final rows =
-            const CsvToListConverter(eol: '\n').convert(csvString);
-        // Skip header row if first cell is not numeric
-        bool skipFirst = rows.isNotEmpty &&
-            rows.first.isNotEmpty &&
-            double.tryParse(rows.first[0].toString()) == null;
-        for (int i = skipFirst ? 1 : 0; i < rows.length; i++) {
-          if (rows[i].length >= 2) {
-            final label = rows[i][0].toString().trim();
-            final value = double.tryParse(rows[i][1].toString().trim());
-            if (label.isNotEmpty && value != null) {
-              dataPoints.add(_ChartDataPoint(label, value));
-            }
-          }
-        }
+        final rows = const CsvToListConverter(shouldParseNumbers: false)
+            .convert(csvString);
+        addImportedRows(rows);
       } else {
         // Excel
         final xlsx = excel_lib.Excel.decodeBytes(file.bytes!);
-        final sheet = xlsx.tables.values.first;
-        bool skipFirst = sheet.rows.isNotEmpty &&
-            sheet.rows.first.isNotEmpty &&
-            double.tryParse(
-                    sheet.rows.first.first?.value?.toString() ?? '') ==
-                null;
-        for (int i = skipFirst ? 1 : 0;
-            i < sheet.rows.length;
-            i++) {
-          final row = sheet.rows[i];
-          if (row.length >= 2) {
-            final label = row[0]?.value?.toString().trim() ?? '';
-            final value =
-                double.tryParse(row[1]?.value?.toString().trim() ?? '');
-            if (label.isNotEmpty && value != null) {
-              dataPoints.add(_ChartDataPoint(label, value));
-            }
-          }
+        if (xlsx.tables.isEmpty) {
+          throw Exception('No sheets found in workbook.');
         }
+        final sheets = xlsx.tables.values
+            .where((sheet) => sheet.rows.any((row) => row.any((cell) =>
+                (cell?.value?.toString().trim().isNotEmpty ?? false))))
+            .toList();
+        if (sheets.isEmpty) {
+          throw Exception('No readable rows found in workbook.');
+        }
+        addImportedRows(sheets.first.rows.map(
+          (row) => row.map((cell) => cell?.value?.toString() ?? '').toList(),
+        ));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Failed to parse file: $e'),
-          backgroundColor: Colors.red,
-        ));
+        showAppErrorDialog(context, Exception('Failed to parse file: $e'));
       }
       return;
     }
 
     if (dataPoints.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'No valid data found. Ensure the file has 2 columns: Label, Value.'),
-          backgroundColor: Colors.orange,
-        ));
+        showAppErrorDialog(
+          context,
+          Exception(
+            'No valid data found. Ensure the file has 2 columns: Label, Value.',
+          ),
+        );
       }
       return;
     }
@@ -4848,296 +5112,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Future<void> _showExportDialog(BuildContext context) async {
-
-    DateTimeRange reportDateRange = _dateRange;
-    String reportOrderType = _selectedOrderType;
-    String exportFormat = 'pdf'; // Default to PDF
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.deepPurple.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(Icons.file_download_outlined,
-                      color: Colors.deepPurple, size: 28),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text(
-                    'Export Report',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
-                  ),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Configure your report settings below.',
-                    style: TextStyle(color: Colors.grey),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Export Format Selection
-                  const Text(
-                    'Export Format',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () =>
-                              setDialogState(() => exportFormat = 'pdf'),
-                          child: Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: exportFormat == 'pdf'
-                                  ? Colors.deepPurple.withOpacity(0.1)
-                                  : Colors.grey[100],
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: exportFormat == 'pdf'
-                                    ? Colors.deepPurple
-                                    : Colors.grey[300]!,
-                                width: exportFormat == 'pdf' ? 2 : 1,
-                              ),
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.picture_as_pdf,
-                                  color: exportFormat == 'pdf'
-                                      ? Colors.deepPurple
-                                      : Colors.grey[600],
-                                  size: 32,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'PDF',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: exportFormat == 'pdf'
-                                        ? Colors.deepPurple
-                                        : Colors.grey[600],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: InkWell(
-                          onTap: () =>
-                              setDialogState(() => exportFormat = 'excel'),
-                          child: Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: exportFormat == 'excel'
-                                  ? Colors.green.withOpacity(0.1)
-                                  : Colors.grey[100],
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: exportFormat == 'excel'
-                                    ? Colors.green
-                                    : Colors.grey[300]!,
-                                width: exportFormat == 'excel' ? 2 : 1,
-                              ),
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.table_chart,
-                                  color: exportFormat == 'excel'
-                                      ? Colors.green
-                                      : Colors.grey[600],
-                                  size: 32,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'Excel',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: exportFormat == 'excel'
-                                        ? Colors.green
-                                        : Colors.grey[600],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Date Range Selection
-                  const Text(
-                    'Date Range',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 8),
-                  InkWell(
-                    onTap: () async {
-                      final picked = await showDateRangePicker(
-                        context: context,
-                        initialDateRange: reportDateRange,
-                        firstDate: DateTime(2020),
-                        lastDate: DateTime.now().add(const Duration(days: 1)),
-                        builder: (context, child) {
-                          return Theme(
-                            data: Theme.of(context).copyWith(
-                              colorScheme: const ColorScheme.light(
-                                primary: Colors.deepPurple,
-                                onPrimary: Colors.white,
-                                onSurface: Colors.black87,
-                              ),
-                            ),
-                            child: child!,
-                          );
-                        },
-                      );
-                      if (picked != null) {
-                        setDialogState(() {
-                          reportDateRange = DateTimeRange(
-                            start: picked.start,
-                            end: DateTime(picked.end.year, picked.end.month,
-                                picked.end.day, 23, 59, 59),
-                          );
-                        });
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.deepPurple.withOpacity(0.05),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                            color: Colors.deepPurple.withOpacity(0.2)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.calendar_month,
-                              color: Colors.deepPurple),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              '${DateFormat('MMM dd, yyyy').format(reportDateRange.start)} - ${DateFormat('MMM dd, yyyy').format(reportDateRange.end)}',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w600, fontSize: 14),
-                            ),
-                          ),
-                          const Icon(Icons.edit,
-                              size: 18, color: Colors.deepPurple),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Order Type Selection
-                  const Text(
-                    'Order Type',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _buildOrderTypeChip('all', 'All', reportOrderType, (val) {
-                        setDialogState(() => reportOrderType = val);
-                      }),
-                      _buildOrderTypeChip(
-                          'delivery', 'Delivery', reportOrderType, (val) {
-                        setDialogState(() => reportOrderType = val);
-                      }),
-                      _buildOrderTypeChip(
-                          'takeaway', 'Takeaway', reportOrderType, (val) {
-                        setDialogState(() => reportOrderType = val);
-                      }),
-                      _buildOrderTypeChip('dine_in', 'Dine In', reportOrderType,
-                          (val) {
-                        setDialogState(() => reportOrderType = val);
-                      }),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton.icon(
-                icon: Icon(
-                  exportFormat == 'pdf'
-                      ? Icons.picture_as_pdf
-                      : Icons.table_chart,
-                  size: 18,
-                ),
-                label: Text('Download ${exportFormat.toUpperCase()}'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor:
-                      exportFormat == 'pdf' ? Colors.deepPurple : Colors.green,
-                  foregroundColor: Colors.white,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  if (exportFormat == 'pdf') {
-                    await _generatePdfReportWithParams(
-                        reportDateRange, reportOrderType);
-                  } else {
-                    await _generateExcelReportWithParams(
-                        reportDateRange, reportOrderType);
-                  }
-                },
-              ),
-            ],
-          );
-        },
-      ),
+    await ExportReportDialog.show(
+      context,
+      initialDateRange: _dateRange,
+      preSelectedSections: const {
+        'sales_summary',
+        'order_details',
+        'revenue_by_source',
+        'aggregator_summary',
+        'revenue_by_branch',
+        'item_wise_sales',
+      },
     );
   }
 
-  Widget _buildOrderTypeChip(
-      String value, String label, String selected, Function(String) onSelect) {
-    final isSelected = value == selected;
-    return ChoiceChip(
-      label: Text(label),
-      selected: isSelected,
-      selectedColor: Colors.deepPurple,
-      backgroundColor: Colors.grey[200],
-      labelStyle: TextStyle(
-        color: isSelected ? Colors.white : Colors.deepPurple,
-        fontWeight: FontWeight.w600,
-      ),
-      onSelected: (_) => onSelect(value),
-    );
-  }
-
+  // ignore: unused_element
   Future<void> _generatePdfReportWithParams(
       DateTimeRange reportDateRange, String reportOrderType) async {
     // Show loading indicator
@@ -5342,26 +5331,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               })
           .toList();
 
-      // Count cancelled, refunded orders; aggregate tax & discount
+      // Count cancelled, refunded orders; aggregate discount
       int cancelledCount = 0;
       int refundedCount = 0;
-      double totalTax = 0;
       double totalDiscount = 0;
       for (var doc in orders) {
         final data = doc.data();
         final status = (data['status'] as String?)?.toLowerCase() ?? '';
         if (status == 'cancelled') cancelledCount++;
         if (status == 'refunded') refundedCount++;
-        totalTax += (data['tax'] as num?)?.toDouble() ??
-            (data['taxAmount'] as num?)?.toDouble() ?? 0.0;
         totalDiscount += (data['discountAmount'] as num?)?.toDouble() ??
-            (data['discount'] as num?)?.toDouble() ?? 0.0;
+            (data['discount'] as num?)?.toDouble() ??
+            0.0;
       }
 
       // Build raw orders list for PDF detail table
-      final rawOrdersList = orders
-          .map((d) => {...d.data(), 'docId': d.id})
-          .toList();
+      final rawOrdersList =
+          orders.map((d) => {...d.data(), 'docId': d.id}).toList();
 
       // Resolve branch label
       final branchLabel = branchFilter.selectedBranchId == null
@@ -5480,23 +5466,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         topWastedItems: topWastedItems,
         // Newly added for day-by-day breakdown & full order detail
         rawOrders: rawOrdersList,
-        totalTax: totalTax,
         totalDiscount: totalDiscount,
         branchLabel: branchLabel,
       );
     } catch (e) {
       if (mounted) Navigator.pop(context);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error generating report: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Error generating report: $e'),
         );
       }
     }
   }
 
+  // ignore: unused_element
   Future<void> _generateExcelReportWithParams(
       DateTimeRange reportDateRange, String reportOrderType) async {
     // Show loading indicator
@@ -5641,9 +5625,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           excel_lib.TextCellValue(
               // Fix: Firestore stores as 'paymentMethod' (camelCase)
               data['paymentMethod']?.toString() ??
-              data['payment_method']?.toString() ??
-              data['paymentType']?.toString() ??
-              'N/A'),
+                  data['payment_method']?.toString() ??
+                  data['paymentType']?.toString() ??
+                  'N/A'),
         ]);
       }
 
@@ -5850,7 +5834,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       if (fileBytes == null) throw Exception('Failed to generate Excel file');
 
       final fileName =
-          'Analytics_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.xlsx';
+          'Analytics_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.xlsx';
 
       // Save to temp directory first, then share
       final directory = await getApplicationDocumentsDirectory();
@@ -5891,11 +5875,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     } catch (e) {
       if (mounted) Navigator.pop(context);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error generating Excel report: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Error generating Excel report: $e'),
         );
       }
     }
@@ -5948,6 +5930,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                           data.totalSessions.toString(),
                           Icons.point_of_sale,
                           Colors.purple,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: _buildMetricCard(
+                          'Opening Float',
+                          'QAR ${data.totalOpeningBalance.toStringAsFixed(2)}',
+                          Icons.savings,
+                          Colors.orange,
                         ),
                       ),
                       const SizedBox(width: 16),
@@ -6057,7 +6048,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                           const SizedBox(height: 2),
                                           if (session.closedAt != null)
                                             Text(
-                                              'Closed: ${DateFormat('MMM dd, yyyy  h:mm a').format(session.closedAt!)}',
+                                              'Closed: ${DateFormat('MMM dd, yyyy  h:mm a').format(TimeUtils.getRestaurantTime(session.closedAt!))}',
                                               style: TextStyle(
                                                   color: Colors.grey[600],
                                                   fontSize: 11),
@@ -6074,6 +6065,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                           style: const TextStyle(
                                               fontWeight: FontWeight.bold,
                                               fontSize: 14),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Opening: QAR ${session.openingBalance.toStringAsFixed(2)}',
+                                          style: TextStyle(
+                                              color: Colors.grey[600],
+                                              fontSize: 12),
                                         ),
                                         const SizedBox(height: 4),
                                         Text(
@@ -6186,22 +6184,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       List<String> branchIds) async {
     if (branchIds.isEmpty) return _RegistersAnalyticsData.empty();
 
-    final query = await FirebaseFirestore.instance
-        .collection('pos_registers')
-        .where('openedAt',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(_dateRange.start))
-        .where('openedAt',
-            isLessThanOrEqualTo: Timestamp.fromDate(DateTime(
-                _dateRange.end.year,
-                _dateRange.end.month,
-                _dateRange.end.day,
-                23,
-                59,
-                59)))
-        .where('branchIds', arrayContainsAny: branchIds.take(10).toList())
-        .get();
+    final docs = await _getDocsForBranchScope(
+      FirebaseFirestore.instance
+          .collection('pos_registers')
+          .where('openedAt',
+              isGreaterThanOrEqualTo: Timestamp.fromDate(_dateRange.start))
+          .where('openedAt',
+              isLessThanOrEqualTo: Timestamp.fromDate(DateTime(
+                  _dateRange.end.year,
+                  _dateRange.end.month,
+                  _dateRange.end.day,
+                  23,
+                  59,
+                  59))),
+      branchIds,
+    );
 
-    final sessions = query.docs
+    final sessions = docs
         .map((doc) => _RegisterSessionPoint.fromFirestore(doc))
         .toList()
       ..sort((a, b) =>
@@ -6209,8 +6208,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
     double totalExpected = 0;
     double totalActual = 0;
+    double totalOpeningBalance = 0;
     int forceClosedCount = 0;
     for (var s in sessions) {
+      totalOpeningBalance += s.openingBalance;
       if (s.closedAt != null) {
         totalExpected += s.expectedBalance;
         totalActual += s.closingBalance;
@@ -6225,6 +6226,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       totalExpected: totalExpected,
       totalActual: totalActual,
       totalVariance: totalActual - totalExpected,
+      totalOpeningBalance: totalOpeningBalance,
       sessions: sessions,
       forceClosedCount: forceClosedCount,
     );
@@ -6278,12 +6280,13 @@ class _RegisterSessionPoint {
     final data = doc.data() as Map<String, dynamic>;
     return _RegisterSessionPoint(
       id: doc.id,
-      branchIds: data['branchIds'] is List 
-          ? List<String>.from(data['branchIds']) 
-          : [data['branchId']?.toString() ?? ''],
+      branchIds: data['branchIds'] is List
+          ? List<String>.from(data['branchIds'])
+          : const <String>[],
       openedBy: data['openedBy'] ?? '',
       closedBy: data['closedBy'] ?? '',
-      openedAt: (data['openedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      openedAt:
+          (data['openedAt'] as Timestamp?)?.toDate() ?? TimeUtils.nowQatar(),
       closedAt: (data['closedAt'] as Timestamp?)?.toDate(),
       openingBalance: (data['openingBalance'] as num?)?.toDouble() ?? 0.0,
       closingBalance: (data['closingBalance'] as num?)?.toDouble() ?? 0.0,
@@ -6307,6 +6310,7 @@ class _RegistersAnalyticsData {
   final double totalExpected;
   final double totalActual;
   final double totalVariance;
+  final double totalOpeningBalance;
   final int forceClosedCount;
   final List<_RegisterSessionPoint> sessions;
 
@@ -6315,6 +6319,7 @@ class _RegistersAnalyticsData {
     required this.totalExpected,
     required this.totalActual,
     required this.totalVariance,
+    required this.totalOpeningBalance,
     required this.sessions,
     this.forceClosedCount = 0,
   });
@@ -6324,6 +6329,7 @@ class _RegistersAnalyticsData {
         totalExpected: 0,
         totalActual: 0,
         totalVariance: 0,
+        totalOpeningBalance: 0,
         sessions: const [],
         forceClosedCount: 0,
       );
@@ -6594,8 +6600,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
   Widget build(BuildContext context) {
     final maxVal =
         widget.dataPoints.fold<double>(0, (m, d) => d.value > m ? d.value : m);
-    final totalVal =
-        widget.dataPoints.fold<double>(0, (s, d) => s + d.value);
+    final totalVal = widget.dataPoints.fold<double>(0, (s, d) => s + d.value);
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -6676,8 +6681,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
 
             // ── Chart Type Toggle ─────────────────────────────────────────
             Padding(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
               child: Row(
                 children: [
                   _chartTypeBtn(0, Icons.bar_chart, 'Bar'),
@@ -6687,13 +6691,12 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                   _chartTypeBtn(2, Icons.area_chart, 'Area'),
                   const Spacer(),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: Colors.green.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                          color: Colors.green.withOpacity(0.4)),
+                      border: Border.all(color: Colors.green.withOpacity(0.4)),
                     ),
                     child: Text(
                       'Total: ${totalVal.toStringAsFixed(1)}',
@@ -6717,20 +6720,19 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                   plotAreaBackgroundColor: Colors.transparent,
                   borderColor: Colors.transparent,
                   primaryXAxis: CategoryAxis(
-                    labelStyle: const TextStyle(
-                        color: Colors.white60, fontSize: 9),
+                    labelStyle:
+                        const TextStyle(color: Colors.white60, fontSize: 9),
                     maximumLabels: 8,
                     labelRotation: -30,
                     axisLine: const AxisLine(color: Colors.white24),
                     majorGridLines:
                         const MajorGridLines(color: Colors.transparent),
-                    majorTickLines:
-                        const MajorTickLines(color: Colors.white24),
+                    majorTickLines: const MajorTickLines(color: Colors.white24),
                   ),
                   primaryYAxis: NumericAxis(
                     maximum: maxVal * 1.15,
-                    labelStyle: const TextStyle(
-                        color: Colors.white60, fontSize: 9),
+                    labelStyle:
+                        const TextStyle(color: Colors.white60, fontSize: 9),
                     axisLine: const AxisLine(color: Colors.white24),
                     majorGridLines: const MajorGridLines(
                         color: Colors.white12, dashArray: [4, 2]),
@@ -6875,8 +6877,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
             ),
             if (widget.dataPoints.length > 8)
               Padding(
-                padding:
-                    const EdgeInsets.only(left: 20, bottom: 8),
+                padding: const EdgeInsets.only(left: 20, bottom: 8),
                 child: Text(
                   '... and ${widget.dataPoints.length - 8} more rows',
                   style: TextStyle(
@@ -6916,8 +6917,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
       borderRadius: BorderRadius.circular(8),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected
               ? Colors.deepPurple.withOpacity(0.4)
@@ -6939,9 +6939,8 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                 style: TextStyle(
                     fontSize: 11,
                     color: isSelected ? Colors.white : Colors.white54,
-                    fontWeight: isSelected
-                        ? FontWeight.bold
-                        : FontWeight.normal)),
+                    fontWeight:
+                        isSelected ? FontWeight.bold : FontWeight.normal)),
           ],
         ),
       ),
@@ -6955,4 +6954,3 @@ class _PieData {
   final Color color;
   _PieData(this.xData, this.yData, this.color);
 }
-

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../../Widgets/OrderService.dart'; // ✅ Added for atomic updates
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/RiderAssignment.dart'; // ✅ Added for transaction-based assignment
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/BranchFilterService.dart'; // ✅ Branch filter
@@ -15,11 +16,13 @@ import '../../Widgets/CancellationDialog.dart'; // ✅ Shared cancellation dialo
 import '../../utils/responsive_helper.dart'; // ✅ Responsive utility
 import '../../services/core/dashboard_theme_service.dart';
 import '../../services/pos/pos_register_service.dart'; // ✅ Added for Dark/Light Theme
+import '../../services/aggregators/aggregator_service.dart';
 import '../large/DashboardScreenLarge.dart'; // ✅ Large Screen Implementation
 import '../../Widgets/BusinessPerformancePanel.dart';
 import '../../Widgets/ai/morning_briefing_card.dart'; // AI Briefing
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/order_address_formatter.dart';
 
 class DashboardScreen extends StatefulWidget {
   final Function(int) onTabChange;
@@ -49,8 +52,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (userScope.branchIds.isNotEmpty) {
       // Check if we have names for all current branch IDs
       final currentNames = branchFilter.branchNames;
-      final missingNames = userScope.branchIds.any((id) => !currentNames.containsKey(id));
-      
+      final missingNames =
+          userScope.branchIds.any((id) => !currentNames.containsKey(id));
+
       if (missingNames || !branchFilter.isLoaded) {
         branchFilter.loadBranchNames(userScope.branchIds);
       }
@@ -80,7 +84,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isDark = themeService.isDarkMode;
 
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
-    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
+    final surfaceColor = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF303134)
+        : Colors.white;
     final textColor = Theme.of(context).colorScheme.primary;
 
     return Scaffold(
@@ -110,17 +116,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
               children: [
                 const AnomalyAlertsBanner(),
                 MorningBriefingCard(
-                  branchIds: context.read<BranchFilterService>().getFilterBranchIds(
-                    context.read<UserScopeService>().branchIds
-                  ),
+                  branchIds: context
+                      .read<BranchFilterService>()
+                      .getFilterBranchIds(
+                          context.read<UserScopeService>().branchIds),
                 ),
                 const SizedBox(height: 16),
                 _buildEnhancedStatCardsGrid(context),
                 const SizedBox(height: 32),
                 BusinessPerformancePanel(
-                  branchIds: context.read<BranchFilterService>().getFilterBranchIds(
-                    context.read<UserScopeService>().branchIds
-                  ),
+                  branchIds: context
+                      .read<BranchFilterService>()
+                      .getFilterBranchIds(
+                          context.read<UserScopeService>().branchIds),
                   isMobile: true,
                   primaryColor: const Color(0xFF8AB4F8),
                   surfaceColor: surfaceColor,
@@ -187,7 +195,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
@@ -312,7 +322,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildEnhancedRecentOrdersSection(BuildContext context) {
     final isDark = context.watch<DashboardThemeService>().isDarkMode;
-    final surfaceColor = Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
+    final surfaceColor = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF303134)
+        : Colors.white;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
     final accentColor = Theme.of(context).colorScheme.primary;
 
@@ -444,7 +456,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildEmptyState() {
     final isDark = context.watch<DashboardThemeService>().isDarkMode;
-    
+
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(40),
@@ -452,7 +464,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(Icons.receipt_long_outlined,
-                size: 48, color: isDark ? Colors.white.withOpacity(0.4) : Colors.grey[400]),
+                size: 48,
+                color:
+                    isDark ? Colors.white.withOpacity(0.4) : Colors.grey[400]),
             const SizedBox(height: 12),
             Text(
               'No orders yet today',
@@ -530,8 +544,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Stream<int> _getOpenRegistersStream(BuildContext context) {
     final userScope = Provider.of<UserScopeService>(context, listen: true);
-    final branchFilter = Provider.of<BranchFilterService>(context, listen: true);
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: true);
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
     return PosRegisterService().streamOpenRegisterCount(
       filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds,
     );
@@ -756,7 +772,9 @@ class _EnhancedOrderListItem extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -791,7 +809,10 @@ class _EnhancedOrderListItem extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.bold,
-                                color: Theme.of(context).textTheme.bodyLarge?.color,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color,
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -915,11 +936,9 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     } catch (e) {
       if (mounted) {
         // ✅ User-friendly error message
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(NetworkUtils.getUserFriendlyError(e)),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception(NetworkUtils.getUserFriendlyError(e)),
         );
       }
     } finally {
@@ -939,7 +958,8 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     final navigator = Navigator.of(context);
 
     final userScope = context.read<UserScopeService>();
-    final currentBranchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    final currentBranchId =
+        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
 
     final rider = await showDialog<String>(
       context: context,
@@ -988,10 +1008,13 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     final List<Widget> buttons = [];
     final data = widget.order.data() as Map<String, dynamic>? ?? {};
     final String orderTypeLower = orderType.toLowerCase();
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
+    final bool usesAggregatorRider = aggregatorCharge.isThirdPartyRiderFlow;
 
     // Check Auto-Assignment
-    final bool isAutoAssigning =
-        data.containsKey('autoAssignStarted') && orderTypeLower == 'delivery';
+    final bool isAutoAssigning = data.containsKey('autoAssignStarted') &&
+        orderTypeLower == 'delivery' &&
+        !usesAggregatorRider;
     final bool needsManualAssignment =
         status == AppConstants.statusNeedsAssignment;
 
@@ -1068,7 +1091,50 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     }
 
     // DELIVERY
-    if (orderTypeLower == 'delivery' && !ResponsiveHelper.isMobile(context)) {
+    if (orderTypeLower == 'delivery' &&
+        usesAggregatorRider &&
+        !ResponsiveHelper.isMobile(context)) {
+      if (status == AppConstants.statusPreparing || needsManualAssignment) {
+        buttons.add(
+          ElevatedButton.icon(
+            icon: const Icon(Icons.handshake_outlined, size: 16),
+            label: Text('Handed to ${aggregatorCharge.displayName}'),
+            onPressed: () =>
+                updateOrderStatus(orderId, AppConstants.statusPrepared),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.teal.shade700,
+              foregroundColor: Colors.white,
+              padding: btnPadding,
+              minimumSize: btnMinSize,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        );
+      }
+
+      if (status == AppConstants.statusPrepared ||
+          status == AppConstants.statusRiderAssigned ||
+          status == AppConstants.statusPickedUp) {
+        buttons.add(
+          ElevatedButton.icon(
+            icon: const Icon(Icons.task_alt, size: 16),
+            label: const Text('Mark as Delivered'),
+            onPressed: () =>
+                updateOrderStatus(orderId, AppConstants.statusDelivered),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green.shade700,
+              foregroundColor: Colors.white,
+              padding: btnPadding,
+              minimumSize: btnMinSize,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        );
+      }
+    } else if (orderTypeLower == 'delivery' &&
+        !ResponsiveHelper.isMobile(context)) {
       if ((status == AppConstants.statusPreparing || needsManualAssignment) &&
           !isAutoAssigning) {
         buttons.add(
@@ -1398,8 +1464,11 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                           data['customerName'] ?? 'N/A'),
                       _buildDetailRow(Icons.phone, 'Phone:',
                           data['customerPhone'] ?? 'N/A'),
-                      _buildDetailRow(Icons.location_on, 'Address:',
-                          '${data['deliveryAddress']?['street'] ?? ''}, ${data['deliveryAddress']?['city'] ?? ''}'),
+                      _buildDetailRow(
+                          Icons.location_on,
+                          'Address:',
+                          OrderAddressFormatter.fromOrder(data,
+                              emptyFallback: 'N/A')),
                       if (data['riderId']?.isNotEmpty == true)
                         _buildDetailRow(
                             Icons.delivery_dining, 'Rider:', data['riderId']),
@@ -1488,7 +1557,8 @@ class _RiderSelectionDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Query query = FirebaseFirestore.instance
-        .collection(AppConstants.collectionStaff).where('staffType', isEqualTo: 'driver')
+        .collection(AppConstants.collectionStaff)
+        .where('staffType', isEqualTo: 'driver')
         .where('isAvailable', isEqualTo: true)
         .where('status', isEqualTo: 'online');
 

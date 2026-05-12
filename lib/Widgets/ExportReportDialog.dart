@@ -6,20 +6,42 @@ import 'package:provider/provider.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../services/export/export_report_service.dart';
+import '../theme/app_theme_tokens.dart';
 
 class ExportReportDialog extends StatefulWidget {
   /// Pre-selected sections based on the context screen
   final Set<String>? preSelectedSections;
+  final DateTimeRange? initialDateRange;
+  final String initialFormat;
+  final String orderTypeFilter;
+  final String statusFilter;
 
-  const ExportReportDialog({super.key, this.preSelectedSections});
+  const ExportReportDialog({
+    super.key,
+    this.preSelectedSections,
+    this.initialDateRange,
+    this.initialFormat = 'pdf',
+    this.orderTypeFilter = 'All',
+    this.statusFilter = 'All',
+  });
 
   /// Show the export report dialog with optional context-aware pre-selections
   static Future<void> show(BuildContext context,
-      {Set<String>? preSelectedSections}) {
+      {Set<String>? preSelectedSections,
+      DateTimeRange? initialDateRange,
+      String initialFormat = 'pdf',
+      String orderTypeFilter = 'All',
+      String statusFilter = 'All'}) {
     return showDialog(
       context: context,
-      builder: (_) =>
-          ExportReportDialog(preSelectedSections: preSelectedSections),
+      barrierDismissible: false,
+      builder: (_) => ExportReportDialog(
+        preSelectedSections: preSelectedSections,
+        initialDateRange: initialDateRange,
+        initialFormat: initialFormat,
+        orderTypeFilter: orderTypeFilter,
+        statusFilter: statusFilter,
+      ),
     );
   }
 
@@ -61,6 +83,24 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       'desc': 'App, POS, Web breakdown'
     },
     {
+      'key': 'aggregator_summary',
+      'label': 'Aggregator Overview',
+      'icon': Icons.hub,
+      'desc': 'Orders, total sales, net'
+    },
+    {
+      'key': 'aggregator_commission',
+      'label': 'Aggregator Commission',
+      'icon': Icons.percent,
+      'desc': 'Fees, rider cost, net'
+    },
+    {
+      'key': 'aggregator_sales_history',
+      'label': 'Aggregator History',
+      'icon': Icons.receipt_long,
+      'desc': 'All aggregator orders'
+    },
+    {
       'key': 'revenue_by_branch',
       'label': 'Revenue by Branch',
       'icon': Icons.business,
@@ -97,10 +137,28 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       'desc': 'Active deals & usage'
     },
     {
+      'key': 'customer_summary',
+      'label': 'Customer Orders',
+      'icon': Icons.contact_mail_outlined,
+      'desc': 'Customer contact, order count, spend'
+    },
+    {
       'key': 'expense_summary',
       'label': 'Expense Summary',
       'icon': Icons.receipt_long,
       'desc': 'Paid expenses list'
+    },
+    {
+      'key': 'supplier_summary',
+      'label': 'Supplier Purchases',
+      'icon': Icons.local_shipping_outlined,
+      'desc': 'Supplier, PO, ingredient, received cost detail'
+    },
+    {
+      'key': 'payroll_summary',
+      'label': 'Payroll & Salaries',
+      'icon': Icons.payments,
+      'desc': 'Monthly payroll breakdown'
     },
     {
       'key': 'ck_transfers',
@@ -108,44 +166,136 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       'icon': Icons.factory,
       'desc': 'Central Kitchen stock & dish transfers'
     },
+    {
+      'key': 'cash_flow',
+      'label': 'Income & Cash Flow',
+      'icon': Icons.account_balance_wallet,
+      'desc': 'P&L plus cash in/out'
+    },
+    {
+      'key': 'balance_sheet',
+      'label': 'Balance Sheet',
+      'icon': Icons.balance,
+      'desc': 'Assets, liabilities, equity'
+    },
   ];
 
+  static final Set<String> _sectionKeys =
+      _allSections.map((s) => s['key'] as String).toSet();
+
+  static const Map<String, Set<String>> _sectionAliases = {
+    'orders': {
+      'sales_summary',
+      'order_details',
+      'revenue_by_source',
+      'aggregator_summary',
+      'revenue_by_branch',
+      'item_wise_sales',
+    },
+    'sales': {
+      'sales_summary',
+      'order_details',
+      'revenue_by_source',
+      'aggregator_summary',
+      'revenue_by_branch',
+      'item_wise_sales',
+    },
+    'aggregators': {
+      'aggregator_summary',
+      'aggregator_commission',
+      'aggregator_sales_history',
+      'revenue_by_source',
+      'order_details'
+    },
+    'aggregator': {
+      'aggregator_summary',
+      'aggregator_commission',
+      'aggregator_sales_history',
+      'revenue_by_source',
+      'order_details'
+    },
+    'inventory': {'inventory_stock', 'profit_margin'},
+    'expenses': {'expense_summary'},
+    'expense': {'expense_summary'},
+    'purchases': {'supplier_summary', 'expense_summary', 'cash_flow'},
+    'purchase': {'supplier_summary', 'expense_summary', 'cash_flow'},
+    'suppliers': {'supplier_summary'},
+    'supplier': {'supplier_summary'},
+    'payroll': {'payroll_summary'},
+    'attendance': {'staff_summary', 'payroll_summary'},
+    'cashflow': {'cash_flow', 'balance_sheet'},
+    'cash_flow_summary': {'cash_flow', 'balance_sheet'},
+    'promotions': {'promotions_performance', 'customer_summary'},
+    'promotion': {'promotions_performance', 'customer_summary'},
+    'customers': {'customer_summary', 'order_details'},
+    'customer': {'customer_summary', 'order_details'},
+    'customer_outreach': {'customer_summary', 'promotions_performance'},
+  };
 
   @override
   void initState() {
     super.initState();
-    _selectedSections = widget.preSelectedSections != null
-        ? Set<String>.from(widget.preSelectedSections!)
-        : {'sales_summary'}; // default
+    _selectedSections = _normalizeSelectedSections(widget.preSelectedSections);
+    final initialFormat = widget.initialFormat.trim().toLowerCase();
+    _format = initialFormat == 'excel' ? 'excel' : 'pdf';
+    if (widget.initialDateRange != null) {
+      _datePreset = 'custom';
+      _customRange = _normalizeDateRange(widget.initialDateRange!);
+    }
+  }
+
+  Set<String> _normalizeSelectedSections(Set<String>? rawSections) {
+    if (rawSections == null || rawSections.isEmpty) return {'sales_summary'};
+    final normalized = <String>{};
+    for (final raw in rawSections) {
+      final key = raw.trim().toLowerCase();
+      if (_sectionKeys.contains(key)) {
+        normalized.add(key);
+        continue;
+      }
+      final aliases = _sectionAliases[key];
+      if (aliases != null) normalized.addAll(aliases);
+    }
+    return normalized.isEmpty ? {'sales_summary'} : normalized;
+  }
+
+  DateTimeRange _normalizeDateRange(DateTimeRange range) {
+    final start =
+        DateTime(range.start.year, range.start.month, range.start.day);
+    final end = DateTime(range.end.year, range.end.month, range.end.day);
+    return DateTimeRange(start: start, end: end);
   }
 
   DateTimeRange get _effectiveDateRange {
-    if (_datePreset == 'custom' && _customRange != null) return _customRange!;
+    if (_datePreset == 'custom' && _customRange != null) {
+      return _normalizeDateRange(_customRange!);
+    }
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     switch (_datePreset) {
       case 'yesterday':
         final yesterday = today.subtract(const Duration(days: 1));
-        return DateTimeRange(
-            start: yesterday, end: today.subtract(const Duration(seconds: 1)));
+        return DateTimeRange(start: yesterday, end: yesterday);
       case 'this_week':
         final startOfWeek = today.subtract(Duration(days: today.weekday - 1));
-        return DateTimeRange(start: startOfWeek, end: now);
+        return DateTimeRange(start: startOfWeek, end: today);
       case 'this_month':
-        return DateTimeRange(start: DateTime(now.year, now.month, 1), end: now);
+        return DateTimeRange(
+            start: DateTime(now.year, now.month, 1), end: today);
       case 'last_month':
         final lastMonth = DateTime(now.year, now.month - 1, 1);
         final lastDay = DateTime(now.year, now.month, 0);
         return DateTimeRange(start: lastMonth, end: lastDay);
       case 'today':
       default:
-        return DateTimeRange(start: today, end: now);
+        return DateTimeRange(start: today, end: today);
     }
   }
 
   bool get _allSelected => _selectedSections.length == _allSections.length;
 
   void _toggleAll() {
+    if (_isGenerating) return;
     setState(() {
       if (_allSelected) {
         _selectedSections.clear();
@@ -158,20 +308,48 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   @override
   Widget build(BuildContext context) {
     final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final colors = context.appColors;
+    final primary = colors.primary;
+    final screenSize = MediaQuery.sizeOf(context);
+    final isCompact = screenSize.width < 600;
+    final horizontalInset = isCompact ? 12.0 : 40.0;
+    final verticalInset = isCompact ? 12.0 : 24.0;
+    final horizontalPadding = isCompact ? 18.0 : 28.0;
+    final headerTopPadding = isCompact ? 18.0 : 24.0;
+    final footerBottomPadding = isCompact ? 18.0 : 24.0;
+    final availableWidth = screenSize.width - (horizontalInset * 2);
+    final availableHeight = screenSize.height - (verticalInset * 2);
+    final dialogMaxWidth = availableWidth < 560.0 ? availableWidth : 560.0;
+    final dialogMaxHeight = availableHeight < 720.0 ? availableHeight : 720.0;
     final branchLabel = branchFilter.selectedBranchId == null
-        ? 'All Branches'
+        ? (userScope.isSuperAdmin || userScope.branchIds.isNotEmpty
+            ? 'All Branches'
+            : 'No Branch Access')
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
 
     return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: horizontalInset,
+        vertical: verticalInset,
+      ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
+        constraints: BoxConstraints(
+          maxWidth: dialogMaxWidth,
+          maxHeight: dialogMaxHeight,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             // Fixed header
             Padding(
-              padding: const EdgeInsets.fromLTRB(28, 24, 28, 0),
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                headerTopPadding,
+                horizontalPadding,
+                0,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -180,11 +358,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                          color: primary.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: const Icon(Icons.file_download_outlined,
-                            color: Color(0xFF8AB4F8)),
+                        child:
+                            Icon(Icons.file_download_outlined, color: primary),
                       ),
                       const SizedBox(width: 14),
                       const Expanded(
@@ -193,7 +371,8 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                                 fontSize: 22, fontWeight: FontWeight.bold)),
                       ),
                       IconButton(
-                        onPressed: () => Navigator.pop(context),
+                        onPressed:
+                            _isGenerating ? null : () => Navigator.pop(context),
                         icon: const Icon(Icons.close, size: 20),
                       ),
                     ],
@@ -201,23 +380,31 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                   const SizedBox(height: 8),
                   // Branch scope indicator
                   Container(
+                    constraints: BoxConstraints(
+                      maxWidth: dialogMaxWidth - (horizontalPadding * 2),
+                    ),
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF8AB4F8).withOpacity(0.05),
+                      color: primary.withValues(alpha: 0.05),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.store,
-                            size: 16, color: Color(0xFF8AB4F8)),
+                        Icon(Icons.store, size: 16, color: primary),
                         const SizedBox(width: 8),
-                        Text(branchLabel,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
-                                color: Color(0xFF8AB4F8))),
+                        Flexible(
+                          child: Text(
+                            branchLabel,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              color: primary,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -228,7 +415,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             // Scrollable content
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 28),
+                padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -253,18 +440,22 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final range = await showDateRangePicker(
-                              context: context,
-                              firstDate: DateTime.now()
-                                  .subtract(const Duration(days: 365)),
-                              lastDate: DateTime.now(),
-                              initialDateRange: _customRange,
-                            );
-                            if (range != null) {
-                              setState(() => _customRange = range);
-                            }
-                          },
+                          onPressed: _isGenerating
+                              ? null
+                              : () async {
+                                  final range = await showDateRangePicker(
+                                    context: context,
+                                    firstDate: DateTime(2020),
+                                    lastDate: DateTime.now(),
+                                    initialDateRange: _customRange,
+                                  );
+                                  if (range != null) {
+                                    setState(() {
+                                      _customRange = _normalizeDateRange(range);
+                                      _error = null;
+                                    });
+                                  }
+                                },
                           icon: const Icon(Icons.calendar_today, size: 16),
                           label: Text(
                             _customRange != null
@@ -294,7 +485,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                             style: const TextStyle(fontSize: 12),
                           ),
                           style: TextButton.styleFrom(
-                            foregroundColor: const Color(0xFF8AB4F8),
+                            foregroundColor: primary,
                             padding: const EdgeInsets.symmetric(horizontal: 8),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -305,7 +496,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     const SizedBox(height: 4),
                     Text(
                       '${_selectedSections.length} of ${_allSections.length} selected',
-                      style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                      style: TextStyle(fontSize: 12, color: colors.textMuted),
                     ),
                     const SizedBox(height: 8),
                     // Checkbox list
@@ -341,7 +532,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             ),
             // Fixed footer
             Padding(
-              padding: const EdgeInsets.fromLTRB(28, 12, 28, 24),
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                12,
+                horizontalPadding,
+                footerBottomPadding,
+              ),
               child: Column(
                 children: [
                   if (_error != null)
@@ -359,7 +555,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                           ? null
                           : _generate,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF8AB4F8),
+                        backgroundColor: primary,
                         foregroundColor: Colors.white,
                         disabledBackgroundColor: Colors.grey[300],
                         shape: RoundedRectangleBorder(
@@ -378,6 +574,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                             : _selectedSections.isEmpty
                                 ? 'Select at least 1 section'
                                 : 'Generate Report (${_selectedSections.length} sections)',
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ),
@@ -397,11 +594,14 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     required IconData icon,
     required bool isSelected,
   }) {
+    final colors = context.appColors;
+    final primary = colors.primary;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
         onTap: () {
+          if (_isGenerating) return;
           setState(() {
             if (isSelected) {
               _selectedSections.remove(key);
@@ -415,13 +615,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             color: isSelected
-                ? const Color(0xFF8AB4F8).withOpacity(0.06)
+                ? primary.withValues(alpha: 0.06)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: isSelected
-                  ? const Color(0xFF8AB4F8).withOpacity(0.3)
-                  : Colors.grey[200]!,
+              color:
+                  isSelected ? primary.withValues(alpha: 0.3) : colors.border,
             ),
           ),
           child: Row(
@@ -432,6 +631,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                 child: Checkbox(
                   value: isSelected,
                   onChanged: (_) {
+                    if (_isGenerating) return;
                     setState(() {
                       if (isSelected) {
                         _selectedSections.remove(key);
@@ -449,8 +649,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
               ),
               const SizedBox(width: 12),
               Icon(icon,
-                  size: 18,
-                  color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[600]),
+                  size: 18, color: isSelected ? primary : colors.textMuted),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -460,12 +659,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color:
-                              isSelected ? const Color(0xFF8AB4F8) : Colors.black87,
+                          color: isSelected ? primary : colors.textPrimary,
                         )),
                     Text(desc,
                         style:
-                            TextStyle(fontSize: 11, color: Colors.grey[500])),
+                            TextStyle(fontSize: 11, color: colors.textMuted)),
                   ],
                 ),
               ),
@@ -478,21 +676,27 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
   Widget _buildPresetChip(String label, String value) {
     final selected = _datePreset == value;
+    final colors = context.appColors;
+    final primary = colors.primary;
     return GestureDetector(
-      onTap: () => setState(() => _datePreset = value),
+      onTap: _isGenerating
+          ? null
+          : () => setState(() {
+                _datePreset = value;
+                _error = null;
+              }),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFF8AB4F8) : Colors.grey[100],
+          color: selected ? primary : colors.surfaceSubtle,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-              color: selected ? const Color(0xFF8AB4F8) : Colors.grey[300]!),
+          border: Border.all(color: selected ? primary : colors.border),
         ),
         child: Text(label,
             style: TextStyle(
               fontSize: 12,
               fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-              color: selected ? Colors.white : Colors.black87,
+              color: selected ? Colors.white : colors.textPrimary,
             )),
       ),
     );
@@ -500,17 +704,18 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
   Widget _buildFormatToggle(String label, String value, IconData icon) {
     final selected = _format == value;
+    final colors = context.appColors;
+    final primary = colors.primary;
     return Expanded(
       child: GestureDetector(
-        onTap: () => setState(() => _format = value),
+        onTap: _isGenerating ? null : () => setState(() => _format = value),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
-            color:
-                selected ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.grey[50],
+            color: selected ? primary : colors.surfaceSubtle,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: selected ? const Color(0xFF8AB4F8) : Colors.grey[300]!,
+              color: selected ? primary : colors.border,
               width: selected ? 2 : 1,
             ),
           ),
@@ -518,12 +723,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon,
-                  size: 18, color: selected ? const Color(0xFF8AB4F8) : Colors.grey),
+                  size: 18, color: selected ? Colors.white : colors.textMuted),
               const SizedBox(width: 8),
               Text(label,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: selected ? const Color(0xFF8AB4F8) : Colors.grey[700],
+                    color: selected ? Colors.white : colors.textSecondary,
                   )),
             ],
           ),
@@ -535,6 +740,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   String _fmtDate(DateTime d) => '${d.day}/${d.month}/${d.year}';
 
   Future<void> _generate() async {
+    if (_isGenerating) return;
     if (_datePreset == 'custom' && _customRange == null) {
       setState(() => _error = 'Please select a custom date range.');
       return;
@@ -542,6 +748,18 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
     if (_selectedSections.isEmpty) {
       setState(() => _error = 'Please select at least one report section.');
+      return;
+    }
+
+    final effectiveRange = _effectiveDateRange;
+    if (effectiveRange.end.isBefore(effectiveRange.start)) {
+      setState(() => _error = 'End date cannot be before start date.');
+      return;
+    }
+    final rangeDays =
+        effectiveRange.end.difference(effectiveRange.start).inDays + 1;
+    if (rangeDays > 366) {
+      setState(() => _error = 'Please select a range of 366 days or less.');
       return;
     }
 
@@ -554,15 +772,20 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       final userScope = context.read<UserScopeService>();
       final branchFilter = context.read<BranchFilterService>();
       final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+      if (!userScope.isSuperAdmin && branchIds.isEmpty) {
+        throw StateError('No branch is available for this report.');
+      }
 
       await ExportReportService.generateReport(
         context: context,
-        dateRange: _effectiveDateRange,
+        dateRange: effectiveRange,
         format: _format,
-        selectedSections: _selectedSections,
+        selectedSections: Set<String>.from(_selectedSections),
         branchIds: branchIds,
         branchFilter: branchFilter,
         userScope: userScope,
+        orderTypeFilter: widget.orderTypeFilter,
+        statusFilter: widget.statusFilter,
       );
 
       if (mounted) Navigator.pop(context);

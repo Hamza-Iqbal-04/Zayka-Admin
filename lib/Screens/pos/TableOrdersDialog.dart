@@ -3,11 +3,12 @@
 // Allows: Pay individual order, Pay All, Add more items
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
+import '../../Widgets/AppErrorDialog.dart';
+import '../../../../Widgets/CancellationDialog.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
@@ -35,7 +36,9 @@ class TableOrdersDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
         side: BorderSide(
@@ -91,7 +94,11 @@ class TableOrdersDialog extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                    color: Theme.of(context)
+                        .textTheme
+                        .bodyLarge
+                        ?.color
+                        ?.withOpacity(0.87),
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -121,7 +128,8 @@ class TableOrdersDialog extends StatelessWidget {
                         final count = pos.guestCount;
                         if (count == null) return const SizedBox.shrink();
                         return Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
                           decoration: BoxDecoration(
                             color: Colors.blue.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(6),
@@ -129,7 +137,8 @@ class TableOrdersDialog extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.people_alt, size: 10, color: Colors.blue),
+                              const Icon(Icons.people_alt,
+                                  size: 10, color: Colors.blue),
                               const SizedBox(width: 4),
                               Text(
                                 '$count Guests',
@@ -164,9 +173,13 @@ class TableOrdersDialog extends StatelessWidget {
             message: 'Transfer Table',
             child: OutlinedButton.icon(
               onPressed: () => _showTransferDialog(context),
-              icon: const Icon(Icons.swap_horiz, size: 18, color: Colors.blueGrey),
+              icon: const Icon(Icons.swap_horiz,
+                  size: 18, color: Colors.blueGrey),
               label: const Text('Transfer',
-                  style: TextStyle(color: Colors.blueGrey, fontSize: 14, fontWeight: FontWeight.bold)),
+                  style: TextStyle(
+                      color: Colors.blueGrey,
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold)),
               style: OutlinedButton.styleFrom(
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10)),
@@ -211,7 +224,8 @@ class TableOrdersDialog extends StatelessWidget {
               padding: const EdgeInsets.only(right: 8),
               child: IconButton(
                 onPressed: () => _forceClearTable(context),
-                icon: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent, size: 22),
+                icon: const Icon(Icons.delete_forever_rounded,
+                    color: Colors.redAccent, size: 22),
                 tooltip: 'Force Clear Table & Session',
                 constraints: const BoxConstraints(),
                 padding: const EdgeInsets.all(8),
@@ -236,13 +250,16 @@ class TableOrdersDialog extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Force Clear Table?'),
         content: const Text(
-          'This will terminate any active QR session and mark the table as dirty.\n\n'
+          'This will close any stuck orders, terminate active QR sessions, resolve table requests, and make the table available again.\n\n'
           'Use this ONLY if the table is stuck or customers have left without payment.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Force Clear'),
           ),
@@ -251,52 +268,37 @@ class TableOrdersDialog extends StatelessWidget {
     );
 
     if (confirm == true && context.mounted) {
-      final pos = context.read<PosService>();
-      
-      // 1. Check for QR session to close
       try {
-        final branchSnap = await FirebaseFirestore.instance
-            .collection('Branch')
-            .doc(branchIds.first)
-            .get();
-        
-        final tables = branchSnap.data()?['Tables'] as Map? ?? {};
-        final tableData = tables[tableId] as Map? ?? {};
-        final sessionId = tableData['qrSessionId']?.toString();
+        final pos = context.read<PosService>();
+        final userScope = context.read<UserScopeService>();
+        final result = await pos.forceClearTable(
+          branchId: branchIds.first,
+          tableId: tableId,
+          tableName: tableName,
+          userScope: userScope,
+        );
 
-        if (sessionId != null && sessionId.isNotEmpty) {
-           await FirebaseFunctions.instanceFor(region: 'us-central1')
-               .httpsCallable('closeQrSession')
-               .call({'sessionId': sessionId});
+        if (context.mounted) {
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Table cleared. Closed ${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s).',
+              ),
+              backgroundColor: Colors.red,
+            ),
+          );
         }
       } catch (e) {
-        debugPrint('Force Clear: QR Session closure error (ignoring): $e');
-      }
-
-      // 2. Mark table as dirty (clears currentOrderId)
-      await PosService.cleanupTableIfEmpty(
-        branchIds: branchIds,
-        tableId: tableId,
-      );
-
-      // Also force set to dirty if cleanupTableIfEmpty didn't because of pending orders
-      await FirebaseFirestore.instance.collection('Branch').doc(branchIds.first).update({
-        'Tables.$tableId.status': 'dirty',
-        'Tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
-        'Tables.$tableId.currentOrderId': FieldValue.delete(),
-        'Tables.$tableId.qrSessionActive': false,
-        'Tables.$tableId.qrSessionId': FieldValue.delete(),
-      });
-
-      if (context.mounted) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Table and session have been cleared.'), backgroundColor: Colors.red),
-        );
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception('Could not force clear table: $e'),
+          );
+        }
       }
     }
   }
-
 
   // ── Orders List (real-time) ────────────────────────────────────
   Widget _buildOrdersList(BuildContext context) {
@@ -335,7 +337,13 @@ class TableOrdersDialog extends StatelessWidget {
           );
         }
 
-        final orders = snapshot.data?.docs ?? [];
+        final orders = (snapshot.data?.docs ?? [])
+            .where((doc) => PosService.isActiveTableOccupyingOrderData(
+                  (doc.data() as Map).cast<String, dynamic>(),
+                  tableId: tableId,
+                  tableName: tableName,
+                ))
+            .toList(growable: false);
 
         if (orders.isEmpty) {
           return Padding(
@@ -453,7 +461,11 @@ class TableOrdersDialog extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
-                    color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                    color: Theme.of(context)
+                        .textTheme
+                        .bodyLarge
+                        ?.color
+                        ?.withOpacity(0.87),
                   ),
                 ),
                 Text(
@@ -523,9 +535,13 @@ class TableOrdersDialog extends StatelessWidget {
                               'Since the bill is fully paid, do you want to force complete the orders and clear the table?',
                             ),
                             actions: [
-                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                              TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text('Cancel')),
                               ElevatedButton(
-                                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF8AB4F8), foregroundColor: Colors.white),
+                                style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF8AB4F8),
+                                    foregroundColor: Colors.white),
                                 onPressed: () => Navigator.pop(ctx, true),
                                 child: const Text('Force Complete'),
                               ),
@@ -533,7 +549,7 @@ class TableOrdersDialog extends StatelessWidget {
                           ),
                         );
                         if (confirm != true) return;
-                        
+
                         // Force complete the orders first
                         final batch = FirebaseFirestore.instance.batch();
                         for (final doc in orders) {
@@ -607,10 +623,10 @@ class TableOrdersDialog extends StatelessWidget {
     final posService = context.read<PosService>();
 
     if (posService.cartItems.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Cannot proceed with Pay All. Please clear your current POS cart first to avoid mixing items.'),
-          backgroundColor: Colors.red,
+      showAppErrorDialog(
+        context,
+        Exception(
+          'Cannot proceed with Pay All. Please clear your current POS cart first to avoid mixing items.',
         ),
       );
       return;
@@ -638,7 +654,8 @@ class TableOrdersDialog extends StatelessWidget {
     loadingOverlay = OverlayEntry(
       builder: (_) => Container(
         color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.54),
-        child: const Center(child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
+        child: const Center(
+            child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
       ),
     );
     Overlay.of(context).insert(loadingOverlay);
@@ -662,7 +679,8 @@ class TableOrdersDialog extends StatelessWidget {
           tableId: tableId,
         );
       } catch (cleanupError) {
-        debugPrint('⚠️ TableOrdersDialog: Cleanup after Pay All failed: $cleanupError');
+        debugPrint(
+            '⚠️ TableOrdersDialog: Cleanup after Pay All failed: $cleanupError');
       }
 
       if (context.mounted) {
@@ -671,11 +689,9 @@ class TableOrdersDialog extends StatelessWidget {
     } catch (e) {
       final errorMessage = PosService.displayError(e);
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Payment failed: $errorMessage'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Payment failed: $errorMessage'),
         );
       }
     } finally {
@@ -686,7 +702,10 @@ class TableOrdersDialog extends StatelessWidget {
   }
 
   Future<void> _showTransferDialog(BuildContext context) async {
-    final snap = await FirebaseFirestore.instance.collection('Branch').doc(branchIds.first).get();
+    final snap = await FirebaseFirestore.instance
+        .collection('Branch')
+        .doc(branchIds.first)
+        .get();
     final tablesMap = snap.data()?['Tables'] as Map<String, dynamic>? ?? {};
     final availableTables = tablesMap.entries.where((e) {
       final status = e.value['status'] ?? 'available';
@@ -696,7 +715,9 @@ class TableOrdersDialog extends StatelessWidget {
     if (availableTables.isEmpty) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No available tables to transfer to.'), backgroundColor: Colors.orange),
+          const SnackBar(
+              content: Text('No available tables to transfer to.'),
+              backgroundColor: Colors.orange),
         );
       }
       return;
@@ -726,15 +747,33 @@ class TableOrdersDialog extends StatelessWidget {
                       .where('tableId', isEqualTo: tableId)
                       .where('Order_type', isEqualTo: 'dine_in')
                       .where('status', whereIn: [
-                        AppConstants.statusPending,
-                        AppConstants.statusPreparing,
-                        AppConstants.statusPrepared,
-                        AppConstants.statusServed,
-                      ])
-                      .get();
+                    AppConstants.statusPending,
+                    AppConstants.statusPreparing,
+                    AppConstants.statusPrepared,
+                    AppConstants.statusServed,
+                  ]).get();
+
+                  final activeOrders = ordersSnap.docs
+                      .where(
+                          (doc) => PosService.isActiveTableOccupyingOrderData(
+                                (doc.data() as Map).cast<String, dynamic>(),
+                                tableId: tableId,
+                                tableName: tableName,
+                              ))
+                      .toList(growable: false);
+                  if (activeOrders.isEmpty) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('No active orders to transfer.'),
+                        ),
+                      );
+                    }
+                    return;
+                  }
 
                   final batch = FirebaseFirestore.instance.batch();
-                  for (final doc in ordersSnap.docs) {
+                  for (final doc in activeOrders) {
                     batch.update(doc.reference, {
                       'tableId': t.key,
                       'tableName': t.value['name'],
@@ -828,7 +867,9 @@ class _TableOrderCardState extends State<_TableOrderCard> {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.grey.withValues(alpha: 0.12)),
             boxShadow: [
@@ -855,7 +896,9 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withValues(alpha: 0.7),
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(14),
               ),
               child: const Center(
@@ -868,6 +911,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
   }
 
   Widget _buildCardHeader(String orderNumber, dynamic timestamp) {
+    final userScope = context.watch<UserScopeService>();
+    final canApproveCancellation = PosService.canApproveCancellation(userScope);
+    final hasPendingCancellation =
+        PosService.hasPendingCancellationRequest(widget.data);
+    final canCancel = PosService.canCreateCancellationRequest(widget.data);
     Color statusColor;
     switch (_status) {
       case AppConstants.statusPending:
@@ -903,7 +951,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyLarge
+                  ?.color
+                  ?.withOpacity(0.87),
             ),
           ),
           const Spacer(),
@@ -912,15 +964,44 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           const SizedBox(width: 8),
           _buildPaymentBadge(PosService.getPaymentStatus(widget.data)),
           const SizedBox(width: 8),
-          // Cancel Order button
-          IconButton(
-            onPressed: () => _confirmCancelOrder(context),
-            icon: const Icon(Icons.cancel_outlined,
-                color: Colors.redAccent, size: 20),
-            tooltip: 'Cancel Order',
-            constraints: const BoxConstraints(),
-            padding: EdgeInsets.zero,
-          ),
+          if (hasPendingCancellation && canApproveCancellation) ...[
+            IconButton(
+              onPressed: () =>
+                  _reviewCancellationRequest(context, approve: false),
+              icon: const Icon(Icons.close_rounded,
+                  color: Colors.orange, size: 20),
+              tooltip: 'Reject cancellation request',
+              constraints: const BoxConstraints(),
+              padding: EdgeInsets.zero,
+            ),
+            const SizedBox(width: 8),
+            IconButton(
+              onPressed: () =>
+                  _reviewCancellationRequest(context, approve: true),
+              icon: const Icon(Icons.check_rounded,
+                  color: Colors.redAccent, size: 20),
+              tooltip: 'Approve cancellation request',
+              constraints: const BoxConstraints(),
+              padding: EdgeInsets.zero,
+            ),
+          ] else if (hasPendingCancellation) ...[
+            const Tooltip(
+              message: 'Cancellation pending manager approval',
+              child: Icon(Icons.pending_actions_rounded,
+                  color: Colors.orange, size: 20),
+            ),
+          ] else if (canCancel) ...[
+            IconButton(
+              onPressed: () => _confirmCancelOrder(context),
+              icon: const Icon(Icons.cancel_outlined,
+                  color: Colors.redAccent, size: 20),
+              tooltip: canApproveCancellation
+                  ? 'Cancel Order'
+                  : 'Request cancellation',
+              constraints: const BoxConstraints(),
+              padding: EdgeInsets.zero,
+            ),
+          ],
           // Time
           if (timestamp != null) ...[
             const SizedBox(width: 8),
@@ -1128,7 +1209,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyLarge
+                  ?.color
+                  ?.withOpacity(0.87),
             ),
           ),
           const Spacer(),
@@ -1154,64 +1239,125 @@ class _TableOrderCardState extends State<_TableOrderCard> {
   }
 
   Future<void> _confirmCancelOrder(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+    final userScope = context.read<UserScopeService>();
+    final canCancelDirectly = PosService.canApproveCancellation(userScope);
+    final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cancel Order?'),
-        content: const Text(
-            'Are you sure you want to cancel this entire order? This will restore ingredient stock.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep Order')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('Yes, Cancel'),
-          ),
-        ],
+      builder: (_) => CancellationReasonDialog(
+        title: canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
+        confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
+        cancelText: 'Keep Order',
+        reasons: CancellationReasons.orderReasons,
+        themeColor: Colors.red,
       ),
     );
 
-    if (confirmed == true && mounted) {
-      // Local status check to avoid masked exception issues on Web
-      if (_status == AppConstants.statusPrepared ||
-          _status == AppConstants.statusServed) {
-        _showRestrictedActionDialog(
-          context,
-          "Cannot cancel an order that is already ${_status.toUpperCase()}.",
-        );
-        return;
-      }
-
+    if (reason != null && reason.trim().isNotEmpty && mounted) {
       setState(() => _isDeleting = true);
       try {
         final posService = context.read<PosService>();
-        final userScope = context.read<UserScopeService>();
-        await posService.cancelOrder(
+        final result = await posService.requestOrCancelOrder(
           orderId: widget.orderId,
           userScope: userScope,
+          reason: reason.trim(),
           tableId: widget.tableId,
           branchIds: widget.branchIds,
+          source: 'table_orders',
         );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content: Text('Order cancelled successfully'),
-                backgroundColor: Colors.green),
+            SnackBar(
+              content: Text(result.message),
+              backgroundColor:
+                  result.isCancelled ? Colors.green : Colors.orange,
+            ),
           );
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Failed to cancel order: $e'),
-                backgroundColor: Colors.red),
+          showAppErrorDialog(
+            context,
+            Exception(
+              canCancelDirectly
+                  ? 'Failed to cancel order: $e'
+                  : 'Failed to request cancellation: $e',
+            ),
           );
         }
       } finally {
         if (mounted) setState(() => _isDeleting = false);
       }
+    }
+  }
+
+  Future<void> _reviewCancellationRequest(
+    BuildContext context, {
+    required bool approve,
+  }) async {
+    String? rejectionReason;
+    if (!approve) {
+      rejectionReason = await showDialog<String>(
+        context: context,
+        builder: (_) => CancellationReasonDialog(
+          title: 'Reject Cancellation Request?',
+          confirmText: 'Reject Request',
+          cancelText: 'Back',
+          reasons: const [
+            'Order can still be fulfilled',
+            'Customer changed mind',
+            'Order already handed over',
+            'Manager override',
+            'Other',
+          ],
+          themeColor: Colors.orange,
+        ),
+      );
+      if (rejectionReason == null || rejectionReason.trim().isEmpty) return;
+    }
+
+    if (!mounted) return;
+    setState(() => _isDeleting = true);
+    try {
+      final posService = context.read<PosService>();
+      final userScope = context.read<UserScopeService>();
+      if (approve) {
+        await posService.approveCancellationRequest(
+          orderId: widget.orderId,
+          userScope: userScope,
+          tableId: widget.tableId,
+          branchIds: widget.branchIds,
+        );
+      } else {
+        await posService.rejectCancellationRequest(
+          orderId: widget.orderId,
+          userScope: userScope,
+          reason: rejectionReason!.trim(),
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            approve
+                ? 'Cancellation approved and order cancelled.'
+                : 'Cancellation request rejected.',
+          ),
+          backgroundColor: approve ? Colors.green : Colors.orange,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            approve
+                ? 'Failed to approve cancellation: $e'
+                : 'Failed to reject cancellation: $e',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isDeleting = false);
     }
   }
 
@@ -1265,10 +1411,9 @@ class _TableOrderCardState extends State<_TableOrderCard> {
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Failed to remove item: $e'),
-                backgroundColor: Colors.red),
+          showAppErrorDialog(
+            context,
+            Exception('Failed to remove item: $e'),
           );
         }
       } finally {
@@ -1308,7 +1453,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
+            child: Text('OK',
+                style: TextStyle(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white)),
           ),
         ],
       ),

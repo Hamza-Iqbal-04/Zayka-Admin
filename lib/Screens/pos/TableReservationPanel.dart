@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/reservation_model.dart';
@@ -62,8 +64,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     });
     // Set default time slot to next full hour
     final now = TimeUtils.nowQatar();
-    _selectedTimeSlot = DateTime(now.year, now.month, now.day,
-        now.hour + 1 > 23 ? 11 : now.hour + 1, 0);
+    _selectedTimeSlot = DateTime(
+        now.year, now.month, now.day, now.hour + 1 > 23 ? 11 : now.hour + 1, 0);
   }
 
   @override
@@ -74,9 +76,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final pos = Provider.of<PosService>(context, listen: false);
     final branchId = pos.activeBranchId ??
-        branchFilter
-            .getFilterBranchIds(userScope.branchIds)
-            .firstOrNull;
+        branchFilter.getFilterBranchIds(userScope.branchIds).firstOrNull;
     if (branchId != null && branchId != _activeBranchId) {
       _activeBranchId = branchId;
       _updateStream();
@@ -203,12 +203,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
   void _showError(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(msg),
-      backgroundColor: Colors.red[700],
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    ));
+    showAppErrorDialog(context, Exception(msg));
   }
 
   // ── Build ─────────────────────────────────────────────────────────────
@@ -341,8 +336,19 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   String _todayDateString() {
     final now = TimeUtils.nowQatar();
     const months = [
-      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
     ];
     return '${months[now.month]} ${now.day}, ${now.year}';
   }
@@ -378,7 +384,9 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     return Container(
       color: isDark
           ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Form(
@@ -498,7 +506,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white,
-                    disabledBackgroundColor: const Color(0xFF8AB4F8).withOpacity(0.5),
+                    disabledBackgroundColor:
+                        const Color(0xFF8AB4F8).withOpacity(0.5),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14)),
                     elevation: 2,
@@ -537,11 +546,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
+        borderSide: BorderSide(
+            color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
+        borderSide: BorderSide(
+            color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
@@ -551,8 +562,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: Colors.red),
       ),
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     );
   }
 
@@ -579,17 +589,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
           const Spacer(),
           _SmallButton(
             icon: Icons.remove_rounded,
-            onTap: _partySize > 1
-                ? () => setState(() => _partySize--)
-                : null,
+            onTap: _partySize > 1 ? () => setState(() => _partySize--) : null,
             color: Colors.red,
           ),
           const SizedBox(width: 8),
           _SmallButton(
             icon: Icons.add_rounded,
-            onTap: _partySize < 50
-                ? () => setState(() => _partySize++)
-                : null,
+            onTap: _partySize < 50 ? () => setState(() => _partySize++) : null,
             color: Colors.green,
           ),
         ],
@@ -638,8 +644,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                 label,
                 style: GoogleFonts.outfit(
                   fontSize: 13,
-                  fontWeight:
-                      isSelected ? FontWeight.bold : FontWeight.w500,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                   color: isSelected
                       ? Colors.white
                       : Theme.of(context).textTheme.bodyMedium?.color,
@@ -654,8 +659,19 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
   String _shortDate(DateTime d) {
     const months = [
-      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
     ];
     return '${months[d.month]} ${d.day}';
   }
@@ -696,8 +712,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                 ReservationTimeSlots.formatSlot(slot),
                 style: GoogleFonts.inter(
                   fontSize: 12,
-                  fontWeight:
-                      isSelected ? FontWeight.bold : FontWeight.w500,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                   color: isSelected
                       ? Colors.white
                       : Theme.of(context).textTheme.bodyMedium?.color,
@@ -741,14 +756,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       ..sort((a, b) => (a.value['name'] ?? a.key)
           .toString()
           .compareTo((b.value['name'] ?? b.key).toString()));
-
-    return DropdownButtonFormField<String>(
-      value: _selectedTableId,
-      decoration: _inputDecoration(
-        hint: 'Select a table',
-        icon: Icons.table_bar_rounded,
-      ),
-      items: tableList.map((entry) {
+    final tableItems = SafeDropdown.uniqueItems(
+      tableList.map((entry) {
         final name = entry.value['name']?.toString() ?? 'Table ${entry.key}';
         final seats = entry.value['seats']?.toString();
         final status =
@@ -790,7 +799,16 @@ class _TableReservationPanelState extends State<TableReservationPanel>
             ],
           ),
         );
-      }).toList(),
+      }),
+    );
+
+    return DropdownButtonFormField<String>(
+      value: SafeDropdown.value(_selectedTableId, tableItems),
+      decoration: _inputDecoration(
+        hint: 'Select a table',
+        icon: Icons.table_bar_rounded,
+      ),
+      items: tableItems,
       onChanged: (id) {
         setState(() {
           _selectedTableId = id;
@@ -801,8 +819,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       },
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
-      dropdownColor:
-          isDark ? const Color(0xFF1E1E2E) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      dropdownColor: isDark
+          ? const Color(0xFF1E1E2E)
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
     );
   }
 
@@ -830,7 +851,9 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         Container(
           color: isDark
               ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+              : Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
           child: TabBar(
             controller: _tabController,
             indicatorWeight: 2.5,
@@ -870,8 +893,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                   branchId: _activeBranchId!,
                   service: _service,
                   onSeatReservation: (r) {
-                    widget.onSeatReservation?.call(
-                        r.tableId, r.tableName, r.partySize);
+                    widget.onSeatReservation
+                        ?.call(r.tableId, r.tableName, r.partySize);
                     Navigator.pop(context);
                   },
                 ),
@@ -931,7 +954,9 @@ class _ReservationCard extends StatelessWidget {
     final statusColor = _statusColor(status);
     final bgColor = isDark
         ? Colors.white.withOpacity(0.03)
-        : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
+        : Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
@@ -969,8 +994,7 @@ class _ReservationCard extends StatelessWidget {
                       ],
                     ),
                     borderRadius: BorderRadius.circular(8),
-                    border:
-                        Border.all(color: statusColor.withOpacity(0.3)),
+                    border: Border.all(color: statusColor.withOpacity(0.3)),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1043,8 +1067,7 @@ class _ReservationCard extends StatelessWidget {
                         style: GoogleFonts.outfit(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
-                          color:
-                              Theme.of(context).textTheme.bodyLarge?.color,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
                         ),
                       ),
                       if (reservation.customerPhone != null) ...[
@@ -1200,10 +1223,7 @@ class _ReservationCard extends StatelessWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Error: $e'),
-          backgroundColor: Colors.red,
-        ));
+        showAppErrorDialog(context, e);
       }
     }
   }
@@ -1226,8 +1246,7 @@ class _ReservationCard extends StatelessWidget {
       );
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+        showAppErrorDialog(context, e);
       }
     }
   }
@@ -1250,8 +1269,7 @@ class _ReservationCard extends StatelessWidget {
       );
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+        showAppErrorDialog(context, e);
       }
     }
   }
@@ -1267,8 +1285,8 @@ class _ReservationCard extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(title,
-            style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
+        title:
+            Text(title, style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
         content: Text(message, style: GoogleFonts.inter()),
         actions: [
           TextButton(

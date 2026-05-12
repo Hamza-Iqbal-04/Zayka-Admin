@@ -24,9 +24,12 @@ class PurchaseOrderTable extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     if (orders.isEmpty) {
       return Container(
+        width: double.infinity,
         padding: const EdgeInsets.all(48),
         decoration: BoxDecoration(
           color: cardBg,
@@ -34,7 +37,9 @@ class PurchaseOrderTable extends StatelessWidget {
           border: Border.all(color: glassBorder),
           boxShadow: [
             BoxShadow(
-              color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05),
+              color: isDark
+                  ? Colors.black.withOpacity(0.25)
+                  : Colors.black.withOpacity(0.05),
               blurRadius: 24,
               spreadRadius: -4,
               offset: const Offset(0, 8),
@@ -43,10 +48,11 @@ class PurchaseOrderTable extends StatelessWidget {
         ),
         child: Column(
           children: [
-            Icon(Icons.inventory_2_outlined, size: 64, color: theme.dividerColor),
+            Icon(Icons.inventory_2_outlined,
+                size: 64, color: theme.dividerColor),
             const SizedBox(height: 16),
             Text(
-              'No Purchase Orders Found',
+              'No Procurement Orders Found',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -55,49 +61,98 @@ class PurchaseOrderTable extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Try adjusting your filters or create a new order.',
-              style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
+              'Try adjusting your filters or create a new request/order.',
+              style: TextStyle(
+                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
             ),
           ],
         ),
       );
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: [
-          BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05),
-            blurRadius: 24,
-            spreadRadius: -4,
-            offset: const Offset(0, 8),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: glassBorder),
+            boxShadow: [
+              BoxShadow(
+                color: isDark
+                    ? Colors.black.withOpacity(0.25)
+                    : Colors.black.withOpacity(0.05),
+                blurRadius: 24,
+                spreadRadius: -4,
+                offset: const Offset(0, 8),
+              ),
+            ],
           ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Theme(
-        data: theme.copyWith(
-          dividerColor: theme.dividerColor,
-        ),
-        child: DataTable(
-          headingRowColor: WidgetStateProperty.all(theme.brightness == Brightness.dark ? theme.colorScheme.primary.withOpacity(0.05) : Colors.grey.shade50),
-          dataRowHeight: 70,
-          horizontalMargin: 24,
-          columnSpacing: 24,
-          columns: [
-            DataColumn(label: Text('PO NUMBER', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
-            DataColumn(label: Text('DATE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
-            DataColumn(label: Text('SUPPLIER', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
-            DataColumn(label: Text('STATUS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
-            DataColumn(label: Text('AMOUNT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
-            DataColumn(label: Text('ACTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.colorScheme.primary))),
-          ],
-          rows: orders.map((order) => _buildDataRow(order, theme)).toList(),
-        ),
-      ),
+          clipBehavior: Clip.antiAlias,
+          child: Theme(
+            data: theme.copyWith(
+              dividerColor: theme.dividerColor,
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: DataTable(
+                  headingRowColor: WidgetStateProperty.all(
+                      theme.brightness == Brightness.dark
+                          ? theme.colorScheme.primary.withOpacity(0.05)
+                          : Colors.grey.shade50),
+                  dataRowHeight: 70,
+                  horizontalMargin: 24,
+                  columnSpacing: 24,
+                  columns: [
+                    DataColumn(
+                        label: Text('PO NUMBER',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: theme.colorScheme.primary))),
+                    DataColumn(
+                        label: Text('DATE',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: theme.colorScheme.primary))),
+                    DataColumn(
+                        label: Text('SUPPLIER',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: theme.colorScheme.primary))),
+                    DataColumn(
+                        label: Text('STATUS',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: theme.colorScheme.primary))),
+                    DataColumn(
+                        label: Text('AMOUNT',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: theme.colorScheme.primary))),
+                    DataColumn(
+                        label: Text('ACTIONS',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: theme.colorScheme.primary))),
+                  ],
+                  rows: orders
+                      .map((order) => _buildDataRow(order, theme))
+                      .toList(),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -111,12 +166,17 @@ class PurchaseOrderTable extends StatelessWidget {
             children: [
               Text(
                 order.poNumber,
-                style: TextStyle(fontWeight: FontWeight.bold, color: theme.colorScheme.primary),
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.primary),
               ),
               if (order.notes.isNotEmpty)
                 Text(
                   order.notes,
-                  style: TextStyle(fontSize: 11, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                  style: TextStyle(
+                      fontSize: 11,
+                      color:
+                          theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -125,10 +185,13 @@ class PurchaseOrderTable extends StatelessWidget {
         ),
         DataCell(
           Text(DateFormat('MMM dd, yyyy').format(order.orderDate),
-            style: TextStyle(color: theme.textTheme.bodyLarge?.color)),
+              style: TextStyle(color: theme.textTheme.bodyLarge?.color)),
         ),
         DataCell(
-          Text(order.supplierName, style: TextStyle(fontWeight: FontWeight.w500, color: theme.textTheme.bodyLarge?.color)),
+          Text(order.supplierName,
+              style: TextStyle(
+                  fontWeight: FontWeight.w500,
+                  color: theme.textTheme.bodyLarge?.color)),
         ),
         DataCell(
           _StatusBadge(status: order.status, color: order.statusColor),
@@ -136,7 +199,9 @@ class PurchaseOrderTable extends StatelessWidget {
         DataCell(
           Text(
             CurrencyFormatter.format(order.totalAmount),
-            style: TextStyle(fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color),
+            style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: theme.textTheme.bodyLarge?.color),
           ),
         ),
         DataCell(
@@ -150,11 +215,14 @@ class PurchaseOrderTable extends StatelessWidget {
                   onTap: () => onEdit(order),
                   color: Colors.blue,
                 ),
+              if (order.isReceivable)
                 _ActionButton(
                   icon: Icons.call_received_outlined,
                   tooltip: 'Receive',
                   onTap: () => onReceive(order),
-                  color: theme.brightness == Brightness.dark ? Colors.greenAccent : Colors.green,
+                  color: theme.brightness == Brightness.dark
+                      ? Colors.greenAccent
+                      : Colors.green,
                 ),
               _ActionButton(
                 icon: Icons.download_outlined,

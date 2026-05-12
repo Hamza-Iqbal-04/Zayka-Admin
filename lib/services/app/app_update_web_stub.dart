@@ -1,4 +1,4 @@
 /// Stub for non-web platforms. Does nothing.
-void clearCacheAndReload() {
+Future<void> clearCacheAndReload() async {
   // No-op on non-web platforms
 }

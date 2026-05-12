@@ -298,7 +298,18 @@ class PayrollConfigService extends ChangeNotifier {
   /// Helper to delete a branch-specific override and revert to global default
   Future<void> removeBranchOverride(String branchId) async {
     if (branchId == _defaultDocId) return; // Cannot delete default
-    await _db.collection(_collection).doc(branchId).delete();
+    final defaultSnapshot = getConfigForBranch(null).toMap();
+    final batch = _db.batch();
+    batch.delete(_db.collection(_collection).doc(branchId));
+    batch.set(_db.collection('payroll_config_history').doc(), {
+      ...defaultSnapshot,
+      'branchIds': [branchId],
+      'scope': 'branch',
+      'overrideDeleted': true,
+      'effective_at': FieldValue.serverTimestamp(),
+      'created_at': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 
   @override

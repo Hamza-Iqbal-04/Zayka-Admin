@@ -18,7 +18,7 @@ function renderCategories() {
     // Only show categories that have at least one available item
     const categoriesWithItems = categories.filter(cat => {
         if (cat.isActive === false) return false;
-        return items.some(item => item.categoryId === cat.id);
+        return items.some(item => item.categoryId === cat.id && !isCustomerItemUnavailable(item));
     });
     categoriesWithItems.sort((a, b) => (a.sortOrder || a.index || 0) - (b.sortOrder || b.index || 0));
 
@@ -40,7 +40,7 @@ function renderCategories() {
 // ─── Menu Grid ─────────────────────────────────────────────────────────────────
 function renderMenu(searchQuery = '') {
     const container = document.getElementById('menu-items');
-    let items = window.AppState.menu.items || [];
+    let items = (window.AppState.menu.items || []).filter(item => !isCustomerItemUnavailable(item));
     const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
 
     // Filter by category
@@ -73,13 +73,24 @@ function renderMenu(searchQuery = '') {
     container.innerHTML = html;
 }
 
+function isCustomerItemUnavailable(item) {
+    if (!item) return true;
+    if (item.isOutOfStock === true) return true;
+    if (item.availability && item.availability.isAvailable === false) return true;
+    return false;
+}
+
+function itemUnavailableReason(item) {
+    return item?.availability?.reason || 'This item is currently unavailable.';
+}
+
 function buildMenuCard(item, currency) {
     const price = item.price || item.basePrice || 0;
     const discountedPrice = item.discountedPrice;
     const hasDiscount = discountedPrice && discountedPrice > 0 && discountedPrice < price;
     const displayPrice = hasDiscount ? discountedPrice : price;
     const isPopular = item.isPopular === true;
-    const isOOS = item.isOutOfStock === true;
+    const isOOS = isCustomerItemUnavailable(item);
 
     const priceHtml = hasDiscount
         ? `<span class="item-price">${currency} ${displayPrice.toFixed(2)}</span>
@@ -94,7 +105,7 @@ function buildMenuCard(item, currency) {
     const imageHtml = item.imageUrl
         ? `<div class="item-image-wrap" ${isOOS ? 'style="opacity:0.45;"' : ''}>
                <img class="item-image" src="${escapeHtml(item.imageUrl)}"
-                    alt="${escapeHtml(item.name)}" loading="lazy"
+                    alt="${escapeHtml(item.name)}" loading="lazy" decoding="async"
                     onerror="this.parentElement.style.display='none'">
            </div>`
         : '';
@@ -126,8 +137,8 @@ function openItemModal(itemId) {
     if (!item) return;
 
     // Block out-of-stock items
-    if (item.isOutOfStock) {
-        showToast('This item is currently out of stock.', 'warning');
+    if (isCustomerItemUnavailable(item)) {
+        showToast(itemUnavailableReason(item), 'warning');
         return;
     }
 
@@ -155,7 +166,7 @@ function openItemModal(itemId) {
     const imgEl = document.getElementById('modal-image');
     if (item.imageUrl) {
         imgEl.style.display = 'block';
-        imgEl.innerHTML = `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.name)}" 
+        imgEl.innerHTML = `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" decoding="async"
             style="width:100%; height:100%; object-fit:cover; border-radius:inherit;"
             onerror="this.parentElement.style.display='none'">`;
     } else {

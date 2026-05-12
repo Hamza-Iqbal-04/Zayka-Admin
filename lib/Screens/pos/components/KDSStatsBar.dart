@@ -4,8 +4,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../../../../constants.dart';
-import '../../../../../Widgets/TimeUtils.dart';
+import '../../../../../services/pos/pos_service.dart';
 import 'kds_constants.dart';
+import 'kds_utils.dart';
 
 class KDSStatsBar extends StatelessWidget {
   final bool isDark;
@@ -27,8 +28,8 @@ class KDSStatsBar extends StatelessWidget {
 
     for (final doc in activeOrders) {
       final data = doc.data();
-      final status = data['status']?.toString() ?? '';
-      final source = (data['source']?.toString() ?? 'app').toLowerCase();
+      final status = PosService.getOrderStatus(data);
+      final source = KdsData.source(data).toLowerCase();
 
       if (status == AppConstants.statusPending) pending++;
       if (status == AppConstants.statusPreparing) preparing++;
@@ -38,9 +39,9 @@ class KDSStatsBar extends StatelessWidget {
       }
 
       // Elapsed time
-      final ts = data['timestamp'] as Timestamp?;
-      if (ts != null) {
-        final elapsed = TimeUtils.nowQatar().difference(ts.toDate()).inMinutes;
+      final orderTime = KdsData.dateTime(data['timestamp']);
+      if (orderTime != null) {
+        final elapsed = KdsData.elapsedMinutes(orderTime);
         if (elapsed >= KDSConfig.lateMinutes) delayed++;
         if (status == AppConstants.statusPreparing) {
           totalPrepMinutes += elapsed;

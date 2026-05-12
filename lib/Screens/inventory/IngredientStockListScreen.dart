@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:rxdart/rxdart.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../main.dart';
@@ -12,6 +13,7 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/SafeDropdown.dart';
 
 class IngredientStockListScreen extends StatefulWidget {
   const IngredientStockListScreen({super.key});
@@ -30,6 +32,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   String _selectedCategory = 'all';
   bool _isGridView = false;
 
+  // ✅ Cache the combined stream so it is NOT recreated on every setState/build.
+  // Recreate only when branch IDs actually change.
+  Stream<Map<String, dynamic>>? _dataStream;
+  List<String> _lastBranchIds = [];
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -37,6 +44,30 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       _serviceInitialized = true;
       _service = Provider.of<InventoryService>(context, listen: false);
     }
+    // ✅ Rebuild stream only if branch IDs changed, not on every setState
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: false);
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    if (_dataStream == null || !_listsEqual(branchIds, _lastBranchIds)) {
+      _lastBranchIds = List.from(branchIds);
+      _dataStream = Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>,
+          Map<String, dynamic>>(
+        _service.streamIngredients(branchIds,
+            isSuperAdmin: userScope.isSuperAdmin),
+        _service.streamRecipes(branchIds, isSuperAdmin: userScope.isSuperAdmin),
+        (ingredients, recipes) =>
+            {'ingredients': ingredients, 'recipes': recipes},
+      );
+    }
+  }
+
+  bool _listsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   @override
@@ -61,14 +92,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         final isLargeScreen = constraints.maxWidth > 800;
 
         return StreamBuilder<Map<String, dynamic>>(
-          stream: Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>, Map<String, dynamic>>(
-            _service.streamIngredients(branchIds,
-                isSuperAdmin: userScope.isSuperAdmin),
-            _service.streamRecipes(branchIds,
-                isSuperAdmin: userScope.isSuperAdmin),
-            (List<IngredientModel> ingredients, List<RecipeModel> recipes) =>
-                {'ingredients': ingredients, 'recipes': recipes},
-          ),
+          stream: _dataStream,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return Center(
@@ -106,7 +130,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
             // Mobile view below
             return Container(
-              color: Theme.of(context).scaffoldBackgroundColor, // Match global bg
+              color:
+                  Theme.of(context).scaffoldBackgroundColor, // Match global bg
               child: Column(
                 children: [
                   _buildTopControls(),
@@ -166,11 +191,42 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
-    return Column(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(32.0),
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'add_ingredient_fab',
+        onPressed: () {
+          final effectiveBranchIds =
+              branchIds.isNotEmpty ? branchIds : userScope.branchIds;
+
+          if (effectiveBranchIds.isEmpty) {
+            _showSnackBar('Select a branch before adding an ingredient.');
+            return;
+          }
+
+          showModalBottomSheet(
+            context: context,
+            isScrollControlled: true,
+            backgroundColor: Colors.transparent,
+            builder: (_) => IngredientFormSheet(
+              existing: null,
+              branchIds: effectiveBranchIds,
+              service: IngredientService(),
+            ),
+          );
+        },
+        backgroundColor: Theme.of(context).colorScheme.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Ingredient',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        elevation: 4,
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(32.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -225,9 +281,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             ),
           ),
         ],
-      );
+      ),
+    );
   }
-
 
   void _openEditIngredientForm(
       BuildContext context, IngredientModel ingredient) {
@@ -297,8 +353,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           icon: Icons.block,
           iconColor: Colors.red.shade600,
           bgColor: Colors.red.withOpacity(0.1),
-          subtitle:
-              outOfStockCount > 0 ? 'Critical restock required' : 'Fully stocked',
+          subtitle: outOfStockCount > 0
+              ? 'Critical restock required'
+              : 'Fully stocked',
           subtitleColor:
               outOfStockCount > 0 ? Colors.red.shade800 : Colors.green.shade600,
         ),
@@ -326,10 +383,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
-        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+        color: isDark
+            ? Colors.black.withOpacity(0.25)
+            : Colors.black.withOpacity(0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -340,7 +401,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: cardBg,
-          border: Border.all(color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : iconColor.withOpacity(0.15), width: 1),
+          border: Border.all(
+              color: isDark
+                  ? const Color(0xFF3C4043).withOpacity(0.15)
+                  : iconColor.withOpacity(0.15),
+              width: 1),
           borderRadius: BorderRadius.circular(24),
           boxShadow: premiumShadow,
         ),
@@ -353,7 +418,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 Expanded(
                   child: Text(title,
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.6),
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 0.5),
@@ -390,7 +459,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   Widget _buildFiltersBarPC() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
@@ -399,7 +470,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+            color: isDark
+                ? Colors.black.withOpacity(0.25)
+                : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -422,8 +495,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 hintText: 'Search ingredients…',
                 hintStyle:
                     TextStyle(color: Theme.of(context).hintColor, fontSize: 13),
-                prefixIcon:
-                    Icon(Icons.search, color: Theme.of(context).hintColor, size: 18),
+                prefixIcon: Icon(Icons.search,
+                    color: Theme.of(context).hintColor, size: 18),
                 suffixIcon: _search.isNotEmpty
                     ? IconButton(
                         icon: Icon(Icons.close,
@@ -435,7 +508,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       )
                     : null,
                 filled: true,
-                fillColor: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+                fillColor:
+                    isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                 contentPadding:
                     const EdgeInsets.symmetric(vertical: 0, horizontal: 12),
                 border: OutlineInputBorder(
@@ -449,21 +523,22 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
                   borderSide: BorderSide(
-                      color: Theme.of(context).colorScheme.primary,
-                      width: 2),
+                      color: Theme.of(context).colorScheme.primary, width: 2),
                 ),
               ),
             ),
           ),
           const SizedBox(width: 16),
           Container(
-              height: 28,
-              width: 1,
-              color: Theme.of(context).dividerColor),
+              height: 28, width: 1, color: Theme.of(context).dividerColor),
           const SizedBox(width: 16),
           Text('FILTERS:',
               style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.5),
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 1.0)),
@@ -472,8 +547,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             label: 'Category',
             value: _selectedCategory,
             items: ['all', ...IngredientModel.categories],
-            labelFn: (v) =>
-                v == 'all' ? 'All Categories' : IngredientModel.categoryLabel(v),
+            labelFn: (v) => v == 'all'
+                ? 'All Categories'
+                : IngredientModel.categoryLabel(v),
             onChanged: (v) => setState(() => _selectedCategory = v ?? 'all'),
           ),
           const SizedBox(width: 12),
@@ -492,7 +568,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           ),
           const Spacer(),
           // ── Active filter chip ─────────────────────────────────
-          if (_search.isNotEmpty || _filter != 'all' || _selectedCategory != 'all')
+          if (_search.isNotEmpty ||
+              _filter != 'all' ||
+              _selectedCategory != 'all')
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: ActionChip(
@@ -576,33 +654,56 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     required void Function(String?) onChanged,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final safeItems = SafeDropdown.uniqueItems<String>(
+      items.map((String item) {
+        return DropdownMenuItem<String>(
+            value: item, child: Text(labelFn(item)));
+      }),
+    );
+    final safeValue = SafeDropdown.value<String>(value, safeItems) ??
+        SafeDropdown.fallbackValue(safeItems);
     return Container(
       height: 38,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
-        border: Border.all(color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
+        border: Border.all(
+            color: isDark
+                ? const Color(0xFF3C4043).withOpacity(0.15)
+                : Colors.black.withOpacity(0.06)),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('$label: ',
-              style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 12)),
+              style: TextStyle(
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.5),
+                  fontSize: 12)),
           DropdownButtonHideUnderline(
             child: DropdownButton<String>(
-              value: value,
+              value: safeValue,
               icon: Icon(Icons.expand_more,
-                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), size: 16),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.6),
+                  size: 16),
               style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyLarge
+                      ?.color
+                      ?.withOpacity(0.87),
                   fontSize: 13,
                   fontWeight: FontWeight.w600),
-              onChanged: onChanged,
-              items: items.map((String item) {
-                return DropdownMenuItem<String>(
-                    value: item, child: Text(labelFn(item)));
-              }).toList(),
+              onChanged: safeItems.isEmpty ? null : onChanged,
+              items: safeItems,
             ),
           ),
         ],
@@ -618,7 +719,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -626,7 +729,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+            color: isDark
+                ? Colors.black.withOpacity(0.25)
+                : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -645,7 +750,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
+                    color:
+                        Theme.of(context).colorScheme.primary.withOpacity(0.05),
                     padding: const EdgeInsets.symmetric(
                         horizontal: 24, vertical: 16),
                     child: Row(
@@ -675,8 +781,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             ),
           ),
           Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
             decoration: BoxDecoration(
                 border: Border(
                     top: BorderSide(color: Theme.of(context).dividerColor))),
@@ -711,7 +816,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 Row(
                   children: [
                     Container(
-                      width: 10, height: 10,
+                      width: 10,
+                      height: 10,
                       decoration: BoxDecoration(
                         color: Colors.orange.shade400,
                         shape: BoxShape.circle,
@@ -721,7 +827,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     Text(
                       'Reserved = locked for bulk/event orders',
                       style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.5),
                           fontSize: 12),
                     ),
                   ],
@@ -743,7 +853,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         child: Text(
           text.toUpperCase(),
           style: TextStyle(
-              color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.color
+                  ?.withOpacity(0.5),
               fontSize: 12,
               fontWeight: FontWeight.bold,
               letterSpacing: 0.5),
@@ -811,7 +925,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       rowAccentColor = Colors.orange.shade400;
 
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      color: Theme.of(context).brightness == Brightness.dark
+          ? Colors.white.withOpacity(0.02)
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
       child: InkWell(
         onTap: () => _openEditIngredientForm(context, i),
         child: Container(
@@ -837,7 +955,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         children: [
                           Text(i.name,
                               style: TextStyle(
-                                  color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyLarge
+                                      ?.color
+                                      ?.withOpacity(0.87),
                                   fontSize: 14,
                                   fontWeight: FontWeight.bold),
                               maxLines: 1,
@@ -848,7 +970,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                               if (i.sku?.isNotEmpty == true) ...[
                                 Text('SKU: ${i.sku}',
                                     style: TextStyle(
-                                        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withOpacity(0.5),
                                         fontSize: 12)),
                                 Container(
                                     width: 4,
@@ -862,7 +988,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                               if (i.barcode?.isNotEmpty == true)
                                 Text('BC: ${i.barcode}',
                                     style: TextStyle(
-                                        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withOpacity(0.5),
                                         fontSize: 12)),
                             ],
                           ),
@@ -949,7 +1079,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   if (reserved <= 0) {
                     return Text('-',
                         style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.3),
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.3),
                             fontSize: 13));
                   }
                   return Row(
@@ -1031,7 +1165,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 child: Text(
                   '${minThreshold.toStringAsFixed(2)} ${i.unit}',
                   style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.55),
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.color
+                          ?.withOpacity(0.55),
                       fontSize: 12),
                 ),
               ),
@@ -1043,13 +1181,22 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   children: [
                     Text(CurrencyFormatter.format(i.costPerUnit),
                         style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyLarge
+                                ?.color
+                                ?.withOpacity(0.87),
                             fontSize: 13,
                             fontWeight: FontWeight.w600)),
                     const SizedBox(height: 2),
                     Text('Per ${i.unit}',
                         style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5), fontSize: 12)),
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.5),
+                            fontSize: 12)),
                   ],
                 ),
               ),
@@ -1299,7 +1446,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(16),
         child: Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.white.withOpacity(0.02)
+                : Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: Theme.of(context).dividerColor),
             boxShadow: [
@@ -1326,7 +1477,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         Text(
                           i.name,
                           style: TextStyle(
-                              color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyLarge
+                                  ?.color
+                                  ?.withOpacity(0.87),
                               fontSize: 16,
                               fontWeight: FontWeight.bold),
                           maxLines: 1,
@@ -1393,7 +1548,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           fontSize: 12)),
                   const Spacer(),
                   Flexible(
-                    child: Text('QAR ${i.costPerUnit.toStringAsFixed(2)} / ${i.unit}',
+                    child: Text(
+                        'QAR ${i.costPerUnit.toStringAsFixed(2)} / ${i.unit}',
                         style: TextStyle(
                             color: Theme.of(context)
                                 .textTheme
@@ -1421,8 +1577,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   const Spacer(),
                   Flexible(
                     child: Container(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: catColor.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(4),
@@ -1490,7 +1646,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           borderRadius: BorderRadius.circular(8)),
                     ),
                     child: Icon(Icons.history,
-                        size: 16, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                        size: 16,
+                        color: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.5)),
                   ),
                 ],
               ),
@@ -1505,7 +1666,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   Widget _buildTopControls() {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      color: Theme.of(context).brightness == Brightness.dark
+          ? Colors.white.withOpacity(0.02)
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       child: Column(
         children: [
@@ -1826,7 +1991,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     List<String> branchIds,
   ) {
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      color: Theme.of(context).brightness == Brightness.dark
+          ? Colors.white.withOpacity(0.02)
+          : Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -1849,13 +2018,52 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      i.name,
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15,
-                        color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            i.name,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyLarge
+                                  ?.color
+                                  ?.withOpacity(0.87),
+                            ),
+                          ),
+                        ),
+                        // ✅ isGlobal badge
+                        if (i.isGlobal)
+                          Container(
+                            margin: const EdgeInsets.only(left: 6),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                  color: Colors.blue.withOpacity(0.3)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.public,
+                                    size: 11, color: Colors.blue.shade600),
+                                const SizedBox(width: 3),
+                                Text(
+                                  'Global',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blue.shade700),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 6),
                     Row(
@@ -1868,8 +2076,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           children: [
                             Text(
                               'On-hand: ${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
-                              style:
-                                  TextStyle(fontSize: 12, color: Colors.grey[700], fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey[700],
+                                  fontWeight: FontWeight.bold),
                             ),
                             if (i.getReservedForBranches(branchIds) > 0)
                               Text(
@@ -2009,7 +2219,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : const Color(0xFFF1F5F9),
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? Colors.white.withOpacity(0.02)
+          : const Color(0xFFF1F5F9),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -2054,22 +2266,32 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    value: reason,
-                    items: const [
-                      DropdownMenuItem(
-                          value: 'correction', child: Text('Correction')),
-                      DropdownMenuItem(
-                          value: 'transfer', child: Text('Transfer')),
-                      DropdownMenuItem(
-                          value: 'personal_use', child: Text('Personal Use')),
-                      DropdownMenuItem(
-                          value: 'spoilage', child: Text('Spoilage')),
-                      DropdownMenuItem(value: 'other', child: Text('Other')),
-                    ],
-                    onChanged: (v) => setStateSheet(() => reason = v ?? reason),
-                    decoration: const InputDecoration(labelText: 'Reason'),
-                  ),
+                  Builder(builder: (context) {
+                    final reasonItems = SafeDropdown.uniqueItems(
+                      const <DropdownMenuItem<String>>[
+                        DropdownMenuItem(
+                            value: 'correction', child: Text('Correction')),
+                        DropdownMenuItem(
+                            value: 'transfer', child: Text('Transfer')),
+                        DropdownMenuItem(
+                            value: 'personal_use', child: Text('Personal Use')),
+                        DropdownMenuItem(
+                            value: 'spoilage', child: Text('Spoilage')),
+                        DropdownMenuItem(value: 'other', child: Text('Other')),
+                      ],
+                    );
+                    return DropdownButtonFormField<String>(
+                      value: SafeDropdown.value(
+                        reason,
+                        reasonItems,
+                        fallback: 'correction',
+                      ),
+                      items: reasonItems,
+                      onChanged: (v) =>
+                          setStateSheet(() => reason = v ?? reason),
+                      decoration: const InputDecoration(labelText: 'Reason'),
+                    );
+                  }),
                   const SizedBox(height: 10),
                   TextField(
                     controller: noteController,
@@ -2141,7 +2363,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                               width: 18,
                               height: 18,
                               child: CircularProgressIndicator(
-                                color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                                color: Theme.of(context).brightness ==
+                                        Brightness.dark
+                                    ? Colors.white.withOpacity(0.02)
+                                    : Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? const Color(0xFF303134)
+                                        : Colors.white,
                                 strokeWidth: 2,
                               ),
                             )
@@ -2169,7 +2397,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : const Color(0xFFF1F5F9),
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? Colors.white.withOpacity(0.02)
+          : const Color(0xFFF1F5F9),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -2236,7 +2466,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         decoration: BoxDecoration(
                           color: Theme.of(context).scaffoldBackgroundColor,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Theme.of(context).dividerColor),
+                          border:
+                              Border.all(color: Theme.of(context).dividerColor),
                         ),
                         child: Row(
                           children: [
@@ -2310,6 +2541,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     if (!mounted) {
       return;
     }
+    if (backgroundColor != Colors.green) {
+      showAppErrorDialog(context, Exception(message));
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -2327,7 +2562,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.white.withOpacity(0.02)
+              : Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: Theme.of(context).dividerColor),
         ),
@@ -2346,7 +2585,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
-                color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                color: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
+                    ?.color
+                    ?.withOpacity(0.87),
               ),
             ),
           ],
@@ -2489,7 +2732,10 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                                   'Suggested restock: ${restockQty.toStringAsFixed(1)} ${ingredient.unit}',
                                   style: TextStyle(
                                     fontSize: 13,
-                                    color: Theme.of(context).brightness == Brightness.dark ? Colors.grey[400] : Colors.grey[600],
+                                    color: Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? Colors.grey[400]
+                                        : Colors.grey[600],
                                   ),
                                 ),
                               ],
@@ -2500,7 +2746,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 24),
                     Text(
-                      'To create a purchase order for this ingredient, go to the Purchases section.',
+                      'To create a purchase order for this ingredient, go to Procurement.',
                       style:
                           TextStyle(fontSize: 15, color: Colors.grey.shade700),
                     ),
@@ -2508,7 +2754,8 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                     // Info table
                     Container(
                       decoration: BoxDecoration(
-                        border: Border.all(color: Theme.of(context).dividerColor),
+                        border:
+                            Border.all(color: Theme.of(context).dividerColor),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Column(
@@ -2528,7 +2775,8 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                           _infoRow(
                             context,
                             'Estimated Cost',
-                            CurrencyFormatter.format((restockQty * ingredient.costPerUnit)),
+                            CurrencyFormatter.format(
+                                (restockQty * ingredient.costPerUnit)),
                             highlight: true,
                             isLast: true,
                           ),
@@ -2549,7 +2797,8 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                             Navigator.pop(context);
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text('Go to Central Kitchen → New Transfer for ${ingredient.name}'),
+                                content: Text(
+                                    'Go to Central Kitchen → New Transfer for ${ingredient.name}'),
                                 backgroundColor: const Color(0xFF8AB4F8),
                                 duration: const Duration(seconds: 4),
                               ),
@@ -2567,7 +2816,7 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                    'Go to Purchases → New PO to order ${ingredient.name}'),
+                                    'Go to Procurement → New Procurement to order ${ingredient.name}'),
                                 backgroundColor: const Color(0xFF8AB4F8),
                                 duration: const Duration(seconds: 4),
                               ),
@@ -2615,7 +2864,11 @@ class _RestockPurchaseOrderScreen extends StatelessWidget {
           Text(label,
               style: TextStyle(
                   fontSize: 13,
-                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.color
+                      ?.withOpacity(0.6),
                   fontWeight: FontWeight.w500)),
           const Spacer(),
           Text(

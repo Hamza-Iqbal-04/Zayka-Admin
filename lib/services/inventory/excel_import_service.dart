@@ -5,6 +5,7 @@ import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../Models/IngredientModel.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 
 class IngredientImportResult {
   final int createdCount;
@@ -32,6 +33,7 @@ class ExcelImportService {
       throw const FormatException(
           'Select exactly one branch before importing.');
     }
+    await ConnectionUtils.requireOnline(action: 'import ingredients');
 
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,

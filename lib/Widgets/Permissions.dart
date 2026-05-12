@@ -14,6 +14,7 @@ class Permissions {
   // --- NEW PERMISSIONS (Systems 1-4) ---
   static const String canManageIngredients = 'canManageIngredients';
   static const String canManagePurchases = 'canManagePurchases';
+  static const String canMakePurchaseOrder = 'canMakePurchaseOrder';
   static const String canManageWaste = 'canManageWaste';
   // --- POS & Kitchen Display Permissions ---
   static const String canManagePOS = 'canManagePOS';
@@ -22,6 +23,10 @@ class Permissions {
   static const String canManageExpenses = 'canManageExpenses';
   static const String canManageCentralKitchen = 'canManageCentralKitchen';
   static const String canManageAttendance = 'canManageAttendance';
+  // --- HR: Payroll ---
+  static const String canManagePayroll = 'canManagePayroll';
+  // --- Analytics ---
+  static const String canManageAnalytics = 'canManageAnalytics';
 }
 
 class AppScreen {
@@ -36,6 +41,7 @@ class AppScreen {
     required this.navItem,
   });
 }
+
 // --- ADDED AppTab ---
 enum AppTab {
   dashboard,
@@ -46,10 +52,17 @@ enum AppTab {
   manualAssignment,
   suppliers,
   analytics,
+  reportSales,
+  reportFinance,
+  reportOperations,
   settings,
   pos,
   kitchenDisplay,
   expenses,
   centralKitchen,
+  promotions,
+  customerOutreach,
   attendance,
+  staffManagement,
+  payroll,
 }

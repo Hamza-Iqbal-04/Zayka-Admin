@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'AppErrorDialog.dart';
 import 'RiderAssignment.dart';
 import '../constants.dart';
 
@@ -64,8 +65,7 @@ class AutoAssignmentTracker extends StatelessWidget {
           expiresAt = (data['expiresAt'] as Timestamp).toDate();
         }
 
-        final isSearching =
-            status == 'searching' || riderId == 'RETRY_SEARCH';
+        final isSearching = status == 'searching' || riderId == 'RETRY_SEARCH';
         final isPending = status == 'pending' && riderId.isNotEmpty;
 
         return _TrackerBody(
@@ -201,9 +201,7 @@ class _TrackerHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isSearching
-                      ? 'Finding Nearest Rider…'
-                      : 'Offering to Rider…',
+                  isSearching ? 'Finding Nearest Rider…' : 'Offering to Rider…',
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w800,
                     color: cs.onSurface,
@@ -646,8 +644,7 @@ class _InfoChip extends StatelessWidget {
 class _ProgressStepper extends StatelessWidget {
   final String orderId;
   final int attemptCount;
-  const _ProgressStepper(
-      {required this.orderId, required this.attemptCount});
+  const _ProgressStepper({required this.orderId, required this.attemptCount});
 
   @override
   Widget build(BuildContext context) {
@@ -769,8 +766,8 @@ class _EventsTimeline extends StatelessWidget {
             ),
             Flexible(
               child: StreamBuilder<QuerySnapshot>(
-                stream: RiderAssignmentService.getAssignmentEventsStream(
-                    orderId),
+                stream:
+                    RiderAssignmentService.getAssignmentEventsStream(orderId),
                 builder: (context, snapshot) {
                   if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
                     return Padding(
@@ -806,8 +803,7 @@ class _EventsTimeline extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
                     itemCount: docs.length,
                     itemBuilder: (context, index) {
-                      final event =
-                          docs[index].data() as Map<String, dynamic>;
+                      final event = docs[index].data() as Map<String, dynamic>;
                       return _EventRow(event: event);
                     },
                   );
@@ -959,11 +955,9 @@ class _ActionBarState extends State<_ActionBar> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to stop: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to stop: $e'),
         );
       }
     } finally {

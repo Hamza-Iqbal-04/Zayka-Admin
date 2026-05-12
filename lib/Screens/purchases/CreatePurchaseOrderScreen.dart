@@ -5,12 +5,15 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/Permissions.dart';
 import '../../main.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/inventory/single_purchase_order_pdf_service.dart';
 import '../../Models/inventory/supplier.dart';
+import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 
 class CreatePurchaseOrderScreen extends StatefulWidget {
@@ -19,6 +22,7 @@ class CreatePurchaseOrderScreen extends StatefulWidget {
   final String initialSupplierName;
   final String initialSupplierEmail;
   final Map<String, dynamic>? editingPo;
+  final bool createAsRequest;
 
   // AI Feature Pre-fills
   final String? prefilledIngredient;
@@ -36,6 +40,7 @@ class CreatePurchaseOrderScreen extends StatefulWidget {
     this.initialSupplierName = '',
     this.initialSupplierEmail = '',
     this.editingPo,
+    this.createAsRequest = false,
     this.prefilledIngredient,
     this.prefilledIngredientName,
     this.prefilledUnit,
@@ -70,6 +75,27 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       Provider.of<UserScopeService>(context, listen: false);
   BranchFilterService get branchFilter =>
       Provider.of<BranchFilterService>(context, listen: false);
+  bool get _canCreateDirectPurchaseOrder {
+    final scope = userScope;
+    final role =
+        scope.role.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
+    return scope.isSuperAdmin ||
+        role == 'branch_admin' ||
+        role == 'branchadmin' ||
+        scope.can(Permissions.canMakePurchaseOrder);
+  }
+
+  bool get _isRequestMode =>
+      widget.editingPo == null &&
+      (widget.createAsRequest || !_canCreateDirectPurchaseOrder);
+  String get _documentLabel =>
+      _isRequestMode ? 'Purchase Request' : 'Purchase Order';
+  String get _numberLabel => _isRequestMode ? 'Request Number' : 'PO Number';
+  double get _grandTotal => _lines.fold<double>(0.0, (runningTotal, l) {
+        final qty = double.tryParse(l.qtyCtrl.text.trim()) ?? 0.0;
+        final cost = double.tryParse(l.costCtrl.text.trim()) ?? 0.0;
+        return runningTotal + (qty * cost);
+      });
 
   List<String> _effectiveBranchIds(
     UserScopeService userScope,
@@ -78,7 +104,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     if (_selectedBranchIdForPo != null) {
       return [_selectedBranchIdForPo!];
     }
-    
+
     final override = widget.branchIdsOverride
         ?.where((id) => id.trim().isNotEmpty)
         .toSet()
@@ -145,10 +171,16 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
 
       // Initialize branch ID from provider
       final bp = Provider.of<BranchFilterService>(context, listen: false);
+      final scope = Provider.of<UserScopeService>(context, listen: false);
       if (bp.selectedBranchId != null) {
         _selectedBranchIdForPo = bp.selectedBranchId;
+      } else {
+        final scopedBranchIds = bp.getFilterBranchIds(scope.branchIds);
+        if (scopedBranchIds.length == 1) {
+          _selectedBranchIdForPo = scopedBranchIds.first;
+        }
       }
-      
+
       _preparePoNumber();
     }
   }
@@ -184,9 +216,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     final branchFilter = context.read<BranchFilterService>();
     final branchIds = _effectiveBranchIds(userScope, branchFilter);
 
-    // If branchIds is empty, we still try to generate,
-    // but we'll try again if it's still generating.
-    final po = await _service.generatePoNumber(branchIds);
+    final po = _isRequestMode
+        ? await _service.generateRequestNumber(branchIds)
+        : await _service.generatePoNumber(branchIds);
     if (mounted) {
       setState(() => _poNumber = po);
     }
@@ -195,79 +227,98 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = _effectiveBranchIds(userScope, branchFilter);
+    final branchOptions =
+        _buildBranchOptions(userScope.branchIds, branchFilter);
+    final canChooseBranch = widget.editingPo == null &&
+        branchFilter.selectedBranchId == null &&
+        branchOptions.length > 1;
+    final panelBackground =
+        widget.isDrawer ? colors.surface : theme.scaffoldBackgroundColor;
+    final bodyBackground =
+        widget.isDrawer ? colors.surfaceSubtle : theme.scaffoldBackgroundColor;
 
     // ✅ RE-TRIGGER GENERATION IF IT FAILED DURING DIDCHANGEDEPENDENCIES
     if (_poNumber.isEmpty && branchIds.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _preparePoNumber());
     }
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: widget.isDrawer
-          ? null
-          : AppBar(
-              title: const Text('Create Purchase Order'),
-              backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-              elevation: 0,
+    final content = Column(
+      children: [
+        if (widget.isDrawer)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              border: Border(bottom: BorderSide(color: colors.border)),
             ),
-      body: Column(
-        children: [
-          if (widget.isDrawer)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                border: Border(bottom: BorderSide(color: theme.dividerColor.withOpacity(0.1))),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.editingPo != null
-                              ? 'Edit Purchase Order'
-                              : 'New Purchase Order',
-                          style: GoogleFonts.outfit(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: theme.brightness == Brightness.dark ? Colors.white : theme.primaryColor,
-                          ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.editingPo != null
+                            ? 'Edit Purchase Order'
+                            : 'New $_documentLabel',
+                        style: GoogleFonts.outfit(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: colors.primary,
                         ),
-                        Text(
-                          'Fill in the details to continue',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5),
-                          ),
+                      ),
+                      Text(
+                        'Fill in the details to continue',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.textMuted,
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    icon: Icon(Icons.close_rounded, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
-                    onPressed: () => Navigator.pop(context),
-                    style: IconButton.styleFrom(
-                      backgroundColor: theme.dividerColor.withOpacity(0.05),
-                      padding: const EdgeInsets.all(8),
-                    ),
+                ),
+                IconButton(
+                  icon: Icon(Icons.close_rounded, color: colors.textSecondary),
+                  onPressed: () => Navigator.pop(context),
+                  style: IconButton.styleFrom(
+                    backgroundColor: colors.surfaceSubtle,
+                    padding: const EdgeInsets.all(8),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          Expanded(
+          ),
+        Expanded(
+          child: ColoredBox(
+            color: bodyBackground,
             child: StreamBuilder<List<Supplier>>(
               stream: _service.streamSuppliers(branchIds, isActive: true),
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        'Could not load suppliers. Please check your connection and try again.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: theme.textTheme.bodyMedium?.color
+                              ?.withOpacity(0.7),
+                        ),
+                      ),
+                    ),
+                  );
+                }
                 final suppliers = snapshot.data ?? [];
+                final supplierOptions = _buildSupplierOptions(suppliers);
                 final selectedSupplier = suppliers.cast<Supplier?>().firstWhere(
-                  (s) => s?.id == (_supplierId ?? ''),
-                  orElse: () => null,
-                );
+                      (s) => s?.id == (_supplierId ?? ''),
+                      orElse: () => null,
+                    );
                 if (_supplierId != null &&
                     _supplierName.isEmpty &&
                     selectedSupplier != null) {
@@ -279,31 +330,40 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                     });
                   });
                 }
-                final supplierIngredientIds = selectedSupplier?.ingredientIds ?? [];
+                final supplierIngredientIds =
+                    selectedSupplier?.ingredientIds ?? [];
                 return Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 850),
                     child: ListView(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 24, vertical: 32),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: widget.isDrawer ? 16 : 24,
+                        vertical: widget.isDrawer ? 20 : 32,
+                      ),
                       children: [
                         // Header text for non-drawer view
                         if (!widget.isDrawer) ...[
                           Text(
                             widget.editingPo != null
                                 ? 'Edit Purchase Order'
-                                : 'New Purchase Order',
+                                : 'New $_documentLabel',
                             style: GoogleFonts.outfit(
                               fontSize: 24,
                               fontWeight: FontWeight.w700,
-                              color: theme.brightness == Brightness.dark ? Colors.white : theme.primaryColor,
+                              color: theme.brightness == Brightness.dark
+                                  ? Colors.white
+                                  : theme.primaryColor,
                             ),
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Fill in the details below to generate a new PO.',
+                            _isRequestMode
+                                ? 'Submit a request for admin approval.'
+                                : 'Fill in the details below to generate a new PO.',
                             style: TextStyle(
-                                fontSize: 14, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7)),
+                                fontSize: 14,
+                                color: theme.textTheme.bodyMedium?.color
+                                    ?.withOpacity(0.7)),
                           ),
                           const SizedBox(height: 24),
                         ],
@@ -316,7 +376,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                 style: GoogleFonts.outfit(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
-                                  color: theme.brightness == Brightness.dark ? Colors.white : theme.primaryColor,
+                                  color: theme.brightness == Brightness.dark
+                                      ? Colors.white
+                                      : theme.primaryColor,
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -327,31 +389,29 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                   color: theme.primaryColor.withOpacity(0.1),
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
-                                      color: theme.primaryColor.withOpacity(0.2)),
+                                      color:
+                                          theme.primaryColor.withOpacity(0.2)),
                                 ),
                                 child: _kv(
-                                  'PO Number',
+                                  _numberLabel,
                                   _poNumber.isNotEmpty
                                       ? _poNumber
                                       : 'Generating...',
                                 ),
                               ),
                               const SizedBox(height: 16),
-                              if (branchFilter.selectedBranchId == null) ...[
+                              if (canChooseBranch) ...[
                                 _buildSelector(
                                   label: 'Branch *',
                                   value: _selectedBranchIdForPo == null
                                       ? 'Select Branch'
-                                      : branchFilter.getBranchName(_selectedBranchIdForPo!),
-                                  items: userScope.branchIds
-                                      .map((id) => branchFilter.getBranchName(id))
-                                      .toList(),
-                                  onChanged: (selectedName) {
-                                    final id = userScope.branchIds.firstWhere(
-                                      (bid) => branchFilter.getBranchName(bid) == selectedName,
-                                    );
+                                      : _selectedOptionTitle(branchOptions,
+                                          _selectedBranchIdForPo!),
+                                  selectedId: _selectedBranchIdForPo,
+                                  items: branchOptions,
+                                  onChanged: (selected) {
                                     setState(() {
-                                      _selectedBranchIdForPo = id;
+                                      _selectedBranchIdForPo = selected.id;
                                       _poNumber = 'Generating...';
                                     });
                                     _preparePoNumber();
@@ -360,101 +420,53 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                 ),
                                 const SizedBox(height: 16),
                               ],
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: _buildSelector(
-                                      label: 'Supplier *',
-                                      value: _supplierName.isEmpty
-                                          ? 'Select Supplier'
-                                          : _supplierName,
-                                      items: suppliers
-                                          .map((s) => s.companyName)
-                                          .toList(),
-                                      onChanged: (selectedName) {
-                                        final hit = suppliers.firstWhere(
-                                          (s) => s.companyName == selectedName,
-                                        );
-                                        setState(() {
-                                          _supplierId = hit.id;
-                                          _supplierName = selectedName;
-                                          _supplierEmail = hit.email;
-                                        });
-                                      },
-                                      icon: Icons.business_outlined,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: Container(
-                                      decoration: BoxDecoration(
-                                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                            color: theme.dividerColor),
-                                      ),
-                                      child: ListTile(
-                                        onTap: () async {
-                                          final picked = await showDatePicker(
-                                            context: context,
-                                            initialDate: DateTime.now(),
-                                            firstDate: DateTime.now()
-                                                .subtract(
-                                                    const Duration(days: 1)),
-                                            lastDate: DateTime.now().add(
-                                                const Duration(days: 365)),
-                                            builder: (context, child) {
-                                              return Theme(
-                                                data: theme.copyWith(
-                                                  colorScheme: theme.colorScheme.copyWith(
-                                                    primary: theme.primaryColor,
-                                                    surface: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                                                    onSurface: theme.textTheme.bodyLarge?.color,
-                                                  ),
-                                                ),
-                                                child: child!,
-                                              );
-                                            },
-                                          );
-                                          if (picked != null) {
-                                            setState(
-                                                () => _expectedDate = picked);
-                                          }
-                                        },
-                                        shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(14)),
-                                        leading: Icon(
-                                            Icons.event_outlined,
-                                            color: theme.primaryColor),
-                                        title: const Text('Expected delivery',
-                                            style: TextStyle(fontSize: 14)),
-                                        subtitle: Text(
-                                          _expectedDate == null
-                                              ? 'Select date'
-                                              : _expectedDate!
-                                                  .toLocal()
-                                                  .toString()
-                                                  .split(' ')
-                                                  .first,
-                                          style: TextStyle(
-                                            color: _expectedDate == null
-                                                ? theme.textTheme.bodyMedium?.color?.withOpacity(0.5)
-                                                : theme.textTheme.bodyLarge?.color,
-                                            fontWeight: _expectedDate == null
-                                                ? FontWeight.normal
-                                                : FontWeight.w600,
-                                          ),
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final supplierSelector = _buildSelector(
+                                    label: 'Supplier *',
+                                    value: _supplierName.isEmpty
+                                        ? 'Select Supplier'
+                                        : _supplierName,
+                                    selectedId: _supplierId,
+                                    items: supplierOptions,
+                                    emptyMessage: 'No active suppliers found',
+                                    onChanged: (selected) {
+                                      final hit = suppliers.firstWhere(
+                                        (s) => s.id == selected.id,
+                                        orElse: () => Supplier(
+                                          id: selected.id,
+                                          companyName: selected.title,
                                         ),
-                                        trailing: Icon(
-                                            Icons.calendar_today_outlined,
-                                            size: 20,
-                                            color: theme.primaryColor),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                      );
+                                      setState(() {
+                                        _supplierId = hit.id;
+                                        _supplierName = hit.companyName;
+                                        _supplierEmail = hit.email;
+                                      });
+                                    },
+                                    icon: Icons.business_outlined,
+                                  );
+                                  final dateSelector =
+                                      _buildExpectedDateSelector(theme);
+                                  if (constraints.maxWidth < 560) {
+                                    return Column(
+                                      children: [
+                                        supplierSelector,
+                                        const SizedBox(height: 12),
+                                        dateSelector,
+                                      ],
+                                    );
+                                  }
+                                  return Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(child: supplierSelector),
+                                      const SizedBox(width: 16),
+                                      Expanded(child: dateSelector),
+                                    ],
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -464,6 +476,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                           stream:
                               _inventoryService.streamIngredients(branchIds),
                           builder: (context, invSnapshot) {
+                            final ingredientsError = invSnapshot.hasError;
                             final ingredients =
                                 (invSnapshot.data ?? []).map((i) {
                               return {
@@ -480,15 +493,18 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                 children: [
                                   Row(
                                     children: [
-                                      Text(
-                                        'Line Items',
-                                        style: GoogleFonts.outfit(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w600,
-                                          color: theme.brightness == Brightness.dark ? Colors.white : theme.primaryColor,
+                                      Expanded(
+                                        child: Text(
+                                          'Line Items',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.outfit(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w600,
+                                            color: colors.primary,
+                                          ),
                                         ),
                                       ),
-                                      const Spacer(),
                                       TextButton.icon(
                                         onPressed: () => setState(
                                             () => _lines.add(_PoLine())),
@@ -496,8 +512,8 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                         label: const Text('Add Row'),
                                         style: TextButton.styleFrom(
                                           foregroundColor: theme.primaryColor,
-                                          backgroundColor:
-                                              theme.primaryColor.withOpacity(0.1),
+                                          backgroundColor: theme.primaryColor
+                                              .withOpacity(0.1),
                                           padding: const EdgeInsets.symmetric(
                                               horizontal: 16, vertical: 8),
                                           shape: RoundedRectangleBorder(
@@ -507,6 +523,12 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       ),
                                     ],
                                   ),
+                                  if (ingredientsError) ...[
+                                    const SizedBox(height: 12),
+                                    _inlineWarning(
+                                      'Ingredients could not be loaded. Existing lines can still be saved, but new ingredient selection may be unavailable.',
+                                    ),
+                                  ],
                                   const SizedBox(height: 16),
                                   ..._lines.asMap().entries.map((entry) {
                                     final index = entry.key;
@@ -514,11 +536,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                     return StatefulBuilder(
                                       key: ObjectKey(line),
                                       builder: (ctx, setLineState) {
-                                        // Listen to changes in qty/cost to recompute total
-                                        line.qtyCtrl.addListener(
-                                            () => setLineState(() {}));
-                                        line.costCtrl.addListener(
-                                            () => setLineState(() {}));
                                         final qty = double.tryParse(
                                                 line.qtyCtrl.text.trim()) ??
                                             0.0;
@@ -531,118 +548,107 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                           margin:
                                               const EdgeInsets.only(bottom: 12),
                                           decoration: BoxDecoration(
-                                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                                            color: colors.surface,
                                             borderRadius:
                                                 BorderRadius.circular(12),
                                             border: Border.all(
-                                                color: theme.dividerColor),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: theme.primaryColor
-                                                    .withOpacity(0.03),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 2),
-                                              )
-                                            ],
+                                                color: colors.border),
+                                            boxShadow: theme.brightness ==
+                                                    Brightness.dark
+                                                ? null
+                                                : colors.panelShadow(
+                                                    blur: 10,
+                                                    y: 3,
+                                                  ),
                                           ),
                                           child: Column(
                                             children: [
                                               Padding(
                                                 padding:
                                                     const EdgeInsets.all(16),
-                                                child: Row(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    Container(
-                                                      padding:
-                                                          const EdgeInsets.all(
-                                                              8),
-                                                      decoration: BoxDecoration(
-                                                        color: theme.primaryColor.withOpacity(0.1),
-                                                        shape: BoxShape.circle,
-                                                      ),
-                                                      child: Text(
-                                                          '${index + 1}',
-                                                          style: TextStyle(
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .bold,
-                                                              color: theme.primaryColor)),
-                                                    ),
-                                                    const SizedBox(width: 12),
-                                                    Expanded(
-                                                      child: Column(
+                                                child: LayoutBuilder(
+                                                  builder:
+                                                      (context, constraints) {
+                                                    final badge =
+                                                        _lineNumberBadge(
+                                                            index, theme);
+                                                    final controls = Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .stretch,
+                                                      children: [
+                                                        _buildItemSelector(
+                                                          line,
+                                                          ingredients,
+                                                          supplierIngredientIds,
+                                                        ),
+                                                        const SizedBox(
+                                                            height: 12),
+                                                        _buildLineControls(
+                                                            line),
+                                                      ],
+                                                    );
+                                                    final deleteButton =
+                                                        _removeLineButton(
+                                                            index, line);
+
+                                                    if (constraints.maxWidth <
+                                                        560) {
+                                                      return Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .stretch,
                                                         children: [
-                                                          _buildItemSelector(
-                                                              line,
-                                                              ingredients,
-                                                              supplierIngredientIds),
-                                                          const SizedBox(
-                                                              height: 12),
                                                           Row(
                                                             children: [
-                                                              Expanded(
-                                                                  child: _buildTextInput(
-                                                                      controller:
-                                                                          line
-                                                                              .qtyCtrl,
-                                                                      label:
-                                                                          'Qty',
-                                                                      keyboardType: const TextInputType
-                                                                          .numberWithOptions(
-                                                                          decimal:
-                                                                              true))),
+                                                              badge,
                                                               const SizedBox(
-                                                                  width: 12),
+                                                                  width: 10),
                                                               Expanded(
-                                                                  child: _buildTextInput(
-                                                                      controller:
-                                                                          line
-                                                                              .unitCtrl,
-                                                                      label:
-                                                                          'Unit')),
-                                                              const SizedBox(
-                                                                  width: 12),
-                                                              Expanded(
-                                                                  child: _buildTextInput(
-                                                                      controller:
-                                                                          line
-                                                                              .costCtrl,
-                                                                      label:
-                                                                          'Cost / Unit',
-                                                                      keyboardType: const TextInputType
-                                                                          .numberWithOptions(
-                                                                          decimal:
-                                                                              true))),
+                                                                child: Text(
+                                                                  'Line ${index + 1}',
+                                                                  maxLines: 1,
+                                                                  overflow:
+                                                                      TextOverflow
+                                                                          .ellipsis,
+                                                                  style:
+                                                                      TextStyle(
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .w700,
+                                                                    color: theme
+                                                                        .textTheme
+                                                                        .bodyLarge
+                                                                        ?.color,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                              deleteButton,
                                                             ],
                                                           ),
+                                                          const SizedBox(
+                                                              height: 12),
+                                                          controls,
                                                         ],
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 12),
-                                                    IconButton(
-                                                      onPressed: _lines
-                                                                  .length ==
-                                                              1
-                                                          ? null
-                                                          : () {
-                                                              setState(() {
-                                                                _garbageLines
-                                                                    .add(line);
-                                                                _lines.removeAt(
-                                                                    index);
-                                                              });
-                                                            },
-                                                      icon: const Icon(
-                                                          Icons.delete_outline,
-                                                          color: Colors.red),
-                                                      tooltip: 'Remove Item',
-                                                      padding: EdgeInsets.zero,
-                                                      constraints:
-                                                          const BoxConstraints(),
-                                                    ),
-                                                  ],
+                                                      );
+                                                    }
+
+                                                    return Row(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        badge,
+                                                        const SizedBox(
+                                                            width: 12),
+                                                        Expanded(
+                                                            child: controls),
+                                                        const SizedBox(
+                                                            width: 12),
+                                                        deleteButton,
+                                                      ],
+                                                    );
+                                                  },
                                                 ),
                                               ),
                                               // ── Total Value row ──────────────────────────────
@@ -654,16 +660,17 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                       horizontal: 16,
                                                       vertical: 10),
                                                   decoration: BoxDecoration(
-                                                    color: theme.primaryColor.withOpacity(0.05),
+                                                    color: colors.surfaceSubtle,
                                                     borderRadius:
                                                         const BorderRadius
                                                             .vertical(
                                                             bottom:
-                                                                 Radius.circular(
+                                                                Radius.circular(
                                                                     12)),
                                                     border: Border(
                                                         top: BorderSide(
-                                                            color: theme.primaryColor.withOpacity(0.1))),
+                                                            color:
+                                                                colors.border)),
                                                   ),
                                                   child: Row(
                                                     children: [
@@ -671,39 +678,61 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                           Icons
                                                               .calculate_outlined,
                                                           size: 14,
-                                                          color: theme.primaryColor.withOpacity(0.6)),
-                                                      const SizedBox(width: 8),
-                                                      Text(
-                                                        '${qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 2)} ${line.unitCtrl.text.trim().isNotEmpty ? line.unitCtrl.text.trim() : 'units'}  ×  QAR ${cost.toStringAsFixed(2)}  =',
-                                                        style: TextStyle(
-                                                            fontSize: 12,
-                                                            color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7)),
-                                                      ),
-                                                      const Spacer(),
-                                                      Container(
-                                                        padding:
-                                                            const EdgeInsets
-                                                                .symmetric(
-                                                                horizontal: 12,
-                                                                vertical: 4),
-                                                        decoration:
-                                                            BoxDecoration(
                                                           color:
-                                                              theme.primaryColor,
-                                                          borderRadius:
-                                                              BorderRadius
-                                                                  .circular(8),
-                                                        ),
+                                                              colors.primary),
+                                                      const SizedBox(width: 8),
+                                                      Expanded(
                                                         child: Text(
-                                                          'Total  QAR ${lineTotal.toStringAsFixed(2)}',
-                                                          style:
-                                                              const TextStyle(
+                                                          '${qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 2)} ${line.unitCtrl.text.trim().isNotEmpty ? line.unitCtrl.text.trim() : 'units'}  ×  QAR ${cost.toStringAsFixed(2)}  =',
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                              fontSize: 12,
+                                                              color: theme
+                                                                  .textTheme
+                                                                  .bodyMedium
+                                                                  ?.color
+                                                                  ?.withOpacity(
+                                                                      0.7)),
+                                                        ),
+                                                      ),
+                                                      ConstrainedBox(
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                                maxWidth: 170),
+                                                        child: Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                                  horizontal:
+                                                                      12,
+                                                                  vertical: 4),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: theme
+                                                                .primaryColor,
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                                        8),
+                                                          ),
+                                                          child: FittedBox(
+                                                            fit: BoxFit
+                                                                .scaleDown,
+                                                            alignment: Alignment
+                                                                .centerRight,
+                                                            child: Text(
+                                                              'Total  QAR ${lineTotal.toStringAsFixed(2)}',
+                                                              style: const TextStyle(
                                                                   fontSize: 13,
                                                                   fontWeight:
                                                                       FontWeight
                                                                           .bold,
                                                                   color: Colors
                                                                       .white),
+                                                            ),
+                                                          ),
                                                         ),
                                                       ),
                                                     ],
@@ -717,22 +746,24 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                       horizontal: 16,
                                                       vertical: 8),
                                                   decoration: BoxDecoration(
-                                                    color: theme.dividerColor.withOpacity(0.03),
+                                                    color: colors.surfaceSubtle,
                                                     borderRadius:
                                                         const BorderRadius
                                                             .vertical(
                                                             bottom:
-                                                                 Radius.circular(
+                                                                Radius.circular(
                                                                     12)),
                                                     border: Border(
                                                         top: BorderSide(
-                                                            color: theme.dividerColor.withOpacity(0.05))),
+                                                            color:
+                                                                colors.border)),
                                                   ),
                                                   child: Text(
                                                     'Enter qty & cost to see Total Value',
                                                     style: TextStyle(
                                                         fontSize: 11,
-                                                        color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+                                                        color:
+                                                            colors.textMuted),
                                                   ),
                                                 ),
                                             ],
@@ -747,22 +778,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                           },
                         ),
                         // ── Grand Total Card ──────────────────────────────────
-                        StatefulBuilder(
-                          builder: (ctx, setGrandState) {
-                            for (final l in _lines) {
-                              l.qtyCtrl.addListener(() => setGrandState(() {}));
-                              l.costCtrl
-                                  .addListener(() => setGrandState(() {}));
-                            }
-                            final grandTotal =
-                                _lines.fold<double>(0.0, (sum, l) {
-                              final q =
-                                  double.tryParse(l.qtyCtrl.text.trim()) ?? 0.0;
-                              final c =
-                                  double.tryParse(l.costCtrl.text.trim()) ??
-                                      0.0;
-                              return sum + (q * c);
-                            });
+                        Builder(
+                          builder: (ctx) {
+                            final grandTotal = _grandTotal;
                             return Container(
                               margin: const EdgeInsets.only(top: 8),
                               padding: const EdgeInsets.symmetric(
@@ -778,41 +796,73 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                 ),
                                 borderRadius: BorderRadius.circular(14),
                               ),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.receipt_long,
-                                      color: Colors.white70, size: 22),
-                                  const SizedBox(width: 12),
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final label = Row(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Text(
-                                        'GRAND TOTAL',
-                                        style: TextStyle(
-                                            fontSize: 10,
-                                            color: Colors.white70,
-                                            fontWeight: FontWeight.w900,
-                                            letterSpacing: 1.5),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${_lines.where((l) => l.ingredientNameCtrl.text.isNotEmpty).length} line item(s)',
-                                        style: const TextStyle(
-                                            fontSize: 11,
-                                            color: Colors.white60),
+                                      const Icon(Icons.receipt_long,
+                                          color: Colors.white70, size: 22),
+                                      const SizedBox(width: 12),
+                                      Flexible(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            const Text(
+                                              'GRAND TOTAL',
+                                              style: TextStyle(
+                                                  fontSize: 10,
+                                                  color: Colors.white70,
+                                                  fontWeight: FontWeight.w900,
+                                                  letterSpacing: 1.5),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '${_lines.where((l) => l.ingredientNameCtrl.text.isNotEmpty).length} line item(s)',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  fontSize: 11,
+                                                  color: Colors.white60),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ],
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    CurrencyFormatter.format(grandTotal),
-                                    style: const TextStyle(
-                                        fontSize: 28,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.white),
-                                  ),
-                                ],
+                                  );
+                                  final totalText = FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                      CurrencyFormatter.format(grandTotal),
+                                      style: const TextStyle(
+                                          fontSize: 28,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white),
+                                    ),
+                                  );
+                                  if (constraints.maxWidth < 360) {
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        label,
+                                        const SizedBox(height: 12),
+                                        Align(
+                                            alignment: Alignment.centerRight,
+                                            child: totalText),
+                                      ],
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Expanded(child: label),
+                                      const SizedBox(width: 16),
+                                      Flexible(child: totalText),
+                                    ],
+                                  );
+                                },
                               ),
                             );
                           },
@@ -826,7 +876,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                 style: GoogleFonts.outfit(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
-                                  color: theme.brightness == Brightness.dark ? Colors.white : theme.primaryColor,
+                                  color: theme.brightness == Brightness.dark
+                                      ? Colors.white
+                                      : theme.primaryColor,
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -841,39 +893,49 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                           ),
                         ),
                         const SizedBox(height: 32),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 12,
+                          runSpacing: 12,
                           children: [
-                            OutlinedButton.icon(
-                              onPressed: () => _downloadCurrentPo(),
-                              icon: const Icon(Icons.download_outlined, size: 18),
-                              label: const Text('Download LPO'),
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            if (!_isRequestMode)
+                              OutlinedButton.icon(
+                                onPressed: () => _downloadCurrentPo(),
+                                icon: const Icon(Icons.download_outlined,
+                                    size: 18),
+                                label: const Text('Download LPO'),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                ),
                               ),
-                            ),
-                            const Spacer(),
-                            OutlinedButton(
-                              onPressed: _isSaving
-                                  ? null
-                                  : () => _save(branchIds, status: 'draft'),
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 32, vertical: 16),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12)),
+                            if (!_isRequestMode)
+                              OutlinedButton(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () => _save(branchIds, status: 'draft'),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 32, vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                ),
+                                child: const Text('Save as Draft',
+                                    style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600)),
                               ),
-                              child: const Text('Save as Draft',
-                                  style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 16),
                             ElevatedButton(
                               onPressed: _isSaving
                                   ? null
-                                  : () => _save(branchIds, status: 'submitted'),
+                                  : () => _save(
+                                        branchIds,
+                                        status: _isRequestMode
+                                            ? 'request_pending'
+                                            : 'submitted',
+                                      ),
                               style: ElevatedButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 32, vertical: 16),
@@ -889,8 +951,11 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       height: 20,
                                       child: CircularProgressIndicator(
                                           color: Colors.white, strokeWidth: 2))
-                                  : const Text('Submit Order',
-                                      style: TextStyle(
+                                  : Text(
+                                      _isRequestMode
+                                          ? 'Submit Request'
+                                          : 'Submit Order',
+                                      style: const TextStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w600)),
                             ),
@@ -903,8 +968,30 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
               },
             ),
           ),
-        ],
+        ),
+      ],
+    );
+
+    if (widget.isDrawer) {
+      return Material(
+        color: panelBackground,
+        surfaceTintColor: Colors.transparent,
+        child: SafeArea(
+          bottom: false,
+          child: content,
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: panelBackground,
+      appBar: AppBar(
+        title: Text('Create $_documentLabel'),
+        backgroundColor: colors.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
       ),
+      body: content,
     );
   }
 
@@ -913,7 +1000,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     List<Map<String, dynamic>> items,
     List<String> supplierIngredientIds,
   ) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
     final hasSelection = line.ingredientIdCtrl.text.isNotEmpty;
     return InkWell(
       onTap: () {
@@ -943,22 +1030,22 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         decoration: InputDecoration(
           labelText: 'Ingredient *',
           filled: true,
-          fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white : Colors.white,
+          fillColor: colors.surface,
           prefixIcon: Icon(Icons.inventory_2_outlined,
-              size: 20, color: theme.primaryColor.withOpacity(0.6)),
+              size: 20, color: colors.primary.withOpacity(0.7)),
           suffixIcon:
-              Icon(Icons.keyboard_arrow_down_rounded, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+              Icon(Icons.keyboard_arrow_down_rounded, color: colors.textMuted),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+            borderSide: BorderSide(color: colors.border),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+            borderSide: BorderSide(color: colors.border),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: theme.primaryColor, width: 1.5),
+            borderSide: BorderSide(color: colors.primary, width: 1.5),
           ),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -967,31 +1054,135 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           hasSelection ? line.ingredientNameCtrl.text : 'Tap to select...',
           style: TextStyle(
               fontSize: 14,
-              color: hasSelection ? theme.textTheme.bodyLarge?.color : theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+              color: hasSelection ? colors.textPrimary : colors.textMuted),
         ),
+      ),
+    );
+  }
+
+  Widget _buildLineControls(_PoLine line) {
+    final fields = [
+      _buildTextInput(
+        controller: line.qtyCtrl,
+        label: 'Qty',
+        onChanged: (_) => setState(() {}),
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      ),
+      _buildTextInput(
+        controller: line.unitCtrl,
+        label: 'Unit',
+        onChanged: (_) => setState(() {}),
+      ),
+      _buildTextInput(
+        controller: line.costCtrl,
+        label: 'Cost / Unit',
+        onChanged: (_) => setState(() {}),
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 440) {
+          return Column(
+            children: [
+              fields[0],
+              const SizedBox(height: 12),
+              fields[1],
+              const SizedBox(height: 12),
+              fields[2],
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: fields[0]),
+            const SizedBox(width: 12),
+            Expanded(child: fields[1]),
+            const SizedBox(width: 12),
+            Expanded(child: fields[2]),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _lineNumberBadge(int index, ThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: theme.primaryColor.withOpacity(0.1),
+        shape: BoxShape.circle,
+      ),
+      child: Text(
+        '${index + 1}',
+        style: TextStyle(
+          fontWeight: FontWeight.bold,
+          color: theme.primaryColor,
+        ),
+      ),
+    );
+  }
+
+  Widget _removeLineButton(int index, _PoLine line) {
+    return IconButton(
+      onPressed: _lines.length == 1
+          ? null
+          : () {
+              setState(() {
+                _garbageLines.add(line);
+                _lines.removeAt(index);
+              });
+            },
+      icon: const Icon(Icons.delete_outline, color: Colors.red),
+      tooltip: 'Remove Item',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+    );
+  }
+
+  Widget _inlineWarning(String message) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.orange.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.orange.withOpacity(0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.warning_amber_rounded,
+              color: Colors.orange, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.75),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _card({required Widget child}) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: theme.brightness == Brightness.dark 
-          ? Border.all(color: theme.dividerColor.withOpacity(0.05))
-          : null,
-        boxShadow: [
-          BoxShadow(
-            color: theme.brightness == Brightness.dark 
-              ? Colors.black.withOpacity(0.2)
-              : theme.primaryColor.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: colors.border),
+        boxShadow:
+            theme.brightness == Brightness.dark ? null : colors.panelShadow(),
       ),
       child: child,
     );
@@ -1001,8 +1192,13 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     final theme = Theme.of(context);
     return Row(
       children: [
-        Text('$k: ', style: TextStyle(fontWeight: FontWeight.w600, color: theme.textTheme.bodyLarge?.color)),
-        Expanded(child: Text(v, style: TextStyle(color: theme.textTheme.bodyLarge?.color))),
+        Text('$k: ',
+            style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: theme.textTheme.bodyLarge?.color)),
+        Expanded(
+            child: Text(v,
+                style: TextStyle(color: theme.textTheme.bodyLarge?.color))),
       ],
     );
   }
@@ -1014,36 +1210,38 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     TextInputType? keyboardType,
     int maxLines = 1,
     bool required = false,
+    ValueChanged<String>? onChanged,
   }) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
     return TextFormField(
       controller: controller,
       keyboardType: keyboardType,
       maxLines: maxLines,
-      style: TextStyle(color: theme.textTheme.bodyLarge?.color),
+      onChanged: onChanged,
+      style: TextStyle(color: colors.textPrimary),
       decoration: InputDecoration(
         labelText: label,
         prefixIcon: icon != null
-            ? Icon(icon, color: theme.primaryColor.withOpacity(0.6), size: 20)
+            ? Icon(icon, color: colors.primary.withOpacity(0.7), size: 20)
             : null,
         filled: true,
-        fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white : Colors.white,
+        fillColor: colors.surface,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+          borderSide: BorderSide(color: colors.border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+          borderSide: BorderSide(color: colors.border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: theme.primaryColor, width: 1.5),
+          borderSide: BorderSide(color: colors.primary, width: 1.5),
         ),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-        labelStyle: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 14),
-        hintStyle: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+        labelStyle: TextStyle(color: colors.textSecondary, fontSize: 14),
+        hintStyle: TextStyle(color: colors.textMuted),
       ),
       validator: required
           ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
@@ -1051,26 +1249,101 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     );
   }
 
+  List<_SelectorOption> _buildBranchOptions(
+    List<String> branchIds,
+    BranchFilterService branchFilter,
+  ) {
+    final ids = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    final nameCounts = <String, int>{};
+    for (final id in ids) {
+      final name = branchFilter.getBranchName(id);
+      nameCounts[name] = (nameCounts[name] ?? 0) + 1;
+    }
+    return ids.map((id) {
+      final name = branchFilter.getBranchName(id);
+      final duplicated = (nameCounts[name] ?? 0) > 1;
+      return _SelectorOption(
+        id: id,
+        title: duplicated ? '$name ($id)' : name,
+        subtitle: duplicated ? id : null,
+      );
+    }).toList();
+  }
+
+  List<_SelectorOption> _buildSupplierOptions(List<Supplier> suppliers) {
+    final nameCounts = <String, int>{};
+    for (final supplier in suppliers) {
+      final name = supplier.companyName.trim().isEmpty
+          ? 'Unnamed supplier'
+          : supplier.companyName.trim();
+      nameCounts[name] = (nameCounts[name] ?? 0) + 1;
+    }
+    return suppliers.map((supplier) {
+      final baseName = supplier.companyName.trim().isEmpty
+          ? 'Unnamed supplier'
+          : supplier.companyName.trim();
+      final duplicated = (nameCounts[baseName] ?? 0) > 1;
+      final subtitleParts = [
+        supplier.contactPerson.trim(),
+        supplier.phone.trim(),
+        supplier.email.trim(),
+      ].where((value) => value.isNotEmpty).toList();
+      return _SelectorOption(
+        id: supplier.id,
+        title: duplicated ? '$baseName (${supplier.id})' : baseName,
+        subtitle: subtitleParts.isEmpty ? null : subtitleParts.join(' • '),
+      );
+    }).toList();
+  }
+
+  String _selectedOptionTitle(List<_SelectorOption> options, String id) {
+    return options
+            .cast<_SelectorOption?>()
+            .firstWhere((option) => option?.id == id, orElse: () => null)
+            ?.title ??
+        id;
+  }
+
   Widget _buildSelector({
     required String label,
     required String value,
-    required List<String> items,
-    required void Function(String) onChanged,
+    required List<_SelectorOption> items,
+    required void Function(_SelectorOption) onChanged,
+    String? selectedId,
     IconData? icon,
+    String emptyMessage = 'No options available',
   }) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
     return InkWell(
       onTap: () {
+        if (items.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(emptyMessage),
+              backgroundColor: Colors.orange,
+            ),
+          );
+          return;
+        }
         showModalBottomSheet(
           context: context,
+          isScrollControlled: true,
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
           ),
           builder: (ctx) => Container(
             padding: const EdgeInsets.symmetric(vertical: 20),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+            ),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              color: colors.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1080,7 +1353,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                   height: 4,
                   margin: const EdgeInsets.only(bottom: 20),
                   decoration: BoxDecoration(
-                    color: theme.dividerColor.withOpacity(0.1),
+                    color: colors.border,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
@@ -1094,7 +1367,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                     itemCount: items.length,
                     itemBuilder: (ctx, i) {
                       final item = items[i];
-                      final selected = item == value;
+                      final selected = item.id == selectedId;
                       return ListTile(
                         onTap: () {
                           onChanged(item);
@@ -1103,32 +1376,43 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                         leading: Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: theme.dividerColor.withOpacity(0.05),
+                            color: colors.surfaceSubtle,
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
                               color: selected
-                                  ? theme.primaryColor.withOpacity(0.3)
-                                  : theme.dividerColor.withOpacity(0.1),
+                                  ? colors.primary.withOpacity(0.35)
+                                  : colors.border,
                             ),
                           ),
                           child: Icon(icon ?? Icons.label_outline,
                               size: 18,
-                              color: selected
-                                  ? theme.primaryColor
-                                  : theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                              color:
+                                  selected ? colors.primary : colors.textMuted),
                         ),
-                        title: Text(item,
+                        title: Text(item.title,
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: selected
                                   ? FontWeight.bold
                                   : FontWeight.normal,
-                              color:
-                                  selected ? theme.primaryColor : theme.textTheme.bodyLarge?.color,
+                              color: selected
+                                  ? colors.primary
+                                  : colors.textPrimary,
                             )),
+                        subtitle: item.subtitle == null
+                            ? null
+                            : Text(
+                                item.subtitle!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.textMuted,
+                                ),
+                              ),
                         trailing: selected
                             ? Icon(Icons.check_circle,
-                                color: theme.primaryColor, size: 20)
+                                color: colors.primary, size: 20)
                             : null,
                       );
                     },
@@ -1145,35 +1429,92 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         decoration: InputDecoration(
           labelText: label,
           filled: true,
-          fillColor: theme.brightness == Brightness.dark ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white : Colors.white,
+          fillColor: colors.surface,
           prefixIcon: Icon(icon ?? Icons.label_outline,
-              size: 20, color: theme.primaryColor.withOpacity(0.6)),
+              size: 20, color: colors.primary.withOpacity(0.7)),
           suffixIcon:
-              Icon(Icons.keyboard_arrow_down_rounded, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+              Icon(Icons.keyboard_arrow_down_rounded, color: colors.textMuted),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+            borderSide: BorderSide(color: colors.border),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+            borderSide: BorderSide(color: colors.border),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: theme.primaryColor, width: 1.5),
+            borderSide: BorderSide(color: colors.primary, width: 1.5),
           ),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         ),
         child: Text(
           value,
-          style: TextStyle(fontSize: 14, color: theme.textTheme.bodyLarge?.color),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 14, color: colors.textPrimary),
         ),
       ),
     );
   }
 
+  Widget _buildExpectedDateSelector(ThemeData theme) {
+    final colors = context.appColors;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: ListTile(
+        onTap: () async {
+          final picked = await showDatePicker(
+            context: context,
+            initialDate: _expectedDate ?? DateTime.now(),
+            firstDate: DateTime.now().subtract(const Duration(days: 1)),
+            lastDate: DateTime.now().add(const Duration(days: 365)),
+            builder: (context, child) {
+              return Theme(
+                data: theme.copyWith(
+                  colorScheme: theme.colorScheme.copyWith(
+                    primary: theme.primaryColor,
+                    surface: theme.brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white,
+                    onSurface: theme.textTheme.bodyLarge?.color,
+                  ),
+                ),
+                child: child!,
+              );
+            },
+          );
+          if (picked != null) {
+            setState(() => _expectedDate = picked);
+          }
+        },
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        leading: Icon(Icons.event_outlined, color: colors.primary),
+        title: const Text('Expected delivery', style: TextStyle(fontSize: 14)),
+        subtitle: Text(
+          _expectedDate == null
+              ? 'Select date'
+              : DateFormat('dd MMM yyyy').format(_expectedDate!),
+          style: TextStyle(
+            color:
+                _expectedDate == null ? colors.textMuted : colors.textPrimary,
+            fontWeight:
+                _expectedDate == null ? FontWeight.normal : FontWeight.w600,
+          ),
+        ),
+        trailing: Icon(Icons.calendar_today_outlined,
+            size: 20, color: colors.primary),
+      ),
+    );
+  }
+
   Future<void> _downloadCurrentPo() async {
+    final effectiveBranchIds = _effectiveBranchIds(userScope, branchFilter);
     final rows = _lines
         .map((l) {
           final qty = double.tryParse(l.qtyCtrl.text.trim()) ?? 0.0;
@@ -1191,48 +1532,51 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         .where((r) => (r['ingredientName'] as String).isNotEmpty)
         .toList();
 
-    final total = rows.fold<double>(0.0, (acc, r) => acc + ((r['lineTotal'] as num).toDouble()));
+    final total = rows.fold<double>(
+        0.0, (acc, r) => acc + ((r['lineTotal'] as num).toDouble()));
 
     final poData = {
       'poNumber': _poNumber.isNotEmpty ? _poNumber : 'DRAFT',
       'supplierName': _supplierName,
       'supplierId': _supplierId,
       'orderDate': Timestamp.fromDate(_orderDate),
-      'expectedDeliveryDate': _expectedDate != null ? Timestamp.fromDate(_expectedDate!) : null,
+      'expectedDeliveryDate':
+          _expectedDate != null ? Timestamp.fromDate(_expectedDate!) : null,
       'totalAmount': total,
       'notes': _notesCtrl.text.trim(),
       'lineItems': rows,
+      'branchIds': effectiveBranchIds,
     };
-    
+
     try {
       if (mounted) {
-         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Generating PDF...'), backgroundColor: Colors.blue));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Generating PDF...'), backgroundColor: Colors.blue));
       }
       await SinglePurchaseOrderPdfService.downloadPoPdf(poData);
-    } catch(e) {
+    } catch (e) {
       if (mounted) {
-         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to download PDF: $e'), backgroundColor: Colors.red));
+        showAppErrorDialog(
+          context,
+          Exception('Failed to download PDF: $e'),
+        );
       }
     }
   }
 
+  void _showError(String message) {
+    if (!mounted) return;
+    showAppErrorDialog(context, Exception(message));
+  }
+
   Future<void> _save(List<String> branchIds, {required String status}) async {
-    if (branchIds.isEmpty || (branchIds.length > 1 && widget.editingPo == null)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please select a specific branch'),
-          backgroundColor: Colors.orange,
-        ),
-      );
+    if (branchIds.isEmpty ||
+        (branchIds.length > 1 && widget.editingPo == null)) {
+      _showError('Please select a specific branch');
       return;
     }
     if (_supplierId == null || _supplierId!.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please select supplier'),
-          backgroundColor: Colors.orange,
-        ),
-      );
+      _showError('Please select supplier');
       return;
     }
     final rows = _lines
@@ -1253,11 +1597,19 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         .toList();
 
     if (rows.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Add at least one line item'),
-          backgroundColor: Colors.orange,
-        ),
+      _showError('Add at least one line item');
+      return;
+    }
+    final invalidRow = rows.any((r) {
+      final ingredientId = (r['ingredientId'] ?? '').toString().trim();
+      final qty = (r['orderedQty'] as num?)?.toDouble() ?? 0.0;
+      final cost = (r['unitCost'] as num?)?.toDouble() ?? 0.0;
+      final unit = (r['unit'] ?? '').toString().trim();
+      return ingredientId.isEmpty || unit.isEmpty || qty <= 0 || cost < 0;
+    });
+    if (invalidRow) {
+      _showError(
+        'Each line must have an ingredient, unit, and quantity greater than 0.',
       );
       return;
     }
@@ -1268,23 +1620,12 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     );
 
     if (_poNumber.isEmpty || _poNumber == 'Generating...') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content:
-              Text('Purchase order number is still generating. Please wait.'),
-          backgroundColor: Colors.orange,
-        ),
-      );
+      _showError('Document number is still generating. Please wait.');
       return;
     }
 
     if (branchIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Select a branch before creating a purchase order.'),
-          backgroundColor: Colors.orange,
-        ),
-      );
+      _showError('Select a branch before creating this document.');
       return;
     }
     setState(() => _isSaving = true);
@@ -1307,15 +1648,22 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           userName: userScope.userEmail,
         );
       } else {
+        final isRequest = status.startsWith('request_');
         await _service.createPurchaseOrder(
           branchIds: branchIds,
           data: {
             'poNumber': _poNumber,
+            if (isRequest) 'requestNumber': _poNumber,
             'supplierId': _supplierId,
             'supplierName': _supplierName,
             'lineItems': rows,
             'totalAmount': total,
             'status': status,
+            'isPurchaseRequest': isRequest,
+            if (isRequest) 'requestStatus': 'pending',
+            if (isRequest) 'requestedById': userScope.userIdentifier,
+            if (isRequest) 'requestedBy': userScope.userEmail,
+            if (isRequest) 'requestedAt': Timestamp.fromDate(DateTime.now()),
             'orderDate': Timestamp.fromDate(_orderDate),
             'expectedDeliveryDate': _expectedDate != null
                 ? Timestamp.fromDate(_expectedDate!)
@@ -1340,10 +1688,13 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             'supplierName': _supplierName,
             'supplierId': _supplierId,
             'orderDate': Timestamp.fromDate(_orderDate),
-            'expectedDeliveryDate': _expectedDate != null ? Timestamp.fromDate(_expectedDate!) : null,
+            'expectedDeliveryDate': _expectedDate != null
+                ? Timestamp.fromDate(_expectedDate!)
+                : null,
             'totalAmount': total,
             'notes': _notesCtrl.text.trim(),
             'lineItems': rows,
+            'branchIds': branchIds,
           };
           await SinglePurchaseOrderPdfService.downloadPoPdf(poData);
         } catch (e) {
@@ -1355,11 +1706,13 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(status == 'submitted'
-                ? 'Purchase order $_poNumber submitted'
-                : widget.editingPo != null
-                    ? 'Purchase order $_poNumber updated'
-                    : 'Purchase order $_poNumber saved as draft'),
+            content: Text(status == 'request_pending'
+                ? 'Purchase request $_poNumber submitted for approval'
+                : status == 'submitted'
+                    ? 'Purchase order $_poNumber submitted'
+                    : widget.editingPo != null
+                        ? 'Purchase order $_poNumber updated'
+                        : 'Purchase order $_poNumber saved as draft'),
             backgroundColor: Colors.green,
             action: SnackBarAction(
               label: 'COPY ID',
@@ -1373,10 +1726,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Save failed: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Save failed: $e'));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -1393,17 +1743,15 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         .map((item) =>
             '${item['ingredientName']}: ${item['orderedQty']} ${item['unit']} @ ${item['unitCost']} = ${item['lineTotal']}')
         .join('\n');
-    final body = Uri.encodeComponent(
-      'Dear Supplier,\n\n'
-      'Please find attached our Purchase Order ($_poNumber).\n\n'
-      'Purchase Order: $_poNumber\n'
-      'Date: ${DateFormat('dd/MM/yyyy').format(DateTime.now())}\n'
-      'Expected Delivery: ${_expectedDate != null ? DateFormat('dd/MM/yyyy').format(_expectedDate!) : "TBD"}\n\n'
-      'Items Summary:\n$itemLines\n\n'
-      'Total: $totalAmount QAR\n\n'
-      'Notes: ${_notesCtrl.text.trim().isEmpty ? "None" : _notesCtrl.text.trim()}\n\n'
-      'Thank you.'
-    );
+    final body = Uri.encodeComponent('Dear Supplier,\n\n'
+        'Please find attached our Purchase Order ($_poNumber).\n\n'
+        'Purchase Order: $_poNumber\n'
+        'Date: ${DateFormat('dd/MM/yyyy').format(DateTime.now())}\n'
+        'Expected Delivery: ${_expectedDate != null ? DateFormat('dd/MM/yyyy').format(_expectedDate!) : "TBD"}\n\n'
+        'Items Summary:\n$itemLines\n\n'
+        'Total: $totalAmount QAR\n\n'
+        'Notes: ${_notesCtrl.text.trim().isEmpty ? "None" : _notesCtrl.text.trim()}\n\n'
+        'Thank you.');
 
     final emailUri = Uri.parse(
         'mailto:${_supplierEmail.trim()}?subject=$subject&body=$body');
@@ -1427,6 +1775,18 @@ class _PoLine {
     unitCtrl.dispose();
     costCtrl.dispose();
   }
+}
+
+class _SelectorOption {
+  final String id;
+  final String title;
+  final String? subtitle;
+
+  const _SelectorOption({
+    required this.id,
+    required this.title,
+    this.subtitle,
+  });
 }
 
 class _ItemPickerSheet extends StatefulWidget {
@@ -1467,7 +1827,9 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
       padding: const EdgeInsets.symmetric(vertical: 20),
       height: MediaQuery.of(context).size.height * 0.7,
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Column(
@@ -1489,17 +1851,21 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
             child: TextField(
               decoration: InputDecoration(
                 hintText: 'Search ingredients…',
-                prefixIcon:
-                    Icon(Icons.search, color: theme.primaryColor.withOpacity(0.6)),
+                prefixIcon: Icon(Icons.search,
+                    color: theme.primaryColor.withOpacity(0.6)),
                 filled: true,
-                fillColor: theme.brightness == Brightness.dark ? theme.scaffoldBackgroundColor : Colors.white,
+                fillColor: theme.brightness == Brightness.dark
+                    ? theme.scaffoldBackgroundColor
+                    : Colors.white,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+                  borderSide:
+                      BorderSide(color: theme.dividerColor.withOpacity(0.1)),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: theme.dividerColor.withOpacity(0.1)),
+                  borderSide:
+                      BorderSide(color: theme.dividerColor.withOpacity(0.1)),
                 ),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -1512,7 +1878,9 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
             child: filtered.isEmpty
                 ? Center(
                     child: Text('No items found',
-                        style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4))))
+                        style: TextStyle(
+                            color: theme.textTheme.bodyMedium?.color
+                                ?.withOpacity(0.4))))
                 : ListView(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     children: [
@@ -1538,7 +1906,8 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                                 ? 'Ingredients'
                                 : 'Other Ingredients',
                             style: TextStyle(
-                              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                              color: theme.textTheme.bodyMedium?.color
+                                  ?.withOpacity(0.7),
                               fontWeight: FontWeight.w700,
                               fontSize: 12,
                             ),
@@ -1579,7 +1948,9 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
         child: Icon(
           Icons.eco_outlined,
           size: 18,
-          color: selected ? theme.primaryColor : theme.textTheme.bodyMedium?.color?.withOpacity(0.5),
+          color: selected
+              ? theme.primaryColor
+              : theme.textTheme.bodyMedium?.color?.withOpacity(0.5),
         ),
       ),
       title: Text(
@@ -1587,7 +1958,8 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
         style: TextStyle(
           fontSize: 15,
           fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-          color: selected ? theme.primaryColor : theme.textTheme.bodyLarge?.color,
+          color:
+              selected ? theme.primaryColor : theme.textTheme.bodyLarge?.color,
         ),
       ),
       subtitle: item['category'] != null

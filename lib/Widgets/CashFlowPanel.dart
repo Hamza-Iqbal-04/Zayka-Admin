@@ -3,6 +3,7 @@
 // Shows: Revenue → COGS → Gross Profit → Operating Expenses (by category) → Labour → NET PROFIT
 
 import 'package:flutter/material.dart';
+import '../services/analytics/financial_statement_service.dart';
 import '../services/analytics/profit_loss_service.dart';
 import '../utils/currency_formatter.dart';
 
@@ -37,8 +38,8 @@ class CashFlowPanel extends StatefulWidget {
 }
 
 class _CashFlowPanelState extends State<CashFlowPanel> {
-  late Future<ProfitLossSnapshot> _future;
-  ProfitLossSnapshot? _lastData;
+  late Future<FinancialStatementSnapshot> _future;
+  FinancialStatementSnapshot? _lastData;
 
   @override
   void initState() {
@@ -59,12 +60,13 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
     final start = DateTime(widget.dateRange.start.year,
         widget.dateRange.start.month, widget.dateRange.start.day);
     final end = widget.dateRange.end;
-    _future = ProfitLossService().getPnLSnapshot(widget.branchIds, start, end);
+    _future = FinancialStatementService()
+        .getStatementSnapshot(widget.branchIds, start, end);
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<ProfitLossSnapshot>(
+    return FutureBuilder<FinancialStatementSnapshot>(
       future: _future,
       builder: (context, snapshot) {
         final isLoading = snapshot.connectionState == ConnectionState.waiting;
@@ -100,12 +102,12 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Cash Flow & P&L Statement',
+                        Text('Financial Statements',
                             style: TextStyle(
                                 color: widget.appText,
                                 fontSize: 18,
                                 fontWeight: FontWeight.w800)),
-                        Text('Revenue → COGS → Expenses → Net Profit',
+                        Text('P&L, cash movement, and balance sheet snapshot',
                             style: TextStyle(
                                 color: widget.appTextVariant.withOpacity(0.6),
                                 fontSize: 13)),
@@ -141,14 +143,140 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                         child: CircularProgressIndicator(),
                       ))
                     : snapshot.hasError && _lastData == null
-                        ? _errorRow(
-                            'Failed to load P&L data. Please try again.')
-                        : _buildWaterfall(_lastData ?? snapshot.data!),
+                        ? _errorRow('Failed to load financial statements.')
+                        : _buildStatements(_lastData ?? snapshot.data!),
               ),
             ],
           ),
         );
       },
+    );
+  }
+
+  Widget _buildStatements(FinancialStatementSnapshot statement) {
+    return Column(
+      children: [
+        _statementKpis(statement),
+        const SizedBox(height: 18),
+        _buildWaterfall(statement.incomeStatement),
+      ],
+    );
+  }
+
+  Widget _statementKpis(FinancialStatementSnapshot statement) {
+    final cf = statement.cashFlow;
+    final bs = statement.balanceSheet;
+    final netColor = cf.netChangeInCash >= 0
+        ? const Color(0xFF22C55E)
+        : const Color(0xFFEF4444);
+    final balanceColor =
+        bs.isBalanced ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 760;
+        final cards = [
+          _statementKpiCard(
+            'Cash In',
+            CurrencyFormatter.format(cf.totalOperatingCashInflow),
+            Icons.arrow_downward_rounded,
+            const Color(0xFF22C55E),
+          ),
+          _statementKpiCard(
+            'Cash Out',
+            CurrencyFormatter.format(cf.totalOperatingCashOutflow),
+            Icons.arrow_upward_rounded,
+            const Color(0xFFEF4444),
+          ),
+          _statementKpiCard(
+            'Net Cash Change',
+            CurrencyFormatter.format(cf.netChangeInCash),
+            Icons.account_balance_wallet_outlined,
+            netColor,
+          ),
+          _statementKpiCard(
+            'Balance Check',
+            CurrencyFormatter.format(bs.balanceCheck),
+            Icons.balance_rounded,
+            balanceColor,
+          ),
+        ];
+
+        if (compact) {
+          return Column(
+            children: cards
+                .map((card) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: card,
+                    ))
+                .toList(),
+          );
+        }
+
+        return Row(
+          children: [
+            for (var i = 0; i < cards.length; i++) ...[
+              Expanded(child: cards[i]),
+              if (i != cards.length - 1) const SizedBox(width: 10),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _statementKpiCard(
+    String label,
+    String value,
+    IconData icon,
+    Color color,
+  ) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 84),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: widget.innerBoxBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: widget.glassBorder),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: color, size: 18),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: widget.appTextVariant.withOpacity(0.65),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                Text(value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: color,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900)),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 

@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../constants.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import '../../main.dart';
 import '../inventory/inventory_service.dart';
 import '../ingredients/ingredient_service.dart';
@@ -40,6 +42,37 @@ class _AllocatedPaymentPart {
   }
 }
 
+enum OrderCancellationOutcome { cancelled, requested }
+
+class OrderCancellationResult {
+  final OrderCancellationOutcome outcome;
+  final String message;
+
+  const OrderCancellationResult({
+    required this.outcome,
+    required this.message,
+  });
+
+  bool get isCancelled => outcome == OrderCancellationOutcome.cancelled;
+  bool get isRequested => outcome == OrderCancellationOutcome.requested;
+}
+
+class TableForceClearResult {
+  final int ordersClosed;
+  final int paidOrdersCompleted;
+  final int unpaidOrdersCancelled;
+  final int qrSessionsClosed;
+  final int serviceRequestsResolved;
+
+  const TableForceClearResult({
+    required this.ordersClosed,
+    required this.paidOrdersCompleted,
+    required this.unpaidOrdersCancelled,
+    required this.qrSessionsClosed,
+    required this.serviceRequestsResolved,
+  });
+}
+
 class PosService extends ChangeNotifier {
   // ── Industry-grade limits ──────────────────────────────────
   static const int maxCartItems = 50;
@@ -53,6 +86,181 @@ class PosService extends ChangeNotifier {
     AppConstants.statusPrepared,
     AppConstants.statusServed,
   ];
+  static const String cancellationStatusPending = 'pending';
+  static const String cancellationStatusApproved = 'approved';
+  static const String cancellationStatusRejected = 'rejected';
+  static const String cancellationStatusCancelled = 'cancelled';
+
+  static Map<String, dynamic> _onlineSyncRecoveryFields({String? by}) {
+    return {
+      'offlineUpdated': false,
+      'offlineSyncStatus': 'synced',
+      'offlineSyncedAt': FieldValue.serverTimestamp(),
+      if (by != null && by.trim().isNotEmpty) 'offlineSyncedBy': by.trim(),
+    };
+  }
+
+  static bool canApproveCancellation(UserScopeService userScope) {
+    final role =
+        userScope.role.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+    return userScope.isSuperAdmin ||
+        role == 'super_admin' ||
+        role == 'superadmin' ||
+        role == 'branch_admin' ||
+        role == 'branchadmin' ||
+        role == 'branch_manager' ||
+        role == 'branchmanager' ||
+        role == 'manager' ||
+        role == 'admin';
+  }
+
+  static String cancellationRequestStatus(Map<String, dynamic> data) {
+    final nested = data['cancellationRequest'];
+    if (nested is Map && nested['status'] != null) {
+      return nested['status'].toString().trim().toLowerCase();
+    }
+    return (data['cancellationApprovalStatus'] ??
+            data['cancellationRequestStatus'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+  }
+
+  static bool hasPendingCancellationRequest(Map<String, dynamic> data) =>
+      cancellationRequestStatus(data) == cancellationStatusPending;
+
+  static String cancellationRequestReason(Map<String, dynamic> data) {
+    final nested = data['cancellationRequest'];
+    if (nested is Map && nested['reason'] != null) {
+      return nested['reason'].toString();
+    }
+    return (data['cancellationRequestReason'] ?? '').toString();
+  }
+
+  static String cancellationRequestBy(Map<String, dynamic> data) {
+    final nested = data['cancellationRequest'];
+    if (nested is Map && nested['requestedBy'] != null) {
+      return nested['requestedBy'].toString();
+    }
+    return (data['cancellationRequestedBy'] ?? '').toString();
+  }
+
+  static bool canCreateCancellationRequest(Map<String, dynamic> data) {
+    if (hasPendingCancellationRequest(data)) return false;
+    if (PosOrderLifecycle.isCancelled(data) ||
+        PosOrderLifecycle.isCompleted(data)) {
+      return false;
+    }
+    final status = AppConstants.normalizeStatus(data['status']?.toString());
+    return status.isNotEmpty && !AppConstants.isTerminalStatus(status);
+  }
+
+  static String _sanitizeCancellationReason(String? reason) {
+    final clean = (reason ?? '').trim();
+    if (clean.isEmpty) {
+      throw Exception('Cancellation reason is required.');
+    }
+    return clean.length > AppConstants.maxNotesLength
+        ? clean.substring(0, AppConstants.maxNotesLength)
+        : clean;
+  }
+
+  static List<String> _branchIdsFromData(Map<String, dynamic> data) {
+    final raw = data['branchIds'];
+    final ids =
+        raw is Iterable ? raw.map((id) => id.toString().trim()) : <String>[];
+    final normalized = ids.where((id) => id.isNotEmpty).toSet().toList();
+    if (normalized.isNotEmpty) return normalized;
+    final legacyBranchId = data['branchId']?.toString().trim();
+    if (legacyBranchId != null && legacyBranchId.isNotEmpty) {
+      return [legacyBranchId];
+    }
+    return <String>[];
+  }
+
+  static bool _isDineInOrderData(Map<String, dynamic> data) {
+    return AppConstants.isDineInOrder(
+      data['Order_type']?.toString() ?? data['orderType']?.toString(),
+    );
+  }
+
+  static bool _stringEqualsLoose(String? a, String? b) {
+    final left = a?.trim().toLowerCase();
+    final right = b?.trim().toLowerCase();
+    return left != null &&
+        right != null &&
+        left.isNotEmpty &&
+        right.isNotEmpty &&
+        left == right;
+  }
+
+  static bool _matchesTableReference(
+    Map<String, dynamic> data, {
+    String? tableId,
+    String? tableName,
+  }) {
+    final candidates = <String>[
+      data['tableId']?.toString() ?? '',
+      data['tableName']?.toString() ?? '',
+      data['tableNumber']?.toString() ?? '',
+    ].where((value) => value.trim().isNotEmpty).toList();
+
+    if ((tableId == null || tableId.trim().isEmpty) &&
+        (tableName == null || tableName.trim().isEmpty)) {
+      return true;
+    }
+
+    for (final candidate in candidates) {
+      if (_stringEqualsLoose(candidate, tableId) ||
+          _stringEqualsLoose(candidate, tableName)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool isActiveTableOccupyingOrderData(
+    Map<String, dynamic> data, {
+    String? tableId,
+    String? tableName,
+  }) {
+    if (!_isDineInOrderData(data)) return false;
+    if (data['forceCleared'] == true || data['tableForceCleared'] == true) {
+      return false;
+    }
+    if (!_matchesTableReference(
+      data,
+      tableId: tableId,
+      tableName: tableName,
+    )) {
+      return false;
+    }
+    if (PosOrderLifecycle.isCancelled(data) ||
+        PosOrderLifecycle.isCompleted(data) ||
+        PosOrderLifecycle.isPaymentCaptured(data)) {
+      return false;
+    }
+
+    final normalizedStatus =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+    if (_activeTableStatuses.contains(normalizedStatus)) return true;
+    return normalizedStatus.isNotEmpty &&
+        !AppConstants.isTerminalStatus(normalizedStatus);
+  }
+
+  static bool _branchAccessAllowed({
+    required UserScopeService userScope,
+    required List<String> orderBranchIds,
+  }) {
+    if (userScope.isSuperAdmin) return true;
+    if (orderBranchIds.isEmpty) return true;
+    final assigned =
+        userScope.branchIds.map((id) => id.trim().toLowerCase()).toSet();
+    return orderBranchIds
+        .map((id) => id.trim().toLowerCase())
+        .any(assigned.contains);
+  }
 
   // ── Cart State ──────────────────────────────────────────────
   final List<PosCartItem> _cartItems = [];
@@ -128,10 +336,8 @@ class PosService extends ChangeNotifier {
   double get discountAmount =>
       double.parse((subtotal * (_orderDiscount / 100)).toStringAsFixed(2));
 
-  double get taxAmount => 0; // Configure tax rate if needed
-
   double get total =>
-      double.parse((subtotal - discountAmount + taxAmount).toStringAsFixed(2));
+      double.parse((subtotal - discountAmount).toStringAsFixed(2));
 
   double get ongoingTotal => double.parse(_ongoingOrders.fold(0.0, (acc, doc) {
         final data = doc.data() as Map<String, dynamic>;
@@ -161,7 +367,8 @@ class PosService extends ChangeNotifier {
       'paymentAppliedAmount': _roundMoney(payment.appliedAmount),
       'paymentChange': _roundMoney(payment.change),
       'payments': breakdown.map((part) => part.toMap()).toList(),
-      if (payment.itemAssignments != null && payment.itemAssignments!.isNotEmpty)
+      if (payment.itemAssignments != null &&
+          payment.itemAssignments!.isNotEmpty)
         'itemAssignments': payment.itemAssignments,
     };
   }
@@ -524,6 +731,7 @@ class PosService extends ChangeNotifier {
     final singleBranchList = [primaryBranchId];
     final isDineInSubmit =
         _orderType == PosOrderType.dineIn && _selectedTableId != null;
+    final isOnline = await ConnectionUtils.hasInternetConnection();
 
     // 🛠️ FIX: Allow appending for takeaway orders if they were manually loaded
     final canUseCachedTableContext =
@@ -531,6 +739,12 @@ class PosService extends ChangeNotifier {
             _activeBranchId == primaryBranchId;
 
     if (canUseCachedTableContext && _existingOrderId != null) {
+      if (!isOnline) {
+        return _appendToExistingOrderOffline(
+          userScope: userScope,
+          branchIds: singleBranchList,
+        );
+      }
       try {
         return await _appendToExistingOrder(
           userScope: userScope,
@@ -538,6 +752,12 @@ class PosService extends ChangeNotifier {
           initialStatus: initialStatus,
         );
       } catch (e, stackTrace) {
+        if (ConnectionUtils.isOfflineError(e)) {
+          return _appendToExistingOrderOffline(
+            userScope: userScope,
+            branchIds: singleBranchList,
+          );
+        }
         if (!_isRecoverableAppendTargetError(e)) rethrow;
 
         // If it was already prepaid or otherwise completed, we fall through
@@ -562,6 +782,14 @@ class PosService extends ChangeNotifier {
           _existingOrderId = null;
         }
       }
+    }
+
+    if (!isOnline) {
+      return _submitOrderOffline(
+        userScope: userScope,
+        branchIds: singleBranchList,
+        initialStatus: initialStatus,
+      );
     }
 
     _isSubmitting = true;
@@ -594,17 +822,17 @@ class PosService extends ChangeNotifier {
           final counterSnap = await transaction.get(counterRef);
 
           // 2. LOGIC / CALCULATIONS
-            Map<String, dynamic>? tableData;
-            if (branchSnap != null) {
-              // 🛠️ FIX: Safer casting for Web
-              final data = branchSnap.data();
-              final tables =
-                  (data?['Tables'] as Map?)?.cast<String, dynamic>() ?? 
-                  (data?['tables'] as Map?)?.cast<String, dynamic>() ?? {};
-              final tableDataRaw = tables[_selectedTableId];
-              tableData = tableDataRaw is Map
-                  ? tableDataRaw.cast<String, dynamic>()
-                  : null;
+          Map<String, dynamic>? tableData;
+          if (branchSnap != null) {
+            // 🛠️ FIX: Safer casting for Web
+            final data = branchSnap.data();
+            final tables = (data?['Tables'] as Map?)?.cast<String, dynamic>() ??
+                (data?['tables'] as Map?)?.cast<String, dynamic>() ??
+                {};
+            final tableDataRaw = tables[_selectedTableId];
+            tableData = tableDataRaw is Map
+                ? tableDataRaw.cast<String, dynamic>()
+                : null;
 
             final currentOrderId = tableData?['currentOrderId']?.toString();
             if (tableData?['status'] == 'occupied' &&
@@ -634,8 +862,8 @@ class PosService extends ChangeNotifier {
           // 3. ALL WRITES (Strictly after all reads)
 
           // Persist the incremented counter
-          transaction.set(counterRef, {'counter': newOrderNumber},
-              SetOptions(merge: true));
+          transaction.set(
+              counterRef, {'counter': newOrderNumber}, SetOptions(merge: true));
 
           if (_orderType == PosOrderType.dineIn && _selectedTableId != null) {
             final existingOccupiedAt = tableData?['occupiedAt'];
@@ -681,6 +909,13 @@ class PosService extends ChangeNotifier {
         }
       }
       _logError('POS: Failed to submit order', e, stackTrace: stackTrace);
+      if (ConnectionUtils.isOfflineError(e) && e is! TimeoutException) {
+        return _submitOrderOffline(
+          userScope: userScope,
+          branchIds: singleBranchList,
+          initialStatus: initialStatus,
+        );
+      }
       if (e is TimeoutException) {
         throw Exception(
             'Network timeout. Check KDS/Orders list before retrying to prevent duplicates.');
@@ -822,7 +1057,12 @@ class PosService extends ChangeNotifier {
         .where('status', whereIn: _activeTableStatuses)
         .orderBy('timestamp', descending: false)
         .get();
-    return snapshot.docs;
+    return snapshot.docs
+        .where((doc) => isActiveTableOccupyingOrderData(
+              doc.data(),
+              tableId: tableId,
+            ))
+        .toList(growable: false);
   }
 
   Future<bool> _syncSelectedTableOrders(
@@ -852,8 +1092,15 @@ class PosService extends ChangeNotifier {
     final previousIds =
         _ongoingOrders.map((doc) => doc.id).toList(growable: false);
     final nextIds = docs.map((doc) => doc.id).toList(growable: false);
+    final previousOccupiedAt = _tableOccupiedAt;
+
+    if (docs.isEmpty) {
+      _tableOccupiedAt = null;
+    }
+
     final changed = _existingOrderId != nextExistingOrderId ||
-        previousIds.join('|') != nextIds.join('|');
+        previousIds.join('|') != nextIds.join('|') ||
+        previousOccupiedAt != _tableOccupiedAt;
 
     _ongoingOrders = nextOrders;
     _existingOrderId = nextExistingOrderId;
@@ -864,6 +1111,35 @@ class PosService extends ChangeNotifier {
     }
 
     return docs.isNotEmpty;
+  }
+
+  Future<void> _refreshSelectedTableAfterTerminal({
+    required String tableId,
+    required List<String> branchIds,
+  }) async {
+    if (_selectedTableId != tableId) return;
+    if (branchIds.isEmpty) {
+      _clearSelectedTableOccupancyIfCurrent(tableId);
+      return;
+    }
+
+    try {
+      final hasActiveOrders =
+          await _syncSelectedTableOrders(branchIds, notify: false);
+      if (!hasActiveOrders) {
+        _clearSelectedTableOccupancyIfCurrent(tableId);
+      }
+    } catch (e) {
+      debugPrint('⚠️ POS: Could not refresh table timer after close: $e');
+      _clearSelectedTableOccupancyIfCurrent(tableId);
+    }
+  }
+
+  void _clearSelectedTableOccupancyIfCurrent(String tableId) {
+    if (_selectedTableId != tableId) return;
+    _ongoingOrders = [];
+    _existingOrderId = null;
+    _tableOccupiedAt = null;
   }
 
   static bool _isActiveOccupyingOrder(
@@ -879,7 +1155,7 @@ class PosService extends ChangeNotifier {
     if (data['Order_type']?.toString() != PosOrderType.dineIn.firestoreValue) {
       return false;
     }
-    return _activeTableStatuses.contains(data['status']?.toString());
+    return isActiveTableOccupyingOrderData(data, tableId: tableId);
   }
 
   /// Submits the order and immediately marks it as paid.
@@ -893,6 +1169,7 @@ class PosService extends ChangeNotifier {
     if (_isSubmitting) {
       throw Exception('Payment is already being processed');
     }
+    await ConnectionUtils.requireOnline(action: 'process POS payments');
 
     // Logic change: Allow empty cart if we have ongoing orders to pay
     if (_cartItems.isEmpty && existingOrders.isEmpty) {
@@ -1139,8 +1416,7 @@ class PosService extends ChangeNotifier {
                     (docData['discountPercent'] as num?)?.toDouble() ?? 0.0;
                 final discountAmt =
                     _roundMoney(newSubtotal * (discountPct / 100));
-                final tax = (docData['tax'] as num?)?.toDouble() ?? 0.0;
-                final newTotal = _roundMoney(newSubtotal - discountAmt + tax);
+                final newTotal = _roundMoney(newSubtotal - discountAmt);
 
                 updateData.addAll({
                   'items': existingItems,
@@ -1253,11 +1529,15 @@ class PosService extends ChangeNotifier {
   Map<String, dynamic> _buildOrderData(
     List<String> branchIds,
     UserScopeService userScope,
-    String status,
-  ) {
-    final DateTime now = DateTime.now();
+    String status, {
+    bool offlineCreated = false,
+    String? offlineLocalOrderNumber,
+  }) {
+    final DateTime now = TimeUtils.nowQatar();
     final DateTime autoAcceptDeadline = now.add(_kitchenResponseTimeout);
     final bool isPendingKitchenDecision = status == AppConstants.statusPending;
+    final createdTimestamp =
+        offlineCreated ? Timestamp.fromDate(now) : FieldValue.serverTimestamp();
     return {
       'branchIds': branchIds,
       'source': 'pos',
@@ -1278,13 +1558,12 @@ class PosService extends ChangeNotifier {
       'subtotal': subtotal,
       'discount': discountAmount,
       'discountPercent': _orderDiscount,
-      'tax': taxAmount,
       'totalAmount': total,
       'itemCount': itemCount,
       if (_orderNotes.isNotEmpty) 'notes': _orderNotes,
       if (_orderNotes.isNotEmpty) 'specialInstructions': _orderNotes,
-      'timestamp': FieldValue.serverTimestamp(),
-      'createdAt': FieldValue.serverTimestamp(),
+      'timestamp': createdTimestamp,
+      'createdAt': createdTimestamp,
       'createdBy': userScope.userIdentifier,
       'kotPrinted': true,
       'posOrder': true,
@@ -1294,8 +1573,8 @@ class PosService extends ChangeNotifier {
       'orderStatus': getOrderStatus({'status': status}),
       'paymentStatus': getPaymentStatus(
           {'status': status, 'isPaid': status == AppConstants.statusPaid}),
-      'timestamps.$status': FieldValue.serverTimestamp(),
-      if (isPendingKitchenDecision) 'pendingAt': FieldValue.serverTimestamp(),
+      'timestamps.$status': createdTimestamp,
+      if (isPendingKitchenDecision) 'pendingAt': createdTimestamp,
       // ── New fields for improved POS order logic ──
       'autoAcceptDeadline': Timestamp.fromDate(autoAcceptDeadline),
       'isAutoAccepted': false,
@@ -1308,7 +1587,68 @@ class PosService extends ChangeNotifier {
       'inventoryDeducted': false,
       // Register session attribution for analytics
       if (_registerSessionId != null) 'registerSessionId': _registerSessionId,
+      if (offlineCreated) ...{
+        'offlineCreated': true,
+        'offlineSyncStatus': 'pending_upload',
+        'offlineCreatedAt': Timestamp.fromDate(now),
+        'offlineDeviceOrderNumber': offlineLocalOrderNumber,
+        'dailyOrderNumber': offlineLocalOrderNumber,
+        'requiresOrderNumberReconciliation': true,
+      },
     };
+  }
+
+  Future<String> _submitOrderOffline({
+    required UserScopeService userScope,
+    required List<String> branchIds,
+    required String initialStatus,
+  }) async {
+    _isSubmitting = true;
+    notifyListeners();
+
+    try {
+      final docRef = FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc();
+      final offlineNumber = 'OFF-${docRef.id.substring(0, 6).toUpperCase()}';
+      final orderData = _buildOrderData(
+        branchIds,
+        userScope,
+        initialStatus,
+        offlineCreated: true,
+        offlineLocalOrderNumber: offlineNumber,
+      );
+
+      await docRef.set(orderData);
+
+      if (_orderType == PosOrderType.dineIn &&
+          _selectedTableId != null &&
+          branchIds.isNotEmpty) {
+        try {
+          await FirebaseFirestore.instance
+              .collection(AppConstants.collectionBranch)
+              .doc(branchIds.first)
+              .update({
+            'Tables.$_selectedTableId.status': 'occupied',
+            'Tables.$_selectedTableId.currentOrderId': docRef.id,
+            'Tables.$_selectedTableId.occupiedAt':
+                Timestamp.fromDate(TimeUtils.nowQatar()),
+          });
+        } catch (e) {
+          debugPrint('⚠️ POS offline: table cache update skipped: $e');
+        }
+      }
+
+      clearCart();
+      return docRef.id;
+    } catch (e, stackTrace) {
+      _logError('POS: Failed to queue offline order', e,
+          stackTrace: stackTrace);
+      rethrow;
+    } finally {
+      _isSubmitting = false;
+      notifyListeners();
+    }
   }
 
   /// C2 FIX: Retries inventory deduction up to 2 times on failure.
@@ -1327,8 +1667,13 @@ class PosService extends ChangeNotifier {
     )
         .catchError((e) {
       _logError('POS: Ingredient deduction failed (attempt $attempt)', e);
-      if (attempt < 3) {
-        Future.delayed(Duration(seconds: attempt * 2), () {
+      final isOfflineOrNetwork = ConnectionUtils.isOfflineError(e);
+      final maxAttempts = isOfflineOrNetwork ? 12 : 3;
+      if (attempt < maxAttempts) {
+        final delaySeconds = isOfflineOrNetwork
+            ? (attempt * 10).clamp(10, 120).toInt()
+            : attempt * 2;
+        Future.delayed(Duration(seconds: delaySeconds), () {
           _deductWithRetry(
             orderId: orderId,
             branchIds: branchIds,
@@ -1338,7 +1683,7 @@ class PosService extends ChangeNotifier {
         });
       } else {
         _logError(
-          'POS: Ingredient deduction PERMANENTLY FAILED for order $orderId after 3 attempts',
+          'POS: Ingredient deduction PERMANENTLY FAILED for order $orderId after $maxAttempts attempts',
           e,
         );
       }
@@ -1355,6 +1700,7 @@ class PosService extends ChangeNotifier {
     String? tableId,
     List<String>? branchIds,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'complete POS payments');
     final effectiveBranchIds = branchIds ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds : <String>[]);
     String? resolvedTableId = tableId;
@@ -1436,6 +1782,10 @@ class PosService extends ChangeNotifier {
           branchIds: resolvedBranchIds,
           tableId: resolvedTableId!,
         );
+        await _refreshSelectedTableAfterTerminal(
+          tableId: resolvedTableId!,
+          branchIds: resolvedBranchIds,
+        );
       }
       notifyListeners();
     } catch (e) {
@@ -1470,6 +1820,16 @@ class PosService extends ChangeNotifier {
   // ── Order Management (Instance Methods for Provider Compatibility) ──
 
   Future<void> recallOrder(String orderId, String reason) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await _updateOrderStatusOffline(
+        orderId,
+        AppConstants.statusPreparing,
+        reason: reason,
+        recalled: true,
+      );
+      return;
+    }
+    await ConnectionUtils.requireOnline(action: 'recall POS orders');
     try {
       final orderRef = FirebaseFirestore.instance
           .collection(AppConstants.collectionOrders)
@@ -1494,6 +1854,7 @@ class PosService extends ChangeNotifier {
         'timestamps.recalled': FieldValue.serverTimestamp(),
         'timestamps.preparing': FieldValue.serverTimestamp(),
         'completedItems': [], // [MOD] Clear strikethroughs on recall
+        ..._onlineSyncRecoveryFields(by: 'kds_recall'),
       });
       notifyListeners();
     } catch (e) {
@@ -1509,6 +1870,18 @@ class PosService extends ChangeNotifier {
     String? acceptedBy,
   }) async {
     final recordedBy = acceptedBy ?? _getRecorder(userScope);
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await _updateOrderStatusOffline(
+        orderId,
+        AppConstants.statusPreparing,
+        by: recordedBy,
+        kitchenDecisionStatus: isAutoAccepted
+            ? PosOrderLifecycle.kitchenDecisionAutoAccepted
+            : PosOrderLifecycle.kitchenDecisionAccepted,
+      );
+      return;
+    }
+    await ConnectionUtils.requireOnline(action: 'accept kitchen orders');
     final decisionStatus = isAutoAccepted
         ? PosOrderLifecycle.kitchenDecisionAutoAccepted
         : PosOrderLifecycle.kitchenDecisionAccepted;
@@ -1543,6 +1916,7 @@ class PosService extends ChangeNotifier {
           'lastUpdated': FieldValue.serverTimestamp(),
           'timestamps.${AppConstants.statusPreparing}':
               FieldValue.serverTimestamp(),
+          ..._onlineSyncRecoveryFields(by: recordedBy),
         });
       }).timeout(const Duration(seconds: 15), onTimeout: () {
         throw TimeoutException(
@@ -1571,6 +1945,18 @@ class PosService extends ChangeNotifier {
     if (sanitizedReason.isEmpty) {
       throw Exception('Cancellation reason is required.');
     }
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await _updateOrderStatusOffline(
+        orderId,
+        AppConstants.statusCancelled,
+        by: recordedBy,
+        reason: sanitizedReason,
+        cancelledFromKitchen: true,
+        kitchenDecisionStatus: PosOrderLifecycle.kitchenDecisionRejected,
+      );
+      return;
+    }
+    await ConnectionUtils.requireOnline(action: 'reject kitchen orders');
 
     try {
       await FirebaseFirestore.instance
@@ -1594,12 +1980,14 @@ class PosService extends ChangeNotifier {
               orderData['items'] ?? orderData['orderItems'] ?? [];
           final rawItems =
               List<dynamic>.from(rawItemsData is Iterable ? rawItemsData : []);
-          if (rawItems.isNotEmpty) {
+          final itemMaps = rawItems
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (itemMaps.isNotEmpty) {
             await InventoryService().restoreItemsInTransaction(
               transaction: transaction,
-              items: rawItems
-                  .map((e) => Map<String, dynamic>.from(e as Map))
-                  .toList(),
+              items: itemMaps,
               branchIds: effectiveBranchIds,
               orderId: orderId,
               recordedBy: recordedBy,
@@ -1629,6 +2017,7 @@ class PosService extends ChangeNotifier {
           'lastUpdated': FieldValue.serverTimestamp(),
           'timestamps.cancelled': FieldValue.serverTimestamp(),
           'timestamps.orderStatus_cancelled': FieldValue.serverTimestamp(),
+          ..._onlineSyncRecoveryFields(by: recordedBy),
         });
       }).timeout(_firestoreWriteTimeout);
 
@@ -1637,6 +2026,10 @@ class PosService extends ChangeNotifier {
         try {
           await cleanupTableIfEmpty(
               branchIds: effectiveBranchIds, tableId: tableId);
+          await _refreshSelectedTableAfterTerminal(
+            tableId: tableId,
+            branchIds: effectiveBranchIds,
+          );
         } catch (e) {
           _logError('POS: Table cleanup failed after kitchen rejection', e);
         }
@@ -1648,15 +2041,348 @@ class PosService extends ChangeNotifier {
     }
   }
 
+  Future<void> _updateOrderStatusOffline(
+    String orderId,
+    String newStatus, {
+    Map<String, dynamic>? currentData,
+    String? by,
+    String? reason,
+    bool recalled = false,
+    bool cancelledFromKitchen = false,
+    String? kitchenDecisionStatus,
+  }) async {
+    final orderRef = FirebaseFirestore.instance
+        .collection(AppConstants.collectionOrders)
+        .doc(orderId);
+    final now = Timestamp.fromDate(TimeUtils.nowQatar());
+    final normalizedStage = PosOrderLifecycle.normalizeOrderStage(newStatus);
+    final data = currentData == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(currentData);
+    final orderType =
+        data.isEmpty ? '' : PosOrderLifecycle.orderTypeFromData(data);
+    final terminalStatus = data.isEmpty
+        ? newStatus
+        : PosOrderLifecycle.terminalStatusForOrderType(orderType);
+    final shouldAutoComplete = data.isNotEmpty &&
+        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(data, newStatus);
+
+    final updateData = <String, dynamic>{
+      'status': shouldAutoComplete ? terminalStatus : newStatus,
+      'orderStatus': shouldAutoComplete
+          ? PosOrderLifecycle.stageCompleted
+          : normalizedStage,
+      'lastUpdated': now,
+      'offlineUpdated': true,
+      'offlineSyncStatus': 'pending_upload',
+      'timestamps.$newStatus': now,
+      'statusHistory': FieldValue.arrayUnion([
+        {
+          'status': newStatus,
+          'timestamp': now,
+          'by': by ?? 'offline_kds',
+          'offline': true,
+          if (reason != null && reason.trim().isNotEmpty)
+            'reason': reason.trim(),
+        }
+      ]),
+    };
+
+    if (newStatus == AppConstants.statusPreparing) {
+      updateData.addAll({
+        'preparingAt': now,
+        'acceptedAt': now,
+        'acceptedBy': by ?? 'offline_kds',
+        'kitchenDecisionStatus':
+            kitchenDecisionStatus ?? PosOrderLifecycle.kitchenDecisionAccepted,
+        'kitchenDecisionAt': now,
+        'kitchenDecisionBy': by ?? 'offline_kds',
+      });
+      if (recalled) {
+        updateData['recallReason'] = reason ?? 'Recalled from KDS';
+        updateData['recalledAt'] = now;
+        updateData['completedItems'] = [];
+      }
+    } else if (newStatus == AppConstants.statusPrepared) {
+      updateData['preparedAt'] = now;
+      final items = List<dynamic>.from(
+          data['items'] is Iterable ? data['items'] as Iterable : const []);
+      if (items.isNotEmpty) {
+        updateData['completedItems'] = List.generate(items.length, (i) => i);
+      }
+    } else if (newStatus == AppConstants.statusServed) {
+      updateData['servedAt'] = now;
+      final items = List<dynamic>.from(
+          data['items'] is Iterable ? data['items'] as Iterable : const []);
+      if (items.isNotEmpty) {
+        updateData['completedItems'] = List.generate(items.length, (i) => i);
+      }
+    } else if (newStatus == AppConstants.statusCancelled) {
+      updateData.addAll({
+        'cancelledAt': now,
+        'cancelledBy': by ?? 'offline_kds',
+        'cancelledFromKitchen': cancelledFromKitchen,
+        'cancellationReason': reason ?? 'Cancelled offline from KDS',
+        'rejectedBy': by ?? 'offline_kds',
+        'rejectedAt': now,
+        'kitchenDecisionStatus':
+            kitchenDecisionStatus ?? PosOrderLifecycle.kitchenDecisionRejected,
+        'kitchenDecisionAt': now,
+        'kitchenDecisionBy': by ?? 'offline_kds',
+        'paymentStatus':
+            data.isNotEmpty && PosOrderLifecycle.isPaymentCaptured(data)
+                ? PosOrderLifecycle.paymentRefunded
+                : PosOrderLifecycle.paymentUnpaid,
+      });
+    }
+
+    await orderRef.update(updateData);
+    notifyListeners();
+  }
+
+  Future<OrderCancellationResult> requestOrCancelOrder({
+    required String orderId,
+    required UserScopeService userScope,
+    required String reason,
+    String? tableId,
+    List<String>? branchIds,
+    String source = 'pos',
+    bool cancelledFromKitchen = false,
+    String? kitchenDecisionStatus,
+  }) async {
+    if (canApproveCancellation(userScope)) {
+      await cancelOrder(
+        orderId: orderId,
+        userScope: userScope,
+        tableId: tableId,
+        branchIds: branchIds,
+        reason: reason,
+        approvedCancellationRequest: hasPendingCancellationRequest(
+          await _fetchOrderData(orderId),
+        ),
+        source: source,
+        cancelledFromKitchen: cancelledFromKitchen,
+        kitchenDecisionStatus: kitchenDecisionStatus,
+      );
+      return const OrderCancellationResult(
+        outcome: OrderCancellationOutcome.cancelled,
+        message: 'Order cancelled successfully.',
+      );
+    }
+
+    await requestOrderCancellation(
+      orderId: orderId,
+      userScope: userScope,
+      reason: reason,
+      source: source,
+      cancelledFromKitchen: cancelledFromKitchen,
+      kitchenDecisionStatus: kitchenDecisionStatus,
+    );
+    return const OrderCancellationResult(
+      outcome: OrderCancellationOutcome.requested,
+      message: 'Cancellation request sent for manager approval.',
+    );
+  }
+
+  Future<void> requestOrderCancellation({
+    required String orderId,
+    required UserScopeService userScope,
+    required String reason,
+    String source = 'pos',
+    bool cancelledFromKitchen = false,
+    String? kitchenDecisionStatus,
+  }) async {
+    await ConnectionUtils.requireOnline(action: 'request order cancellation');
+    final sanitizedReason = _sanitizeCancellationReason(reason);
+    final recordedBy = _getRecorder(userScope);
+
+    try {
+      await FirebaseFirestore.instance
+          .runTransaction<void>((transaction) async {
+        final orderRef = FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId);
+        final orderSnap = await transaction.get(orderRef);
+        if (!orderSnap.exists) throw Exception('Order not found');
+        final orderData = orderSnap.data()!;
+        final orderBranchIds = _branchIdsFromData(orderData);
+        if (!_branchAccessAllowed(
+          userScope: userScope,
+          orderBranchIds: orderBranchIds,
+        )) {
+          throw Exception('You are not assigned to this order branch.');
+        }
+        if (!canCreateCancellationRequest(orderData)) {
+          if (hasPendingCancellationRequest(orderData)) {
+            throw Exception(
+                'A cancellation request is already waiting for manager approval.');
+          }
+          throw Exception('This order can no longer be cancelled.');
+        }
+
+        transaction.update(orderRef, {
+          'cancellationApprovalStatus': cancellationStatusPending,
+          'cancellationRequested': true,
+          'cancellationRequestStatus': cancellationStatusPending,
+          'cancellationRequestReason': sanitizedReason,
+          'cancellationRequestedBy': recordedBy,
+          'cancellationRequestedByRole': userScope.role,
+          'cancellationRequestedAt': FieldValue.serverTimestamp(),
+          'cancellationRequest': {
+            'status': cancellationStatusPending,
+            'reason': sanitizedReason,
+            'requestedBy': recordedBy,
+            'requestedByRole': userScope.role,
+            'requestedAt': FieldValue.serverTimestamp(),
+            'source': source,
+            'cancelledFromKitchen': cancelledFromKitchen,
+            if (kitchenDecisionStatus != null)
+              'kitchenDecisionStatus': kitchenDecisionStatus,
+          },
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'statusHistory': FieldValue.arrayUnion([
+            {
+              'status': 'cancellation_requested',
+              'timestamp': Timestamp.fromDate(TimeUtils.nowQatar()),
+              'by': recordedBy,
+              'reason': sanitizedReason,
+              'source': source,
+            }
+          ]),
+          ..._onlineSyncRecoveryFields(by: recordedBy),
+        });
+      }).timeout(_firestoreWriteTimeout);
+      notifyListeners();
+    } catch (e) {
+      _logError('POS: Failed to request order cancellation', e);
+      rethrow;
+    }
+  }
+
+  Future<void> approveCancellationRequest({
+    required String orderId,
+    required UserScopeService userScope,
+    String? tableId,
+    List<String>? branchIds,
+    String? approvalNote,
+  }) async {
+    if (!canApproveCancellation(userScope)) {
+      throw Exception('Only managers and admins can approve cancellations.');
+    }
+    final data = await _fetchOrderData(orderId);
+    if (!hasPendingCancellationRequest(data)) {
+      throw Exception('No pending cancellation request found for this order.');
+    }
+    final request = data['cancellationRequest'];
+    final requestMap = request is Map ? Map<String, dynamic>.from(request) : {};
+    final reason = approvalNote?.trim().isNotEmpty == true
+        ? approvalNote!.trim()
+        : cancellationRequestReason(data);
+
+    await cancelOrder(
+      orderId: orderId,
+      userScope: userScope,
+      tableId: tableId ?? data['tableId']?.toString(),
+      branchIds: branchIds ?? _branchIdsFromData(data),
+      reason: reason,
+      approvedCancellationRequest: true,
+      source: (requestMap['source'] ?? 'approval').toString(),
+      cancelledFromKitchen: requestMap['cancelledFromKitchen'] == true,
+      kitchenDecisionStatus: requestMap['kitchenDecisionStatus']?.toString(),
+    );
+  }
+
+  Future<void> rejectCancellationRequest({
+    required String orderId,
+    required UserScopeService userScope,
+    required String reason,
+  }) async {
+    if (!canApproveCancellation(userScope)) {
+      throw Exception('Only managers and admins can reject cancellations.');
+    }
+    await ConnectionUtils.requireOnline(action: 'reject cancellation requests');
+    final sanitizedReason = _sanitizeCancellationReason(reason);
+    final recordedBy = _getRecorder(userScope);
+
+    try {
+      await FirebaseFirestore.instance
+          .runTransaction<void>((transaction) async {
+        final orderRef = FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId);
+        final orderSnap = await transaction.get(orderRef);
+        if (!orderSnap.exists) throw Exception('Order not found');
+        final orderData = orderSnap.data()!;
+        if (!hasPendingCancellationRequest(orderData)) {
+          throw Exception(
+              'No pending cancellation request found for this order.');
+        }
+        final orderBranchIds = _branchIdsFromData(orderData);
+        if (!_branchAccessAllowed(
+          userScope: userScope,
+          orderBranchIds: orderBranchIds,
+        )) {
+          throw Exception('You are not assigned to this order branch.');
+        }
+
+        transaction.update(orderRef, {
+          'cancellationApprovalStatus': cancellationStatusRejected,
+          'cancellationRequested': false,
+          'cancellationRequestStatus': cancellationStatusRejected,
+          'cancellationRejectedAt': FieldValue.serverTimestamp(),
+          'cancellationRejectedBy': recordedBy,
+          'cancellationRejectionReason': sanitizedReason,
+          'cancellationRequest.status': cancellationStatusRejected,
+          'cancellationRequest.rejectedAt': FieldValue.serverTimestamp(),
+          'cancellationRequest.rejectedBy': recordedBy,
+          'cancellationRequest.rejectionReason': sanitizedReason,
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'statusHistory': FieldValue.arrayUnion([
+            {
+              'status': 'cancellation_rejected',
+              'timestamp': Timestamp.fromDate(TimeUtils.nowQatar()),
+              'by': recordedBy,
+              'reason': sanitizedReason,
+            }
+          ]),
+          ..._onlineSyncRecoveryFields(by: recordedBy),
+        });
+      }).timeout(_firestoreWriteTimeout);
+      notifyListeners();
+    } catch (e) {
+      _logError('POS: Failed to reject cancellation request', e);
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchOrderData(String orderId) async {
+    final snap = await FirebaseFirestore.instance
+        .collection(AppConstants.collectionOrders)
+        .doc(orderId)
+        .get()
+        .timeout(_firestoreWriteTimeout);
+    if (!snap.exists) throw Exception('Order not found');
+    return snap.data() ?? <String, dynamic>{};
+  }
+
   Future<void> cancelOrder({
     required String orderId,
     required UserScopeService userScope,
     String? tableId,
     List<String>? branchIds,
+    String? reason,
+    bool approvedCancellationRequest = false,
+    String source = 'pos',
+    bool cancelledFromKitchen = false,
+    String? kitchenDecisionStatus,
   }) async {
-    final effectiveBranchIds = branchIds ??
+    await ConnectionUtils.requireOnline(action: 'cancel POS orders');
+    List<String> resolvedBranchIds = branchIds ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds : <String>[]);
+    String? resolvedTableId = tableId;
     final recordedBy = _getRecorder(userScope);
+    final sanitizedReason = _sanitizeCancellationReason(reason);
+    bool shouldCleanupTable = false;
 
     try {
       await FirebaseFirestore.instance
@@ -1668,12 +2394,26 @@ class PosService extends ChangeNotifier {
 
         if (!orderSnap.exists) throw Exception("Order not found");
         final orderData = orderSnap.data()!;
-        final currentStatus = orderData['status']?.toString() ?? '';
+        final currentStatus =
+            AppConstants.normalizeStatus(orderData['status']?.toString());
+        final orderBranchIds = _branchIdsFromData(orderData);
+        if (resolvedBranchIds.isEmpty) resolvedBranchIds = orderBranchIds;
+        resolvedTableId ??= orderData['tableId']?.toString();
+        if (!_branchAccessAllowed(
+          userScope: userScope,
+          orderBranchIds: orderBranchIds,
+        )) {
+          throw Exception('You are not assigned to this order branch.');
+        }
 
-        if (currentStatus == AppConstants.statusPrepared ||
-            currentStatus == AppConstants.statusServed) {
+        if (PosOrderLifecycle.isCancelled(orderData) ||
+            currentStatus == AppConstants.statusCancelled) {
+          throw Exception('Order is already cancelled.');
+        }
+        if (PosOrderLifecycle.isCompleted(orderData) ||
+            AppConstants.isTerminalStatus(currentStatus)) {
           throw Exception(
-              "Cannot cancel an order that is already ${currentStatus.toUpperCase()}.");
+              'Order is already completed and cannot be cancelled.');
         }
 
         if (orderData['inventoryDeducted'] == true &&
@@ -1686,9 +2426,10 @@ class PosService extends ChangeNotifier {
             await InventoryService().restoreItemsInTransaction(
               transaction: transaction,
               items: rawItems
-                  .map((e) => Map<String, dynamic>.from(e as Map))
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
                   .toList(),
-              branchIds: effectiveBranchIds,
+              branchIds: resolvedBranchIds,
               orderId: orderId,
               recordedBy: recordedBy,
               reason: 'Order cancelled via POS',
@@ -1699,7 +2440,7 @@ class PosService extends ChangeNotifier {
         // L2 FIX: Use constants instead of string literals
         final isPaid = orderData['isPaid'] == true ||
             getPaymentStatus(orderData) == PosOrderLifecycle.paymentPaid;
-        transaction.update(orderRef, {
+        final updateData = <String, dynamic>{
           'status': AppConstants.statusCancelled,
           'orderStatus': PosOrderLifecycle.stageCancelled,
           'paymentStatus': isPaid
@@ -1708,16 +2449,64 @@ class PosService extends ChangeNotifier {
           'inventoryRestored': true,
           'cancelledAt': FieldValue.serverTimestamp(),
           'cancelledBy': recordedBy,
+          'cancelledByRole': userScope.role,
+          'cancelledFromKitchen': cancelledFromKitchen,
+          'cancellationReason': sanitizedReason,
+          'cancellationSource': source,
           'timestamps.cancelled': FieldValue.serverTimestamp(),
           'timestamps.orderStatus_cancelled': FieldValue.serverTimestamp(),
-        });
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'statusHistory': FieldValue.arrayUnion([
+            {
+              'status': AppConstants.statusCancelled,
+              'timestamp': Timestamp.fromDate(TimeUtils.nowQatar()),
+              'by': recordedBy,
+              'reason': sanitizedReason,
+              'source': source,
+              if (approvedCancellationRequest) 'approvedRequest': true,
+            }
+          ]),
+          if (isPaid) 'requiresRefundReview': true,
+          if (isPaid) 'refundStatus': 'pending_review',
+          if (cancelledFromKitchen)
+            'kitchenDecisionStatus': kitchenDecisionStatus ??
+                PosOrderLifecycle.kitchenDecisionRejected,
+          if (cancelledFromKitchen)
+            'kitchenDecisionAt': FieldValue.serverTimestamp(),
+          if (cancelledFromKitchen) 'kitchenDecisionBy': recordedBy,
+          if (approvedCancellationRequest ||
+              hasPendingCancellationRequest(orderData)) ...{
+            'cancellationApprovalStatus': cancellationStatusApproved,
+            'cancellationRequested': false,
+            'cancellationRequestStatus': cancellationStatusApproved,
+            'cancellationApprovedAt': FieldValue.serverTimestamp(),
+            'cancellationApprovedBy': recordedBy,
+            'cancellationApprovalNote': sanitizedReason,
+            'cancellationRequest.status': cancellationStatusApproved,
+            'cancellationRequest.approvedAt': FieldValue.serverTimestamp(),
+            'cancellationRequest.approvedBy': recordedBy,
+          } else ...{
+            'cancellationApprovalStatus': cancellationStatusCancelled,
+            'cancellationRequestStatus': cancellationStatusCancelled,
+          },
+          ..._onlineSyncRecoveryFields(by: recordedBy),
+        };
+        transaction.update(orderRef, updateData);
+        shouldCleanupTable =
+            resolvedTableId != null && resolvedBranchIds.isNotEmpty;
       }).timeout(_firestoreWriteTimeout);
 
       // H1 FIX: Await cleanup to prevent ghost tables
-      if (tableId != null && effectiveBranchIds.isNotEmpty) {
+      if (shouldCleanupTable &&
+          resolvedTableId != null &&
+          resolvedBranchIds.isNotEmpty) {
         try {
           await cleanupTableIfEmpty(
-              branchIds: effectiveBranchIds, tableId: tableId);
+              branchIds: resolvedBranchIds, tableId: resolvedTableId!);
+          await _refreshSelectedTableAfterTerminal(
+            tableId: resolvedTableId!,
+            branchIds: resolvedBranchIds,
+          );
         } catch (e) {
           _logError('POS: Table cleanup failed after cancellation', e);
         }
@@ -1735,9 +2524,12 @@ class PosService extends ChangeNotifier {
     required UserScopeService userScope,
     List<String>? branchIds,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'edit live POS orders');
     final effectiveBranchIds = branchIds ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds : <String>[]);
     final recordedBy = _getRecorder(userScope);
+    String? cleanupTableId;
+    List<String> cleanupBranchIds = effectiveBranchIds;
 
     try {
       await FirebaseFirestore.instance
@@ -1764,7 +2556,7 @@ class PosService extends ChangeNotifier {
 
         final removedItem = items.removeAt(itemIndex);
         removedItem['isCancelled'] = true;
-        removedItem['cancelledAt'] = DateTime.now().toIso8601String();
+        removedItem['cancelledAt'] = TimeUtils.nowQatar().toIso8601String();
 
         if (orderData['inventoryDeducted'] == true) {
           await InventoryService().restoreItemsInTransaction(
@@ -1790,9 +2582,8 @@ class PosService extends ChangeNotifier {
             (orderData['discountPercent'] as num?)?.toDouble() ?? 0.0;
         final discountAmt = double.parse(
             (newSubtotal * (discountPct / 100)).toStringAsFixed(2));
-        final tax = (orderData['tax'] as num?)?.toDouble() ?? 0.0;
         final newTotal =
-            double.parse((newSubtotal - discountAmt + tax).toStringAsFixed(2));
+            double.parse((newSubtotal - discountAmt).toStringAsFixed(2));
 
         final cancelledItems =
             List<Map<String, dynamic>>.from(orderData['cancelledItems'] ?? []);
@@ -1800,6 +2591,9 @@ class PosService extends ChangeNotifier {
 
         if (items.isEmpty) {
           final wasPaid = PosOrderLifecycle.isPaymentCaptured(orderData);
+          cleanupTableId = orderData['tableId']?.toString();
+          final orderBranchIds = _branchIdsFromData(orderData);
+          if (orderBranchIds.isNotEmpty) cleanupBranchIds = orderBranchIds;
           // L2 FIX: Use constants instead of string literals
           transaction.update(orderRef, {
             'items': [],
@@ -1834,6 +2628,18 @@ class PosService extends ChangeNotifier {
           transaction.update(orderRef, updateFields);
         }
       }).timeout(_firestoreWriteTimeout);
+      if (cleanupTableId != null &&
+          cleanupTableId!.isNotEmpty &&
+          cleanupBranchIds.isNotEmpty) {
+        await cleanupTableIfEmpty(
+          branchIds: cleanupBranchIds,
+          tableId: cleanupTableId!,
+        );
+        await _refreshSelectedTableAfterTerminal(
+          tableId: cleanupTableId!,
+          branchIds: cleanupBranchIds,
+        );
+      }
       notifyListeners();
     } catch (e) {
       _logError('POS: Failed to remove item from order', e);
@@ -1846,86 +2652,148 @@ class PosService extends ChangeNotifier {
     String newStatus, {
     Map<String, dynamic>? currentData,
   }) async {
+    if (orderId.trim().isEmpty) {
+      throw Exception('Order ID is required');
+    }
+    if (newStatus.trim().isEmpty) {
+      throw Exception('Order status is required');
+    }
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await _updateOrderStatusOffline(
+        orderId,
+        newStatus,
+        currentData: currentData,
+      );
+      return;
+    }
+    await ConnectionUtils.requireOnline(action: 'update order status');
     try {
       final orderRef = FirebaseFirestore.instance
           .collection(AppConstants.collectionOrders)
           .doc(orderId);
 
-      // Reuse the live order snapshot when the caller already has it.
-      final Map<String, dynamic> data;
-      if (currentData != null) {
-        data = Map<String, dynamic>.from(currentData);
-      } else {
-        final snap = await orderRef.get();
+      Map<String, dynamic>? committedData;
+      bool shouldCleanupTable = false;
+
+      await FirebaseFirestore.instance
+          .runTransaction<void>((transaction) async {
+        final snap = await transaction.get(orderRef);
         if (!snap.exists) throw Exception('Order not found');
-        data = snap.data() ?? <String, dynamic>{};
-      }
-      final orderType = PosOrderLifecycle.orderTypeFromData(data);
-      final currentStage = PosOrderLifecycle.stageFromData(data);
-      final normalizedStage = PosOrderLifecycle.normalizeOrderStage(newStatus);
-      final terminalStatus =
-          PosOrderLifecycle.terminalStatusForOrderType(orderType);
 
-      final updateData = <String, dynamic>{
-        'orderStatus': normalizedStage,
-        'status': newStatus,
-        'lastUpdated': FieldValue.serverTimestamp(),
-        'timestamps.$newStatus': FieldValue.serverTimestamp(),
-      };
+        final data = snap.data() ?? <String, dynamic>{};
+        final orderType = PosOrderLifecycle.orderTypeFromData(data);
+        final currentStage = PosOrderLifecycle.stageFromData(data);
+        final normalizedStage =
+            PosOrderLifecycle.normalizeOrderStage(newStatus);
+        final terminalStatus =
+            PosOrderLifecycle.terminalStatusForOrderType(orderType);
 
-      if (newStatus == AppConstants.statusPrepared) {
-        updateData['preparedAt'] = FieldValue.serverTimestamp();
-        // [MOD] Populate completedItems for KDS persistence
-        final items = (data['items'] ?? []) as List<dynamic>;
-        updateData['completedItems'] = List.generate(items.length, (i) => i);
-      }
-      if (newStatus == AppConstants.statusServed) {
-        updateData['servedAt'] = FieldValue.serverTimestamp();
-        // [MOD] Populate completedItems for KDS persistence
-        final items = (data['items'] ?? []) as List<dynamic>;
-        updateData['completedItems'] = List.generate(items.length, (i) => i);
-      }
-      if (newStatus == AppConstants.statusPaid) {
-        updateData['paymentStatus'] = PosOrderLifecycle.paymentPaid;
-        updateData['isPaid'] = true;
-        if (!PosOrderLifecycle.isPaymentCaptured(data)) {
-          updateData['paidAt'] = FieldValue.serverTimestamp();
+        if (currentStage == PosOrderLifecycle.stageCancelled) {
+          if (normalizedStage == PosOrderLifecycle.stageCancelled) return;
+          throw Exception('Order is already cancelled. Refresh KDS.');
         }
-      }
-      if (newStatus == AppConstants.statusCollected) {
-        updateData['collectedAt'] = FieldValue.serverTimestamp();
-        updateData['paymentStatus'] = PosOrderLifecycle.paymentPaid;
-        updateData['isPaid'] = true;
-      }
 
-      final shouldAutoComplete =
-          PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(data, newStatus);
-      final isTerminalRequest = newStatus == AppConstants.statusPaid ||
-          newStatus == AppConstants.statusCollected ||
-          newStatus == AppConstants.statusDelivered;
+        final isTerminalRequest = newStatus == AppConstants.statusPaid ||
+            newStatus == AppConstants.statusCollected ||
+            newStatus == AppConstants.statusDelivered;
 
-      if (shouldAutoComplete || isTerminalRequest) {
-        updateData['status'] = shouldAutoComplete ? terminalStatus : newStatus;
-        updateData['orderStatus'] = PosOrderLifecycle.stageCompleted;
-        updateData['completedAt'] = FieldValue.serverTimestamp();
-      } else if (normalizedStage == PosOrderLifecycle.stageCancelled) {
-        updateData['orderStatus'] = PosOrderLifecycle.stageCancelled;
-      }
+        if (currentStage == PosOrderLifecycle.stageCompleted) {
+          if (isTerminalRequest ||
+              normalizedStage == PosOrderLifecycle.stageCompleted) {
+            return;
+          }
+          throw Exception('Order is already completed. Refresh KDS.');
+        }
 
-      await orderRef.update(updateData);
+        final isBackwardKitchenMove =
+            (currentStage == AppConstants.statusServed &&
+                    (normalizedStage == AppConstants.statusPending ||
+                        normalizedStage == AppConstants.statusPreparing ||
+                        normalizedStage == AppConstants.statusPrepared)) ||
+                (currentStage == AppConstants.statusPrepared &&
+                    normalizedStage == AppConstants.statusPending) ||
+                (currentStage == AppConstants.statusPreparing &&
+                    normalizedStage == AppConstants.statusPending);
+        if (isBackwardKitchenMove) {
+          throw Exception(
+              'Order has moved forward on another screen. Refresh KDS.');
+        }
 
-      final shouldCleanupTable = orderType == AppConstants.orderTypeDineIn &&
-          (shouldAutoComplete ||
-              (isTerminalRequest &&
-                  currentStage != PosOrderLifecycle.stageCancelled));
+        final updateData = <String, dynamic>{
+          'orderStatus': normalizedStage,
+          'status': newStatus,
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'timestamps.$newStatus': FieldValue.serverTimestamp(),
+          ..._onlineSyncRecoveryFields(by: 'kds_status_update'),
+        };
+
+        if (newStatus == AppConstants.statusPrepared) {
+          updateData['preparedAt'] = FieldValue.serverTimestamp();
+          final rawItems = data['items'] ?? data['orderItems'];
+          final items =
+              rawItems is Iterable ? List<dynamic>.from(rawItems) : const [];
+          updateData['completedItems'] = List.generate(items.length, (i) => i);
+        }
+        if (newStatus == AppConstants.statusServed) {
+          updateData['servedAt'] = FieldValue.serverTimestamp();
+          final rawItems = data['items'] ?? data['orderItems'];
+          final items =
+              rawItems is Iterable ? List<dynamic>.from(rawItems) : const [];
+          updateData['completedItems'] = List.generate(items.length, (i) => i);
+        }
+        if (newStatus == AppConstants.statusPaid) {
+          updateData['paymentStatus'] = PosOrderLifecycle.paymentPaid;
+          updateData['isPaid'] = true;
+          if (!PosOrderLifecycle.isPaymentCaptured(data)) {
+            updateData['paidAt'] = FieldValue.serverTimestamp();
+          }
+        }
+        if (newStatus == AppConstants.statusCollected) {
+          updateData['collectedAt'] = FieldValue.serverTimestamp();
+          updateData['paymentStatus'] = PosOrderLifecycle.paymentPaid;
+          updateData['isPaid'] = true;
+        }
+
+        final shouldAutoComplete =
+            PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(
+                data, newStatus);
+
+        if (shouldAutoComplete || isTerminalRequest) {
+          updateData['status'] =
+              shouldAutoComplete ? terminalStatus : newStatus;
+          updateData['orderStatus'] = PosOrderLifecycle.stageCompleted;
+          updateData['completedAt'] = FieldValue.serverTimestamp();
+        } else if (normalizedStage == PosOrderLifecycle.stageCancelled) {
+          updateData['orderStatus'] = PosOrderLifecycle.stageCancelled;
+        }
+
+        transaction.update(orderRef, updateData);
+        committedData = data;
+        shouldCleanupTable = orderType == AppConstants.orderTypeDineIn &&
+            (shouldAutoComplete ||
+                (isTerminalRequest &&
+                    currentStage != PosOrderLifecycle.stageCancelled));
+      }).timeout(_firestoreWriteTimeout);
+
       if (shouldCleanupTable) {
+        final data = committedData ?? currentData ?? const <String, dynamic>{};
         final tableId = data['tableId']?.toString();
         final branchIdsList = data['branchIds'] as List<dynamic>?;
         if (tableId != null &&
             branchIdsList != null &&
             branchIdsList.isNotEmpty) {
+          final normalizedBranchIds = branchIdsList
+              .map((id) => id.toString())
+              .where((id) => id.trim().isNotEmpty)
+              .toList();
           await cleanupTableIfEmpty(
-              branchIds: branchIdsList.cast<String>(), tableId: tableId);
+            branchIds: normalizedBranchIds,
+            tableId: tableId,
+          );
+          await _refreshSelectedTableAfterTerminal(
+            tableId: tableId,
+            branchIds: normalizedBranchIds,
+          );
         }
       }
 
@@ -1938,6 +2806,7 @@ class PosService extends ChangeNotifier {
 
   Future<void> updatePaymentStatus(String orderId, String newStatus,
       {PosPayment? payment}) async {
+    await ConnectionUtils.requireOnline(action: 'update payment status');
     try {
       final updateData = <String, dynamic>{
         'paymentStatus': newStatus,
@@ -1965,6 +2834,7 @@ class PosService extends ChangeNotifier {
     String? tableId,
     List<String>? branchIds,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'complete POS orders');
     try {
       if (orderId != null) {
         final orderRef = FirebaseFirestore.instance
@@ -1996,6 +2866,11 @@ class PosService extends ChangeNotifier {
         ]).get();
         if (snapshot.docs.isEmpty) {
           await cleanupTableIfEmpty(branchIds: branchIds, tableId: tableId);
+          await _refreshSelectedTableAfterTerminal(
+            tableId: tableId,
+            branchIds: branchIds,
+          );
+          notifyListeners();
           return true;
         }
         for (final doc in snapshot.docs) {
@@ -2016,6 +2891,10 @@ class PosService extends ChangeNotifier {
       }
       if (tableId != null && branchIds != null && branchIds.isNotEmpty) {
         await cleanupTableIfEmpty(branchIds: branchIds, tableId: tableId);
+        await _refreshSelectedTableAfterTerminal(
+          tableId: tableId,
+          branchIds: branchIds,
+        );
       }
       notifyListeners();
       return true;
@@ -2041,23 +2920,11 @@ class PosService extends ChangeNotifier {
           .where('Order_type', isEqualTo: 'dine_in')
           .get();
 
-      // ── DUAL STATUS CHECK ──
-      // Table is only occupied if there are orders that are BOTH
-      // in an active kitchen stage AND not yet paid. A paid order
-      // still in 'preparing' should NOT block table cleanup — the
-      // kitchen is working on it but the billing is settled.
       final hasActiveOrders = remainingOrdersQuery.docs.any((doc) {
-        final data = doc.data();
-        final os = getOrderStatus(data);
-        final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
-        // Completed or cancelled are always non-blocking
-        if (os == PosOrderLifecycle.stageCompleted ||
-            os == PosOrderLifecycle.stageCancelled) {
-          return false;
-        }
-        // Paid orders don't block table cleanup
-        if (isPaid) return false;
-        return true;
+        return isActiveTableOccupyingOrderData(
+          doc.data(),
+          tableId: tableId,
+        );
       });
 
       if (!hasActiveOrders) {
@@ -2074,14 +2941,14 @@ class PosService extends ChangeNotifier {
           'Tables.$tableId.qrSessionActive': false,
           'Tables.$tableId.qrSessionId': FieldValue.delete(),
         });
-        
+
         try {
           final sessions = await FirebaseFirestore.instance
               .collection('qr_sessions')
-              .where('restaurantId', isEqualTo: primaryBranchId)
+              .where('branchIds', arrayContains: primaryBranchId)
               .where('tableId', isEqualTo: tableId)
-              .where('status', whereIn: ['open', 'ordering', 'waiting_payment'])
-              .get();
+              .where('status',
+                  whereIn: ['open', 'ordering', 'waiting_payment']).get();
           if (sessions.docs.isNotEmpty) {
             final batch = FirebaseFirestore.instance.batch();
             for (var doc in sessions.docs) {
@@ -2094,22 +2961,301 @@ class PosService extends ChangeNotifier {
           }
         } catch (_) {}
 
-        debugPrint('🧹 POS: Table $tableId marked dirty (needs bussing)');
+        try {
+          final requests = await FirebaseFirestore.instance
+              .collection('qr_service_requests')
+              .where('branchIds', arrayContains: primaryBranchId)
+              .where('tableId', isEqualTo: tableId)
+              .where('status', whereIn: ['pending', 'acknowledged']).get();
+          if (requests.docs.isNotEmpty) {
+            final batch = FirebaseFirestore.instance.batch();
+            for (final doc in requests.docs) {
+              batch.update(doc.reference, {
+                'status': 'resolved',
+                'resolvedAt': FieldValue.serverTimestamp(),
+                'resolvedBy': 'system',
+                'resolution': 'table_payment_or_cleanup_completed',
+              });
+            }
+            await batch.commit();
+          }
+        } catch (e) {
+          debugPrint('⚠️ POS: QR request cleanup failed: $e');
+        }
+
+        debugPrint('🧹 POS: Table $tableId marked dirty (needs cleaning)');
       }
     } catch (e) {
       debugPrint('⚠️ POS: Table cleanup failed: $e');
     }
   }
 
-  /// Marks a table as needing bussing (dirty). Used by Pay All flow.
+  static Future<List<DocumentSnapshot<Map<String, dynamic>>>>
+      _fetchForceClearOrderCandidates({
+    required String branchId,
+    required String tableId,
+    String? tableName,
+    String? currentOrderId,
+  }) async {
+    final found = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+    final orders = FirebaseFirestore.instance.collection(
+      AppConstants.collectionOrders,
+    );
+    var needsBranchFallback = false;
+
+    Future<void> collectByField(String field, String? value) async {
+      final clean = value?.trim();
+      if (clean == null || clean.isEmpty) return;
+      try {
+        final snapshot = await orders
+            .where('branchIds', arrayContains: branchId)
+            .where(field, isEqualTo: clean)
+            .get()
+            .timeout(_firestoreWriteTimeout);
+        for (final doc in snapshot.docs) {
+          found[doc.id] = doc;
+        }
+      } catch (e) {
+        needsBranchFallback = true;
+        debugPrint(
+          '⚠️ POS: Force-clear lookup by $field failed; will use branch fallback: $e',
+        );
+      }
+    }
+
+    await collectByField('tableId', tableId);
+    await collectByField('tableId', tableName);
+    await collectByField('tableName', tableName);
+    await collectByField('tableName', tableId);
+    await collectByField('tableNumber', tableName);
+    await collectByField('tableNumber', tableId);
+
+    final cleanOrderId = currentOrderId?.trim();
+    if (cleanOrderId != null && cleanOrderId.isNotEmpty) {
+      final snap = await orders.doc(cleanOrderId).get().timeout(
+            _firestoreWriteTimeout,
+          );
+      if (snap.exists) {
+        final data = snap.data();
+        if (data != null) {
+          final branchIds = _branchIdsFromData(data)
+              .map((id) => id.trim().toLowerCase())
+              .toSet();
+          if (branchIds.contains(branchId.trim().toLowerCase())) {
+            found[snap.id] = snap;
+          }
+        }
+      }
+    }
+
+    if (needsBranchFallback && found.isEmpty) {
+      final snapshot = await orders
+          .where('branchIds', arrayContains: branchId)
+          .get()
+          .timeout(_firestoreWriteTimeout);
+      for (final doc in snapshot.docs) {
+        final data = doc.data();
+        if (_matchesTableReference(
+          data,
+          tableId: tableId,
+          tableName: tableName,
+        )) {
+          found[doc.id] = doc;
+        }
+      }
+    }
+
+    return found.values.toList(growable: false);
+  }
+
+  Future<TableForceClearResult> forceClearTable({
+    required String branchId,
+    required String tableId,
+    required UserScopeService userScope,
+    String? tableName,
+    String reason = 'Table forcefully cleared',
+  }) async {
+    await ConnectionUtils.requireOnline(action: 'force clear POS tables');
+    final cleanBranchId = branchId.trim();
+    final cleanTableId = tableId.trim();
+    final cleanTableName = tableName?.trim();
+    if (cleanBranchId.isEmpty || cleanTableId.isEmpty) {
+      throw Exception('Branch and table are required.');
+    }
+
+    final branchRef = FirebaseFirestore.instance
+        .collection(AppConstants.collectionBranch)
+        .doc(cleanBranchId);
+    final branchSnap = await branchRef.get().timeout(_firestoreWriteTimeout);
+    final branchData = branchSnap.data() ?? <String, dynamic>{};
+    final tables = branchData['Tables'] ?? branchData['tables'];
+    final tableDataRaw = tables is Map ? tables[cleanTableId] : null;
+    final tableData = tableDataRaw is Map
+        ? Map<String, dynamic>.from(tableDataRaw)
+        : <String, dynamic>{};
+    final currentOrderId = tableData['currentOrderId']?.toString();
+
+    final candidates = await _fetchForceClearOrderCandidates(
+      branchId: cleanBranchId,
+      tableId: cleanTableId,
+      tableName: cleanTableName,
+      currentOrderId: currentOrderId,
+    );
+
+    final actor = _getRecorder(userScope);
+    final statusHistoryEntry = {
+      'status': 'table_force_cleared',
+      'timestamp': Timestamp.fromDate(TimeUtils.nowQatar()),
+      'by': actor,
+      'reason': reason,
+      'source': 'pos_floor_plan',
+    };
+
+    int paidOrdersCompleted = 0;
+    int unpaidOrdersCancelled = 0;
+    final batch = FirebaseFirestore.instance.batch();
+
+    for (final doc in candidates) {
+      final data = doc.data();
+      if (data == null) continue;
+      final matchesTable = _matchesTableReference(
+        data,
+        tableId: cleanTableId,
+        tableName: cleanTableName,
+      );
+      final isCurrentOrder = currentOrderId != null &&
+          currentOrderId.trim().isNotEmpty &&
+          currentOrderId.trim() == doc.id;
+      if (!_isDineInOrderData(data) || (!matchesTable && !isCurrentOrder)) {
+        continue;
+      }
+
+      final isAlreadyClosed = PosOrderLifecycle.isCancelled(data) ||
+          PosOrderLifecycle.isCompleted(data) ||
+          AppConstants.isTerminalStatus(
+            (data['status']?.toString() ?? '').toLowerCase(),
+          );
+      if (data['forceCleared'] == true || data['tableForceCleared'] == true) {
+        continue;
+      }
+      if (isAlreadyClosed && !isCurrentOrder) continue;
+
+      final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
+      final updates = <String, dynamic>{
+        'forceCleared': true,
+        'tableForceCleared': true,
+        'forceClearedAt': FieldValue.serverTimestamp(),
+        'forceClearedBy': actor,
+        'forceClearedReason': reason,
+        'tableReleasedAt': FieldValue.serverTimestamp(),
+        'lastUpdated': FieldValue.serverTimestamp(),
+        'statusHistory': FieldValue.arrayUnion([statusHistoryEntry]),
+        ..._onlineSyncRecoveryFields(by: actor),
+      };
+
+      if (isPaid) {
+        updates.addAll({
+          'status': AppConstants.statusPaid,
+          'orderStatus': PosOrderLifecycle.stageCompleted,
+          'isPaid': true,
+          'paymentStatus': PosOrderLifecycle.paymentPaid,
+          'completedAt': FieldValue.serverTimestamp(),
+          'timestamps.${AppConstants.statusPaid}': FieldValue.serverTimestamp(),
+        });
+        paidOrdersCompleted++;
+      } else {
+        updates.addAll({
+          'status': AppConstants.statusCancelled,
+          'orderStatus': PosOrderLifecycle.stageCancelled,
+          'paymentStatus': PosOrderLifecycle.paymentUnpaid,
+          'cancelledAt': FieldValue.serverTimestamp(),
+          'cancelledBy': actor,
+          'cancellationReason': reason,
+          'cancellationSource': 'table_force_clear',
+          'timestamps.cancelled': FieldValue.serverTimestamp(),
+        });
+        unpaidOrdersCancelled++;
+      }
+
+      batch.update(doc.reference, updates);
+    }
+
+    batch.update(branchRef, {
+      'Tables.$cleanTableId.status': 'available',
+      'Tables.$cleanTableId.currentOrderId': FieldValue.delete(),
+      'Tables.$cleanTableId.qrSessionActive': false,
+      'Tables.$cleanTableId.qrSessionId': FieldValue.delete(),
+      'Tables.$cleanTableId.occupiedAt': FieldValue.delete(),
+      'Tables.$cleanTableId.dirtyAt': FieldValue.delete(),
+      'Tables.$cleanTableId.forceClearedAt': FieldValue.serverTimestamp(),
+      'Tables.$cleanTableId.forceClearedBy': actor,
+    });
+
+    final sessions = await FirebaseFirestore.instance
+        .collection(AppConstants.collectionQrSessions)
+        .where('branchIds', arrayContains: cleanBranchId)
+        .where('tableId', isEqualTo: cleanTableId)
+        .where('status', whereIn: [
+          AppConstants.qrSessionOpen,
+          AppConstants.qrSessionOrdering,
+          AppConstants.qrSessionWaitingPayment,
+        ])
+        .get()
+        .timeout(_firestoreWriteTimeout);
+
+    for (final doc in sessions.docs) {
+      batch.update(doc.reference, {
+        'status': AppConstants.qrSessionClosed,
+        'closedAt': FieldValue.serverTimestamp(),
+        'closedBy': actor,
+        'forceCleared': true,
+      });
+    }
+
+    final requests = await FirebaseFirestore.instance
+        .collection(AppConstants.collectionQrServiceRequests)
+        .where('branchIds', arrayContains: cleanBranchId)
+        .where('tableId', isEqualTo: cleanTableId)
+        .where('status', whereIn: ['pending', 'acknowledged'])
+        .get()
+        .timeout(_firestoreWriteTimeout);
+
+    for (final doc in requests.docs) {
+      batch.update(doc.reference, {
+        'status': 'resolved',
+        'resolvedAt': FieldValue.serverTimestamp(),
+        'resolvedBy': actor,
+        'resolution': 'table_force_cleared',
+      });
+    }
+
+    await batch.commit().timeout(_firestoreWriteTimeout);
+
+    if (_selectedTableId == cleanTableId) {
+      _clearSelectedTableOccupancyIfCurrent(cleanTableId);
+      notifyListeners();
+    }
+
+    return TableForceClearResult(
+      ordersClosed: paidOrdersCompleted + unpaidOrdersCancelled,
+      paidOrdersCompleted: paidOrdersCompleted,
+      unpaidOrdersCancelled: unpaidOrdersCancelled,
+      qrSessionsClosed: sessions.docs.length,
+      serviceRequestsResolved: requests.docs.length,
+    );
+  }
+
+  /// Marks a table as needing cleaning (dirty). Used by Pay All flow.
   /// Staff must confirm clearance from the floor plan before it becomes available.
   Future<void> freeTable({
     required List<String> branchIds,
     required String tableId,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'free POS tables');
     // ✅ FIX: Always go through 'dirty' first. Staff mark clean from floor plan.
     await _updateTableStatus(branchIds, tableId, 'dirty');
-    debugPrint('🧹 POS: Table $tableId marked dirty via freeTable (needs bussing)');
+    debugPrint(
+        '🧹 POS: Table $tableId marked dirty via freeTable (needs cleaning)');
   }
 
   /// Staff confirms the table has been cleaned and reset. Makes it available.
@@ -2117,6 +3263,7 @@ class PosService extends ChangeNotifier {
     required List<String> branchIds,
     required String tableId,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'mark POS tables clean');
     await _updateTableStatus(branchIds, tableId, 'available');
     // Also clear the dirtyAt timestamp
     if (branchIds.isNotEmpty) {
@@ -2154,28 +3301,45 @@ class PosService extends ChangeNotifier {
     _disposeSubscription();
 
     if (branchIds != null && branchIds.isNotEmpty) {
-      await _syncSelectedTableOrders(branchIds, notify: false);
+      final hasActiveOrders =
+          await _syncSelectedTableOrders(branchIds, notify: false);
       _guestCount ??= _guestCountFromOrders(_ongoingOrders);
       _startOrdersListener(tableId, branchIds);
 
       try {
-        final branchSnap = await FirebaseFirestore.instance.collection('Branch').doc(branchIds.first).get();
+        final branchSnap = await FirebaseFirestore.instance
+            .collection('Branch')
+            .doc(branchIds.first)
+            .get();
         final rawData = branchSnap.data();
         if (rawData != null) {
-            final tables = rawData['Tables'] ?? rawData['tables'];
-            if (tables != null && tables[tableId] != null) {
-                final timestamp = tables[tableId]['occupiedAt'];
-                if (timestamp is Timestamp) {
-                    _tableOccupiedAt = timestamp.toDate();
-                } else {
-                    _tableOccupiedAt = null;
-                }
+          final tables = rawData['Tables'] ?? rawData['tables'];
+          final tableDataRaw = tables is Map ? tables[tableId] : null;
+          final tableData = tableDataRaw is Map ? tableDataRaw : null;
+          if (tableData != null) {
+            final timestamp = tableData['occupiedAt'];
+            final tableStatus = tableData['status']?.toString();
+            final currentOrderId = tableData['currentOrderId']?.toString();
+            if (hasActiveOrders && timestamp is Timestamp) {
+              _tableOccupiedAt = timestamp.toDate();
             } else {
-                _tableOccupiedAt = null;
+              _tableOccupiedAt = null;
             }
+            if (!hasActiveOrders &&
+                (tableStatus == 'occupied' ||
+                    timestamp is Timestamp ||
+                    (currentOrderId != null && currentOrderId.isNotEmpty))) {
+              await cleanupTableIfEmpty(
+                branchIds: branchIds,
+                tableId: tableId,
+              );
+            }
+          } else {
+            _tableOccupiedAt = null;
+          }
         }
       } catch (e) {
-          _tableOccupiedAt = null;
+        _tableOccupiedAt = null;
       }
     } else {
       _ongoingOrders = [];
@@ -2232,12 +3396,24 @@ class PosService extends ChangeNotifier {
         .orderBy('timestamp', descending: false)
         .snapshots()
         .listen((snapshot) {
-      _ongoingOrders = snapshot.docs;
+      final occupyingDocs = snapshot.docs
+          .where((doc) => isActiveTableOccupyingOrderData(
+                doc.data(),
+                tableId: tableId,
+              ))
+          .toList(growable: false);
+      _ongoingOrders = occupyingDocs;
+      if (occupyingDocs.isEmpty) {
+        _existingOrderId = null;
+        _tableOccupiedAt = null;
+        notifyListeners();
+        return;
+      }
       if (_guestCount == null || _guestCount! <= 0) {
-        _guestCount = _guestCountFromOrders(snapshot.docs);
+        _guestCount = _guestCountFromOrders(occupyingDocs);
       }
       QueryDocumentSnapshot<Map<String, dynamic>>? unpaidOrder;
-      for (final doc in snapshot.docs) {
+      for (final doc in occupyingDocs) {
         if (!PosOrderLifecycle.isPaymentCaptured(doc.data())) {
           unpaidOrder = doc;
           break;
@@ -2258,14 +3434,29 @@ class PosService extends ChangeNotifier {
         .snapshots()
         .listen((doc) {
       if (doc.exists) {
-        _ongoingOrders = [doc];
-        _existingOrderId = doc.id;
-        if (_guestCount == null || _guestCount! <= 0) {
-          _guestCount = _guestCountFromOrders([doc]);
+        final data = doc.data();
+        final normalizedStatus =
+            AppConstants.normalizeStatus(data?['status']?.toString());
+        final isClosed = data == null ||
+            PosOrderLifecycle.isCancelled(data) ||
+            PosOrderLifecycle.isCompleted(data) ||
+            PosOrderLifecycle.isPaymentCaptured(data) ||
+            AppConstants.isTerminalStatus(normalizedStatus);
+        if (isClosed) {
+          _ongoingOrders = [];
+          _existingOrderId = null;
+          _tableOccupiedAt = null;
+        } else {
+          _ongoingOrders = [doc];
+          _existingOrderId = doc.id;
+          if (_guestCount == null || _guestCount! <= 0) {
+            _guestCount = _guestCountFromOrders([doc]);
+          }
         }
       } else {
         _ongoingOrders = [];
         _existingOrderId = null;
+        _tableOccupiedAt = null;
       }
       notifyListeners();
     }, onError: (e) {
@@ -2280,6 +3471,7 @@ class PosService extends ChangeNotifier {
     required List<String> branchIds,
     required String initialStatus,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'append POS orders');
     final orderId = _existingOrderId!;
     // POS orders should only ever be associated with ONE branch.
     final primaryBranchId = branchIds.first;
@@ -2343,9 +3535,8 @@ class PosService extends ChangeNotifier {
               (orderData['discountPercent'] as num?)?.toDouble() ?? 0.0;
           final discountAmt = double.parse(
               (newSubtotal * (discountPct / 100)).toStringAsFixed(2));
-          final tax = (orderData['tax'] as num?)?.toDouble() ?? 0.0;
-          final newTotal = double.parse(
-              (newSubtotal - discountAmt + tax).toStringAsFixed(2));
+          final newTotal =
+              double.parse((newSubtotal - discountAmt).toStringAsFixed(2));
 
           // ── 2. PERFORM WRITES ──
           final updateData = <String, dynamic>{
@@ -2392,6 +3583,122 @@ class PosService extends ChangeNotifier {
       return orderId;
     } catch (e, stackTrace) {
       _logError('POS: Failed to append to order', e, stackTrace: stackTrace);
+      rethrow;
+    } finally {
+      _isSubmitting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String> _appendToExistingOrderOffline({
+    required UserScopeService userScope,
+    required List<String> branchIds,
+  }) async {
+    final orderId = _existingOrderId;
+    if (orderId == null || orderId.isEmpty) {
+      return _submitOrderOffline(
+        userScope: userScope,
+        branchIds: branchIds,
+        initialStatus: AppConstants.statusPending,
+      );
+    }
+
+    _isSubmitting = true;
+    notifyListeners();
+
+    try {
+      final orderRef = FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(orderId);
+      DocumentSnapshot? cached;
+      for (final doc in _ongoingOrders) {
+        if (doc.id == orderId) {
+          cached = doc;
+          break;
+        }
+      }
+      cached ??= await orderRef.get(const GetOptions(source: Source.cache));
+      final cachedData = cached.data();
+      final Map<String, dynamic> orderData = cachedData is Map
+          ? Map<String, dynamic>.from(cachedData)
+          : <String, dynamic>{};
+      if (orderData.isEmpty) {
+        throw Exception(
+            'Existing order is not available in offline cache. Create a new order instead.');
+      }
+      if (PosOrderLifecycle.isPaymentCaptured(orderData)) {
+        throw Exception(
+            'The selected table is already prepaid. Reconnect before adding more items.');
+      }
+
+      final existingItemsRaw = orderData['items'] ?? [];
+      final existingItems = List<dynamic>.from(
+              existingItemsRaw is Iterable ? existingItemsRaw : [])
+          .map((item) => Map<String, dynamic>.from(item as Map))
+          .toList();
+      final previousAddOnRound =
+          (orderData['addOnRound'] as num?)?.toInt() ?? 0;
+      final newAddOnRound = previousAddOnRound + 1;
+      final previousItemCount = existingItems.length;
+
+      for (final cartItem in List<PosCartItem>.from(_cartItems)) {
+        final addOnItem = cartItem.copyWith()..isAddOn = true;
+        final itemMap = addOnItem.toOrderItemMap();
+        itemMap['addOnRound'] = newAddOnRound;
+        itemMap['offlineAdded'] = true;
+        existingItems.add(itemMap);
+      }
+
+      double newSubtotal = 0;
+      int newItemCount = 0;
+      for (final item in existingItems) {
+        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
+        final addons = List<dynamic>.from(
+            item['addons'] is Iterable ? item['addons'] as Iterable : const []);
+        final addonTotal = addons.fold<double>(
+          0,
+          (runningTotal, addon) =>
+              runningTotal +
+              ((addon as Map?)?['price'] as num? ?? 0).toDouble() * qty,
+        );
+        newSubtotal += price * qty + addonTotal;
+        newItemCount += qty;
+      }
+      newSubtotal = double.parse(newSubtotal.toStringAsFixed(2));
+      final discountPct =
+          (orderData['discountPercent'] as num?)?.toDouble() ?? 0.0;
+      final discountAmt =
+          double.parse((newSubtotal * (discountPct / 100)).toStringAsFixed(2));
+      final newTotal =
+          double.parse((newSubtotal - discountAmt).toStringAsFixed(2));
+      final now = Timestamp.fromDate(TimeUtils.nowQatar());
+
+      await orderRef.update({
+        'items': existingItems,
+        'subtotal': newSubtotal,
+        'totalAmount': newTotal,
+        'discount': discountAmt,
+        'itemCount': newItemCount,
+        'lastUpdated': now,
+        'kotPrinted': false,
+        'addOnRound': newAddOnRound,
+        'previousItemCount': previousItemCount,
+        'hasActiveAddOns': true,
+        'orderStatus': AppConstants.statusPreparing,
+        'paymentStatus': getPaymentStatus(orderData),
+        'status': AppConstants.statusPreparing,
+        'timestamps.${AppConstants.statusPreparing}': now,
+        'timestamp': now,
+        'offlineUpdated': true,
+        'offlineSyncStatus': 'pending_upload',
+      });
+
+      clearCart();
+      return orderId;
+    } catch (e, stackTrace) {
+      _logError('POS: Failed to append offline order', e,
+          stackTrace: stackTrace);
       rethrow;
     } finally {
       _isSubmitting = false;

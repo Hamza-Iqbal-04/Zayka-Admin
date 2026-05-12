@@ -372,6 +372,11 @@ async function requestService(type) {
             showToast('You haven\'t placed any orders yet.', 'warning');
             return;
         }
+        if ((window.AppState.cart || []).length > 0) {
+            showToast('Please place or remove the items in your cart before requesting the bill.', 'warning', 4500);
+            showScreen('cart');
+            return;
+        }
     }
 
     // Show confirmation dialog (with timeout safety)

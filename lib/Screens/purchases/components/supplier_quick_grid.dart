@@ -7,6 +7,7 @@ class SupplierQuickGrid extends StatelessWidget {
   final Function(Supplier) onViewSupplier;
   final Function(Supplier) onCall;
   final Function(Supplier) onEmail;
+  final String createLabel;
 
   const SupplierQuickGrid({
     super.key,
@@ -15,6 +16,7 @@ class SupplierQuickGrid extends StatelessWidget {
     required this.onViewSupplier,
     required this.onCall,
     required this.onEmail,
+    this.createLabel = 'Order',
   });
 
   @override
@@ -26,7 +28,9 @@ class SupplierQuickGrid extends StatelessWidget {
         child: Center(
           child: Text(
             'No active suppliers found.',
-            style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 14),
+            style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+                fontSize: 14),
           ),
         ),
       );
@@ -50,6 +54,7 @@ class SupplierQuickGrid extends StatelessWidget {
           onView: () => onViewSupplier(supplier),
           onCall: () => onCall(supplier),
           onEmail: () => onEmail(supplier),
+          createLabel: createLabel,
         );
       },
     );
@@ -62,6 +67,7 @@ class _SupplierQuickCard extends StatelessWidget {
   final VoidCallback onView;
   final VoidCallback onCall;
   final VoidCallback onEmail;
+  final String createLabel;
 
   const _SupplierQuickCard({
     required this.supplier,
@@ -69,6 +75,7 @@ class _SupplierQuickCard extends StatelessWidget {
     required this.onView,
     required this.onCall,
     required this.onEmail,
+    required this.createLabel,
   });
 
   @override
@@ -81,11 +88,15 @@ class _SupplierQuickCard extends StatelessWidget {
         color: isDark ? const Color(0xFF303134) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+          color: isDark
+              ? const Color(0xFF3C4043).withOpacity(0.15)
+              : Colors.black.withOpacity(0.06),
         ),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05),
+            color: isDark
+                ? Colors.black.withOpacity(0.25)
+                : Colors.black.withOpacity(0.05),
             blurRadius: 24,
             spreadRadius: -4,
             offset: const Offset(0, 8),
@@ -143,7 +154,10 @@ class _SupplierQuickCard extends StatelessWidget {
                         const SizedBox(width: 6),
                         Text(
                           'Active',
-                          style: TextStyle(fontSize: 12, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5)),
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: theme.textTheme.bodyMedium?.color
+                                  ?.withOpacity(0.5)),
                         ),
                       ],
                     ),
@@ -155,6 +169,7 @@ class _SupplierQuickCard extends StatelessWidget {
                 onView: onView,
                 onCall: onCall,
                 onEmail: onEmail,
+                createLabel: createLabel,
                 hasPhone: supplier.phone.isNotEmpty,
                 hasEmail: supplier.email.isNotEmpty,
               ),
@@ -163,8 +178,13 @@ class _SupplierQuickCard extends StatelessWidget {
           const SizedBox(height: 12),
           Expanded(
             child: Text(
-              supplier.notes.isNotEmpty ? supplier.notes : 'Standard supply terms apply.',
-              style: TextStyle(fontSize: 13, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), height: 1.4),
+              supplier.notes.isNotEmpty
+                  ? supplier.notes
+                  : 'Standard supply terms apply.',
+              style: TextStyle(
+                  fontSize: 13,
+                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+                  height: 1.4),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -175,7 +195,7 @@ class _SupplierQuickCard extends StatelessWidget {
               Expanded(
                 child: _QuickActionButton(
                   icon: Icons.add_circle_outline,
-                  label: 'Order',
+                  label: createLabel,
                   onTap: onCreatePO,
                   color: theme.colorScheme.primary,
                 ),
@@ -202,6 +222,7 @@ class _MoreActionsMenu extends StatelessWidget {
   final VoidCallback onView;
   final VoidCallback onCall;
   final VoidCallback onEmail;
+  final String createLabel;
   final bool hasPhone;
   final bool hasEmail;
 
@@ -210,6 +231,7 @@ class _MoreActionsMenu extends StatelessWidget {
     required this.onView,
     required this.onCall,
     required this.onEmail,
+    required this.createLabel,
     required this.hasPhone,
     required this.hasEmail,
   });
@@ -218,7 +240,8 @@ class _MoreActionsMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return PopupMenuButton<String>(
-      icon: Icon(Icons.more_horiz, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
+      icon: Icon(Icons.more_horiz,
+          color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
       padding: EdgeInsets.zero,
       onSelected: (val) {
         if (val == 'po') onCreatePO();
@@ -227,10 +250,12 @@ class _MoreActionsMenu extends StatelessWidget {
         if (val == 'email') onEmail();
       },
       itemBuilder: (context) => [
-        const PopupMenuItem(value: 'po', child: Text('Create Purchase Order')),
+        PopupMenuItem(value: 'po', child: Text('Create $createLabel')),
         const PopupMenuItem(value: 'view', child: Text('View Details')),
-        if (hasPhone) const PopupMenuItem(value: 'call', child: Text('Call Supplier')),
-        if (hasEmail) const PopupMenuItem(value: 'email', child: Text('Email Supplier')),
+        if (hasPhone)
+          const PopupMenuItem(value: 'call', child: Text('Call Supplier')),
+        if (hasEmail)
+          const PopupMenuItem(value: 'email', child: Text('Email Supplier')),
       ],
     );
   }
@@ -280,4 +305,3 @@ class _QuickActionButton extends StatelessWidget {
     );
   }
 }
-

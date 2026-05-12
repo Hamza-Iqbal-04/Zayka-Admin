@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'AppErrorDialog.dart';
 import '../constants.dart';
 
 /// Centralized status color and display logic
@@ -358,12 +359,9 @@ class NetworkUtils {
   /// Show a network error snackbar
   static void showNetworkError(BuildContext context) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('⚠️ No internet connection. Please try again.'),
-        backgroundColor: Colors.red,
-        duration: Duration(seconds: 3),
-      ),
+    showAppErrorDialog(
+      context,
+      Exception('No internet connection. Please try again.'),
     );
   }
 
@@ -475,23 +473,12 @@ class OrderDataHelper {
     return null;
   }
 
-  /// Get branch ID with multiple fallback strategies
+  /// Get primary branch ID from the canonical branchIds array.
   String? getBranchId() {
-    // Try branchIds array
     final branchIds = data['branchIds'];
     if (branchIds is List && branchIds.isNotEmpty) {
       return branchIds.first.toString();
     }
-
-    // Try items array fallback
-    final items = data['items'];
-    if (items is List && items.isNotEmpty) {
-      final firstItem = items.first;
-      if (firstItem is Map && firstItem['branchId'] != null) {
-        return firstItem['branchId'].toString();
-      }
-    }
-
     return null;
   }
 

@@ -30,18 +30,21 @@ class PromoSalesScreen extends StatelessWidget {
       query = query.where('branchIds', arrayContainsAny: effectiveBranchIds);
     }
 
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
-        title: const Text(
+        iconTheme: IconThemeData(color: colorScheme.primary),
+        title: Text(
           'Manage Promo Sales',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
+            color: colorScheme.primary,
             fontSize: 24,
           ),
         ),
@@ -52,10 +55,10 @@ class PromoSalesScreen extends StatelessWidget {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                  color: colorScheme.primary.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
+                child: Icon(Icons.add, color: colorScheme.primary),
               ),
               onPressed: () {
                 Navigator.push(
@@ -84,21 +87,21 @@ class PromoSalesScreen extends StatelessWidget {
                   Icon(
                     Icons.campaign_outlined,
                     size: 80,
-                    color: Colors.grey[400],
+                    color: theme.hintColor,
                   ),
                   const SizedBox(height: 16),
                   Text(
                     'No promo sales found',
                     style: TextStyle(
                       fontSize: 18,
-                      color: Colors.grey[600],
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Create your first sale event (e.g. Eid Discount)',
-                    style: TextStyle(fontSize: 14, color: Colors.grey[500]),
+                    style: TextStyle(fontSize: 14, color: theme.hintColor),
                   ),
                 ],
               ),
@@ -154,12 +157,18 @@ class _PromoSaleCard extends StatelessWidget {
       doc.data() as Map<String, dynamic>,
       doc.id,
     );
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textColor = theme.textTheme.bodyLarge?.color ?? colorScheme.onSurface;
+    final mutedColor =
+        theme.textTheme.bodyMedium?.color?.withOpacity(0.72) ?? theme.hintColor;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colorScheme.surface,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: theme.dividerColor),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.05),
@@ -234,10 +243,10 @@ class _PromoSaleCard extends StatelessWidget {
             // Title
             Text(
               sale.name,
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 18,
-                color: Colors.black87,
+                color: textColor,
               ),
             ),
             if (sale.nameAr != null && sale.nameAr!.isNotEmpty) ...[
@@ -248,18 +257,18 @@ class _PromoSaleCard extends StatelessWidget {
                 style: TextStyle(
                   fontWeight: FontWeight.w500,
                   fontSize: 15,
-                  color: Colors.black54,
+                  color: mutedColor,
                 ),
               ),
             ],
             const SizedBox(height: 4),
             Text(
               'Scope: ${sale.targetType.toUpperCase()}',
-              style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+              style: TextStyle(fontSize: 13, color: mutedColor),
             ),
 
             const SizedBox(height: 12),
-            const Divider(height: 1),
+            Divider(height: 1, color: theme.dividerColor),
             const SizedBox(height: 12),
 
             // Discount
@@ -280,29 +289,33 @@ class _PromoSaleCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Discount',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.grey[600],
-                        fontWeight: FontWeight.w500,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Discount',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: mutedColor,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      sale.discountType == "percentage"
-                          ? '${sale.discountValue}% off'
-                          : 'QAR ${sale.discountValue} off',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 20,
-                        color: Colors.black87,
+                      const SizedBox(height: 2),
+                      Text(
+                        sale.discountType == "percentage"
+                            ? '${sale.discountValue}% off'
+                            : 'QAR ${sale.discountValue} off',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 20,
+                          color: textColor,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -310,7 +323,7 @@ class _PromoSaleCard extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               'Expires: ${sale.endDate.toString().split(' ')[0]}',
-              style: TextStyle(fontSize: 13, color: Colors.grey[500]),
+              style: TextStyle(fontSize: 13, color: mutedColor),
             ),
 
             const Spacer(),
@@ -518,14 +531,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
 
   Future<void> _saveSale() async {
     if (!_formKey.currentState!.validate()) return;
-    
-    if (_selectedBranchIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select at least one branch.')),
-      );
-      return;
-    }
-    
+
     if (_selectedBranchIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select at least one branch.')),
@@ -617,13 +623,15 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
+        final theme = Theme.of(context);
         return StatefulBuilder(
           builder: (context, setModalState) {
             return Container(
               height: MediaQuery.of(context).size.height * 0.8,
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(20)),
               ),
               child: Column(
                 children: [
@@ -634,9 +642,10 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
+                            color: theme.textTheme.bodyLarge?.color,
                           ),
                         ),
                         IconButton(
@@ -683,6 +692,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
 
   Future<void> _selectDateTime(BuildContext context, bool isStart) async {
     final DateTime initialDate = isStart ? _startDate : _endDate;
+    final theme = Theme.of(context);
     final DateTime? pickedDate = await showDatePicker(
       context: context,
       initialDate: initialDate,
@@ -690,11 +700,12 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       lastDate: DateTime(2030),
       builder: (context, child) {
         return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(
-              primary: Color(0xFF8AB4F8),
-              onPrimary: Colors.white,
-              onSurface: Colors.black,
+          data: theme.copyWith(
+            colorScheme: theme.colorScheme.copyWith(
+              primary: theme.colorScheme.primary,
+              onPrimary: theme.colorScheme.onPrimary,
+              surface: theme.colorScheme.surface,
+              onSurface: theme.textTheme.bodyLarge?.color,
             ),
           ),
           child: child!,
@@ -703,16 +714,18 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
     );
 
     if (pickedDate != null) {
+      if (!mounted) return;
       final TimeOfDay? pickedTime = await showTimePicker(
         context: context,
         initialTime: TimeOfDay.fromDateTime(initialDate),
         builder: (context, child) {
           return Theme(
-            data: Theme.of(context).copyWith(
-              colorScheme: const ColorScheme.light(
-                primary: Color(0xFF8AB4F8),
-                onPrimary: Colors.white,
-                onSurface: Colors.black,
+            data: theme.copyWith(
+              colorScheme: theme.colorScheme.copyWith(
+                primary: theme.colorScheme.primary,
+                onPrimary: theme.colorScheme.onPrimary,
+                surface: theme.colorScheme.surface,
+                onSurface: theme.textTheme.bodyLarge?.color,
               ),
             ),
             child: child!,
@@ -721,6 +734,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       );
 
       if (pickedTime != null) {
+        if (!mounted) return;
         setState(() {
           final newDateTime = DateTime(
             pickedDate.year,
@@ -743,15 +757,16 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
     final String formattedDate =
         '${value.day}/${value.month}/${value.year} ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
 
+    final theme = Theme.of(context);
     return InkWell(
       onTap: () => _selectDateTime(context, isStart),
       borderRadius: BorderRadius.circular(12),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.grey[300]!),
+          border: Border.all(color: theme.dividerColor),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -759,7 +774,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
             Text(
               label,
               style: TextStyle(
-                color: Colors.grey[600],
+                color: theme.hintColor,
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
               ),
@@ -775,7 +790,8 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                 const SizedBox(width: 8),
                 Text(
                   formattedDate,
-                  style: const TextStyle(
+                  style: TextStyle(
+                    color: theme.textTheme.bodyLarge?.color,
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
                   ),
@@ -793,14 +809,14 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       padding: const EdgeInsets.only(bottom: 16, top: 8),
       child: Row(
         children: [
-          Icon(icon, size: 20, color: const Color(0xFF8AB4F8)),
+          Icon(icon, size: 20, color: Theme.of(context).colorScheme.primary),
           const SizedBox(width: 8),
           Text(
             title,
             style: GoogleFonts.outfit(
               fontSize: 18,
               fontWeight: FontWeight.bold,
-              color: Colors.black87,
+              color: Theme.of(context).textTheme.bodyLarge?.color,
             ),
           ),
         ],
@@ -823,21 +839,25 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       maxLines: maxLines,
       keyboardType: keyboardType,
       textDirection: textDirection,
-      style: GoogleFonts.inter(fontSize: 14),
+      style: GoogleFonts.inter(
+          fontSize: 14, color: Theme.of(context).textTheme.bodyLarge?.color),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
         prefixIcon: icon != null ? Icon(icon, size: 20) : null,
         filled: true,
-        fillColor: Colors.white,
-        labelStyle: GoogleFonts.inter(fontSize: 14, color: Colors.grey[600]),
+        fillColor: Theme.of(context).colorScheme.surface,
+        labelStyle:
+            GoogleFonts.inter(fontSize: 14, color: Theme.of(context).hintColor),
+        hintStyle:
+            GoogleFonts.inter(fontSize: 14, color: Theme.of(context).hintColor),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey[300]!),
+          borderSide: BorderSide(color: Theme.of(context).dividerColor),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey[200]!),
+          borderSide: BorderSide(color: Theme.of(context).dividerColor),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -850,20 +870,22 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
         title: Text(
           widget.docId == null ? 'Create Promo Sale' : 'Edit Promo Sale',
           style: GoogleFonts.outfit(
-            color: Colors.black87,
+            color: theme.textTheme.bodyLarge?.color,
             fontWeight: FontWeight.bold,
           ),
         ),
-        iconTheme: const IconThemeData(color: Colors.black87),
+        iconTheme: IconThemeData(color: theme.textTheme.bodyLarge?.color),
         actions: [
           if (_isLoading)
             const Padding(
@@ -929,20 +951,33 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                       _sectionHeader('Discount Scope', Icons.ads_click),
                       DropdownButtonFormField<String>(
                         value: _targetType,
-                        style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
+                        dropdownColor: colorScheme.surface,
+                        style: GoogleFonts.inter(
+                            color: theme.textTheme.bodyLarge?.color,
+                            fontSize: 14),
                         decoration: InputDecoration(
                           labelText: 'Apply Discount To',
                           filled: true,
-                          fillColor: Colors.white,
+                          fillColor: colorScheme.surface,
+                          labelStyle: TextStyle(color: theme.hintColor),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: Colors.grey[300]!),
+                            borderSide: BorderSide(color: theme.dividerColor),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: theme.dividerColor),
                           ),
                         ),
                         items: const [
-                          DropdownMenuItem(value: 'all', child: Text('Entire Store')),
-                          DropdownMenuItem(value: 'category', child: Text('Specific Categories')),
-                          DropdownMenuItem(value: 'specific_items', child: Text('Specific Menu Items')),
+                          DropdownMenuItem(
+                              value: 'all', child: Text('Entire Store')),
+                          DropdownMenuItem(
+                              value: 'category',
+                              child: Text('Specific Categories')),
+                          DropdownMenuItem(
+                              value: 'specific_items',
+                              child: Text('Specific Menu Items')),
                         ],
                         onChanged: (v) => setState(() => _targetType = v!),
                       ),
@@ -952,10 +987,20 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                         SizedBox(
                           width: double.infinity,
                           child: OutlinedButton.icon(
-                            onPressed: () => _showMultiSelectDialog('Select Categories', _menuCategoriesCache, _selectedCategoryIds),
+                            onPressed: () => _showMultiSelectDialog(
+                                'Select Categories',
+                                _menuCategoriesCache,
+                                _selectedCategoryIds),
                             icon: const Icon(Icons.list),
-                            label: Text('Select Categories (${_selectedCategoryIds.length} chosen)', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                            label: Text(
+                                'Select Categories (${_selectedCategoryIds.length} chosen)',
+                                style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600)),
+                            style: OutlinedButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 16),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12))),
                           ),
                         ),
                       ] else if (_targetType == 'specific_items') ...[
@@ -964,12 +1009,21 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                           child: OutlinedButton.icon(
                             onPressed: () {
                               Map<String, String> itemLookup = {};
-                              _menuItemsCache.forEach((k, v) => itemLookup[k] = v['name']);
-                              _showMultiSelectDialog('Select Items', itemLookup, _selectedItemIds);
+                              _menuItemsCache
+                                  .forEach((k, v) => itemLookup[k] = v['name']);
+                              _showMultiSelectDialog(
+                                  'Select Items', itemLookup, _selectedItemIds);
                             },
                             icon: const Icon(Icons.fastfood),
-                            label: Text('Select Items (${_selectedItemIds.length} chosen)', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                            label: Text(
+                                'Select Items (${_selectedItemIds.length} chosen)',
+                                style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600)),
+                            style: OutlinedButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 16),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12))),
                           ),
                         ),
                       ],
@@ -991,7 +1045,8 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                           child: Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 800),
-                              child: Form(key: _formKey, child: buildMainContent()),
+                              child: Form(
+                                  key: _formKey, child: buildMainContent()),
                             ),
                           ),
                         ),
@@ -1000,9 +1055,15 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
                         width: 380,
                         height: double.infinity,
                         decoration: BoxDecoration(
-                          color: Colors.white,
-                          border: Border(left: BorderSide(color: Colors.grey.shade200)),
-                          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(-4, 0))],
+                          color: colorScheme.surface,
+                          border: Border(
+                              left: BorderSide(color: theme.dividerColor)),
+                          boxShadow: [
+                            BoxShadow(
+                                color: Colors.black.withOpacity(0.02),
+                                blurRadius: 10,
+                                offset: const Offset(-4, 0))
+                          ],
                         ),
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.all(24),
@@ -1028,27 +1089,39 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
   }
 
   Widget _buildPromoSidebar() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // Status Card
         Card(
           elevation: 0,
-          color: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: Colors.grey[200]!)),
+          color: colorScheme.surface,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.dividerColor)),
           child: SwitchListTile(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Text('Sale Active', style: GoogleFonts.inter(fontWeight: FontWeight.bold)),
-            subtitle: Text('Visible in app', style: GoogleFonts.inter(fontSize: 12)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text('Sale Active',
+                style: GoogleFonts.inter(
+                    fontWeight: FontWeight.bold,
+                    color: theme.textTheme.bodyLarge?.color)),
+            subtitle: Text('Visible in app',
+                style: GoogleFonts.inter(fontSize: 12, color: theme.hintColor)),
             value: _isActive,
             onChanged: (v) => setState(() => _isActive = v),
             secondary: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: _isActive ? Colors.green.withValues(alpha: 0.1) : Colors.red.withValues(alpha: 0.1),
+                color: _isActive
+                    ? Colors.green.withValues(alpha: 0.1)
+                    : Colors.red.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Icon(_isActive ? Icons.check_circle : Icons.cancel, color: _isActive ? Colors.green : Colors.red, size: 20),
+              child: Icon(_isActive ? Icons.check_circle : Icons.cancel,
+                  color: _isActive ? Colors.green : Colors.red, size: 20),
             ),
             activeColor: Theme.of(context).colorScheme.primary,
           ),
@@ -1059,14 +1132,22 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Applicable Branches', style: GoogleFonts.outfit(fontSize: 14, fontWeight: FontWeight.bold)),
+            Text('Applicable Branches',
+                style: GoogleFonts.outfit(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: theme.textTheme.bodyLarge?.color)),
             TextButton(
               onPressed: () async {
                 final branches = await showDialog<List<String>>(
                   context: context,
-                  builder: (context) => BranchSelectorDialog(initialSelectedBranchIds: _selectedBranchIds, isMultiSelect: true),
+                  builder: (context) => BranchSelectorDialog(
+                      initialSelectedBranchIds: _selectedBranchIds,
+                      isMultiSelect: true),
                 );
-                if (branches != null) setState(() => _selectedBranchIds = branches);
+                if (branches != null) {
+                  setState(() => _selectedBranchIds = branches);
+                }
               },
               child: const Text('Select'),
             ),
@@ -1075,7 +1156,11 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         if (_selectedBranchIds.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 8),
-            child: Text('Selection Required *', style: GoogleFonts.inter(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold)),
+            child: Text('Selection Required *',
+                style: GoogleFonts.inter(
+                    color: Colors.red,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold)),
           )
         else
           Padding(
@@ -1083,10 +1168,18 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
             child: Wrap(
               spacing: 8,
               runSpacing: 4,
-              children: _selectedBranchIds.map((id) => Chip(
-                label: Text(id, style: const TextStyle(fontSize: 10)),
-                onDeleted: () => setState(() => _selectedBranchIds.remove(id)),
-              )).toList(),
+              children: _selectedBranchIds
+                  .map((id) => Chip(
+                        backgroundColor: colorScheme.surface,
+                        side: BorderSide(color: theme.dividerColor),
+                        label: Text(id,
+                            style: TextStyle(
+                                fontSize: 10,
+                                color: theme.textTheme.bodyMedium?.color)),
+                        onDeleted: () =>
+                            setState(() => _selectedBranchIds.remove(id)),
+                      ))
+                  .toList(),
             ),
           ),
         const SizedBox(height: 12),
@@ -1094,15 +1187,24 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         _sectionHeader('Discount Configuration', Icons.percent),
         DropdownButtonFormField<String>(
           value: _discountType,
-          style: GoogleFonts.inter(color: Colors.black87, fontSize: 14),
+          dropdownColor: colorScheme.surface,
+          style: GoogleFonts.inter(
+              color: theme.textTheme.bodyLarge?.color, fontSize: 14),
           decoration: InputDecoration(
             labelText: 'Type',
             filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey[300]!)),
+            fillColor: colorScheme.surface,
+            labelStyle: TextStyle(color: theme.hintColor),
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: theme.dividerColor)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: theme.dividerColor)),
           ),
           items: const [
-            DropdownMenuItem(value: 'percentage', child: Text('Percentage (%)')),
+            DropdownMenuItem(
+                value: 'percentage', child: Text('Percentage (%)')),
             DropdownMenuItem(value: 'fixed', child: Text('Fixed Amount (QAR)')),
           ],
           onChanged: (v) => setState(() => _discountType = v!),
@@ -1146,10 +1248,16 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         const SizedBox(height: 12),
         Card(
           elevation: 0,
-          color: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.grey[200]!)),
+          color: colorScheme.surface,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: theme.dividerColor)),
           child: SwitchListTile(
-            title: Text('Stackable', style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13)),
+            title: Text('Stackable',
+                style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    color: theme.textTheme.bodyLarge?.color)),
             value: _stackableWithCoupons,
             activeColor: Theme.of(context).colorScheme.primary,
             onChanged: (v) => setState(() => _stackableWithCoupons = v),
@@ -1165,9 +1273,17 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
               backgroundColor: const Color(0xFF8AB4F8),
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
-            child: _isLoading ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Text('Save Promo Sale', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: _isLoading
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                        color: Colors.white, strokeWidth: 2))
+                : const Text('Save Promo Sale',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ),
       ],

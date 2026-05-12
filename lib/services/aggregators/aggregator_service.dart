@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../constants.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 
 class AggregatorBranchRate {
   final String branchId;
@@ -49,6 +50,118 @@ class AggregatorBranchRate {
   }
 }
 
+class RafeeqApiIntegrationConfig {
+  static const String providerKey = 'rafeeq_last_mile';
+  static const String qaEnvironment = 'qa';
+  static const String productionEnvironment = 'production';
+  static const String qaBaseUrl = 'https://qa-api-pickanddrop.rafeeq.xyz';
+  static const String qaLocationId = '24086';
+
+  final bool enabled;
+  final String provider;
+  final String environment;
+  final String baseUrl;
+  final String defaultLocationId;
+  final Map<String, String> branchLocationIds;
+  final String dispatchMode; // manual | on_prepared
+  final int vehicleChoice;
+
+  const RafeeqApiIntegrationConfig({
+    required this.enabled,
+    required this.provider,
+    required this.environment,
+    required this.baseUrl,
+    required this.defaultLocationId,
+    required this.branchLocationIds,
+    required this.dispatchMode,
+    required this.vehicleChoice,
+  });
+
+  factory RafeeqApiIntegrationConfig.disabled() {
+    return const RafeeqApiIntegrationConfig(
+      enabled: false,
+      provider: providerKey,
+      environment: qaEnvironment,
+      baseUrl: qaBaseUrl,
+      defaultLocationId: qaLocationId,
+      branchLocationIds: {},
+      dispatchMode: 'manual',
+      vehicleChoice: 1,
+    );
+  }
+
+  factory RafeeqApiIntegrationConfig.fromMap(dynamic value) {
+    final data = value is Map ? Map<String, dynamic>.from(value) : {};
+    final environment = _normalizeRafeeqEnvironment(data['environment']);
+    final baseUrl = _string(data['baseUrl']).isNotEmpty
+        ? _string(data['baseUrl'])
+        : qaBaseUrl;
+    final vehicleChoice = int.tryParse(_string(data['vehicleChoice'])) ??
+        (data['vehicleChoice'] is num
+            ? (data['vehicleChoice'] as num).round()
+            : 1);
+
+    return RafeeqApiIntegrationConfig(
+      enabled: data['enabled'] == true,
+      provider: _string(data['provider']).isNotEmpty
+          ? _string(data['provider'])
+          : providerKey,
+      environment: environment,
+      baseUrl: environment == qaEnvironment ? qaBaseUrl : baseUrl,
+      defaultLocationId: _string(data['defaultLocationId']).isNotEmpty
+          ? _string(data['defaultLocationId'])
+          : qaLocationId,
+      branchLocationIds: _stringMap(data['branchLocationIds']),
+      dispatchMode: _normalizeRafeeqDispatchMode(data['dispatchMode']),
+      vehicleChoice: vehicleChoice <= 0 ? 1 : vehicleChoice,
+    );
+  }
+
+  bool get isQaPinned => environment == qaEnvironment && baseUrl == qaBaseUrl;
+
+  Map<String, dynamic> toFirestore() {
+    final safeEnvironment = _normalizeRafeeqEnvironment(environment);
+    return {
+      'enabled': enabled,
+      'provider': providerKey,
+      'environment': safeEnvironment,
+      'baseUrl': safeEnvironment == qaEnvironment ? qaBaseUrl : baseUrl.trim(),
+      'defaultLocationId': defaultLocationId.trim().isNotEmpty
+          ? defaultLocationId.trim()
+          : qaLocationId,
+      'branchLocationIds': branchLocationIds.map(
+        (branchId, locationId) => MapEntry(branchId, locationId.trim()),
+      )..removeWhere((_, locationId) => locationId.isEmpty),
+      'dispatchMode': _normalizeRafeeqDispatchMode(dispatchMode),
+      'vehicleChoice': vehicleChoice <= 0 ? 1 : vehicleChoice,
+      'credentialsStorage': 'firebase_functions_secrets',
+      'seedSafety': 'qa_only_never_production',
+    };
+  }
+
+  RafeeqApiIntegrationConfig copyWith({
+    bool? enabled,
+    String? provider,
+    String? environment,
+    String? baseUrl,
+    String? defaultLocationId,
+    Map<String, String>? branchLocationIds,
+    String? dispatchMode,
+    int? vehicleChoice,
+  }) {
+    return RafeeqApiIntegrationConfig(
+      enabled: enabled ?? this.enabled,
+      provider: provider ?? this.provider,
+      environment: environment ?? this.environment,
+      baseUrl: baseUrl ?? this.baseUrl,
+      defaultLocationId: defaultLocationId ?? this.defaultLocationId,
+      branchLocationIds: branchLocationIds ?? this.branchLocationIds,
+      dispatchMode: dispatchMode ?? this.dispatchMode,
+      vehicleChoice: vehicleChoice ?? this.vehicleChoice,
+    );
+  }
+}
+
 class AggregatorConfig {
   final String id;
   final String name;
@@ -60,6 +173,7 @@ class AggregatorConfig {
   final double riderRatePerDelivery;
   final String riderMode; // aggregator | own
   final Map<String, AggregatorBranchRate> branchRates;
+  final RafeeqApiIntegrationConfig? apiIntegration;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -74,6 +188,7 @@ class AggregatorConfig {
     required this.riderRatePerDelivery,
     required this.riderMode,
     this.branchRates = const {},
+    this.apiIntegration,
     this.createdAt,
     this.updatedAt,
   });
@@ -102,6 +217,11 @@ class AggregatorConfig {
       riderMode: AggregatorService.normalizeRiderMode(
           data['riderMode'] ?? data['deliveryBy']),
       branchRates: _branchRates(data['branchRates']),
+      apiIntegration: AggregatorService.normalizeSource(rawSource) == 'rafeeq'
+          ? RafeeqApiIntegrationConfig.fromMap(data['apiIntegration'])
+          : data['apiIntegration'] is Map
+              ? RafeeqApiIntegrationConfig.fromMap(data['apiIntegration'])
+              : null,
       createdAt: _date(data['createdAt']),
       updatedAt: _date(data['updatedAt']),
     );
@@ -123,6 +243,9 @@ class AggregatorConfig {
       riderRatePerDelivery: 0,
       riderMode: AggregatorService.riderModeAggregator,
       branchRates: const {},
+      apiIntegration: AggregatorService.normalizeSource(sourceKey) == 'rafeeq'
+          ? RafeeqApiIntegrationConfig.disabled()
+          : null,
     );
   }
 
@@ -140,6 +263,11 @@ class AggregatorConfig {
       'branchRates': branchRates.map(
         (branchId, rate) => MapEntry(branchId, rate.toFirestore()),
       ),
+      if (apiIntegration != null ||
+          AggregatorService.normalizeSource(sourceKey) == 'rafeeq')
+        'apiIntegration':
+            (apiIntegration ?? RafeeqApiIntegrationConfig.disabled())
+                .toFirestore(),
       if (includeCreatedAt) 'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     };
@@ -156,6 +284,7 @@ class AggregatorConfig {
     double? riderRatePerDelivery,
     String? riderMode,
     Map<String, AggregatorBranchRate>? branchRates,
+    RafeeqApiIntegrationConfig? apiIntegration,
   }) {
     return AggregatorConfig(
       id: id ?? this.id,
@@ -168,6 +297,7 @@ class AggregatorConfig {
       riderRatePerDelivery: riderRatePerDelivery ?? this.riderRatePerDelivery,
       riderMode: riderMode ?? this.riderMode,
       branchRates: branchRates ?? this.branchRates,
+      apiIntegration: apiIntegration ?? this.apiIntegration,
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -208,6 +338,11 @@ class AggregatorOrderCharge {
   bool get usesAggregatorRider =>
       riderMode == AggregatorService.riderModeAggregator;
 
+  bool get requiresOwnRider =>
+      !isAggregator || riderMode == AggregatorService.riderModeOwn;
+
+  bool get isThirdPartyRiderFlow => isAggregator && usesAggregatorRider;
+
   double get totalDeliveryCost => aggregatorRiderFee + ownRiderCost;
 
   double get totalCostImpact => totalAggregatorDeduction + ownRiderCost;
@@ -241,6 +376,7 @@ class AggregatorSummary {
   final Map<String, int> countBySource;
   final Map<String, double> deductionsBySource;
   final Map<String, double> grossBySource;
+  final Map<String, double> ownRiderCostBySource;
 
   const AggregatorSummary({
     required this.orderCount,
@@ -252,6 +388,7 @@ class AggregatorSummary {
     required this.countBySource,
     required this.deductionsBySource,
     required this.grossBySource,
+    required this.ownRiderCostBySource,
   });
 
   factory AggregatorSummary.empty() => const AggregatorSummary(
@@ -264,6 +401,7 @@ class AggregatorSummary {
         countBySource: {},
         deductionsBySource: {},
         grossBySource: {},
+        ownRiderCostBySource: {},
       );
 }
 
@@ -330,6 +468,7 @@ class AggregatorService {
   }
 
   Future<void> ensureDefaultAggregators() async {
+    await ConnectionUtils.requireOnline(action: 'initialize aggregators');
     final batch = _db.batch();
     for (final entry in defaultAggregatorNames.entries) {
       final ref = _collection.doc(entry.key);
@@ -344,6 +483,8 @@ class AggregatorService {
         'commissionPerOrder': 0,
         'riderRatePerDelivery': 0,
         'riderMode': riderModeAggregator,
+        if (entry.key == 'rafeeq')
+          'apiIntegration': RafeeqApiIntegrationConfig.disabled().toFirestore(),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -352,6 +493,7 @@ class AggregatorService {
   }
 
   Future<void> upsertConfig(AggregatorConfig config) async {
+    await ConnectionUtils.requireOnline(action: 'save aggregators');
     final sourceKey = normalizeSource(config.sourceKey);
     if (sourceKey.isEmpty) {
       throw ArgumentError('Aggregator source key is required.');
@@ -380,6 +522,7 @@ class AggregatorService {
   }
 
   Future<void> deleteConfig(AggregatorConfig config) async {
+    await ConnectionUtils.requireOnline(action: 'delete aggregators');
     if (config.isBuiltIn) {
       await _collection.doc(config.id).update({
         'isActive': false,
@@ -421,11 +564,15 @@ class AggregatorService {
   static String sourceFromOrder(Map<String, dynamic> data) {
     for (final key in const [
       'aggregatorSource',
+      'aggregator',
       'source',
       'Order_source',
       'order_source',
       'orderSource',
       'platform',
+      'channel',
+      'salesChannel',
+      'thirdParty',
     ]) {
       final normalized = normalizeSource(data[key]);
       if (normalized.isNotEmpty) return normalized;
@@ -468,7 +615,7 @@ class AggregatorService {
     final key = normalizeSource(source);
     if (key.isEmpty) return 'App';
 
-    final config = resolveConfigForSource(key, configs);
+    final config = resolveConfigForSource(key, configs, includeInactive: true);
     if (config != null) return config.name;
 
     final fallback = defaultAggregatorNames[key];
@@ -495,7 +642,10 @@ class AggregatorService {
       configs,
       includeInactive: true,
     );
-    if (configured != null) return _isConfigActiveForOrder(data, configured);
+    // Historical reports must not change just because an aggregator was later
+    // disabled. Active/branch-enabled controls creation; stored orders with a
+    // configured third-party source remain aggregator orders.
+    if (configured != null) return true;
     if (isKnownAggregatorSource(sourceKey)) return true;
     return _string(data['aggregatorName']).isNotEmpty ||
         _string(data['aggregatorId']).isNotEmpty;
@@ -518,30 +668,18 @@ class AggregatorService {
     return null;
   }
 
-  static bool _isConfigActiveForOrder(
-    Map<String, dynamic> data,
-    AggregatorConfig config,
-  ) {
-    if (!config.isActive) return false;
-    final orderBranchIds = branchIdsFromOrder(data);
-    if (orderBranchIds.isEmpty || config.branchRates.isEmpty) {
-      return config.isActive;
-    }
-    for (final branchId in orderBranchIds) {
-      final rate = config.branchRates[branchId];
-      if (rate != null) return rate.isEnabled;
-    }
-    return config.isActive;
-  }
-
   static AggregatorOrderCharge calculateOrderCharge(
     Map<String, dynamic> data, {
     AggregatorConfig? config,
     List<AggregatorConfig> configs = const [],
   }) {
     final sourceKey = sourceFromOrder(data);
-    final effectiveConfig =
-        config ?? resolveConfigForSource(sourceKey, configs);
+    final effectiveConfig = config ??
+        resolveConfigForSource(
+          sourceKey,
+          configs,
+          includeInactive: true,
+        );
     final branchRate = resolveBranchRateForOrder(data, effectiveConfig);
     final isAggregator = isAggregatorOrderData(data, configs: configs);
     if (!isAggregator) {
@@ -562,9 +700,15 @@ class AggregatorService {
       );
     }
 
-    final gross = _clampMoney(
-      data['totalAmount'] ?? data['grandTotal'] ?? data['amount'],
-    );
+    final gross = _firstPositive([
+      data['aggregatorGrossOrderAmount'],
+      data['totalAmount'],
+      data['grandTotal'],
+      data['finalTotal'],
+      data['netTotal'],
+      data['amount'],
+      data['total'],
+    ]);
     final displayName = _string(data['aggregatorName']).isNotEmpty
         ? _string(data['aggregatorName'])
         : displayNameForSource(
@@ -575,7 +719,11 @@ class AggregatorService {
     final riderMode = normalizeRiderMode(
       data['aggregatorRiderMode'] ??
           data['riderMode'] ??
-          (data['usingAggregatorRider'] == false ? riderModeOwn : null) ??
+          (data['usingAggregatorRider'] == true
+              ? riderModeAggregator
+              : data['usingAggregatorRider'] == false
+                  ? riderModeOwn
+                  : null) ??
           branchRate?.riderMode ??
           effectiveConfig?.riderMode,
     );
@@ -659,9 +807,10 @@ class AggregatorService {
     final countBySource = <String, int>{};
     final deductionsBySource = <String, double>{};
     final grossBySource = <String, double>{};
+    final ownRiderBySource = <String, double>{};
 
     for (final order in orders) {
-      if (billableOnly && !_isBillableOrder(order)) continue;
+      if (billableOnly && !isBillableOrder(order)) continue;
       final charge = calculateOrderCharge(order, configs: configs);
       if (!charge.isAggregator) continue;
       count++;
@@ -677,6 +826,8 @@ class AggregatorService {
               charge.totalAggregatorDeduction;
       grossBySource[charge.displayName] =
           (grossBySource[charge.displayName] ?? 0) + charge.grossOrderAmount;
+      ownRiderBySource[charge.displayName] =
+          (ownRiderBySource[charge.displayName] ?? 0) + charge.ownRiderCost;
     }
 
     return AggregatorSummary(
@@ -687,9 +838,32 @@ class AggregatorService {
       netReceivable: _roundMoney(net),
       netAfterOwnRiderCost: _roundMoney(netAfterOwn),
       countBySource: countBySource,
-      deductionsBySource: deductionsBySource,
-      grossBySource: grossBySource,
+      deductionsBySource: _roundMoneyMap(deductionsBySource),
+      grossBySource: _roundMoneyMap(grossBySource),
+      ownRiderCostBySource: _roundMoneyMap(ownRiderBySource),
     );
+  }
+
+  static String normalizedOrderStatus(Map<String, dynamic> order) {
+    return AppConstants.normalizeStatus(
+      (order['status'] ?? order['orderStatus'] ?? '').toString(),
+    ).toLowerCase().trim().replaceAll('-', '_').replaceAll(' ', '_');
+  }
+
+  static bool isBillableOrder(Map<String, dynamic> order) {
+    const billable = {
+      'delivered',
+      'paid',
+      'completed',
+      'collected',
+      'done',
+      'served',
+      'settled',
+      'closed',
+    };
+    final status = normalizedOrderStatus(order);
+    return billable.contains(status) ||
+        (order['isExchange'] == true && status == AppConstants.statusPreparing);
   }
 
   static Map<String, dynamic> buildOrderSnapshotFields({
@@ -711,6 +885,38 @@ class AggregatorService {
 }
 
 String _string(dynamic value) => value?.toString().trim() ?? '';
+
+Map<String, String> _stringMap(dynamic value) {
+  if (value is! Map) return const {};
+  final parsed = <String, String>{};
+  value.forEach((key, rawValue) {
+    final mapKey = _string(key);
+    final mapValue = _string(rawValue);
+    if (mapKey.isNotEmpty && mapValue.isNotEmpty) {
+      parsed[mapKey] = mapValue;
+    }
+  });
+  return parsed;
+}
+
+String _normalizeRafeeqEnvironment(dynamic value) {
+  final raw = _string(value).toLowerCase();
+  if (raw == 'production' || raw == 'prod') {
+    return RafeeqApiIntegrationConfig.productionEnvironment;
+  }
+  return RafeeqApiIntegrationConfig.qaEnvironment;
+}
+
+String _normalizeRafeeqDispatchMode(dynamic value) {
+  final raw = _string(value).toLowerCase();
+  if (raw == 'on_prepared' ||
+      raw == 'prepared' ||
+      raw == 'auto' ||
+      raw == 'automatic') {
+    return 'on_prepared';
+  }
+  return 'manual';
+}
 
 DateTime? _date(dynamic value) {
   if (value is Timestamp) return value.toDate();
@@ -755,19 +961,6 @@ double _firstPositive(Iterable<dynamic> values) {
 
 double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
 
-bool _isBillableOrder(Map<String, dynamic> order) {
-  final status =
-      AppConstants.normalizeStatus(order['status']?.toString()).toLowerCase();
-  const billable = {
-    'delivered',
-    'paid',
-    'completed',
-    'collected',
-    'done',
-    'served',
-    'settled',
-    'closed',
-  };
-  return billable.contains(status) ||
-      (order['isExchange'] == true && status == AppConstants.statusPreparing);
+Map<String, double> _roundMoneyMap(Map<String, double> values) {
+  return values.map((key, value) => MapEntry(key, _roundMoney(value)));
 }

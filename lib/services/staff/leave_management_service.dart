@@ -103,15 +103,15 @@ class LeaveRequest {
       staffId: d['staffId'] as String? ?? '',
       staffName: d['staffName'] as String? ?? '',
       staffEmail: d['staffEmail'] as String? ?? '',
-      branchIds: List<String>.from(d['branchIds'] ?? []),
-      startDate: _parseDate(d['startDate'] as String? ?? ''),
-      endDate: _parseDate(d['endDate'] as String? ?? ''),
+      branchIds: _parseBranchIds(d),
+      startDate: _parseDate(d['startDate']),
+      endDate: _parseDate(d['endDate']),
       leaveType: LeaveType.fromKey(d['leaveType'] as String? ?? 'other'),
       reason: d['reason'] as String? ?? '',
       status: LeaveStatus.fromKey(d['status'] as String? ?? 'pending'),
-      requestedAt: (d['requestedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      requestedAt: _parseNullableDate(d['requestedAt']) ?? DateTime.now(),
       reviewedBy: d['reviewedBy'] as String?,
-      reviewedAt: (d['reviewedAt'] as Timestamp?)?.toDate(),
+      reviewedAt: _parseNullableDate(d['reviewedAt']),
       reviewNote: d['reviewNote'] as String?,
       totalDays: (d['totalDays'] as num?)?.toInt() ?? 1,
       isPaid: d['isPaid'] as bool? ?? true,
@@ -121,11 +121,41 @@ class LeaveRequest {
   static String _dateStr(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
-  static DateTime _parseDate(String s) {
-    if (s.isEmpty) return DateTime.now();
-    final p = s.split('-');
-    if (p.length < 3) return DateTime.now();
-    return DateTime(int.parse(p[0]), int.parse(p[1]), int.parse(p[2]));
+  static DateTime _parseDate(dynamic value) {
+    return _parseNullableDate(value) ?? DateTime.now();
+  }
+
+  static DateTime? _parseNullableDate(dynamic value) {
+    if (value == null) return null;
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) return null;
+      final parsed = DateTime.tryParse(trimmed);
+      if (parsed != null) return parsed;
+      final p = trimmed.split('-');
+      if (p.length >= 3) {
+        final year = int.tryParse(p[0]);
+        final month = int.tryParse(p[1]);
+        final day = int.tryParse(p[2]);
+        if (year != null && month != null && day != null) {
+          return DateTime(year, month, day);
+        }
+      }
+    }
+    return null;
+  }
+
+  static List<String> _parseBranchIds(Map<String, dynamic> data) {
+    final ids = <String>{};
+    final raw = data['branchIds'];
+    if (raw is Iterable) {
+      ids.addAll(
+          raw.map((id) => id.toString().trim()).where((id) => id.isNotEmpty));
+    }
+    return ids.toList()..sort();
   }
 }
 

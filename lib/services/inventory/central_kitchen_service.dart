@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:rxdart/rxdart.dart';
 import '../../constants.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import '../exceptions/inventory_exceptions.dart';
+import 'offline_inventory_queue.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CENTRAL KITCHEN SERVICE
@@ -17,6 +20,8 @@ import '../exceptions/inventory_exceptions.dart';
 /// ═══════════════════════════════════════════════════════════════════════════
 class CentralKitchenService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final Map<String, Stream<List<Map<String, dynamic>>>> _transferStreamCache =
+      {};
 
   CollectionReference<Map<String, dynamic>> get _transfersCol =>
       _db.collection(AppConstants.collectionStockTransfers);
@@ -33,6 +38,206 @@ class CentralKitchenService {
   CollectionReference<Map<String, dynamic>> get _menuItemsCol =>
       _db.collection(AppConstants.collectionMenuItems);
 
+  List<String> _normalizeIds(Iterable<dynamic> ids) {
+    return ids
+        .map((id) => id.toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
+  List<List<T>> _chunks<T>(List<T> values, int size) {
+    final chunks = <List<T>>[];
+    for (var i = 0; i < values.length; i += size) {
+      chunks.add(values.sublist(i, min(i + size, values.length)));
+    }
+    return chunks;
+  }
+
+  Map<String, dynamic> _docDataWithCanonicalId(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    return {...doc.data(), 'id': doc.id};
+  }
+
+  Map<String, dynamic> _snapshotDataWithCanonicalId(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    return {...?doc.data(), 'id': doc.id};
+  }
+
+  String _transferStreamKey(
+    String type,
+    List<String> branchIds, {
+    String? status,
+    bool isSuperAdmin = false,
+    String? roleFilter,
+  }) {
+    final ids = _normalizeIds(branchIds)..sort();
+    return [
+      type,
+      'admin=$isSuperAdmin',
+      'status=${status ?? ''}',
+      'role=${roleFilter ?? ''}',
+      'branches=${ids.join(',')}',
+    ].join('|');
+  }
+
+  Map<String, double> _ingredientQuantities(
+    List<Map<String, dynamic>> items,
+  ) {
+    final totals = <String, double>{};
+    for (final item in items) {
+      final itemType =
+          (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+              .toString();
+      if (itemType != AppConstants.transferItemTypeIngredient) continue;
+      final ingredientId = (item['ingredientId'] ?? '').toString().trim();
+      if (ingredientId.isEmpty) continue;
+      final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
+      totals[ingredientId] = (totals[ingredientId] ?? 0) + qty;
+    }
+    return totals;
+  }
+
+  bool _transferMatchesScope(
+    Map<String, dynamic> data,
+    List<String> branchIds,
+  ) {
+    final scope = _normalizeIds(branchIds);
+    if (scope.isEmpty) return true;
+    final participants = _normalizeIds([
+      ...(data['branchIds'] as List? ?? const []),
+      data['sourceBranchId'],
+      data['destinationBranchId'],
+    ]);
+    return participants.any(scope.contains);
+  }
+
+  List<Map<String, dynamic>> _sortTransfers(
+    Iterable<Map<String, dynamic>> transfers,
+  ) {
+    final list = transfers.toList();
+    list.sort((a, b) {
+      final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      return db.compareTo(da);
+    });
+    return list;
+  }
+
+  List<Map<String, dynamic>> _mapTransferSnapshot(
+    QuerySnapshot<Map<String, dynamic>> snap, {
+    List<String> branchIds = const [],
+    String? statusFilter,
+    String? transferTypeFilter,
+  }) {
+    return _sortTransfers(snap.docs.map(_docDataWithCanonicalId)).where((t) {
+      if (statusFilter != null &&
+          statusFilter.isNotEmpty &&
+          t['status'] != statusFilter) {
+        return false;
+      }
+      if (transferTypeFilter != null &&
+          transferTypeFilter.isNotEmpty &&
+          t['transferType'] != transferTypeFilter) {
+        return false;
+      }
+      return _transferMatchesScope(t, branchIds);
+    }).toList();
+  }
+
+  Stream<List<Map<String, dynamic>>> _watchTransferQueries(
+    List<Query<Map<String, dynamic>>> queries, {
+    List<String> branchIds = const [],
+    String? statusFilter,
+    String? transferTypeFilter,
+  }) {
+    if (queries.isEmpty) return Stream.value(<Map<String, dynamic>>[]);
+
+    late final StreamController<List<Map<String, dynamic>>> controller;
+    final latest = <int, List<Map<String, dynamic>>>{};
+    final subscriptions = <StreamSubscription>[];
+
+    void emit() {
+      final byId = <String, Map<String, dynamic>>{};
+      for (final list in latest.values) {
+        for (final transfer in list) {
+          final id = (transfer['id'] ?? '').toString();
+          if (id.isNotEmpty) byId[id] = transfer;
+        }
+      }
+      final filtered = byId.values.where((t) {
+        if (statusFilter != null &&
+            statusFilter.isNotEmpty &&
+            t['status'] != statusFilter) {
+          return false;
+        }
+        if (transferTypeFilter != null &&
+            transferTypeFilter.isNotEmpty &&
+            t['transferType'] != transferTypeFilter) {
+          return false;
+        }
+        return _transferMatchesScope(t, branchIds);
+      });
+      if (!controller.isClosed) controller.add(_sortTransfers(filtered));
+    }
+
+    controller = StreamController<List<Map<String, dynamic>>>(
+      onListen: () {
+        for (var i = 0; i < queries.length; i++) {
+          subscriptions.add(queries[i].snapshots().listen((snap) {
+            latest[i] = snap.docs.map(_docDataWithCanonicalId).toList();
+            emit();
+          }, onError: controller.addError));
+        }
+      },
+      onCancel: () async {
+        for (final sub in subscriptions) {
+          await sub.cancel();
+        }
+        subscriptions.clear();
+      },
+    );
+    return controller.stream;
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchTransfersForScope(
+    List<String> branchIds, {
+    bool isSuperAdmin = false,
+  }) async {
+    final scopedBranchIds = _normalizeIds(branchIds);
+    if (scopedBranchIds.isEmpty && !isSuperAdmin) {
+      return <Map<String, dynamic>>[];
+    }
+
+    final byId = <String, Map<String, dynamic>>{};
+    if (scopedBranchIds.isEmpty) {
+      final snap = await _transfersCol.get();
+      for (final doc in snap.docs) {
+        byId[doc.id] = _docDataWithCanonicalId(doc);
+      }
+    } else {
+      for (final chunk in _chunks(scopedBranchIds, 10)) {
+        final snap = chunk.length == 1
+            ? await _transfersCol
+                .where('branchIds', arrayContains: chunk.first)
+                .get()
+            : await _transfersCol
+                .where('branchIds', arrayContainsAny: chunk)
+                .get();
+        for (final doc in snap.docs) {
+          final data = _docDataWithCanonicalId(doc);
+          if (_transferMatchesScope(data, scopedBranchIds)) {
+            byId[doc.id] = data;
+          }
+        }
+      }
+    }
+
+    return _sortTransfers(byId.values);
+  }
+
   // ─── TRANSFER CREATION ───────────────────────────────────────────────────
 
   /// Creates a new stock transfer (pending status).
@@ -47,28 +252,89 @@ class CentralKitchenService {
     required String createdBy,
     String? notes,
   }) async {
-    if (items.isEmpty) throw Exception('Transfer must contain at least one item');
-    if (sourceBranchId == destinationBranchId) {
+    if (items.isEmpty) {
+      throw Exception('Transfer must contain at least one item');
+    }
+    if (sourceBranchId.trim().isEmpty || destinationBranchId.trim().isEmpty) {
+      throw Exception('Source and destination branches are required');
+    }
+    if (sourceBranchId.trim() == destinationBranchId.trim()) {
       throw Exception('Source and destination branches must be different');
+    }
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      return OfflineInventoryQueue.queueOperation(
+        type: 'central_kitchen.create_transfer',
+        branchIds: [sourceBranchId, destinationBranchId],
+        createdBy: createdBy,
+        description: 'Create stock transfer',
+        idempotencyKey:
+            'ck_transfer_${sourceBranchId}_${destinationBranchId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': sourceBranchName,
+          'destinationBranchId': destinationBranchId,
+          'destinationBranchName': destinationBranchName,
+          'transferType': transferType,
+          'items': items,
+          'createdBy': createdBy,
+          'notes': notes,
+        },
+      );
+    }
+
+    final sourceSnap = await _branchCol.doc(sourceBranchId).get();
+    final destinationSnap = await _branchCol.doc(destinationBranchId).get();
+    if (!sourceSnap.exists) {
+      throw Exception(
+          'Source branch was not found. Please refresh and try again.');
+    }
+    if (!destinationSnap.exists) {
+      throw Exception(
+          'Destination branch was not found. Please refresh and try again.');
+    }
+    final sourceData = sourceSnap.data() ?? const <String, dynamic>{};
+    final destinationData = destinationSnap.data() ?? const <String, dynamic>{};
+    final sourceIsCentralKitchen = sourceData['isCentralKitchen'] == true;
+    final destinationIsCentralKitchen =
+        destinationData['isCentralKitchen'] == true;
+    final effectiveSourceName = sourceBranchName.trim().isNotEmpty
+        ? sourceBranchName.trim()
+        : (sourceData['name'] ?? sourceBranchId).toString();
+    final effectiveDestinationName = destinationBranchName.trim().isNotEmpty
+        ? destinationBranchName.trim()
+        : (destinationData['name'] ?? destinationBranchId).toString();
+
+    if (transferType == AppConstants.transferTypeBranchRequest &&
+        !sourceIsCentralKitchen &&
+        !destinationIsCentralKitchen) {
+      throw Exception(
+          'Regular branch stock requests must be sourced from a central kitchen.');
     }
 
     // Validate all items — each item must be either ingredient or dish
     for (int i = 0; i < items.length; i++) {
       final item = items[i];
-      final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+      final itemType =
+          (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+              .toString();
       final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
-      if (qty <= 0) throw Exception('Item ${i + 1}: quantity must be greater than 0');
+      if (qty <= 0) {
+        throw Exception('Item ${i + 1}: quantity must be greater than 0');
+      }
 
       if (itemType == AppConstants.transferItemTypeDish) {
         if ((item['menuItemId'] ?? '').toString().isEmpty) {
-          throw Exception('Item ${i + 1}: menuItemId is required for dish transfers');
+          throw Exception(
+              'Item ${i + 1}: menuItemId is required for dish transfers');
         }
       } else {
         if ((item['ingredientId'] ?? '').toString().isEmpty) {
-          throw Exception('Item ${i + 1}: ingredientId is required for ingredient transfers');
+          throw Exception(
+              'Item ${i + 1}: ingredientId is required for ingredient transfers');
         }
       }
     }
+    final requestedIngredientQty = _ingredientQuantities(items);
 
     // Generate transfer number
     final transferNumber = await _generateTransferNumber();
@@ -76,23 +342,32 @@ class CentralKitchenService {
     // Calculate total cost
     double totalCost = 0;
     for (final item in items) {
-      final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+      final itemType =
+          (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+              .toString();
       final isDish = itemType == AppConstants.transferItemTypeDish;
       final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
-      final cost = ((isDish ? item['pricePerUnit'] : item['costPerUnit']) as num?)?.toDouble() ?? 0;
+      final cost =
+          ((isDish ? item['pricePerUnit'] : item['costPerUnit']) as num?)
+                  ?.toDouble() ??
+              0;
       totalCost += qty * cost;
     }
 
     final transferData = <String, dynamic>{
       'transferNumber': transferNumber,
       'sourceBranchId': sourceBranchId,
-      'sourceBranchName': sourceBranchName,
+      'sourceBranchName': effectiveSourceName,
+      'sourceIsCentralKitchen': sourceIsCentralKitchen,
       'destinationBranchId': destinationBranchId,
-      'destinationBranchName': destinationBranchName,
+      'destinationBranchName': effectiveDestinationName,
+      'destinationIsCentralKitchen': destinationIsCentralKitchen,
       'transferType': transferType,
       'status': AppConstants.transferStatusPending,
       'items': items.map((item) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+        final itemType =
+            (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+                .toString();
         if (itemType == AppConstants.transferItemTypeDish) {
           return {
             'itemType': AppConstants.transferItemTypeDish,
@@ -116,68 +391,69 @@ class CentralKitchenService {
       'notes': notes ?? '',
       'createdBy': createdBy,
       'createdAt': FieldValue.serverTimestamp(),
+      'lastStatusChangedAt': FieldValue.serverTimestamp(),
       'approvedBy': null,
       'approvedAt': null,
       'receivedBy': null,
       'receivedAt': null,
       // For querying: both branches can see this transfer
-      'branchIds': [sourceBranchId, destinationBranchId],
+      'branchIds': _normalizeIds([sourceBranchId, destinationBranchId]),
+      'recordLabel':
+          '$effectiveSourceName -> $effectiveDestinationName ($transferNumber)',
     };
 
     await _db.runTransaction((transaction) async {
       // 1. READ all ingredient documents first (Firestore transaction rule)
-      final Map<String, DocumentSnapshot<Map<String, dynamic>>> ingredientSnaps = {};
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeIngredient) {
-          final ingredientId = item['ingredientId'] as String;
-          if (!ingredientSnaps.containsKey(ingredientId)) {
-            ingredientSnaps[ingredientId] = await transaction.get(_ingredientsCol.doc(ingredientId));
-          }
+      final Map<String, DocumentSnapshot<Map<String, dynamic>>>
+          ingredientSnaps = {};
+      for (final ingredientId in requestedIngredientQty.keys) {
+        if (!ingredientSnaps.containsKey(ingredientId)) {
+          ingredientSnaps[ingredientId] =
+              await transaction.get(_ingredientsCol.doc(ingredientId));
         }
       }
 
       // 2. VALIDATE: Ensure enough available stock at source branch
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeIngredient) {
-          final ingredientId = item['ingredientId'] as String;
-          final qty = (item['quantity'] as num).toDouble();
-          final ingSnap = ingredientSnaps[ingredientId];
-          
-          if (ingSnap != null && ingSnap.exists) {
-            final ingData = ingSnap.data()!;
-            final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-            final branchReserved = ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
-            
-            final onHand = (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
-            final reserved = (branchReserved[sourceBranchId] as num?)?.toDouble() ?? 0;
-            final available = onHand - reserved;
+      for (final entry in requestedIngredientQty.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
+        final ingSnap = ingredientSnaps[ingredientId];
 
-            if (available < qty) {
-              final name = ingData['name'] ?? ingredientId;
-              throw InsufficientStockException(
-                'Insufficient stock for "$name": Available $available, Requested $qty',
-                ingredientId: ingredientId,
-                requested: qty,
-                available: available,
-              );
-            }
+        if (ingSnap == null || !ingSnap.exists) {
+          throw Exception('Ingredient $ingredientId was not found.');
+        } else {
+          final ingData = ingSnap.data()!;
+          final branchStocks =
+              ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+          final branchReserved =
+              ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
+
+          final onHand =
+              (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
+          final reserved =
+              (branchReserved[sourceBranchId] as num?)?.toDouble() ?? 0;
+          final available = onHand - reserved;
+
+          if (available < qty) {
+            final name = ingData['name'] ?? ingredientId;
+            throw InsufficientStockException(
+              'Insufficient stock for "$name": Available $available, Requested $qty',
+              ingredientId: ingredientId,
+              requested: qty,
+              available: available,
+            );
           }
         }
       }
 
       // 3. WRITE: Update reserved stock at source branch
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeIngredient) {
-          final ingredientId = item['ingredientId'] as String;
-          final qty = (item['quantity'] as num).toDouble();
-          transaction.update(_ingredientsCol.doc(ingredientId), {
-            'branchReservedStocks.$sourceBranchId': FieldValue.increment(qty),
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-        }
+      for (final entry in requestedIngredientQty.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
+        transaction.update(_ingredientsCol.doc(ingredientId), {
+          'branchReservedStocks.$sourceBranchId': FieldValue.increment(qty),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
       }
 
       // 3. WRITE: Create transfer document
@@ -197,6 +473,19 @@ class CentralKitchenService {
     required String transferId,
     required String approvedBy,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'central_kitchen.approve_dispatch',
+        createdBy: approvedBy,
+        description: 'Approve transfer $transferId',
+        idempotencyKey: 'ck_approve_$transferId',
+        payload: {
+          'transferId': transferId,
+          'approvedBy': approvedBy,
+        },
+      );
+      return;
+    }
     await _db.runTransaction<void>((transaction) async {
       final transferRef = _transfersCol.doc(transferId);
       final transferSnap = await transaction.get(transferRef);
@@ -207,7 +496,8 @@ class CentralKitchenService {
       final status = data['status'] as String? ?? '';
 
       if (status != AppConstants.transferStatusPending) {
-        throw Exception('Transfer must be in pending status to approve. Current: $status');
+        throw Exception(
+            'Transfer must be in pending status to approve. Current: $status');
       }
 
       final sourceBranchId = data['sourceBranchId'] as String;
@@ -216,39 +506,36 @@ class CentralKitchenService {
         (data['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
       );
 
-      // ── Separate ingredient items from dish items ──
-      final ingredientItems = items.where((item) {
-        final t = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        return t == AppConstants.transferItemTypeIngredient;
-      }).toList();
+      // ── Separate ingredient quantities from dish items ──
+      final ingredientQtyById = _ingredientQuantities(items);
 
       final dishItems = items.where((item) {
-        final t = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+        final t = (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+            .toString();
         return t == AppConstants.transferItemTypeDish;
       }).toList();
 
       // ── READ all ingredient documents first (Firestore transaction rule) ──
-      final Map<String, DocumentSnapshot<Map<String, dynamic>>> ingredientSnaps = {};
-      for (final item in ingredientItems) {
-        final ingredientId = item['ingredientId']?.toString();
-        if (ingredientId == null || ingredientId.isEmpty) continue; // skip bad/dish items
-        if (!ingredientSnaps.containsKey(ingredientId)) {
-          ingredientSnaps[ingredientId] = await transaction.get(_ingredientsCol.doc(ingredientId));
-        }
+      final Map<String, DocumentSnapshot<Map<String, dynamic>>>
+          ingredientSnaps = {};
+      for (final ingredientId in ingredientQtyById.keys) {
+        ingredientSnaps[ingredientId] =
+            await transaction.get(_ingredientsCol.doc(ingredientId));
       }
 
       // ── VALIDATE stock availability (ingredient items only) ──
-      for (final item in ingredientItems) {
-        final ingredientId = item['ingredientId']?.toString();
-        if (ingredientId == null || ingredientId.isEmpty) continue;
-
-        final qty = (item['quantity'] as num).toDouble();
+      for (final entry in ingredientQtyById.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
         final ingSnap = ingredientSnaps[ingredientId];
-        if (ingSnap == null || !ingSnap.exists) continue; // ingredient not found, skip
+        if (ingSnap == null || !ingSnap.exists) {
+          throw Exception('Ingredient $ingredientId was not found.');
+        }
 
         final ingData = ingSnap.data()!;
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-        
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+
         // Ensure both branches exist in the map
         if (!branchStocks.containsKey(sourceBranchId)) {
           throw BranchNotSyncedException(
@@ -265,7 +552,8 @@ class CentralKitchenService {
           );
         }
 
-        final sourceStock = (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
+        final sourceStock =
+            (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
 
         if (sourceStock < qty) {
           final name = ingData['name'] ?? ingredientId;
@@ -279,22 +567,28 @@ class CentralKitchenService {
       }
 
       // ── WRITE: Execute stock movements for ingredient items ──
-      for (final item in ingredientItems) {
-        final ingredientId = item['ingredientId']?.toString();
-        if (ingredientId == null || ingredientId.isEmpty) continue;
-
-        final qty = (item['quantity'] as num).toDouble();
+      for (final entry in ingredientQtyById.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
         final ingSnap = ingredientSnaps[ingredientId];
-        if (ingSnap == null || !ingSnap.exists) continue; // safety: skip if not loaded
+        if (ingSnap == null || !ingSnap.exists) {
+          continue; // safety: validated above
+        }
         final ingData = ingSnap.data()!;
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchReserved =
+            ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
         final ingredientName = (ingData['name'] ?? '').toString();
 
-        final sourceStock = (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
+        final sourceStock =
+            (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
         final destStock = (branchStocks[destBranchId] as num?)?.toDouble() ?? 0;
+        final sourceReserved =
+            (branchReserved[sourceBranchId] as num?)?.toDouble() ?? 0;
 
         final newSourceStock = max(0.0, sourceStock - qty);
-        final newDestStock = destStock + qty;
+        final newReserved = max(0.0, sourceReserved - qty);
 
         // Update ingredient branch stocks:
         // - Deduct from on-hand at source
@@ -302,7 +596,7 @@ class CentralKitchenService {
         // - Add to IN-TRANSIT at destination
         transaction.update(_ingredientsCol.doc(ingredientId), {
           'branchStocks.$sourceBranchId': FieldValue.increment(-qty),
-          'branchReservedStocks.$sourceBranchId': FieldValue.increment(-qty),
+          'branchReservedStocks.$sourceBranchId': newReserved,
           'branchInTransitStocks.$destBranchId': FieldValue.increment(qty),
           'updatedAt': FieldValue.serverTimestamp(),
         });
@@ -311,6 +605,11 @@ class CentralKitchenService {
         final outMovRef = _movementsCol.doc();
         transaction.set(outMovRef, {
           'branchIds': [sourceBranchId],
+          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': data['sourceBranchName'],
+          'destinationBranchId': destBranchId,
+          'destinationBranchName': data['destinationBranchName'],
           'ingredientId': ingredientId,
           'ingredientName': ingredientName,
           'movementType': 'transfer_out',
@@ -328,23 +627,29 @@ class CentralKitchenService {
           'createdAt': FieldValue.serverTimestamp(),
         });
 
-        // Create transfer_in movement (destination)
+        // Create in-transit movement (destination audit only; stock is added on receipt)
         final inMovRef = _movementsCol.doc();
         transaction.set(inMovRef, {
           'branchIds': [destBranchId],
+          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': data['sourceBranchName'],
+          'destinationBranchId': destBranchId,
+          'destinationBranchName': data['destinationBranchName'],
           'ingredientId': ingredientId,
           'ingredientName': ingredientName,
-          'movementType': 'transfer_in',
+          'movementType': 'transfer_in_transit',
           'itemType': AppConstants.transferItemTypeIngredient,
           'quantity': qty,
           'balanceBefore': destStock,
-          'balanceAfter': newDestStock,
+          'balanceAfter': destStock,
           'referenceId': transferId,
           'transferId': transferId,
           'transferNumber': data['transferNumber'],
           'counterpartBranchId': sourceBranchId,
           'counterpartBranchName': data['sourceBranchName'],
-          'reason': 'Stock transfer from ${data['sourceBranchName']}',
+          'reason':
+              'Stock dispatched from ${data['sourceBranchName']} and awaiting receipt',
           'recordedBy': approvedBy,
           'createdAt': FieldValue.serverTimestamp(),
         });
@@ -360,6 +665,11 @@ class CentralKitchenService {
         final dishOutRef = _movementsCol.doc();
         transaction.set(dishOutRef, {
           'branchIds': [sourceBranchId],
+          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': data['sourceBranchName'],
+          'destinationBranchId': destBranchId,
+          'destinationBranchName': data['destinationBranchName'],
           'menuItemId': menuItemId,
           'ingredientName': itemName, // reuse field for UI compatibility
           'movementType': 'dish_transfer_out',
@@ -379,9 +689,14 @@ class CentralKitchenService {
         final dishInRef = _movementsCol.doc();
         transaction.set(dishInRef, {
           'branchIds': [destBranchId],
+          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': data['sourceBranchName'],
+          'destinationBranchId': destBranchId,
+          'destinationBranchName': data['destinationBranchName'],
           'menuItemId': menuItemId,
           'ingredientName': itemName,
-          'movementType': 'dish_transfer_in',
+          'movementType': 'dish_transfer_in_transit',
           'itemType': AppConstants.transferItemTypeDish,
           'quantity': qty,
           'referenceId': transferId,
@@ -400,6 +715,7 @@ class CentralKitchenService {
         'status': AppConstants.transferStatusInTransit,
         'approvedBy': approvedBy,
         'approvedAt': FieldValue.serverTimestamp(),
+        'lastStatusChangedAt': FieldValue.serverTimestamp(),
       });
     }).timeout(const Duration(seconds: 30));
 
@@ -414,6 +730,20 @@ class CentralKitchenService {
     required String receivedBy,
     String? notes,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'central_kitchen.receive',
+        createdBy: receivedBy,
+        description: 'Receive transfer $transferId',
+        idempotencyKey: 'ck_receive_$transferId',
+        payload: {
+          'transferId': transferId,
+          'receivedBy': receivedBy,
+          'notes': notes,
+        },
+      );
+      return;
+    }
     final transferRef = _transfersCol.doc(transferId);
     await _db.runTransaction((transaction) async {
       final transferSnap = await transaction.get(transferRef);
@@ -422,45 +752,142 @@ class CentralKitchenService {
       final data = transferSnap.data() as Map<String, dynamic>;
       final status = data['status'] as String? ?? '';
       if (status != AppConstants.transferStatusInTransit) {
-        throw Exception('Transfer must be in-transit to receive. Current: $status');
+        throw Exception(
+            'Transfer must be in-transit to receive. Current: $status');
       }
 
+      final sourceBranchId = data['sourceBranchId'] as String;
       final destBranchId = data['destinationBranchId'] as String;
-      final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
+      final items = List<Map<String, dynamic>>.from(
+        (data['items'] as List? ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+      final ingredientQtyById = _ingredientQuantities(items);
+      final dishItems = items.where((item) {
+        final t = (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+            .toString();
+        return t == AppConstants.transferItemTypeDish;
+      }).toList();
 
-      // Update ingredient stocks
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeIngredient) {
-          final ingredientId = item['ingredientId'] as String;
-          final qty = (item['quantity'] as num).toDouble();
-          
-          final ingSnap = await transaction.get(_ingredientsCol.doc(ingredientId));
-          if (ingSnap.exists) {
-            final ingData = ingSnap.data()!;
-            final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-            
-            if (!branchStocks.containsKey(destBranchId)) {
-              throw BranchNotSyncedException(
-                'Destination branch $destBranchId is missing in ingredient "${ingData['name'] ?? ingredientId}"',
-                branchId: destBranchId,
-                ingredientId: ingredientId,
-              );
-            }
-          }
+      final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final ingredientId in ingredientQtyById.keys) {
+        ingredientSnaps[ingredientId] =
+            await transaction.get(_ingredientsCol.doc(ingredientId));
+      }
 
-          transaction.update(_ingredientsCol.doc(ingredientId), {
-            'branchInTransitStocks.$destBranchId': FieldValue.increment(-qty),
-            'branchStocks.$destBranchId': FieldValue.increment(qty),
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
+      // Validate destination stock maps and in-transit balances before writing.
+      for (final entry in ingredientQtyById.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
+        final ingSnap = ingredientSnaps[ingredientId];
+        if (ingSnap == null || !ingSnap.exists) {
+          throw Exception('Ingredient $ingredientId was not found.');
         }
+
+        final ingData = ingSnap.data()!;
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchInTransit =
+            ingData['branchInTransitStocks'] as Map<String, dynamic>? ?? {};
+
+        if (!branchStocks.containsKey(destBranchId)) {
+          throw BranchNotSyncedException(
+            'Destination branch $destBranchId is missing in ingredient "${ingData['name'] ?? ingredientId}"',
+            branchId: destBranchId,
+            ingredientId: ingredientId,
+          );
+        }
+
+        final inTransit =
+            (branchInTransit[destBranchId] as num?)?.toDouble() ?? 0;
+        if (inTransit + 0.0001 < qty) {
+          throw Exception(
+            'In-transit stock for "${ingData['name'] ?? ingredientId}" is lower than the received quantity. Please refresh and verify the transfer.',
+          );
+        }
+      }
+
+      // Update ingredient stocks and record actual receipt movements.
+      for (final entry in ingredientQtyById.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
+        final ingSnap = ingredientSnaps[ingredientId]!;
+        final ingData = ingSnap.data()!;
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchInTransit =
+            ingData['branchInTransitStocks'] as Map<String, dynamic>? ?? {};
+        final destStock = (branchStocks[destBranchId] as num?)?.toDouble() ?? 0;
+        final inTransit =
+            (branchInTransit[destBranchId] as num?)?.toDouble() ?? 0;
+        final ingredientName = (ingData['name'] ?? ingredientId).toString();
+
+        transaction.update(_ingredientsCol.doc(ingredientId), {
+          'branchInTransitStocks.$destBranchId': max(0.0, inTransit - qty),
+          'branchStocks.$destBranchId': FieldValue.increment(qty),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+
+        final inMovRef = _movementsCol.doc();
+        transaction.set(inMovRef, {
+          'branchIds': [destBranchId],
+          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': data['sourceBranchName'],
+          'destinationBranchId': destBranchId,
+          'destinationBranchName': data['destinationBranchName'],
+          'ingredientId': ingredientId,
+          'ingredientName': ingredientName,
+          'movementType': 'transfer_in',
+          'itemType': AppConstants.transferItemTypeIngredient,
+          'quantity': qty,
+          'balanceBefore': destStock,
+          'balanceAfter': destStock + qty,
+          'referenceId': transferId,
+          'transferId': transferId,
+          'transferNumber': data['transferNumber'],
+          'counterpartBranchId': sourceBranchId,
+          'counterpartBranchName': data['sourceBranchName'],
+          'reason': 'Stock received from ${data['sourceBranchName']}',
+          'recordedBy': receivedBy,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      for (final item in dishItems) {
+        final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
+        final menuItemId = (item['menuItemId'] ?? '').toString();
+        final itemName = (item['itemName'] ?? '').toString();
+        final dishInRef = _movementsCol.doc();
+        transaction.set(dishInRef, {
+          'branchIds': [destBranchId],
+          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+          'sourceBranchId': sourceBranchId,
+          'sourceBranchName': data['sourceBranchName'],
+          'destinationBranchId': destBranchId,
+          'destinationBranchName': data['destinationBranchName'],
+          'menuItemId': menuItemId,
+          'ingredientName': itemName,
+          'movementType': 'dish_transfer_in',
+          'itemType': AppConstants.transferItemTypeDish,
+          'quantity': qty,
+          'referenceId': transferId,
+          'transferId': transferId,
+          'transferNumber': data['transferNumber'],
+          'counterpartBranchId': sourceBranchId,
+          'counterpartBranchName': data['sourceBranchName'],
+          'reason': 'Dish received from ${data['sourceBranchName']}',
+          'recordedBy': receivedBy,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       }
 
       transaction.update(transferRef, {
         'status': AppConstants.transferStatusReceived,
         'receivedBy': receivedBy,
         'receivedAt': FieldValue.serverTimestamp(),
+        'lastStatusChangedAt': FieldValue.serverTimestamp(),
         if (notes != null && notes.isNotEmpty) 'receiveNotes': notes,
       });
     });
@@ -475,6 +902,20 @@ class CentralKitchenService {
     required String cancelledBy,
     String? reason,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'central_kitchen.cancel',
+        createdBy: cancelledBy,
+        description: 'Cancel transfer $transferId',
+        idempotencyKey: 'ck_cancel_$transferId',
+        payload: {
+          'transferId': transferId,
+          'cancelledBy': cancelledBy,
+          'reason': reason,
+        },
+      );
+      return;
+    }
     final transferRef = _transfersCol.doc(transferId);
     final transferSnap = await transferRef.get();
 
@@ -507,52 +948,80 @@ class CentralKitchenService {
 
       final sourceBranchId = data['sourceBranchId'] as String;
       final destBranchId = data['destinationBranchId'] as String;
-      final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
+      final items = List<Map<String, dynamic>>.from(
+        (data['items'] as List? ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+      final ingredientQtyById = _ingredientQuantities(items);
+      final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final ingredientId in ingredientQtyById.keys) {
+        ingredientSnaps[ingredientId] =
+            await transaction.get(_ingredientsCol.doc(ingredientId));
+      }
 
       // Rollback logic
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeIngredient) {
-          final ingredientId = item['ingredientId'] as String;
-          final qty = (item['quantity'] as num).toDouble();
+      for (final entry in ingredientQtyById.entries) {
+        final ingredientId = entry.key;
+        final qty = entry.value;
+        final ingSnap = ingredientSnaps[ingredientId];
+        if (ingSnap == null || !ingSnap.exists) continue;
 
-          if (status == AppConstants.transferStatusPending) {
-            // Pending: Just clear reserved stock
-            transaction.update(_ingredientsCol.doc(ingredientId), {
-              'branchReservedStocks.$sourceBranchId': FieldValue.increment(-qty),
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
-          } else if (status == AppConstants.transferStatusInTransit) {
-            // In-Transit: restore source on-hand, clear destination in-transit
-            transaction.update(_ingredientsCol.doc(ingredientId), {
-              'branchStocks.$sourceBranchId': FieldValue.increment(qty),
-              'branchInTransitStocks.$destBranchId': FieldValue.increment(-qty),
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
-            
-            // ── Log rollback movements for auditing ──
-            final ingRef = _ingredientsCol.doc(ingredientId);
-            final ingSnap = await transaction.get(ingRef); // Already read in loop or earlier
-            final ingData = ingSnap.data()!;
-            final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-            final sourceStockBefore = (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
+        final ingData = ingSnap.data()!;
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchReserved =
+            ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
+        final branchInTransit =
+            ingData['branchInTransitStocks'] as Map<String, dynamic>? ?? {};
+        final sourceStockBefore =
+            (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
+        final sourceReservedBefore =
+            (branchReserved[sourceBranchId] as num?)?.toDouble() ?? 0;
+        final destInTransitBefore =
+            (branchInTransit[destBranchId] as num?)?.toDouble() ?? 0;
 
-            final rollbackRef = _movementsCol.doc();
-            transaction.set(rollbackRef, {
-              'branchIds': [sourceBranchId],
-              'ingredientId': ingredientId,
-              'ingredientName': ingData['name'] ?? '',
-              'movementType': 'transfer_rollback',
-              'quantity': qty,
-              'balanceBefore': sourceStockBefore,
-              'balanceAfter': sourceStockBefore + qty,
-              'referenceId': data['id'] ?? transferId,
-              'transferNumber': data['transferNumber'],
-              'reason': 'Transfer #${data['transferNumber']} cancelled - stock restored',
-              'recordedBy': cancelledBy,
-              'createdAt': FieldValue.serverTimestamp(),
-            });
-          }
+        if (status == AppConstants.transferStatusPending) {
+          // Pending: release reserved stock only.
+          transaction.update(_ingredientsCol.doc(ingredientId), {
+            'branchReservedStocks.$sourceBranchId':
+                max(0.0, sourceReservedBefore - qty),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else if (status == AppConstants.transferStatusInTransit) {
+          // In-Transit: restore source on-hand, clear destination in-transit.
+          transaction.update(_ingredientsCol.doc(ingredientId), {
+            'branchStocks.$sourceBranchId': FieldValue.increment(qty),
+            'branchInTransitStocks.$destBranchId':
+                max(0.0, destInTransitBefore - qty),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+
+          final rollbackRef = _movementsCol.doc();
+          transaction.set(rollbackRef, {
+            'branchIds': [sourceBranchId],
+            'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+            'sourceBranchId': sourceBranchId,
+            'sourceBranchName': data['sourceBranchName'],
+            'destinationBranchId': destBranchId,
+            'destinationBranchName': data['destinationBranchName'],
+            'ingredientId': ingredientId,
+            'ingredientName': ingData['name'] ?? '',
+            'movementType': 'transfer_rollback',
+            'itemType': AppConstants.transferItemTypeIngredient,
+            'quantity': qty,
+            'balanceBefore': sourceStockBefore,
+            'balanceAfter': sourceStockBefore + qty,
+            'referenceId': transferId,
+            'transferId': transferId,
+            'transferNumber': data['transferNumber'],
+            'counterpartBranchId': destBranchId,
+            'counterpartBranchName': data['destinationBranchName'],
+            'reason':
+                'Transfer #${data['transferNumber']} cancelled - stock restored',
+            'recordedBy': cancelledBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
         }
       }
 
@@ -560,100 +1029,12 @@ class CentralKitchenService {
         'status': AppConstants.transferStatusCancelled,
         'cancelledBy': cancelledBy,
         'cancelledAt': FieldValue.serverTimestamp(),
+        'lastStatusChangedAt': FieldValue.serverTimestamp(),
         'cancelReason': reason ?? 'Cancelled by admin',
       });
     });
 
     debugPrint('✅ Transfer $transferId cancelled (was: $status)');
-  }
-
-  /// Rolls back stock movements for an approved transfer.
-  Future<void> _rollbackTransferStock(
-    String transferId,
-    Map<String, dynamic> transferData,
-    String cancelledBy,
-  ) async {
-    await _db.runTransaction<void>((transaction) async {
-      final sourceBranchId = transferData['sourceBranchId'] as String;
-      final destBranchId = transferData['destinationBranchId'] as String;
-      final items = List<Map<String, dynamic>>.from(
-        (transferData['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
-      );
-
-      // Read all ingredient docs first (only ingredient-type items have ingredientId)
-      final Map<String, DocumentSnapshot<Map<String, dynamic>>> ingredientSnaps = {};
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeDish) continue;
-        final ingredientId = item['ingredientId']?.toString();
-        if (ingredientId == null || ingredientId.isEmpty) continue;
-        if (!ingredientSnaps.containsKey(ingredientId)) {
-          ingredientSnaps[ingredientId] =
-              await transaction.get(_ingredientsCol.doc(ingredientId));
-        }
-      }
-
-      // Reverse the stock movements (ingredient items only)
-      for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
-        if (itemType == AppConstants.transferItemTypeDish) continue;
-        final ingredientId = item['ingredientId']?.toString();
-        if (ingredientId == null || ingredientId.isEmpty) continue;
-        final qty = (item['quantity'] as num).toDouble();
-        final ingSnap = ingredientSnaps[ingredientId];
-        if (ingSnap == null || !ingSnap.exists) continue;
-
-        final ingData = ingSnap.data()!;
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-        final ingredientName = (ingData['name'] ?? '').toString();
-
-        final sourceStock = (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
-        final destStock = (branchStocks[destBranchId] as num?)?.toDouble() ?? 0;
-
-        // Reverse: add back to source, deduct from destination
-        final newSourceStock = sourceStock + qty;
-        final newDestStock = max(0.0, destStock - qty);
-
-        transaction.update(_ingredientsCol.doc(ingredientId), {
-          'branchStocks.$sourceBranchId': newSourceStock,
-          'branchStocks.$destBranchId': newDestStock,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-
-        // Log rollback movements
-        final rollbackOutRef = _movementsCol.doc();
-        transaction.set(rollbackOutRef, {
-          'branchIds': [sourceBranchId],
-          'ingredientId': ingredientId,
-          'ingredientName': ingredientName,
-          'movementType': 'transfer_rollback_in',
-          'quantity': qty,
-          'balanceBefore': sourceStock,
-          'balanceAfter': newSourceStock,
-          'referenceId': transferId,
-          'transferId': transferId,
-          'reason': 'Transfer cancelled — stock restored',
-          'recordedBy': cancelledBy,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-
-        final rollbackInRef = _movementsCol.doc();
-        transaction.set(rollbackInRef, {
-          'branchIds': [destBranchId],
-          'ingredientId': ingredientId,
-          'ingredientName': ingredientName,
-          'movementType': 'transfer_rollback_out',
-          'quantity': -qty,
-          'balanceBefore': destStock,
-          'balanceAfter': newDestStock,
-          'referenceId': transferId,
-          'transferId': transferId,
-          'reason': 'Transfer cancelled — stock reversed',
-          'recordedBy': cancelledBy,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      }
-    }).timeout(const Duration(seconds: 30));
   }
 
   // ─── BRANCH REQUESTS ─────────────────────────────────────────────────────
@@ -668,7 +1049,26 @@ class CentralKitchenService {
     required List<Map<String, dynamic>> items,
     required String requestedBy,
     String? notes,
-  }) {
+  }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      return OfflineInventoryQueue.queueOperation(
+        type: 'central_kitchen.branch_request',
+        branchIds: [requestingBranchId, centralKitchenId],
+        createdBy: requestedBy,
+        description: 'Request stock from central kitchen',
+        idempotencyKey:
+            'ck_request_${requestingBranchId}_${centralKitchenId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'requestingBranchId': requestingBranchId,
+          'requestingBranchName': requestingBranchName,
+          'centralKitchenId': centralKitchenId,
+          'centralKitchenName': centralKitchenName,
+          'items': items,
+          'requestedBy': requestedBy,
+          'notes': notes,
+        },
+      );
+    }
     return createTransfer(
       sourceBranchId: centralKitchenId,
       sourceBranchName: centralKitchenName,
@@ -696,62 +1096,49 @@ class CentralKitchenService {
     required bool isSuperAdmin,
     required String roleFilter, // 'source' | 'destination'
   }) {
-    // Super admin with ALL branches filter → unscoped, see everything
-    if (isSuperAdmin && branchIds.isEmpty) {
-      return _transfersCol
-          .where('status', isEqualTo: status)
-          .snapshots()
-          .map(_mapSnap);
-    }
-
-    // Pick the correct Firestore field based on role
-    final field = roleFilter == 'source' ? 'sourceBranchId' : 'destinationBranchId';
-
-    if (branchIds.length == 1) {
-      return _transfersCol
-          .where(field, isEqualTo: branchIds.first)
-          .where('status', isEqualTo: status)
-          .snapshots()
-          .map(_mapSnap);
-    }
-
-    // Multiple branches — fan-out and merge client-side
-    // (Firestore doesn't support `whereIn` + `where` compound on different fields)
-    final streams = branchIds.map((id) => _transfersCol
-        .where(field, isEqualTo: id)
-        .where('status', isEqualTo: status)
-        .snapshots()
-        .map(_mapSnap));
-
-    return streams.fold<Stream<List<Map<String, dynamic>>>>(
-      Stream.value([]),
-      (combined, stream) => combined.asyncMap((prev) async {
-        final next = await stream.first;
-        final merged = [...prev, ...next];
-        // Deduplicate
-        final seen = <String>{};
-        final result = <Map<String, dynamic>>[];
-        for (final t in merged) {
-          if (seen.add(t['id'] as String)) result.add(t);
-        }
-        result.sort((a, b) {
-          final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-          final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-          return db.compareTo(da);
-        });
-        return result;
-      }),
+    final scopedBranchIds = _normalizeIds(branchIds);
+    final cacheKey = _transferStreamKey(
+      'status',
+      scopedBranchIds,
+      status: status,
+      isSuperAdmin: isSuperAdmin,
+      roleFilter: roleFilter,
     );
-  }
+    final cached = _transferStreamCache[cacheKey];
+    if (cached != null) return cached;
 
-  List<Map<String, dynamic>> _mapSnap(QuerySnapshot<Map<String, dynamic>> snap) {
-    final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-    list.sort((a, b) {
-      final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-      final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-      return db.compareTo(da);
-    });
-    return list;
+    Stream<List<Map<String, dynamic>>> buildStream() {
+      // Super admin with ALL branches filter → unscoped, see everything
+      if (isSuperAdmin && scopedBranchIds.isEmpty) {
+        return _transfersCol.snapshots().map(
+              (snap) => _mapTransferSnapshot(snap, statusFilter: status),
+            );
+      }
+      if (scopedBranchIds.isEmpty) {
+        return Stream.value(<Map<String, dynamic>>[]);
+      }
+
+      // Pick the correct Firestore field based on role
+      final field =
+          roleFilter == 'source' ? 'sourceBranchId' : 'destinationBranchId';
+
+      final queries = <Query<Map<String, dynamic>>>[];
+      for (final chunk in _chunks(scopedBranchIds, 10)) {
+        queries.add(chunk.length == 1
+            ? _transfersCol.where(field, isEqualTo: chunk.first)
+            : _transfersCol.where(field, whereIn: chunk));
+      }
+
+      return _watchTransferQueries(
+        queries,
+        branchIds: scopedBranchIds,
+        statusFilter: status,
+      );
+    }
+
+    final stream = buildStream().shareReplay(maxSize: 1);
+    _transferStreamCache[cacheKey] = stream;
+    return stream;
   }
 
   /// Stream all transfers visible to specified branches.
@@ -760,48 +1147,57 @@ class CentralKitchenService {
     String? statusFilter,
     bool isSuperAdmin = false,
   }) {
-    if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
+    final scopedBranchIds = _normalizeIds(branchIds);
+    final cacheKey = _transferStreamKey(
+      'all',
+      scopedBranchIds,
+      status: statusFilter,
+      isSuperAdmin: isSuperAdmin,
+    );
+    final cached = _transferStreamCache[cacheKey];
+    if (cached != null) return cached;
 
-    Query<Map<String, dynamic>> q = _transfersCol;
-
-    if (branchIds.isNotEmpty && !isSuperAdmin) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
+    Stream<List<Map<String, dynamic>>> buildStream() {
+      if (scopedBranchIds.isEmpty && !isSuperAdmin) {
+        return Stream.value(<Map<String, dynamic>>[]);
       }
+
+      if (scopedBranchIds.isEmpty) {
+        return _transfersCol.snapshots().map(
+              (snap) => _mapTransferSnapshot(snap, statusFilter: statusFilter),
+            );
+      }
+
+      final queries = <Query<Map<String, dynamic>>>[];
+      for (final chunk in _chunks(scopedBranchIds, 10)) {
+        queries.add(chunk.length == 1
+            ? _transfersCol.where('branchIds', arrayContains: chunk.first)
+            : _transfersCol.where('branchIds', arrayContainsAny: chunk));
+      }
+
+      return _watchTransferQueries(
+        queries,
+        branchIds: scopedBranchIds,
+        statusFilter: statusFilter,
+      );
     }
 
-    if (statusFilter != null && statusFilter.isNotEmpty) {
-      q = q.where('status', isEqualTo: statusFilter);
-    }
-
-    return q.snapshots().map((snap) {
-      final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      // Client-side sort by createdAt descending
-      list.sort((a, b) {
-        final dateA = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final dateB = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        return dateB.compareTo(dateA);
-      });
-      return list;
-    });
+    final stream = buildStream().shareReplay(maxSize: 1);
+    _transferStreamCache[cacheKey] = stream;
+    return stream;
   }
 
   /// Stream pending transfers for a specific branch (for approval queue).
   Stream<List<Map<String, dynamic>>> streamPendingForBranch(String branchId) {
     return _transfersCol
         .where('sourceBranchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusPending)
         .snapshots()
         .map((snap) {
-      final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      list.sort((a, b) {
-        final dateA = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final dateB = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        return dateB.compareTo(dateA);
-      });
-      return list;
+      return _mapTransferSnapshot(
+        snap,
+        branchIds: [branchId],
+        statusFilter: AppConstants.transferStatusPending,
+      );
     });
   }
 
@@ -809,16 +1205,13 @@ class CentralKitchenService {
   Stream<List<Map<String, dynamic>>> streamIncomingTransfers(String branchId) {
     return _transfersCol
         .where('destinationBranchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusInTransit)
         .snapshots()
         .map((snap) {
-      final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      list.sort((a, b) {
-        final dateA = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final dateB = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        return dateB.compareTo(dateA);
-      });
-      return list;
+      return _mapTransferSnapshot(
+        snap,
+        branchIds: [branchId],
+        statusFilter: AppConstants.transferStatusInTransit,
+      );
     });
   }
 
@@ -828,7 +1221,7 @@ class CentralKitchenService {
   Future<Map<String, dynamic>?> getTransfer(String transferId) async {
     final doc = await _transfersCol.doc(transferId).get();
     if (!doc.exists) return null;
-    return {'id': doc.id, ...doc.data()!};
+    return _snapshotDataWithCanonicalId(doc);
   }
 
   /// Get transfer history with filters.
@@ -841,31 +1234,23 @@ class CentralKitchenService {
     int limit = 50,
     bool isSuperAdmin = false,
   }) async {
-    if (branchIds.isEmpty && !isSuperAdmin) return [];
-
-    Query<Map<String, dynamic>> q = _transfersCol;
-
-    if (branchIds.isNotEmpty && !isSuperAdmin) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    if (statusFilter != null && statusFilter.isNotEmpty) {
-      q = q.where('status', isEqualTo: statusFilter);
-    }
-
-    if (transferType != null && transferType.isNotEmpty) {
-      q = q.where('transferType', isEqualTo: transferType);
-    }
-
-    final snap = await q.get();
-    final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final list = await _fetchTransfersForScope(
+      branchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
 
     // Client-side date filtering and sorting
     final filtered = list.where((t) {
+      if (statusFilter != null &&
+          statusFilter.isNotEmpty &&
+          t['status'] != statusFilter) {
+        return false;
+      }
+      if (transferType != null &&
+          transferType.isNotEmpty &&
+          t['transferType'] != transferType) {
+        return false;
+      }
       final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
       if (createdAt == null) return true;
       if (start != null && createdAt.isBefore(start)) return false;
@@ -889,7 +1274,7 @@ class CentralKitchenService {
     return _branchCol
         .where('isCentralKitchen', isEqualTo: true)
         .snapshots()
-        .map((snap) => snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+        .map((snap) => snap.docs.map(_docDataWithCanonicalId).toList());
   }
 
   /// Get all non-CK branches (for transfer destinations).
@@ -900,14 +1285,14 @@ class CentralKitchenService {
           final data = d.data();
           return data['isCentralKitchen'] != true;
         })
-        .map((d) => {'id': d.id, ...d.data()})
+        .map(_docDataWithCanonicalId)
         .toList();
   }
 
   /// Get all branches (for selection).
   Future<List<Map<String, dynamic>>> getAllBranches() async {
     final snap = await _branchCol.get();
-    return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    return snap.docs.map(_docDataWithCanonicalId).toList();
   }
 
   /// Get transfer statistics for a branch.
@@ -915,49 +1300,47 @@ class CentralKitchenService {
     final now = DateTime.now();
     final startOfMonth = DateTime(now.year, now.month, 1);
 
-    final outgoing = await _transfersCol
-        .where('sourceBranchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusReceived)
-        .get();
-
-    final incoming = await _transfersCol
-        .where('destinationBranchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusReceived)
-        .get();
-
-    final pending = await _transfersCol
-        .where('branchIds', arrayContains: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusPending)
-        .get();
-
-    final inTransit = await _transfersCol
-        .where('branchIds', arrayContains: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusInTransit)
-        .get();
+    final transfers = await _fetchTransfersForScope([branchId]);
+    final outgoing = transfers
+        .where((t) =>
+            t['sourceBranchId'] == branchId &&
+            t['status'] == AppConstants.transferStatusReceived)
+        .toList();
+    final incoming = transfers
+        .where((t) =>
+            t['destinationBranchId'] == branchId &&
+            t['status'] == AppConstants.transferStatusReceived)
+        .toList();
+    final pending = transfers
+        .where((t) => t['status'] == AppConstants.transferStatusPending)
+        .toList();
+    final inTransit = transfers
+        .where((t) => t['status'] == AppConstants.transferStatusInTransit)
+        .toList();
 
     // Calculate month totals
     double monthOutValue = 0;
     double monthInValue = 0;
 
-    for (final doc in outgoing.docs) {
-      final createdAt = (doc.data()['createdAt'] as Timestamp?)?.toDate();
+    for (final transfer in outgoing) {
+      final createdAt = (transfer['createdAt'] as Timestamp?)?.toDate();
       if (createdAt != null && createdAt.isAfter(startOfMonth)) {
-        monthOutValue += (doc.data()['totalCost'] as num?)?.toDouble() ?? 0;
+        monthOutValue += (transfer['totalCost'] as num?)?.toDouble() ?? 0;
       }
     }
 
-    for (final doc in incoming.docs) {
-      final createdAt = (doc.data()['createdAt'] as Timestamp?)?.toDate();
+    for (final transfer in incoming) {
+      final createdAt = (transfer['createdAt'] as Timestamp?)?.toDate();
       if (createdAt != null && createdAt.isAfter(startOfMonth)) {
-        monthInValue += (doc.data()['totalCost'] as num?)?.toDouble() ?? 0;
+        monthInValue += (transfer['totalCost'] as num?)?.toDouble() ?? 0;
       }
     }
 
     return {
-      'totalOutgoing': outgoing.docs.length,
-      'totalIncoming': incoming.docs.length,
-      'pendingCount': pending.docs.length,
-      'inTransitCount': inTransit.docs.length,
+      'totalOutgoing': outgoing.length,
+      'totalIncoming': incoming.length,
+      'pendingCount': pending.length,
+      'inTransitCount': inTransit.length,
       'monthOutgoingValue': monthOutValue,
       'monthIncomingValue': monthInValue,
     };
@@ -973,7 +1356,8 @@ class CentralKitchenService {
     final endOfMonth = DateTime(now.year, now.month + 1, 1);
 
     final snap = await _transfersCol
-        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfMonth))
+        .where('createdAt',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(startOfMonth))
         .where('createdAt', isLessThan: Timestamp.fromDate(endOfMonth))
         .get();
 
@@ -991,16 +1375,10 @@ class CentralKitchenService {
     required DateTime end,
     bool isSuperAdmin = false,
   }) async {
-    Query<Map<String, dynamic>> q = _transfersCol;
-
-    if (branchIds.isNotEmpty && !isSuperAdmin) {
-      q = branchIds.length == 1
-          ? q.where('branchIds', arrayContains: branchIds.first)
-          : q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final snap = await q.get();
-    final all = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final all = await _fetchTransfersForScope(
+      branchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
 
     // Filter by date range client-side
     final filtered = all.where((t) {
@@ -1011,16 +1389,27 @@ class CentralKitchenService {
 
     // Aggregate
     int totalCount = filtered.length;
-    int receivedCount = filtered.where((t) => t['status'] == AppConstants.transferStatusReceived).length;
-    int pendingCount = filtered.where((t) => t['status'] == AppConstants.transferStatusPending).length;
-    int inTransitCount = filtered.where((t) => t['status'] == AppConstants.transferStatusInTransit).length;
-    int cancelledCount = filtered.where((t) => t['status'] == AppConstants.transferStatusCancelled).length;
+    int receivedCount = filtered
+        .where((t) => t['status'] == AppConstants.transferStatusReceived)
+        .length;
+    int pendingCount = filtered
+        .where((t) => t['status'] == AppConstants.transferStatusPending)
+        .length;
+    int inTransitCount = filtered
+        .where((t) => t['status'] == AppConstants.transferStatusInTransit)
+        .length;
+    int cancelledCount = filtered
+        .where((t) => t['status'] == AppConstants.transferStatusCancelled)
+        .length;
     double totalValue = 0;
     double receivedValue = 0;
 
     // Per-branch breakdown: how much each branch received
     final Map<String, double> valueByDestBranch = {};
     final Map<String, int> countByDestBranch = {};
+    final Map<String, double> valueBySourceBranch = {};
+    final Map<String, int> countBySourceBranch = {};
+    final Map<String, Map<String, dynamic>> routeBreakdown = {};
 
     // Top items: name -> quantity
     final Map<String, double> topItems = {};
@@ -1029,19 +1418,43 @@ class CentralKitchenService {
     for (final t in filtered) {
       final cost = (t['totalCost'] as num?)?.toDouble() ?? 0;
       totalValue += cost;
-      if (t['status'] == AppConstants.transferStatusReceived) receivedValue += cost;
+      if (t['status'] == AppConstants.transferStatusReceived) {
+        receivedValue += cost;
+      }
 
       final destId = (t['destinationBranchId'] ?? '').toString();
       final destName = (t['destinationBranchName'] ?? destId).toString();
+      final sourceId = (t['sourceBranchId'] ?? '').toString();
+      final sourceName = (t['sourceBranchName'] ?? sourceId).toString();
       valueByDestBranch[destName] = (valueByDestBranch[destName] ?? 0) + cost;
       countByDestBranch[destName] = (countByDestBranch[destName] ?? 0) + 1;
+      valueBySourceBranch[sourceName] =
+          (valueBySourceBranch[sourceName] ?? 0) + cost;
+      countBySourceBranch[sourceName] =
+          (countBySourceBranch[sourceName] ?? 0) + 1;
+      final routeKey = '$sourceName -> $destName';
+      final route = routeBreakdown.putIfAbsent(
+        routeKey,
+        () => {
+          'route': routeKey,
+          'sourceBranchId': sourceId,
+          'destinationBranchId': destId,
+          'count': 0,
+          'value': 0.0,
+        },
+      );
+      route['count'] = (route['count'] as int) + 1;
+      route['value'] = ((route['value'] as num?)?.toDouble() ?? 0) + cost;
 
       // Aggregate items
       final items = List<Map<String, dynamic>>.from(
-        (t['items'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)),
+        (t['items'] as List? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map)),
       );
       for (final item in items) {
-        final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+        final itemType =
+            (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+                .toString();
         final name = itemType == AppConstants.transferItemTypeDish
             ? (item['itemName'] ?? '').toString()
             : (item['ingredientName'] ?? '').toString();
@@ -1056,11 +1469,15 @@ class CentralKitchenService {
     // Sort top items
     final sortedItems = topItems.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final topItemsList = sortedItems.take(10).map((e) => {
-      'name': e.key,
-      'quantity': e.value,
-      'itemType': topItemTypes[e.key] ?? AppConstants.transferItemTypeIngredient,
-    }).toList();
+    final topItemsList = sortedItems
+        .take(10)
+        .map((e) => {
+              'name': e.key,
+              'quantity': e.value,
+              'itemType': topItemTypes[e.key] ??
+                  AppConstants.transferItemTypeIngredient,
+            })
+        .toList();
 
     return {
       'totalCount': totalCount,
@@ -1072,6 +1489,11 @@ class CentralKitchenService {
       'receivedValue': receivedValue,
       'valueByDestBranch': valueByDestBranch,
       'countByDestBranch': countByDestBranch,
+      'valueBySourceBranch': valueBySourceBranch,
+      'countBySourceBranch': countBySourceBranch,
+      'routeBreakdown': routeBreakdown.values.toList()
+        ..sort((a, b) => ((b['value'] as num?)?.toDouble() ?? 0)
+            .compareTo((a['value'] as num?)?.toDouble() ?? 0)),
       'topItems': topItemsList,
     };
   }
@@ -1080,31 +1502,41 @@ class CentralKitchenService {
 
   /// Stream pending transfers where [branchId] is the SOURCE (i.e., they need to dispatch).
   /// Used by the CK alert system to notify when a branch requests stock.
-  Stream<List<Map<String, dynamic>>> streamPendingAlertsForBranch(String branchId) {
+  Stream<List<Map<String, dynamic>>> streamPendingAlertsForBranch(
+      String branchId) {
     if (branchId.isEmpty) return const Stream.empty();
     return _transfersCol
         .where('sourceBranchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusPending)
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+        .map((snap) => _mapTransferSnapshot(
+              snap,
+              branchIds: [branchId],
+              statusFilter: AppConstants.transferStatusPending,
+            ));
   }
 
   /// Stream pending transfers where [branchId] is the DESTINATION (they requested).
-  Stream<List<Map<String, dynamic>>> streamIncomingRequestsForBranch(String branchId) {
-    if (branchId.isEmpty) return const Stream.empty();
+  Stream<List<Map<String, dynamic>>> streamIncomingRequestsForBranch(
+      String branchId) {
+    if (branchId.isEmpty) {
+      return const Stream.empty();
+    }
     return _transfersCol
         .where('destinationBranchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.transferStatusPending)
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+        .map((snap) => _mapTransferSnapshot(
+              snap,
+              branchIds: [branchId],
+              statusFilter: AppConstants.transferStatusPending,
+            ));
   }
 
   /// Get all menu items for dish selection in transfer dialog.
   Future<List<Map<String, dynamic>>> getMenuItems() async {
-    final snap = await _menuItemsCol.where('isAvailable', isEqualTo: true).get();
-    return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList()
-      ..sort((a, b) => (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
+    final snap =
+        await _menuItemsCol.where('isAvailable', isEqualTo: true).get();
+    return snap.docs.map(_docDataWithCanonicalId).toList()
+      ..sort((a, b) =>
+          (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
   }
 }

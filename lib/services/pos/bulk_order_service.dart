@@ -13,14 +13,18 @@ class BulkOrderService {
   static const String _branchCollection = AppConstants.collectionBranch;
   static const String _menuItemsCollection = AppConstants.collectionMenuItems;
   static const String _recipesCollection = AppConstants.collectionRecipes;
-  static const String _ingredientsCollection = AppConstants.collectionIngredients;
+  static const String _ingredientsCollection =
+      AppConstants.collectionIngredients;
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   // ── Collection Refs ─────────────────────────────────────────────────────────
 
   CollectionReference<Map<String, dynamic>> _bulkOrdersRef(String branchId) =>
-      _db.collection(_branchCollection).doc(branchId).collection(_bulkOrdersSubcollection);
+      _db
+          .collection(_branchCollection)
+          .doc(branchId)
+          .collection(_bulkOrdersSubcollection);
 
   DocumentReference<Map<String, dynamic>> _branchRef(String branchId) =>
       _db.collection(_branchCollection).doc(branchId);
@@ -45,9 +49,11 @@ class BulkOrderService {
         .snapshots()
         .map((snap) => snap.docs
             .map((d) => BulkOrder.fromFirestore(d))
-            .where((order) => order.eventDate.isAfter(today) || order.eventDate.isAtSameMomentAs(today))
+            .where((order) =>
+                order.eventDate.isAfter(today) ||
+                order.eventDate.isAtSameMomentAs(today))
             .toList()
-              ..sort((a, b) => a.eventDate.compareTo(b.eventDate)));
+          ..sort((a, b) => a.eventDate.compareTo(b.eventDate)));
   }
 
   // ── Ingredient BOM Computation ───────────────────────────────────────────────
@@ -74,10 +80,8 @@ class BulkOrderService {
       if (item.menuItemId.isEmpty || item.quantity <= 0) continue;
 
       // 1. Fetch menu item to get recipeId
-      final menuSnap = await _db
-          .collection(_menuItemsCollection)
-          .doc(item.menuItemId)
-          .get();
+      final menuSnap =
+          await _db.collection(_menuItemsCollection).doc(item.menuItemId).get();
       if (!menuSnap.exists) continue;
 
       final menuData = menuSnap.data()!;
@@ -111,28 +115,25 @@ class BulkOrderService {
       if (rawIngredients is! List) continue;
 
       for (final ri in rawIngredients) {
-        final line = Map<String, dynamic>.from(ri as Map);
+        if (ri is! Map) continue;
+        final line = Map<String, dynamic>.from(ri);
         final ingId = (line['ingredientId'] ?? '').toString().trim();
         if (ingId.isEmpty) continue;
 
-        final double recipeQty =
-            (line['quantity'] as num?)?.toDouble() ?? 0.0;
+        final double recipeQty = _safeDouble(line['quantity']);
         if (recipeQty <= 0) continue;
 
         final String recipeUnit = (line['unit'] ?? '').toString().trim();
-        final String ingName =
-            (line['ingredientName'] ?? '').toString().trim();
+        final String ingName = (line['ingredientName'] ?? '').toString().trim();
 
         // Fetch ingredient to get canonical unit + perishable info
-        final ingSnap = await _db
-            .collection(_ingredientsCollection)
-            .doc(ingId)
-            .get();
+        final ingSnap =
+            await _db.collection(_ingredientsCollection).doc(ingId).get();
         final ingData = ingSnap.data() ?? {};
         final String canonicalUnit =
             (ingData['unit'] ?? recipeUnit).toString().trim();
         final bool isPerishable = ingData['isPerishable'] as bool? ?? false;
-        final int? shelfLifeDays = (ingData['shelfLifeDays'] as num?)?.toInt();
+        final int? shelfLifeDays = _safeIntOrNull(ingData['shelfLifeDays']);
 
         // Convert to canonical unit if necessary
         double convertedQty = recipeQty * item.quantity;
@@ -144,8 +145,9 @@ class BulkOrderService {
           if (conv != null) convertedQty = conv;
         }
 
-        final resolvedName =
-            ingName.isNotEmpty ? ingName : (ingData['name']?.toString() ?? ingId);
+        final resolvedName = ingName.isNotEmpty
+            ? ingName
+            : (ingData['name']?.toString() ?? ingId);
 
         if (accum.containsKey(ingId)) {
           accum[ingId]!.qty += convertedQty;
@@ -244,6 +246,15 @@ class BulkOrderService {
     double advanceDeposit = 0.0,
     required String createdBy,
   }) async {
+    _validateBulkInput(
+      branchId: branchId,
+      eventName: eventName,
+      customerName: customerName,
+      partySize: partySize,
+      eventDate: eventDate,
+      lineItems: lineItems,
+      advanceDeposit: advanceDeposit,
+    );
     final totalAmount =
         lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
 
@@ -283,8 +294,20 @@ class BulkOrderService {
     required List<BulkOrderLineItem> lineItems,
     required DateTime eventDate,
   }) async {
+    if (branchId.trim().isEmpty) {
+      throw ArgumentError('Branch is required.');
+    }
+    if (orderId.trim().isEmpty) {
+      throw ArgumentError('Bulk order ID is required.');
+    }
+    if (eventDate.isBefore(DateTime(
+        DateTime.now().year, DateTime.now().month, DateTime.now().day))) {
+      throw ArgumentError('Past event orders cannot be confirmed.');
+    }
     final bomResult = await _computeIngredientBom(
-      lineItems, branchId, eventDate: eventDate,
+      lineItems,
+      branchId,
+      eventDate: eventDate,
     );
     final reservations = bomResult.reservations;
     final flatMap = bomResult.flatMap; // Only immediate (non-deferred) items
@@ -297,10 +320,8 @@ class BulkOrderService {
     batch.update(orderRef, {
       'status': BulkOrderStatus.confirmed.firestoreValue,
       'confirmedAt': FieldValue.serverTimestamp(),
-      'ingredientReservations':
-          reservations.map((e) => e.toMap()).toList(),
-      'procurementSchedule':
-          procurement.map((e) => e.toMap()).toList(),
+      'ingredientReservations': reservations.map((e) => e.toMap()).toList(),
+      'procurementSchedule': procurement.map((e) => e.toMap()).toList(),
     });
 
     // Merge ONLY immediate reserved quantities into Branch.bulkIngredientReservations
@@ -337,7 +358,9 @@ class BulkOrderService {
       final branchData = branchSnap.data() ?? {};
       final rawRes = branchData['bulkIngredientReservations'];
       final currentRes = (rawRes is Map)
-          ? rawRes.cast<String, dynamic>().map((k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0))
+          ? rawRes
+              .cast<String, dynamic>()
+              .map((k, v) => MapEntry(k, _safeDouble(v)))
           : <String, double>{};
 
       final updates = <String, dynamic>{};
@@ -382,7 +405,9 @@ class BulkOrderService {
       final branchData = branchSnap.data() ?? {};
       final rawRes = branchData['bulkIngredientReservations'];
       final currentRes = (rawRes is Map)
-          ? rawRes.cast<String, dynamic>().map((k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0))
+          ? rawRes
+              .cast<String, dynamic>()
+              .map((k, v) => MapEntry(k, _safeDouble(v)))
           : <String, double>{};
 
       final updates = <String, dynamic>{};
@@ -429,6 +454,15 @@ class BulkOrderService {
     required List<BulkIngredientReservation> oldReservations,
     required bool isConfirmed,
   }) async {
+    _validateBulkInput(
+      branchId: branchId,
+      eventName: eventName,
+      customerName: customerName,
+      partySize: partySize,
+      eventDate: eventDate,
+      lineItems: lineItems,
+      advanceDeposit: advanceDeposit,
+    );
     final totalAmount =
         lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
 
@@ -438,7 +472,10 @@ class BulkOrderService {
     List<BulkProcurementItem> newProcurement = [];
     if (isConfirmed) {
       final bomResult = await _computeIngredientBom(
-        lineItems, branchId, eventDate: eventDate, oldReservations: oldReservations,
+        lineItems,
+        branchId,
+        eventDate: eventDate,
+        oldReservations: oldReservations,
       );
       newReservations = bomResult.reservations;
       newFlatMap = bomResult.flatMap; // Only immediate
@@ -459,7 +496,9 @@ class BulkOrderService {
         final branchData = branchSnap.data() ?? {};
         final rawRes = branchData['bulkIngredientReservations'];
         final currentRes = (rawRes is Map)
-            ? rawRes.cast<String, dynamic>().map((k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0))
+            ? rawRes
+                .cast<String, dynamic>()
+                .map((k, v) => MapEntry(k, _safeDouble(v)))
             : <String, double>{};
 
         // Decrement old immediate reservations first (clamped to 0)
@@ -472,9 +511,10 @@ class BulkOrderService {
 
         // Apply new immediate reservations on top
         for (final entry in newFlatMap.entries) {
-          final afterRelease = (reservationUpdates[
-                  'bulkIngredientReservations.${entry.key}'] as double?) ??
-              (currentRes[entry.key] ?? 0.0);
+          final afterRelease =
+              (reservationUpdates['bulkIngredientReservations.${entry.key}']
+                      as double?) ??
+                  (currentRes[entry.key] ?? 0.0);
           reservationUpdates['bulkIngredientReservations.${entry.key}'] =
               afterRelease + entry.value;
         }
@@ -492,7 +532,8 @@ class BulkOrderService {
         'lineItems': lineItems.map((e) => e.toMap()).toList(),
         'totalAmount': totalAmount,
         'advanceDeposit': advanceDeposit,
-        'ingredientReservations': newReservations.map((e) => e.toMap()).toList(),
+        'ingredientReservations':
+            newReservations.map((e) => e.toMap()).toList(),
         'procurementSchedule': newProcurement.map((e) => e.toMap()).toList(),
       });
 
@@ -529,7 +570,7 @@ class BulkOrderService {
       final raw = data['bulkIngredientReservations'];
       if (raw is! Map) return {};
       return raw.cast<String, dynamic>().map(
-            (k, v) => MapEntry(k, ((v as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity)),
+            (k, v) => MapEntry(k, _safeDouble(v)),
           );
     } catch (e) {
       debugPrint('BulkOrderService: getIngredientReservationMap error: $e');
@@ -538,8 +579,7 @@ class BulkOrderService {
   }
 
   /// Real-time stream of ingredient reservation map for the POS stock stream.
-  Stream<Map<String, double>> streamIngredientReservationMap(
-      String branchId) {
+  Stream<Map<String, double>> streamIngredientReservationMap(String branchId) {
     return _db
         .collection(_branchCollection)
         .doc(branchId)
@@ -549,7 +589,7 @@ class BulkOrderService {
       final raw = data['bulkIngredientReservations'];
       if (raw is! Map) return <String, double>{};
       return raw.cast<String, dynamic>().map(
-            (k, v) => MapEntry(k, ((v as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity)),
+            (k, v) => MapEntry(k, _safeDouble(v)),
           );
     });
   }
@@ -562,7 +602,9 @@ class BulkOrderService {
     DateTime? eventDate,
   }) async {
     final result = await _computeIngredientBom(
-      lineItems, branchId, eventDate: eventDate,
+      lineItems,
+      branchId,
+      eventDate: eventDate,
     );
     return result.reservations;
   }
@@ -585,7 +627,9 @@ class BulkOrderService {
       for (final doc in snap.docs) {
         final order = BulkOrder.fromFirestore(doc);
         final eventDay = DateTime(
-          order.eventDate.year, order.eventDate.month, order.eventDate.day,
+          order.eventDate.year,
+          order.eventDate.month,
+          order.eventDate.day,
         );
         if (eventDay.isBefore(yesterday)) {
           await cancelBulkOrder(
@@ -594,7 +638,8 @@ class BulkOrderService {
             ingredientReservations: order.ingredientReservations,
           );
           released++;
-          debugPrint('BulkOrderService: Auto-released expired order ${order.id} '
+          debugPrint(
+              'BulkOrderService: Auto-released expired order ${order.id} '
               '(${order.eventName}, event: ${order.eventDateDisplay})');
         }
       }
@@ -621,6 +666,7 @@ class BulkOrderService {
 
       final orderSnap = await txn.get(orderRef);
       if (!orderSnap.exists) return;
+      final branchSnap = await txn.get(branchRef);
 
       final order = BulkOrder.fromFirestore(orderSnap);
 
@@ -666,20 +712,16 @@ class BulkOrderService {
         return r;
       }).toList();
 
+      // Lock this ingredient's reservation in branch stock
+      final branchData = branchSnap.data() ?? {};
+      final rawRes = branchData['bulkIngredientReservations'];
+      final currentVal =
+          (rawRes is Map) ? _safeDouble(rawRes[ingredientId]) : 0.0;
       txn.update(orderRef, {
-        'procurementSchedule':
-            updatedSchedule.map((e) => e.toMap()).toList(),
+        'procurementSchedule': updatedSchedule.map((e) => e.toMap()).toList(),
         'ingredientReservations':
             updatedReservations.map((e) => e.toMap()).toList(),
       });
-
-      // Lock this ingredient's reservation in branch stock
-      final branchSnap = await txn.get(branchRef);
-      final branchData = branchSnap.data() ?? {};
-      final rawRes = branchData['bulkIngredientReservations'];
-      final currentVal = (rawRes is Map)
-          ? ((rawRes[ingredientId] as num?)?.toDouble() ?? 0.0)
-          : 0.0;
       txn.update(branchRef, {
         'bulkIngredientReservations.$ingredientId':
             currentVal + procItem.totalQty,
@@ -714,4 +756,63 @@ class _BomResult {
     required this.flatMap,
     this.procurement = const [],
   });
+}
+
+void _validateBulkInput({
+  required String branchId,
+  required String eventName,
+  required String customerName,
+  required int partySize,
+  required DateTime eventDate,
+  required List<BulkOrderLineItem> lineItems,
+  required double advanceDeposit,
+}) {
+  if (branchId.trim().isEmpty) {
+    throw ArgumentError('Branch is required.');
+  }
+  if (eventName.trim().isEmpty) {
+    throw ArgumentError('Event name is required.');
+  }
+  if (customerName.trim().isEmpty) {
+    throw ArgumentError('Customer name is required.');
+  }
+  if (partySize <= 0) {
+    throw ArgumentError('Party size must be greater than zero.');
+  }
+  final today =
+      DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
+  final eventDay = DateTime(eventDate.year, eventDate.month, eventDate.day);
+  if (eventDay.isBefore(today)) {
+    throw ArgumentError('Event date cannot be in the past.');
+  }
+  if (lineItems.isEmpty) {
+    throw ArgumentError('Add at least one menu item.');
+  }
+  if (lineItems
+      .any((item) => item.menuItemId.trim().isEmpty || item.quantity <= 0)) {
+    throw ArgumentError(
+        'Every bulk order line must have a valid item and quantity.');
+  }
+  if (advanceDeposit < 0) {
+    throw ArgumentError('Advance deposit cannot be negative.');
+  }
+}
+
+double _safeDouble(dynamic value) {
+  if (value is num) {
+    return value.toDouble().clamp(0.0, double.infinity).toDouble();
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) {
+      return parsed.clamp(0.0, double.infinity).toDouble();
+    }
+  }
+  return 0.0;
+}
+
+int? _safeIntOrNull(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
 }

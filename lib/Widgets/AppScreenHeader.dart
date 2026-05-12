@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme_tokens.dart';
+
 /// ─────────────────────────────────────────────────────────────────────────────
 /// AppScreenHeader
 ///
 /// The single, canonical page-header for every large-screen admin module.
 /// Mirrors the Dashboard reference design exactly:
 ///   • 4 × 28 px primary-colour accent bar on the left of the title
-///   • Title  : 26 px, w800, letterSpacing −0.5
+///   • Title  : 26 px, w800
 ///   • Subtitle: 13 px, secondary colour, left-padded 16 px
 ///   • Sticky container: card surface, bottom border + shadow
 ///   • Padding: horizontal 32, vertical 20
@@ -31,29 +33,19 @@ class AppScreenHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final primary = theme.colorScheme.primary;
-
-    final Color surface =
-        isDark ? const Color(0xFF101010) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
-    final Color borderColor =
-        isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.07);
-    final Color titleColor =
-        isDark ? const Color(0xFFE8E6F0) : const Color(0xFF1A1A2E);
-    final Color subtitleColor =
-        isDark ? const Color(0xFF9E97AE) : const Color(0xFF6B7280);
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
       decoration: BoxDecoration(
-        color: surface,
+        color: colors.surface,
         border: Border(
-          bottom: BorderSide(color: borderColor, width: 1),
+          bottom: BorderSide(color: colors.border, width: 1),
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(isDark ? 0.3 : 0.06),
+            color: colors.shadow,
             blurRadius: 12,
             offset: const Offset(0, 2),
           ),
@@ -91,8 +83,8 @@ class AppScreenHeader extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 26,
                             fontWeight: FontWeight.w800,
-                            color: titleColor,
-                            letterSpacing: -0.5,
+                            color: primary,
+                            letterSpacing: 0,
                           ),
                         ),
                       ],
@@ -104,7 +96,7 @@ class AppScreenHeader extends StatelessWidget {
                         subtitle,
                         style: TextStyle(
                           fontSize: 13,
-                          color: subtitleColor,
+                          color: colors.textMuted,
                         ),
                       ),
                     ),
@@ -163,14 +155,16 @@ class AppHeaderButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final primary = danger ? Colors.redAccent : theme.colorScheme.primary;
+    final colors = context.appColors;
+    final primary = danger ? colors.danger : colors.primary;
 
     final Color bg = filled
         ? primary
-        : (isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF0EEF8));
+        : (isDark ? colors.surfaceSubtle : primary.withValues(alpha: 0.08));
     final Color fg = filled ? Colors.white : primary;
-    final Color border =
-        filled ? Colors.transparent : primary.withOpacity(isDark ? 0.4 : 0.25);
+    final Color border = filled
+        ? Colors.transparent
+        : primary.withValues(alpha: isDark ? 0.4 : 0.25);
 
     return Material(
       color: Colors.transparent,
@@ -187,7 +181,7 @@ class AppHeaderButton extends StatelessWidget {
             boxShadow: filled
                 ? [
                     BoxShadow(
-                      color: primary.withOpacity(0.25),
+                      color: primary.withValues(alpha: 0.25),
                       blurRadius: 12,
                       offset: const Offset(0, 4),
                     )

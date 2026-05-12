@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../services/inventory/central_kitchen_service.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../utils/responsive_helper.dart';
@@ -259,39 +261,54 @@ class _StatsRow extends StatelessWidget {
             .length;
         final total = transfers.length;
 
-        return Row(children: [
-          Expanded(
-              child: _StatCard(
-                  label: 'Total Transfers',
-                  value: '$total',
-                  icon: Icons.swap_horiz,
-                  color: primary,
-                  theme: theme)),
-          const SizedBox(width: 16),
-          Expanded(
-              child: _StatCard(
-                  label: 'Pending Approval',
-                  value: '$pending',
-                  icon: Icons.pending_actions,
-                  color: Colors.orange,
-                  theme: theme)),
-          const SizedBox(width: 16),
-          Expanded(
-              child: _StatCard(
-                  label: 'In Transit',
-                  value: '$inTransit',
-                  icon: Icons.local_shipping,
-                  color: Colors.blue,
-                  theme: theme)),
-          const SizedBox(width: 16),
-          Expanded(
-              child: _StatCard(
-                  label: 'Received',
-                  value: '$received',
-                  icon: Icons.check_circle,
-                  color: Colors.green,
-                  theme: theme)),
-        ]);
+        final cards = [
+          _StatCard(
+              label: 'Total Transfers',
+              value: '$total',
+              icon: Icons.swap_horiz,
+              color: primary,
+              theme: theme),
+          _StatCard(
+              label: 'Pending Approval',
+              value: '$pending',
+              icon: Icons.pending_actions,
+              color: Colors.orange,
+              theme: theme),
+          _StatCard(
+              label: 'In Transit',
+              value: '$inTransit',
+              icon: Icons.local_shipping,
+              color: Colors.blue,
+              theme: theme),
+          _StatCard(
+              label: 'Received',
+              value: '$received',
+              icon: Icons.check_circle,
+              color: Colors.green,
+              theme: theme),
+        ];
+
+        return LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth < 760) {
+            final width = (constraints.maxWidth - 16) / 2;
+            return Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: cards
+                  .map((card) =>
+                      SizedBox(width: width.clamp(220.0, 360.0), child: card))
+                  .toList(),
+            );
+          }
+          return Row(
+            children: [
+              for (int i = 0; i < cards.length; i++) ...[
+                Expanded(child: cards[i]),
+                if (i != cards.length - 1) const SizedBox(width: 16),
+              ],
+            ],
+          );
+        });
       },
     );
   }
@@ -316,8 +333,7 @@ class _StatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -590,7 +606,7 @@ class _HistoryTab extends StatelessWidget {
 // ═══════════════════════════════════════════════════════════════════════════
 //  TRANSFER LIST VIEW (shared across tabs)
 // ═══════════════════════════════════════════════════════════════════════════
-class _TransferListView extends StatelessWidget {
+class _TransferListView extends StatefulWidget {
   final List<Map<String, dynamic>> transfers;
   final CentralKitchenService ckService;
   final String userEmail;
@@ -608,14 +624,56 @@ class _TransferListView extends StatelessWidget {
   });
 
   @override
+  State<_TransferListView> createState() => _TransferListViewState();
+}
+
+class _TransferListViewState extends State<_TransferListView> {
+  final Map<String, String> _processingActionByTransferId = {};
+
+  bool _isProcessing(String transferId) =>
+      _processingActionByTransferId.containsKey(transferId);
+
+  bool _isProcessingAction(String transferId, String action) =>
+      _processingActionByTransferId[transferId] == action;
+
+  bool _beginProcessing(String transferId, String action) {
+    if (transferId.isEmpty || _isProcessing(transferId)) return false;
+    setState(() => _processingActionByTransferId[transferId] = action);
+    return true;
+  }
+
+  void _endProcessing(String transferId) {
+    if (!mounted) return;
+    setState(() => _processingActionByTransferId.remove(transferId));
+  }
+
+  Widget _actionIcon({
+    required String transferId,
+    required String action,
+    required IconData icon,
+    Color? color,
+  }) {
+    if (!_isProcessingAction(transferId, action)) {
+      return Icon(icon, size: 16, color: color);
+    }
+    return SizedBox(
+      width: 16,
+      height: 16,
+      child: CircularProgressIndicator(
+        strokeWidth: 2,
+        color: color ?? Colors.white,
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
 
     // ✅ Match Premium Setup
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -630,13 +688,14 @@ class _TransferListView extends StatelessWidget {
       )
     ];
 
-    final filteredTransfers = transfers.where((t) {
-      if (searchQuery.isEmpty) return true;
-      final q = searchQuery.toLowerCase();
+    final filteredTransfers = widget.transfers.where((t) {
+      if (widget.searchQuery.isEmpty) return true;
+      final q = widget.searchQuery.toLowerCase();
       final transferNumber =
           (t['transferNumber'] ?? '').toString().toLowerCase();
       final sourceName = (t['sourceBranchName'] ?? '').toString().toLowerCase();
-      final destName = (t['destBranchName'] ?? '').toString().toLowerCase();
+      final destName =
+          (t['destinationBranchName'] ?? '').toString().toLowerCase();
       return transferNumber.contains(q) ||
           sourceName.contains(q) ||
           destName.contains(q);
@@ -653,6 +712,8 @@ class _TransferListView extends StatelessWidget {
             []);
         final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
         final transferNumber = t['transferNumber'] ?? '';
+        final transferId = (t['id'] ?? '').toString();
+        final isBusy = _isProcessing(transferId);
 
         Color statusColor;
         IconData statusIcon;
@@ -733,10 +794,16 @@ class _TransferListView extends StatelessWidget {
                                 size: 12,
                                 color: theme.textTheme.bodySmall?.color),
                             const SizedBox(width: 4),
-                            Text(t['sourceBranchName'] ?? '',
+                            Flexible(
+                              child: Text(
+                                t['sourceBranchName'] ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     fontSize: 12,
-                                    color: theme.textTheme.bodySmall?.color)),
+                                    color: theme.textTheme.bodySmall?.color),
+                              ),
+                            ),
                             Padding(
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 8),
@@ -747,10 +814,16 @@ class _TransferListView extends StatelessWidget {
                                 size: 12,
                                 color: theme.textTheme.bodySmall?.color),
                             const SizedBox(width: 4),
-                            Text(t['destinationBranchName'] ?? '',
+                            Flexible(
+                              child: Text(
+                                t['destinationBranchName'] ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     fontSize: 12,
-                                    color: theme.textTheme.bodySmall?.color)),
+                                    color: theme.textTheme.bodySmall?.color),
+                              ),
+                            ),
                           ]),
                         ],
                       ),
@@ -823,94 +896,130 @@ class _TransferListView extends StatelessWidget {
 
                   // Footer: date, cost, actions
                   const SizedBox(height: 16),
-                  Row(children: [
-                    if (createdAt != null)
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (createdAt != null)
+                        Text(
+                          '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: theme.textTheme.bodySmall?.color),
+                        ),
                       Text(
-                        '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}',
+                        '${AppConstants.currencySymbol}${(t['totalCost'] as num?)?.toStringAsFixed(2) ?? '0.00'}',
                         style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: theme.textTheme.bodySmall?.color),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: primary),
                       ),
-                    const SizedBox(width: 16),
-                    Text(
-                      '${AppConstants.currencySymbol}${(t['totalCost'] as num?)?.toStringAsFixed(2) ?? '0.00'}',
-                      style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                          color: primary),
-                    ),
-                    const Spacer(),
 
-                    // Approve/Reject actions
-                    if (showApproveActions && status == 'pending') ...[
-                      TextButton.icon(
-                        onPressed: () => _cancelTransfer(context, t['id']),
-                        icon: const Icon(Icons.close, size: 16),
-                        label: const Text('Reject'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.red,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 12),
-                          textStyle: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w700),
+                      // Approve/Reject actions
+                      if (widget.showApproveActions && status == 'pending') ...[
+                        TextButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _cancelTransfer(context, transferId),
+                          icon: _actionIcon(
+                            transferId: transferId,
+                            action: 'cancel',
+                            icon: Icons.close,
+                            color: Colors.red,
+                          ),
+                          label: Text(_isProcessingAction(transferId, 'cancel')
+                              ? 'Rejecting...'
+                              : 'Reject'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.red,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 12),
+                            textStyle: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton.icon(
-                        onPressed: () => _approveTransfer(context, t['id']),
-                        icon: const Icon(Icons.check, size: 16),
-                        label: const Text('Approve & Dispatch'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          elevation: 0,
-                          textStyle: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w700),
+                        ElevatedButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _approveTransfer(context, transferId),
+                          icon: _actionIcon(
+                            transferId: transferId,
+                            action: 'approve',
+                            icon: Icons.check,
+                          ),
+                          label: Text(_isProcessingAction(transferId, 'approve')
+                              ? 'Dispatching...'
+                              : 'Approve & Dispatch'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.green,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 12),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10)),
+                            elevation: 0,
+                            textStyle: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
                         ),
-                      ),
+                      ],
+
+                      // Receive action
+                      if (widget.showReceiveActions && status == 'in_transit')
+                        ElevatedButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _receiveTransfer(context, transferId),
+                          icon: _actionIcon(
+                            transferId: transferId,
+                            action: 'receive',
+                            icon: Icons.inventory,
+                          ),
+                          label: Text(_isProcessingAction(transferId, 'receive')
+                              ? 'Receiving...'
+                              : 'Mark Received'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 12),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10)),
+                            elevation: 0,
+                            textStyle: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+
+                      // Cancel action for pending/in_transit
+                      if (!widget.showApproveActions &&
+                          !widget.showReceiveActions &&
+                          (status == 'pending' || status == 'in_transit'))
+                        TextButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _cancelTransfer(context, transferId),
+                          icon: _actionIcon(
+                            transferId: transferId,
+                            action: 'cancel',
+                            icon: Icons.cancel_outlined,
+                            color: Colors.red,
+                          ),
+                          label: Text(_isProcessingAction(transferId, 'cancel')
+                              ? 'Cancelling...'
+                              : 'Cancel'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.red,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 12),
+                            textStyle: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
+                        ),
                     ],
-
-                    // Receive action
-                    if (showReceiveActions && status == 'in_transit')
-                      ElevatedButton.icon(
-                        onPressed: () => _receiveTransfer(context, t['id']),
-                        icon: const Icon(Icons.inventory, size: 16),
-                        label: const Text('Mark Received'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: primary,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          elevation: 0,
-                          textStyle: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-
-                    // Cancel action for pending/in_transit
-                    if (!showApproveActions &&
-                        !showReceiveActions &&
-                        (status == 'pending' || status == 'in_transit'))
-                      TextButton.icon(
-                        onPressed: () => _cancelTransfer(context, t['id']),
-                        icon: const Icon(Icons.cancel_outlined, size: 16),
-                        label: const Text('Cancel'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.red,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 12),
-                          textStyle: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                  ]),
+                  ),
                 ],
               ),
             ),
@@ -930,48 +1039,50 @@ class _TransferListView extends StatelessWidget {
   }
 
   Future<void> _approveTransfer(BuildContext context, String transferId) async {
+    if (!_beginProcessing(transferId, 'approve')) return;
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      await ckService.approveAndDispatch(
-          transferId: transferId, approvedBy: userEmail);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      await widget.ckService.approveAndDispatch(
+          transferId: transferId, approvedBy: widget.userEmail);
+      if (mounted) {
+        messenger.showSnackBar(const SnackBar(
           content: Text('✅ Transfer approved and dispatched!'),
           backgroundColor: Colors.green,
         ));
       }
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('⚠️ ${_cleanError(e)}'),
-          backgroundColor: Colors.red,
-          duration: const Duration(seconds: 5),
-        ));
+      if (mounted) {
+        showAppErrorDialog(context, Exception(_cleanError(e)));
       }
+    } finally {
+      _endProcessing(transferId);
     }
   }
 
   Future<void> _receiveTransfer(BuildContext context, String transferId) async {
+    if (!_beginProcessing(transferId, 'receive')) return;
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      await ckService.receiveTransfer(
-          transferId: transferId, receivedBy: userEmail);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      await widget.ckService.receiveTransfer(
+          transferId: transferId, receivedBy: widget.userEmail);
+      if (mounted) {
+        messenger.showSnackBar(const SnackBar(
           content: Text('✅ Transfer received successfully!'),
           backgroundColor: Colors.green,
         ));
       }
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('⚠️ ${_cleanError(e)}'),
-          backgroundColor: Colors.red,
-          duration: const Duration(seconds: 5),
-        ));
+      if (mounted) {
+        showAppErrorDialog(context, Exception(_cleanError(e)));
       }
+    } finally {
+      _endProcessing(transferId);
     }
   }
 
   Future<void> _cancelTransfer(BuildContext context, String transferId) async {
+    if (!_beginProcessing(transferId, 'cancel')) return;
+    final messenger = ScaffoldMessenger.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -992,24 +1103,30 @@ class _TransferListView extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted) {
+      _endProcessing(transferId);
+      return;
+    }
+    if (confirmed != true) {
+      _endProcessing(transferId);
+      return;
+    }
 
     try {
-      await ckService.cancelTransfer(
-          transferId: transferId, cancelledBy: userEmail);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      await widget.ckService.cancelTransfer(
+          transferId: transferId, cancelledBy: widget.userEmail);
+      if (mounted) {
+        messenger.showSnackBar(const SnackBar(
           content: Text('Transfer cancelled.'),
           backgroundColor: Colors.orange,
         ));
       }
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Error: $e'),
-          backgroundColor: Colors.red,
-        ));
+      if (mounted) {
+        showAppErrorDialog(context, e);
       }
+    } finally {
+      _endProcessing(transferId);
     }
   }
 
@@ -1025,8 +1142,7 @@ class _TransferListView extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
 
     // ✅ Setup Premium Modal
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -1069,14 +1185,19 @@ class _TransferListView extends StatelessWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          transfer['transferNumber'] ?? 'Transfer Details',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
-                            color: theme.textTheme.bodyLarge?.color,
+                        Expanded(
+                          child: Text(
+                            transfer['transferNumber'] ?? 'Transfer Details',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              color: theme.textTheme.bodyLarge?.color,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 12),
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 12, vertical: 6),
@@ -1203,6 +1324,8 @@ class _TransferListView extends StatelessWidget {
                                           item['itemName'] ??
                                               item['ingredientName'] ??
                                               'Unknown Item',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w700,
                                               fontSize: 15),
@@ -1230,6 +1353,8 @@ class _TransferListView extends StatelessWidget {
                                     children: [
                                       Text(
                                         '${qty.toStringAsFixed(1)} ${item['unit'] ?? ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
                                             fontWeight: FontWeight.w800,
                                             fontSize: 15),
@@ -1237,6 +1362,8 @@ class _TransferListView extends StatelessWidget {
                                       const SizedBox(height: 4),
                                       Text(
                                         'Total: QAR ${total.toStringAsFixed(2)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           fontSize: 13,
                                           color: theme.colorScheme.primary,
@@ -1381,6 +1508,37 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
   List<Map<String, dynamic>> _ingredients = [];
   List<Map<String, dynamic>> _menuItems = [];
 
+  List<Map<String, dynamic>> _uniqueById(List<Map<String, dynamic>> rows) {
+    final byId = <String, Map<String, dynamic>>{};
+    for (final row in rows) {
+      final id = (row['id'] ?? '').toString().trim();
+      if (id.isEmpty) continue;
+      byId[id] = {...row, 'id': id};
+    }
+    final values = byId.values.toList()
+      ..sort((a, b) =>
+          (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
+    return values;
+  }
+
+  Map<String, dynamic>? _branchById(String? branchId) {
+    if (branchId == null || branchId.isEmpty) return null;
+    for (final branch in _branches) {
+      if ((branch['id'] ?? '').toString() == branchId) return branch;
+    }
+    return null;
+  }
+
+  String? _safeBranchValue(
+    String? selectedId,
+    List<Map<String, dynamic>> options,
+  ) {
+    if (selectedId == null || selectedId.isEmpty) return null;
+    final count =
+        options.where((b) => (b['id'] ?? '').toString() == selectedId).length;
+    return count == 1 ? selectedId : null;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1394,14 +1552,14 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         .where('isActive', isEqualTo: true)
         .get();
     final ingredients =
-        ingredientSnap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+        ingredientSnap.docs.map((d) => {...d.data(), 'id': d.id}).toList();
     final menuItems = await widget.ckService.getMenuItems();
 
     if (mounted) {
       setState(() {
-        _branches = branches;
-        _ingredients = ingredients;
-        _menuItems = menuItems;
+        _branches = _uniqueById(branches);
+        _ingredients = _uniqueById(ingredients);
+        _menuItems = _uniqueById(menuItems);
       });
     }
   }
@@ -1420,10 +1578,55 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
+    final dialogWidth =
+        (MediaQuery.of(context).size.width - 48).clamp(320.0, 560.0);
+    final sourceOptions = _branches
+        .where((b) => (b['id'] ?? '').toString() != _destBranchId)
+        .toList();
+    final destOptions = _branches
+        .where((b) => (b['id'] ?? '').toString() != _sourceBranchId)
+        .toList();
+    final safeSourceBranchId = _safeBranchValue(_sourceBranchId, sourceOptions);
+    final safeDestBranchId = _safeBranchValue(_destBranchId, destOptions);
+    final routeInvalid = safeSourceBranchId == null ||
+        safeDestBranchId == null ||
+        _sourceBranchId == _destBranchId;
+    final transferTypeItems = SafeDropdown.uniqueItems(
+      <DropdownMenuItem<String>>[
+        DropdownMenuItem<String>(
+          value: AppConstants.transferTypeIngredient,
+          child: const Row(children: [
+            Icon(Icons.science_outlined, size: 14),
+            SizedBox(width: 6),
+            Text('Ingredient Transfer'),
+          ]),
+        ),
+        DropdownMenuItem<String>(
+          value: AppConstants.transferTypeProduction,
+          child: const Row(children: [
+            Icon(Icons.factory_outlined, size: 14),
+            SizedBox(width: 6),
+            Text('Production Distribution'),
+          ]),
+        ),
+        DropdownMenuItem<String>(
+          value: AppConstants.transferTypeBranchRequest,
+          child: const Row(children: [
+            Icon(Icons.store_mall_directory_outlined, size: 14),
+            SizedBox(width: 6),
+            Text('Branch Request'),
+          ]),
+        ),
+      ],
+    );
 
     return AlertDialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      actionsOverflowAlignment: OverflowBarAlignment.end,
+      actionsOverflowDirection: VerticalDirection.down,
       title: Row(children: [
         Icon(Icons.swap_horiz, color: primary),
         const SizedBox(width: 10),
@@ -1437,7 +1640,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         ),
       ]),
       content: SizedBox(
-        width: 560,
+        width: dialogWidth,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1452,38 +1655,20 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                       letterSpacing: 1)),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                value: _transferType,
+                value: SafeDropdown.value(
+                  _transferType,
+                  transferTypeItems,
+                  fallback: AppConstants.transferTypeIngredient,
+                ),
                 onChanged: (v) => setState(() => _transferType = v!),
+                isExpanded: true,
                 decoration: InputDecoration(
                   border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10)),
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                 ),
-                items: [
-                  DropdownMenuItem(
-                      value: AppConstants.transferTypeIngredient,
-                      child: Row(children: [
-                        const Icon(Icons.science_outlined, size: 14),
-                        const SizedBox(width: 6),
-                        const Text('Ingredient Transfer'),
-                      ])),
-                  DropdownMenuItem(
-                      value: AppConstants.transferTypeProduction,
-                      child: Row(children: [
-                        const Icon(Icons.factory_outlined, size: 14),
-                        const SizedBox(width: 6),
-                        const Text('Production Distribution'),
-                      ])),
-                  DropdownMenuItem(
-                      value: AppConstants.transferTypeBranchRequest,
-                      child: Row(children: [
-                        const Icon(Icons.store_mall_directory_outlined,
-                            size: 14),
-                        const SizedBox(width: 6),
-                        const Text('Branch Request'),
-                      ])),
-                ],
+                items: transferTypeItems,
               ),
               const SizedBox(height: 16),
 
@@ -1501,9 +1686,10 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                               letterSpacing: 1)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        value: _sourceBranchId,
+                        value: safeSourceBranchId,
                         hint: const Text('Select source'),
-                        items: _branches
+                        isExpanded: true,
+                        items: sourceOptions
                             .map((b) => DropdownMenuItem<String>(
                                   value: b['id'] as String,
                                   child: Row(children: [
@@ -1514,16 +1700,25 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                         size: 14,
                                         color: primary),
                                     const SizedBox(width: 6),
-                                    Text(b['name'] ?? ''),
+                                    Expanded(
+                                      child: Text(
+                                        b['name'] ?? '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
                                   ]),
                                 ))
                             .toList(),
                         onChanged: (v) {
-                          final branch =
-                              _branches.firstWhere((b) => b['id'] == v);
+                          final branch = _branchById(v);
                           setState(() {
                             _sourceBranchId = v;
-                            _sourceBranchName = branch['name'];
+                            _sourceBranchName = branch?['name']?.toString();
+                            if (_destBranchId == v) {
+                              _destBranchId = null;
+                              _destBranchName = null;
+                            }
                           });
                         },
                         decoration: InputDecoration(
@@ -1552,10 +1747,10 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                               letterSpacing: 1)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        value: _destBranchId,
+                        value: safeDestBranchId,
                         hint: const Text('Select destination'),
-                        items: _branches
-                            .where((b) => b['id'] != _sourceBranchId)
+                        isExpanded: true,
+                        items: destOptions
                             .map((b) => DropdownMenuItem<String>(
                                   value: b['id'] as String,
                                   child: Row(children: [
@@ -1566,16 +1761,25 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                         size: 14,
                                         color: primary),
                                     const SizedBox(width: 6),
-                                    Text(b['name'] ?? ''),
+                                    Expanded(
+                                      child: Text(
+                                        b['name'] ?? '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
                                   ]),
                                 ))
                             .toList(),
                         onChanged: (v) {
-                          final branch =
-                              _branches.firstWhere((b) => b['id'] == v);
+                          final branch = _branchById(v);
                           setState(() {
                             _destBranchId = v;
-                            _destBranchName = branch['name'];
+                            _destBranchName = branch?['name']?.toString();
+                            if (_sourceBranchId == v) {
+                              _sourceBranchId = null;
+                              _sourceBranchName = null;
+                            }
                           });
                         },
                         decoration: InputDecoration(
@@ -1689,7 +1893,8 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                             flex: 3,
                             child: isDish
                                 ? DropdownButtonFormField<String>(
-                                    value: item.menuItemId,
+                                    value: _safeBranchValue(
+                                        item.menuItemId, _menuItems),
                                     hint: const Text('Select dish',
                                         style: TextStyle(fontSize: 12)),
                                     items: _menuItems
@@ -1729,15 +1934,20 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                     ),
                                   )
                                 : DropdownButtonFormField<String>(
-                                    value: item.ingredientId,
+                                    value: _safeBranchValue(
+                                        item.ingredientId, _ingredients),
                                     hint: const Text('Select ingredient',
                                         style: TextStyle(fontSize: 12)),
                                     items: _ingredients
                                         .map((ing) => DropdownMenuItem<String>(
                                               value: ing['id'] as String,
-                                              child: Text(ing['name'] ?? '',
-                                                  style: const TextStyle(
-                                                      fontSize: 12)),
+                                              child: Text(
+                                                ing['name'] ?? '',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 12),
+                                              ),
                                             ))
                                         .toList(),
                                     onChanged: (v) {
@@ -1817,7 +2027,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
               style: TextStyle(color: theme.textTheme.bodySmall?.color)),
         ),
         ElevatedButton(
-          onPressed: _isLoading ? null : _submit,
+          onPressed: (_isLoading || routeInvalid) ? null : _submit,
           style: ElevatedButton.styleFrom(
             backgroundColor: primary,
             foregroundColor: Colors.white,
@@ -1841,44 +2051,55 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
     setState(() => _items.add(_TransferItem()));
   }
 
+  void _showError(String message) {
+    if (!mounted) return;
+    showAppErrorDialog(context, Exception(message));
+  }
+
   Future<void> _submit() async {
     if (_sourceBranchId == null || _destBranchId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Please select source and destination branches.'),
-        backgroundColor: Colors.red,
-      ));
+      _showError('Please select source and destination branches.');
+      return;
+    }
+    if (_sourceBranchId == _destBranchId) {
+      _showError('Source and destination branches must be different.');
       return;
     }
     if (_items.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Add at least one item with a valid quantity.'),
-        backgroundColor: Colors.red,
-      ));
+      _showError('Add at least one item with a valid quantity.');
+      return;
+    }
+    final sourceBranch = _branchById(_sourceBranchId);
+    final destBranch = _branchById(_destBranchId);
+    if (sourceBranch == null || destBranch == null) {
+      _showError(
+        'Selected branch is no longer available. Refresh and try again.',
+      );
+      return;
+    }
+    if (_transferType == AppConstants.transferTypeBranchRequest &&
+        sourceBranch['isCentralKitchen'] != true) {
+      _showError('Branch requests must be sourced from a central kitchen.');
+      return;
+    }
+    if (_transferType == AppConstants.transferTypeBranchRequest &&
+        destBranch['isCentralKitchen'] == true) {
+      _showError('Branch requests must be sent to a regular branch.');
       return;
     }
     for (final item in _items) {
       if (item.quantity <= 0) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('All items must have a quantity greater than 0.'),
-          backgroundColor: Colors.red,
-        ));
+        _showError('All items must have a quantity greater than 0.');
         return;
       }
       if (item.itemType == AppConstants.transferItemTypeDish &&
           item.menuItemId == null) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Please select a dish for all dish items.'),
-          backgroundColor: Colors.red,
-        ));
+        _showError('Please select a dish for all dish items.');
         return;
       }
       if (item.itemType == AppConstants.transferItemTypeIngredient &&
           item.ingredientId == null) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content:
-              Text('Please select an ingredient for all ingredient items.'),
-          backgroundColor: Colors.red,
-        ));
+        _showError('Please select an ingredient for all ingredient items.');
         return;
       }
 
@@ -1897,12 +2118,9 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         final available = onHand - reserved;
 
         if (available < item.quantity) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(
-                'Insufficient stock for "${item.itemName}": Available $available, Requested ${item.quantity}'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
-          ));
+          _showError(
+            'Insufficient stock for "${item.itemName}": Available $available, Requested ${item.quantity}',
+          );
           return;
         }
       }
@@ -1950,10 +2168,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Error: $e'),
-          backgroundColor: Colors.red,
-        ));
+        showAppErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);

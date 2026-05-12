@@ -2,6 +2,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart'; // UserScopeService
+import '../../Widgets/AppCachedImage.dart';
+import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../utils/currency_formatter.dart';
 
 class PremiumMenuItemCard extends StatelessWidget {
@@ -39,25 +41,36 @@ class PremiumMenuItemCard extends StatelessWidget {
     final variants = data['variants'] as Map? ?? {};
     final tags = data['tags'] as Map? ?? {};
 
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
     final userScope = context.read<UserScopeService>();
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        outOfStockBranches.any((b) => userScope.branchIds.contains(b));
+        userScope.branchIds.any((branchId) =>
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              branchId,
+            ) ||
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
     // Combine variant/tag count for a clean summary
     final int variantCount = variants.length;
     final int tagCount = tags.entries.where((e) => e.value == true).length;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
+            color: isDark
+                ? Colors.black.withOpacity(0.25)
+                : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -77,10 +90,14 @@ class PremiumMenuItemCard extends StatelessWidget {
                 width: double.infinity,
                 color: Colors.grey[100],
                 child: imageUrl != null && imageUrl.isNotEmpty
-                    ? Image.network(
-                        imageUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => _buildPlaceholder(),
+                    ? AppCachedImage(
+                        imageUrl: imageUrl,
+                        width: double.infinity,
+                        height: 160,
+                        fallbackIcon: Icons.fastfood_rounded,
+                        fallbackColor: Colors.grey[400],
+                        fallbackIconSize: 40,
+                        backgroundColor: Colors.grey[100],
                       )
                     : _buildPlaceholder(),
               ),
@@ -236,14 +253,18 @@ class PremiumMenuItemCard extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: isDark ? Colors.white.withOpacity(0.06) : Colors.grey[100],
+                              color: isDark
+                                  ? Colors.white.withOpacity(0.06)
+                                  : Colors.grey[100],
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               '$variantCount Options',
                               style: TextStyle(
                                   fontSize: 11,
-                                  color: isDark ? Colors.white70 : Colors.grey[700],
+                                  color: isDark
+                                      ? Colors.white70
+                                      : Colors.grey[700],
                                   fontWeight: FontWeight.w500),
                             ),
                           ),
@@ -266,7 +287,8 @@ class PremiumMenuItemCard extends StatelessWidget {
                               ),
                             ),
                           Text(
-                            CurrencyFormatter.format((hasDiscount ? discountedPrice : price)),
+                            CurrencyFormatter.format(
+                                (hasDiscount ? discountedPrice : price)),
                             style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.bold,

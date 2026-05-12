@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AccessDeniedWidget.dart';
 import '../../Widgets/Authorization.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/notification.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -17,10 +18,11 @@ import '../management/BranchManagement.dart';
 import '../promotions/PromoSettingsScreen.dart';
 import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
-import '../management/StaffManagementScreen.dart'; // ✅ Added
 import '../large/SettingsScreenLarge.dart'; // ✅ Added
 import '../management/TableManagement.dart';
 import 'IngredientsAndRecipesScreen.dart';
+import 'AggregatorSettingsScreen.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -69,18 +71,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       leading: canPop
           ? IconButton(
               onPressed: _handleBackToHome,
-              icon: const Icon(
+              icon: Icon(
                 Icons.arrow_back_rounded,
-                color: Color(0xFF8AB4F8),
+                color: Theme.of(context).colorScheme.primary,
               ),
               tooltip: 'Back to Home',
             )
           : null,
-      title: const Text(
+      title: Text(
         'Settings',
         style: TextStyle(
           fontWeight: FontWeight.bold,
-          color: Color(0xFF8AB4F8),
+          color: Theme.of(context).colorScheme.primary,
           fontSize: 24,
         ),
       ),
@@ -96,14 +98,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     // Check if logging out FIRST to prevent Access Denied flicker
     if (_isLoggingOut) {
-      return const Scaffold(
+      return Scaffold(
         body: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(color: Color(0xFF8AB4F8)),
-              SizedBox(height: 16),
-              Text("Signing out...", style: TextStyle(color: Colors.grey)),
+              CircularProgressIndicator(
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(height: 16),
+              const Text("Signing out...",
+                  style: TextStyle(color: Colors.grey)),
             ],
           ),
         ),
@@ -125,13 +129,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return Scaffold(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: _buildSettingsAppBar(),
-        body: const Center(
+        body: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(color: Color(0xFF8AB4F8)),
-              SizedBox(height: 16),
-              Text('Loading...', style: TextStyle(color: Colors.grey)),
+              CircularProgressIndicator(
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(height: 16),
+              const Text('Loading...', style: TextStyle(color: Colors.grey)),
             ],
           ),
         ),
@@ -145,13 +150,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           appBar: _buildSettingsAppBar(),
-          body: const Center(
+          body: Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                CircularProgressIndicator(color: Color(0xFF8AB4F8)),
-                SizedBox(height: 16),
-                Text('Refreshing...', style: TextStyle(color: Colors.grey)),
+                CircularProgressIndicator(
+                    color: Theme.of(context).colorScheme.primary),
+                const SizedBox(height: 16),
+                const Text('Refreshing...',
+                    style: TextStyle(color: Colors.grey)),
               ],
             ),
           ),
@@ -217,19 +224,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    // Staff Management - Super Admin only
-                    if (userScope.isSuperAdmin)
-                      _SettingsItem(
-                        icon: Icons.people_alt,
-                        title: 'Staff Management',
-                        subtitle: 'Manage team members',
-                        iconColor: const Color(0xFF8AB4F8),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (context) => const StaffManagementScreen(),
-                          ),
-                        ),
-                      ),
                     if (userScope.can(Permissions.canManageCoupons))
                       _SettingsItem(
                         icon: Icons.local_offer_rounded,
@@ -283,6 +277,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     if (userScope.isSuperAdmin)
                       _SettingsItem(
+                        icon: Icons.hub_outlined,
+                        title: 'Aggregator Setup',
+                        subtitle: 'Fees, commissions & rider mode',
+                        iconColor: Colors.teal,
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (context) =>
+                                const AggregatorSettingsScreen(),
+                          ),
+                        ),
+                      ),
+                    if (userScope.isSuperAdmin)
+                      _SettingsItem(
                         icon: Icons.blender_outlined,
                         title: 'Ingredients & Recipes',
                         subtitle: 'Manage ingredients, costs & recipes',
@@ -294,15 +301,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                  // ✅ Force Update All Clients — SuperAdmin only
-                  if (userScope.isSuperAdmin)
-                    _SettingsItem(
-                      icon: Icons.system_update_alt_rounded,
-                      title: 'Force Update All Clients',
-                      subtitle: 'Clear cache & reload for all users',
-                      iconColor: Colors.cyan,
-                      onTap: () => _showForceUpdateDialog(context),
-                    ),
+                    // ✅ Force Update All Clients — SuperAdmin only
+                    if (userScope.isSuperAdmin)
+                      _SettingsItem(
+                        icon: Icons.system_update_alt_rounded,
+                        title: 'Force Update All Clients',
+                        subtitle: 'Clear cache & reload for all users',
+                        iconColor: Colors.cyan,
+                        onTap: () => _showForceUpdateDialog(context),
+                      ),
                   ]),
                   const SizedBox(height: 24),
                 ],
@@ -325,9 +332,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         context.read<DashboardThemeService>().toggleDarkMode();
                       },
                       activeColor: Theme.of(context).colorScheme.primary,
-                      activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
-                      inactiveTrackColor: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.grey[200],
-                      trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+                      activeTrackColor: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withOpacity(
+                              Theme.of(context).brightness == Brightness.dark
+                                  ? 0.2
+                                  : 0.1),
+                      inactiveTrackColor:
+                          Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white10
+                              : Colors.grey[200],
+                      trackOutlineColor:
+                          WidgetStateProperty.all(Colors.transparent),
                     ),
                   ),
                   _SettingsItem(
@@ -398,12 +415,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
           BoxShadow(
-            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
+            color:
+                Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
             blurRadius: 20,
             offset: const Offset(0, 8),
           ),
@@ -417,13 +437,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             width: 60,
             height: 60,
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF7C4DFF), Color(0xFF8AB4F8)],
+              gradient: LinearGradient(
+                colors: [
+                  Theme.of(context).colorScheme.primary.withValues(alpha: 0.65),
+                  Theme.of(context).colorScheme.primary,
+                ],
               ),
               borderRadius: BorderRadius.circular(16),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.3),
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.3),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -485,7 +511,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    Icon(Icons.store, size: 14, color: Theme.of(context).iconTheme.color?.withOpacity(0.6)),
+                    Icon(Icons.store,
+                        size: 14,
+                        color: Theme.of(context)
+                            .iconTheme
+                            .color
+                            ?.withOpacity(0.6)),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
@@ -504,26 +535,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           );
 
-          final editButton = GestureDetector(
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (context) => const StaffManagementScreen(),
-              ),
-            ),
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.onSurface.withOpacity(0.05),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                Icons.edit_outlined,
-                size: 20,
-                color: Theme.of(context).iconTheme.color?.withOpacity(0.6),
-              ),
-            ),
-          );
-
           if (isCompact) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -536,8 +547,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Expanded(child: info),
                   ],
                 ),
-                const SizedBox(height: 16),
-                Align(alignment: Alignment.centerRight, child: editButton),
               ],
             );
           }
@@ -547,8 +556,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               avatar,
               const SizedBox(width: 16),
               Expanded(child: info),
-              const SizedBox(width: 12),
-              editButton,
             ],
           );
         },
@@ -559,7 +566,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Color _getRoleColor(String role) {
     switch (role.toLowerCase()) {
       case 'super_admin':
-        return const Color(0xFF8AB4F8);
+        return Theme.of(context).colorScheme.primary;
       case 'branch_admin':
         return Colors.blue;
       case 'manager':
@@ -582,15 +589,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildSectionTitle(String title, IconData icon) {
+    final colors = context.appColors;
     return Row(
       children: [
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+            color: colors.primary.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Icon(icon, color: const Color(0xFF8AB4F8), size: 18),
+          child: Icon(icon, color: colors.primary, size: 18),
         ),
         const SizedBox(width: 12),
         Text(
@@ -612,7 +620,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -678,7 +688,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 2),
               Text(
                 item.subtitle,
-                style: TextStyle(fontSize: 13, color: Theme.of(context).textTheme.bodySmall?.color),
+                style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).textTheme.bodySmall?.color),
                 maxLines: isCompact ? 2 : 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -778,23 +790,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget buildSectionHeader(String title, IconData icon) {
+    final colors = context.appColors;
     return Row(
       children: [
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+            color: colors.primary.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Icon(icon, color: const Color(0xFF8AB4F8), size: 20),
+          child: Icon(icon, color: colors.primary, size: 20),
         ),
         const SizedBox(width: 12),
         Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
+            color: colors.primary,
           ),
         ),
       ],
@@ -809,7 +822,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Color? iconColor,
     Color? cardColor,
   }) {
-    final effectiveIconColor = iconColor ?? const Color(0xFF8AB4F8);
+    final effectiveIconColor = iconColor ?? context.appColors.primary;
     final effectiveCardColor = cardColor ?? Colors.white;
 
     return Container(
@@ -940,7 +953,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'This will immediately clear the cache and reload the app for ALL active users.\n\nUse this after deploying a new version.',
+              'This will clear deploy caches, preserve user sign-in, and reload the app for every active web user.\n\nUse this after deploying a new version.',
             ),
             const SizedBox(height: 16),
             TextField(
@@ -960,30 +973,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           ElevatedButton.icon(
             onPressed: () async {
+              final hostContext = context;
+              final triggeredBy =
+                  hostContext.read<UserScopeService>().userIdentifier;
+              final reason = reasonController.text.trim().isNotEmpty
+                  ? reasonController.text.trim()
+                  : 'App updated';
               Navigator.pop(ctx);
               try {
-                final userScope = context.read<UserScopeService>();
                 await AppUpdateService().triggerForceUpdate(
-                  triggeredBy: userScope.userIdentifier,
-                  reason: reasonController.text.trim().isNotEmpty
-                      ? reasonController.text.trim()
-                      : 'App updated',
+                  triggeredBy: triggeredBy,
+                  reason: reason,
                 );
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
+                if (hostContext.mounted) {
+                  ScaffoldMessenger.of(hostContext).showSnackBar(
                     const SnackBar(
-                      content: Text('✅ Force update triggered for all clients!'),
+                      content:
+                          Text('Force update triggered for active clients.'),
                       backgroundColor: Colors.green,
                     ),
                   );
                 }
               } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('❌ Failed to trigger update: $e'),
-                      backgroundColor: Colors.red,
-                    ),
+                if (AppErrorDialog.isFirebaseShutdownNoise(e)) return;
+                if (hostContext.mounted) {
+                  showAppErrorDialog(
+                    hostContext,
+                    Exception('Failed to trigger update: $e'),
                   );
                 }
               }
@@ -992,6 +1008,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             label: const Text('Trigger Update'),
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.cyan,
+              foregroundColor: Colors.white,
             ),
           ),
         ],
@@ -1083,7 +1100,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
 
       if (hasMultipleBranches) {
         // SuperAdmin with multiple branches - load only their assigned branches
-        final branchIds = widget.userScope.branchIds;
+        final branchIds = widget.userScope.branchIds.toSet().toList();
         final List<Map<String, dynamic>> loadedBranches = [];
 
         for (final branchId in branchIds) {
@@ -1188,7 +1205,8 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF8AB4F8),
+                  backgroundColor: Theme.of(context).colorScheme.primary,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
                 ),
               ),
             ],
@@ -1242,9 +1260,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
     } catch (e) {
       debugPrint('Error in toggle status: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, e);
       }
       setState(() => _isToggling = false);
     }
@@ -1287,9 +1303,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
     } catch (e) {
       debugPrint('Error toggling status: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, e);
       }
     } finally {
       setState(() => _isToggling = false);
@@ -1298,7 +1312,11 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
 
   void _onBranchChanged(String? branchId) {
     if (branchId == null) return;
-    final branch = _branches.firstWhere((b) => b['id'] == branchId);
+    final branch = _branches.firstWhere(
+      (b) => b['id'] == branchId,
+      orElse: () => const <String, dynamic>{},
+    );
+    if (branch.isEmpty) return;
     setState(() {
       _selectedBranchId = branchId;
       _isOpen = branch['isOpen'] ?? false;
@@ -1335,12 +1353,12 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                   color: _isOpen ? Colors.green : Colors.red,
                 ),
                 const SizedBox(width: 12),
-                const Text(
+                Text(
                   'Restaurant Status',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF8AB4F8),
+                    color: Theme.of(context).colorScheme.primary,
                   ),
                 ),
               ],
@@ -1349,39 +1367,57 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
 
             // Branch selector for SuperAdmin
             if (widget.userScope.isSuperAdmin && _branches.length > 1) ...[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: Colors.grey[100],
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.grey.shade300),
-                ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: _selectedBranchId,
-                    isExpanded: true,
-                    icon: const Icon(Icons.keyboard_arrow_down),
-                    items: _branches.map((branch) {
-                      final branchIsOpen = branch['isOpen'] ?? false;
-                      return DropdownMenuItem<String>(
-                        value: branch['id'],
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.circle,
-                              size: 10,
-                              color: branchIsOpen ? Colors.green : Colors.red,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(branch['name']),
-                          ],
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: _onBranchChanged,
+              Builder(builder: (context) {
+                final uniqueBranches = {
+                  for (final branch in _branches)
+                    (branch['id'] ?? '').toString(): branch,
+                }..remove('');
+                final branchOptions = uniqueBranches.values.toList();
+                final safeSelectedBranchId =
+                    branchOptions.any((b) => b['id'] == _selectedBranchId)
+                        ? _selectedBranchId
+                        : (branchOptions.isNotEmpty
+                            ? branchOptions.first['id'] as String?
+                            : null);
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.grey[100],
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.grey.shade300),
                   ),
-                ),
-              ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: safeSelectedBranchId,
+                      isExpanded: true,
+                      icon: const Icon(Icons.keyboard_arrow_down),
+                      items: branchOptions.map((branch) {
+                        final branchIsOpen = branch['isOpen'] ?? false;
+                        return DropdownMenuItem<String>(
+                          value: branch['id'],
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.circle,
+                                size: 10,
+                                color: branchIsOpen ? Colors.green : Colors.red,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  branch['name'] ?? branch['id'] ?? '',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: _onBranchChanged,
+                    ),
+                  ),
+                );
+              }),
               const SizedBox(height: 16),
             ],
 

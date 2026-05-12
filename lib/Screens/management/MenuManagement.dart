@@ -6,14 +6,18 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'BranchManagement.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../main.dart';
-import '../../utils/responsive_helper.dart'; 
+import '../../utils/responsive_helper.dart';
 import '../large/MenuManagementScreenLarge.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
+import '../../Widgets/SafeDropdown.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
 
 class InventoryScreen extends StatefulWidget {
@@ -84,7 +88,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                     _showAddMenuItemDialog(context);
                   }
                 },
-                tooltip: _tabController.index == 0 ? 'Add Category' : 'Add Item',
+                tooltip:
+                    _tabController.index == 0 ? 'Add Category' : 'Add Item',
               ),
             ),
         ],
@@ -98,7 +103,9 @@ class _InventoryScreenState extends State<InventoryScreen>
           tabs: const [
             Tab(icon: Icon(Icons.category_outlined), text: 'Categories'),
             Tab(icon: Icon(Icons.restaurant_menu_outlined), text: 'Menu Items'),
-            Tab(icon: Icon(Icons.trending_up, color: Colors.purple), text: 'Trending'),
+            Tab(
+                icon: Icon(Icons.trending_up, color: Colors.purple),
+                text: 'Trending'),
           ],
         ),
       ),
@@ -399,11 +406,7 @@ class _CategoriesTabState extends State<_CategoriesTab> {
         }
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Failed to delete: $e'),
-                backgroundColor: Colors.red),
-          );
+          showAppErrorDialog(context, Exception('Failed to delete: $e'));
         }
       }
     }
@@ -570,7 +573,7 @@ class _CategoryCard extends StatelessWidget {
                                     );
                                   }
                                 },
-                                activeThumbColor: Colors.green,
+                                activeColor: Colors.green,
                                 inactiveThumbColor: Colors.red,
                                 inactiveTrackColor: Colors.red.withOpacity(0.5),
                               ),
@@ -953,7 +956,8 @@ class _CategoryCard extends StatelessWidget {
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF8AB4F8),
                                 side: BorderSide(
-                                    color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+                                    color: const Color(0xFF8AB4F8)
+                                        .withOpacity(0.5)),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -1322,11 +1326,7 @@ class _MenuItemsTabState extends State<_MenuItemsTab> {
         }
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Failed to delete: $e'),
-                backgroundColor: Colors.red),
-          );
+          showAppErrorDialog(context, Exception('Failed to delete: $e'));
         }
       }
     }
@@ -1402,11 +1402,18 @@ class _MenuItemCard extends StatelessWidget {
     final variants = data['variants'] as Map? ?? {};
     final tags = data['tags'] as Map? ?? {};
 
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
     final userScope = context.read<UserScopeService>();
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        outOfStockBranches.any((b) => userScope.branchIds.contains(b));
+        userScope.branchIds.any((branchId) =>
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              branchId,
+            ) ||
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
 
     return Container(
       decoration: BoxDecoration(
@@ -1547,7 +1554,8 @@ class _MenuItemCard extends StatelessWidget {
                         Row(
                           children: [
                             Text(
-                              CurrencyFormatter.format((hasDiscount ? discountedPrice : price)),
+                              CurrencyFormatter.format(
+                                  (hasDiscount ? discountedPrice : price)),
                               style: TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
@@ -1688,7 +1696,7 @@ class _MenuItemCard extends StatelessWidget {
                             value: isAvailable,
                             onChanged:
                                 (v) {}, // Dummy callback for size matching
-                            activeThumbColor: Colors.transparent,
+                            activeColor: Colors.transparent,
                             inactiveThumbColor: Colors.transparent,
                             inactiveTrackColor: Colors.transparent,
                           ),
@@ -1753,7 +1761,7 @@ class _MenuItemCard extends StatelessWidget {
                             );
                           }
                         },
-                        activeThumbColor: Colors.green,
+                        activeColor: Colors.green,
                         inactiveThumbColor: Colors.red,
                         inactiveTrackColor: Colors.red.withOpacity(0.5),
                       ),
@@ -1773,8 +1781,8 @@ class _MenuItemCard extends StatelessWidget {
                     onPressed: () => _showMenuItemDetails(context),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFF8AB4F8),
-                      side:
-                          BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+                      side: BorderSide(
+                          color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -1835,11 +1843,18 @@ class _MenuItemCard extends StatelessWidget {
             ? branchIds.map((id) => id.toString()).join(', ')
             : 'Not assigned';
 
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
     final userScope = context.read<UserScopeService>();
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        outOfStockBranches.any((b) => userScope.branchIds.contains(b));
+        userScope.branchIds.any((branchId) =>
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              branchId,
+            ) ||
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
     showDialog(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -2014,7 +2029,9 @@ class _MenuItemCard extends StatelessWidget {
                                     ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    CurrencyFormatter.format((data['price'] as num? ?? 0.0).toDouble()),
+                                    CurrencyFormatter.format(
+                                        (data['price'] as num? ?? 0.0)
+                                            .toDouble()),
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 18,
@@ -2217,12 +2234,14 @@ class _MenuItemCard extends StatelessWidget {
                                       horizontal: 12, vertical: 6),
                                   decoration: BoxDecoration(
                                     color: isActive
-                                        ? const Color(0xFF8AB4F8).withOpacity(0.1)
+                                        ? const Color(0xFF8AB4F8)
+                                            .withOpacity(0.1)
                                         : Colors.grey[200],
                                     borderRadius: BorderRadius.circular(16),
                                     border: Border.all(
                                       color: isActive
-                                          ? const Color(0xFF8AB4F8).withOpacity(0.3)
+                                          ? const Color(0xFF8AB4F8)
+                                              .withOpacity(0.3)
                                           : Colors.grey.withOpacity(0.3),
                                     ),
                                   ),
@@ -2258,7 +2277,8 @@ class _MenuItemCard extends StatelessWidget {
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF8AB4F8),
                                 side: BorderSide(
-                                    color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+                                    color: const Color(0xFF8AB4F8)
+                                        .withOpacity(0.5)),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -2482,7 +2502,8 @@ class _CategoryDialogState extends State<_CategoryDialog> {
       }
     } else {
       // ✅ CRITICAL FIX: Safe null handling for branchId
-      final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId =
+          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       if (branchId == null) {
         if (!mounted) return;
         _showError('No branch assigned. Please contact administrator.');
@@ -2524,18 +2545,7 @@ class _CategoryDialogState extends State<_CategoryDialog> {
   }
 
   void _showError(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: Colors.red,
-        content: Row(
-          children: [
-            const Icon(Icons.error_outline, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-      ),
-    );
+    showAppErrorDialog(context, Exception(message));
   }
 
   void _showSuccess(String message) {
@@ -2599,11 +2609,9 @@ class _CategoryDialogState extends State<_CategoryDialog> {
     } catch (e) {
       if (mounted) {
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to upload image: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to upload image: $e'),
         );
       }
       return null;
@@ -2634,16 +2642,18 @@ class _CategoryDialogState extends State<_CategoryDialog> {
   }
 
   Future<void> _uploadMenuImage() async {
-    final url = await pickAndUploadWebP(
+    final result = await ImageUploadService().pickCompressAndUploadImage(
       context: context,
       storageFolder: 'menu_categories',
-      quality: 90,
-      minWidth: 800,
-      minHeight: 800,
+      filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
+      quality: 82,
+      maxWidth: 1200,
+      maxHeight: 1200,
+      maxFileSizeBytes: 1200 * 1024,
     );
-    if (url != null) {
-      setState(() => _imageUrlController.text = url);
-      _showSuccess('Image uploaded successfully!');
+    if (result != null) {
+      setState(() => _imageUrlController.text = result.downloadUrl);
+      _showSuccess('Image compressed and uploaded successfully!');
     }
   }
 
@@ -2815,7 +2825,9 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                                     ),
                                   ),
                                   Text(
-                                    userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'Not assigned',
+                                    userScope.branchIds.isNotEmpty
+                                        ? userScope.branchIds.first
+                                        : 'Not assigned',
                                     style: TextStyle(
                                       color: Colors.blue[600],
                                       fontSize: 14,
@@ -2943,6 +2955,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   late bool _isAvailable;
   late bool _isPopular;
   late bool _isOutOfStock;
+  bool _isAutoOutOfStock = false;
+  String? _autoOutOfStockReason;
   late bool _isHealthy;
   late bool _isSpicy;
   late bool _isVeg;
@@ -2950,6 +2964,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   String? _selectedCategoryId;
   late List<String> _selectedBranchIds;
   bool _isLoading = false;
+
+  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
 
   // Sales data
   List<double> _weeklySalesData = List.filled(7, 0.0);
@@ -3055,11 +3071,24 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     });
 
     final userScope = context.read<UserScopeService>();
-    final currentBranch = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
-    _isOutOfStock =
-        currentBranch != null && outOfStockBranches.contains(currentBranch);
+    final currentBranch =
+        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    _isOutOfStock = currentBranch != null &&
+        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _isAutoOutOfStock = currentBranch != null &&
+        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _autoOutOfStockReason = currentBranch != null
+        ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
+            data,
+            currentBranch,
+          )
+        : null;
 
     // Load existing recipe link
     _linkedRecipeId = data['recipeId'] as String?;
@@ -3099,9 +3128,12 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     try {
       final now = DateTime.now();
       final weekAgoDate = now.subtract(const Duration(days: 6));
-      final weekAgo = DateTime(weekAgoDate.year, weekAgoDate.month, weekAgoDate.day);
-      final snap = await FirebaseFirestore.instance.collection('orders')
-          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(weekAgo))
+      final weekAgo =
+          DateTime(weekAgoDate.year, weekAgoDate.month, weekAgoDate.day);
+      final snap = await FirebaseFirestore.instance
+          .collection('orders')
+          .where('timestamp',
+              isGreaterThanOrEqualTo: Timestamp.fromDate(weekAgo))
           .get();
       final sales = List.filled(7, 0.0);
       for (var doc in snap.docs) {
@@ -3109,7 +3141,10 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         final items = data['items'] as List<dynamic>? ?? [];
         if (data['timestamp'] == null) continue;
         final createdAt = (data['timestamp'] as Timestamp).toDate();
-        final dayDiff = now.difference(DateTime(createdAt.year, createdAt.month, createdAt.day)).inDays;
+        final dayDiff = now
+            .difference(
+                DateTime(createdAt.year, createdAt.month, createdAt.day))
+            .inDays;
         if (dayDiff >= 0 && dayDiff < 7) {
           for (var item in items) {
             if (item['menuItemId'] == widget.doc!.id) {
@@ -3153,8 +3188,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       if (recipe != null && mounted) {
         setState(() {
           _ingredientLines = List.from(recipe.ingredients);
-          _instructions = recipe.instructions.isNotEmpty 
-              ? List.from(recipe.instructions) 
+          _instructions = recipe.instructions.isNotEmpty
+              ? List.from(recipe.instructions)
               : [''];
           _recalcLiveRecipeCost();
         });
@@ -3167,15 +3202,26 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   void _recalcLiveRecipeCost() {
     double cost = 0.0;
     for (final line in _ingredientLines) {
-      final ingredient = _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
+      final ingredient =
+          _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
       if (ingredient != null) {
-        cost += ingredient.costPerUnit * line.quantity;
+        double qty = line.quantity;
+        final lineUnit = line.unit.trim();
+        final ingUnit = ingredient.unit.trim();
+        if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
+          final converted =
+              IngredientService.convertUnit(qty, lineUnit, ingUnit);
+          if (converted == null) continue;
+          qty = converted;
+        }
+        cost += ingredient.costPerUnit * qty;
       }
     }
     setState(() {
       _liveRecipeCost = cost;
       final currentPrice = double.tryParse(_priceController.text) ?? 0.0;
-      _foodCostPct = (currentPrice > 0 && cost > 0) ? (cost / currentPrice) * 100 : 0.0;
+      _foodCostPct =
+          (currentPrice > 0 && cost > 0) ? (cost / currentPrice) * 100 : 0.0;
     });
   }
 
@@ -3234,7 +3280,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       }
     } else {
       // ✅ CRITICAL FIX: Safe null handling for branchId
-      final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId =
+          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       if (branchId == null) {
         if (!mounted) return;
         _showError('No branch assigned. Please contact administrator.');
@@ -3291,13 +3338,17 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     try {
       // ── Handle Recipe saving/updating ──
       String? finalRecipeId = _linkedRecipeId;
-      if (_ingredientLines.isNotEmpty || _instructions.any((s) => s.trim().isNotEmpty)) {
-        final cleanInstructions = _instructions.where((s) => s.trim().isNotEmpty).toList();
-        final cleanIngredients = _ingredientLines.where((l) => l.ingredientId.isNotEmpty).toList();
+      if (_ingredientLines.isNotEmpty ||
+          _instructions.any((s) => s.trim().isNotEmpty)) {
+        final cleanInstructions =
+            _instructions.where((s) => s.trim().isNotEmpty).toList();
+        final cleanIngredients =
+            _ingredientLines.where((l) => l.ingredientId.isNotEmpty).toList();
 
         if (cleanInstructions.isNotEmpty || cleanIngredients.isNotEmpty) {
           if (finalRecipeId != null) {
-            final existingRecipe = await _recipeService.getRecipe(finalRecipeId);
+            final existingRecipe =
+                await _recipeService.getRecipe(finalRecipeId);
             if (existingRecipe != null) {
               final updatedRecipe = existingRecipe.copyWith(
                 branchIds: branchIdsToSave,
@@ -3348,14 +3399,12 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         // âœ… CRITICAL FIX: Atomic Stock Updates
         // If we are editing and have a valid branch context, we add atomic operations
         // to the update map instead of overwriting the whole array.
-        if (userScope.branchIds.isNotEmpty) {
-          if (_isOutOfStock) {
-            data['outOfStockBranches'] =
-                FieldValue.arrayUnion([userScope.branchIds.first]);
-          } else {
-            data['outOfStockBranches'] =
-                FieldValue.arrayRemove([userScope.branchIds.first]);
-          }
+        if (branchIdsToSave.isNotEmpty) {
+          data.addAll(MenuItemStockAssessmentService.manualOutOfStockUpdate(
+            branchIds: branchIdsToSave,
+            isOutOfStock: _isOutOfStock,
+            updatedBy: userScope.userIdentifier,
+          ));
         }
 
         await db.collection('menu_items').doc(widget.doc!.id).update(data);
@@ -3363,17 +3412,31 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       } else {
         // For CREATE, we use the list logic because there is no document to race against.
         // If we are creating as a specific branch admin (and marking it OOS immediately):
-        final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
-        if (_isOutOfStock && branchId != null) {
-          data['outOfStockBranches'] = [branchId];
-        } else {
-          data['outOfStockBranches'] = [];
-        }
+        data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(
+          branchIds: branchIdsToSave,
+          isOutOfStock: _isOutOfStock,
+          updatedBy: userScope.userIdentifier,
+        ));
 
         final customId = _nameController.text.trim();
         await db.collection('menu_items').doc(customId).set(data);
         _showSuccess('Menu item added successfully!');
       }
+
+      // Auto-link the category to the selected branches
+      if (_selectedCategoryId != null && branchIdsToSave.isNotEmpty) {
+        try {
+          await db
+              .collection('menu_categories')
+              .doc(_selectedCategoryId)
+              .update({
+            'branchIds': FieldValue.arrayUnion(branchIdsToSave),
+          });
+        } catch (e) {
+          debugPrint('Could not auto-link category: $e');
+        }
+      }
+
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       _showError('Error saving menu item: $e');
@@ -3384,18 +3447,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
   void _showError(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: Colors.red,
-        content: Row(
-          children: [
-            const Icon(Icons.error_outline, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-      ),
-    );
+    showAppErrorDialog(context, Exception(message));
   }
 
   void _showSuccess(String message) {
@@ -3460,11 +3512,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     } catch (e) {
       if (mounted) {
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to upload image: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to upload image: $e'),
         );
       }
       return null;
@@ -3495,19 +3545,22 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   }
 
   Future<void> _uploadMenuImage() async {
-    final url = await pickAndUploadWebP(
+    final result = await ImageUploadService().pickCompressAndUploadImage(
       context: context,
       storageFolder: 'menu_items',
-      quality: 90,
-      minWidth: 1200,
-      minHeight: 1200,
+      filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
+      quality: 82,
+      maxWidth: 1400,
+      maxHeight: 1400,
+      maxFileSizeBytes: 1200 * 1024,
     );
-    if (url != null) {
+    if (result != null) {
       if (!mounted) return;
-      setState(() => _imageUrlController.text = url);
-      _showSuccess('Image uploaded successfully!');
+      setState(() => _imageUrlController.text = result.downloadUrl);
+      _showSuccess('Image compressed and uploaded successfully!');
     }
   }
+
   Widget _sectionLabel(String label) {
     return Row(
       children: [
@@ -3515,7 +3568,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
           width: 4,
           height: 18,
           decoration: BoxDecoration(
-              color: const Color(0xFF8AB4F8), borderRadius: BorderRadius.circular(2)),
+              color: const Color(0xFF8AB4F8),
+              borderRadius: BorderRadius.circular(2)),
         ),
         const SizedBox(width: 10),
         Text(label,
@@ -3539,9 +3593,11 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         ),
         child: Column(
           children: [
-            Icon(Icons.inventory_2_outlined, color: Colors.grey.shade400, size: 32),
+            Icon(Icons.inventory_2_outlined,
+                color: Colors.grey.shade400, size: 32),
             const SizedBox(height: 12),
-            Text('No ingredients added yet.', style: TextStyle(color: Colors.grey.shade600)),
+            Text('No ingredients added yet.',
+                style: TextStyle(color: Colors.grey.shade600)),
           ],
         ),
       );
@@ -3554,7 +3610,20 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   }
 
   Widget _buildIngredientRow(int idx, RecipeIngredientLine line) {
-    final selectedIngredient = _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
+    final selectedIngredient =
+        _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
+    final ingredientItems = SafeDropdown.uniqueItems(
+      _allIngredients.map(
+        (i) => DropdownMenuItem<String>(
+          value: i.id,
+          child: Text(i.name, overflow: TextOverflow.ellipsis),
+        ),
+      ),
+    );
+    final safeIngredientId = SafeDropdown.value(
+      line.ingredientId.isNotEmpty ? line.ingredientId : null,
+      ingredientItems,
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -3569,30 +3638,38 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
           Row(
             children: [
               Container(
-                width: 28, height: 28,
+                width: 28,
+                height: 28,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(color: const Color(0xFF8AB4F8).withOpacity(0.1), shape: BoxShape.circle),
-                child: Text('${idx + 1}', style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 12)),
+                decoration: BoxDecoration(
+                    color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                    shape: BoxShape.circle),
+                child: Text('${idx + 1}',
+                    style: const TextStyle(
+                        color: Color(0xFF8AB4F8),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12)),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  initialValue: line.ingredientId.isNotEmpty ? line.ingredientId : null,
-                  hint: const Text('Select Ingredient', style: TextStyle(fontSize: 13)),
+                  value: safeIngredientId,
+                  hint: const Text('Select Ingredient',
+                      style: TextStyle(fontSize: 13)),
                   isExpanded: true,
                   style: const TextStyle(fontSize: 13, color: Colors.black87),
                   decoration: InputDecoration(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8)),
                     isDense: true,
                   ),
-                  items: _allIngredients.map((i) => DropdownMenuItem(
-                    value: i.id,
-                    child: Text(i.name, overflow: TextOverflow.ellipsis),
-                  )).toList(),
+                  items: ingredientItems,
                   onChanged: (newId) {
                     if (newId == null) return;
-                    final ing = _allIngredients.where((i) => i.id == newId).firstOrNull;
+                    final ing =
+                        _allIngredients.where((i) => i.id == newId).firstOrNull;
                     if (ing == null) return;
                     setState(() {
                       _ingredientLines[idx] = line.copyWith(
@@ -3606,7 +3683,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 ),
               ),
               IconButton(
-                icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                icon: const Icon(Icons.delete_outline,
+                    color: Colors.red, size: 20),
                 onPressed: () {
                   setState(() {
                     _ingredientLines.removeAt(idx);
@@ -3623,13 +3701,17 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
               SizedBox(
                 width: 100,
                 child: TextFormField(
-                  initialValue: line.quantity > 0 ? line.quantity.toString() : '',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  initialValue:
+                      line.quantity > 0 ? line.quantity.toString() : '',
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
                   style: const TextStyle(fontSize: 13),
                   decoration: InputDecoration(
                     labelText: 'Quantity',
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8)),
                     isDense: true,
                   ),
                   onChanged: (v) {
@@ -3642,7 +3724,11 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              Text(selectedIngredient?.unit ?? line.unit, style: TextStyle(color: Colors.grey[600], fontSize: 12)),
+              Text(
+                  line.unit.trim().isNotEmpty
+                      ? line.unit
+                      : (selectedIngredient?.unit ?? ''),
+                  style: TextStyle(color: Colors.grey[600], fontSize: 12)),
             ],
           ),
         ],
@@ -3653,7 +3739,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   Widget _buildInstructionsList() {
     return Column(
       children: List.generate(_instructions.length, (idx) {
-        return _buildInstructionRow(idx, _instructions[idx], key: ValueKey('step_$idx'));
+        return _buildInstructionRow(idx, _instructions[idx],
+            key: ValueKey('step_$idx'));
       }),
     );
   }
@@ -3672,10 +3759,17 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 26, height: 26,
+            width: 26,
+            height: 26,
             alignment: Alignment.center,
-            decoration: BoxDecoration(color: const Color(0xFF8AB4F8).withOpacity(0.1), shape: BoxShape.circle),
-            child: Text('${idx + 1}', style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 11)),
+            decoration: BoxDecoration(
+                color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                shape: BoxShape.circle),
+            child: Text('${idx + 1}',
+                style: const TextStyle(
+                    color: Color(0xFF8AB4F8),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11)),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -3693,7 +3787,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
             ),
           ),
           IconButton(
-            icon: const Icon(Icons.remove_circle_outline, color: Colors.grey, size: 18),
+            icon: const Icon(Icons.remove_circle_outline,
+                color: Colors.grey, size: 18),
             onPressed: () => setState(() => _instructions.removeAt(idx)),
           ),
         ],
@@ -3731,7 +3826,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     return FilterChip(
                       selected: isSelected,
                       label: Text(label),
-                      avatar: Icon(alg['icon'] as IconData, color: alg['color'] as Color, size: 16),
+                      avatar: Icon(alg['icon'] as IconData,
+                          color: alg['color'] as Color, size: 16),
                       onSelected: (val) {
                         setStateDialog(() {
                           if (val) {
@@ -3747,7 +3843,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 ),
               ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Done')),
               ],
             );
           },
@@ -3780,7 +3878,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                       fontSize: 14,
                       fontWeight: FontWeight.w600)),
               IconButton(
-                  icon: const Icon(Icons.edit, size: 16, color: Color(0xFF8AB4F8)),
+                  icon: const Icon(Icons.edit,
+                      size: 16, color: Color(0xFF8AB4F8)),
                   onPressed: _showAllergenDialog),
             ],
           ),
@@ -3821,7 +3920,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
   Widget _buildInventoryForecastCard() {
     final userScope = context.watch<UserScopeService>();
-    final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'default';
+    final branchId =
+        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'default';
     final hasRecipe = _ingredientLines.isNotEmpty;
 
     int? maxServings;
@@ -3835,10 +3935,27 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         if (ingredient == null) continue;
 
         double recipeQty = line.quantity;
-        final int possible =
-            recipeQty > 0 ? (ingredient.getStock(branchId) / recipeQty).floor() : 0;
-        
-        Color statusColor = possible <= 0 ? Colors.red : (possible <= 5 ? Colors.orange : Colors.green);
+        var unitMismatch = false;
+        if (line.unit.isNotEmpty &&
+            ingredient.unit.isNotEmpty &&
+            line.unit != ingredient.unit) {
+          final converted = IngredientService.convertUnit(
+              recipeQty, line.unit, ingredient.unit);
+          if (converted != null) {
+            recipeQty = converted;
+          } else {
+            unitMismatch = true;
+          }
+        }
+        final int possible = recipeQty > 0
+            ? (unitMismatch
+                ? 0
+                : (ingredient.getStock(branchId) / recipeQty).floor())
+            : 0;
+
+        Color statusColor = possible <= 0
+            ? Colors.red
+            : (possible <= 5 ? Colors.orange : Colors.green);
 
         forecastRows.add({
           'name': ingredient.name,
@@ -3878,35 +3995,66 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: (maxServings != null && maxServings > 0 ? Colors.green : Colors.red).withOpacity(0.08),
+                color: (maxServings != null && maxServings > 0
+                        ? Colors.green
+                        : Colors.red)
+                    .withOpacity(0.08),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: (maxServings != null && maxServings > 0 ? Colors.green : Colors.red).withOpacity(0.3)),
+                border: Border.all(
+                    color: (maxServings != null && maxServings > 0
+                            ? Colors.green
+                            : Colors.red)
+                        .withOpacity(0.3)),
               ),
               child: Row(
                 children: [
-                  Icon(maxServings != null && maxServings > 0 ? Icons.restaurant : Icons.warning, 
-                      color: maxServings != null && maxServings > 0 ? Colors.green : Colors.red, size: 18),
+                  Icon(
+                      maxServings != null && maxServings > 0
+                          ? Icons.restaurant
+                          : Icons.warning,
+                      color: maxServings != null && maxServings > 0
+                          ? Colors.green
+                          : Colors.red,
+                      size: 18),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text('Can make ${maxServings ?? 0} more servings',
-                        style: TextStyle(color: (maxServings != null && maxServings > 0 ? Colors.green : Colors.red).shade800, 
-                        fontWeight: FontWeight.bold, fontSize: 13)),
+                        style: TextStyle(
+                            color: (maxServings != null && maxServings > 0
+                                    ? Colors.green
+                                    : Colors.red)
+                                .shade800,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13)),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 12),
             ...forecastRows.take(3).map((row) => Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                children: [
-                  Container(width: 8, height: 8, decoration: BoxDecoration(color: row['statusColor'], shape: BoxShape.circle)),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(row['name'], style: const TextStyle(fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  Text('${row['possible']}x', style: TextStyle(color: row['statusColor'], fontSize: 11, fontWeight: FontWeight.bold)),
-                ],
-              ),
-            )),
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                              color: row['statusColor'],
+                              shape: BoxShape.circle)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Text(row['name'],
+                              style: const TextStyle(fontSize: 12),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis)),
+                      Text('${row['possible']}x',
+                          style: TextStyle(
+                              color: row['statusColor'],
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                )),
           ],
         ],
       ),
@@ -3945,14 +4093,23 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                       fontWeight: FontWeight.w600)),
               if (hasData)
                 Text('${totalSales.toStringAsFixed(0)} sold',
-                    style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold)),
+                    style: const TextStyle(
+                        color: Colors.green,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold)),
             ],
           ),
           const SizedBox(height: 16),
           if (_isLoadingSales)
-            const SizedBox(height: 80, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+            const SizedBox(
+                height: 80,
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
           else if (!hasData)
-            const SizedBox(height: 80, child: Center(child: Text('No recent sales data.', style: TextStyle(color: Colors.grey, fontSize: 12))))
+            const SizedBox(
+                height: 80,
+                child: Center(
+                    child: Text('No recent sales data.',
+                        style: TextStyle(color: Colors.grey, fontSize: 12))))
           else ...[
             SizedBox(
               height: 80,
@@ -3960,7 +4117,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: List.generate(7, (i) {
-                  final h = maxSale > 0 ? (_weeklySalesData[i] / maxSale).clamp(0.05, 1.0) : 0.05;
+                  final h = maxSale > 0
+                      ? (_weeklySalesData[i] / maxSale).clamp(0.05, 1.0)
+                      : 0.05;
                   return Expanded(
                     child: Container(
                       margin: const EdgeInsets.symmetric(horizontal: 2),
@@ -3969,8 +4128,10 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                         alignment: Alignment.bottomCenter,
                         child: Container(
                           decoration: BoxDecoration(
-                            color: const Color(0xFF8AB4F8).withOpacity(h > 0.8 ? 1.0 : 0.4),
-                            borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                            color: const Color(0xFF8AB4F8)
+                                .withOpacity(h > 0.8 ? 1.0 : 0.4),
+                            borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(3)),
                           ),
                         ),
                       ),
@@ -3983,7 +4144,11 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: dayLabels
-                  .map((l) => Expanded(child: Center(child: Text(l, style: const TextStyle(color: Colors.grey, fontSize: 10)))))
+                  .map((l) => Expanded(
+                      child: Center(
+                          child: Text(l,
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 10)))))
                   .toList(),
             ),
           ],
@@ -4162,7 +4327,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         title: Row(
           children: [
             Icon(icon,
-                size: 20, color: value ? const Color(0xFF8AB4F8) : Colors.grey[600]),
+                size: 20,
+                color: value ? const Color(0xFF8AB4F8) : Colors.grey[600]),
             const SizedBox(width: 8),
             Text(
               title,
@@ -4450,7 +4616,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: DropdownButtonFormField<int>(
-                            initialValue: _preparationTime,
+                            value: _preparationTime,
                             decoration: const InputDecoration(
                               labelText: 'Prep Time *',
                               border: OutlineInputBorder(),
@@ -4610,7 +4776,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 12, vertical: 6),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                                      color: const Color(0xFF8AB4F8)
+                                          .withOpacity(0.1),
                                       borderRadius: BorderRadius.circular(16),
                                       border: Border.all(
                                           color: const Color(0xFF8AB4F8)
@@ -4656,7 +4823,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                     ),
                                   ),
                                   Text(
-                                    userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'Not assigned',
+                                    userScope.branchIds.isNotEmpty
+                                        ? userScope.branchIds.first
+                                        : 'Not assigned',
                                     style: TextStyle(
                                       color: Colors.blue[600],
                                       fontSize: 14,
@@ -4808,13 +4977,17 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: _isOutOfStock
-                                  ? Colors.orange[50]
+                              color: _effectiveOutOfStock
+                                  ? (_isAutoOutOfStock
+                                      ? Colors.red[50]
+                                      : Colors.orange[50])
                                   : Colors.grey[50],
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
-                                color: _isOutOfStock
-                                    ? Colors.orange
+                                color: _effectiveOutOfStock
+                                    ? (_isAutoOutOfStock
+                                        ? Colors.red
+                                        : Colors.orange)
                                     : Colors.grey[300]!,
                               ),
                             ),
@@ -4824,8 +4997,10 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                 children: [
                                   Icon(
                                     Icons.inventory_2,
-                                    color: _isOutOfStock
-                                        ? Colors.orange
+                                    color: _effectiveOutOfStock
+                                        ? (_isAutoOutOfStock
+                                            ? Colors.red
+                                            : Colors.orange)
                                         : Colors.grey[600],
                                     size: 20,
                                   ),
@@ -4839,30 +5014,57 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                           'Out of Stock',
                                           style: TextStyle(
                                             fontWeight: FontWeight.w600,
-                                            color: _isOutOfStock
-                                                ? Colors.orange
+                                            color: _effectiveOutOfStock
+                                                ? (_isAutoOutOfStock
+                                                    ? Colors.red
+                                                    : Colors.orange)
                                                 : Colors.grey[800],
                                           ),
                                         ),
                                         Text(
-                                          _isOutOfStock
-                                              ? 'This item will be hidden from ${userScope.branchIds.isNotEmpty ? userScope.branchIds.first : "current branch"}'
-                                              : 'Item is available for order',
+                                          _isAutoOutOfStock
+                                              ? (_autoOutOfStockReason
+                                                          ?.isNotEmpty ==
+                                                      true
+                                                  ? 'Auto: $_autoOutOfStockReason'
+                                                  : 'Auto: ingredient stock is blocking this dish')
+                                              : _isOutOfStock
+                                                  ? 'This item will be hidden from ${userScope.branchIds.isNotEmpty ? userScope.branchIds.first : "current branch"}'
+                                                  : 'Item is available for order',
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: _isOutOfStock
-                                                ? Colors.orange[700]
+                                            color: _effectiveOutOfStock
+                                                ? (_isAutoOutOfStock
+                                                    ? Colors.red[700]
+                                                    : Colors.orange[700])
                                                 : Colors.grey[600],
                                           ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ],
                                     ),
                                   ),
                                 ],
                               ),
-                              value: _isOutOfStock,
-                              onChanged: (val) =>
-                                  setState(() => _isOutOfStock = val),
+                              value: _effectiveOutOfStock,
+                              onChanged: (val) {
+                                if (!val && _isAutoOutOfStock) {
+                                  final hadManualOverride = _isOutOfStock;
+                                  setState(() => _isOutOfStock = false);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        hadManualOverride
+                                            ? 'Manual override removed. This dish will stay out of stock until ingredients are restocked.'
+                                            : 'This dish is controlled by ingredient stock. Restock the ingredient to make it available.',
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                setState(() => _isOutOfStock = val);
+                              },
                               activeColor: Colors.orange,
                             ),
                           ),
@@ -4879,11 +5081,15 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _buildSectionHeader('Recipe & Ingredients', Icons.restaurant_menu),
+                  _buildSectionHeader(
+                      'Recipe & Ingredients', Icons.restaurant_menu),
                   TextButton.icon(
-                    onPressed: _loadingRecipes ? null : () => _showRecipePickerDialog(),
+                    onPressed: _loadingRecipes
+                        ? null
+                        : () => _showRecipePickerDialog(),
                     icon: const Icon(Icons.link, size: 16),
-                    label: const Text('Link Existing', style: TextStyle(fontSize: 12)),
+                    label: const Text('Link Existing',
+                        style: TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
@@ -4891,7 +5097,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 Padding(
                   padding: const EdgeInsets.only(top: 8, bottom: 16),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
                       color: Colors.deepPurple.shade50,
                       borderRadius: BorderRadius.circular(8),
@@ -4899,12 +5106,21 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.link, color: Color(0xFF8AB4F8), size: 16),
+                        const Icon(Icons.link,
+                            color: Color(0xFF8AB4F8), size: 16),
                         const SizedBox(width: 8),
-                        const Text('Linked to: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                        Expanded(child: Text(_linkedRecipeName!, style: const TextStyle(fontSize: 12, color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold))),
+                        const Text('Linked to: ',
+                            style: TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.w600)),
+                        Expanded(
+                            child: Text(_linkedRecipeName!,
+                                style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF8AB4F8),
+                                    fontWeight: FontWeight.bold))),
                         IconButton(
-                          icon: const Icon(Icons.link_off, size: 16, color: Colors.red),
+                          icon: const Icon(Icons.link_off,
+                              size: 16, color: Colors.red),
                           onPressed: () => setState(() {
                             _linkedRecipeId = null;
                             _linkedRecipeName = null;
@@ -4917,14 +5133,14 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     ),
                   ),
                 ),
-              
+
               const SizedBox(height: 16),
               _sectionLabel('Ingredients'),
               const SizedBox(height: 12),
-              _loadingIngredients 
-                ? const Center(child: CircularProgressIndicator())
-                : _buildIngredientTable(),
-              
+              _loadingIngredients
+                  ? const Center(child: CircularProgressIndicator())
+                  : _buildIngredientTable(),
+
               const SizedBox(height: 12),
               TextButton.icon(
                 onPressed: () {
@@ -4938,43 +5154,62 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                   });
                 },
                 icon: const Icon(Icons.add_circle_outline, size: 18),
-                label: const Text('Add Ingredient', style: TextStyle(fontSize: 13)),
+                label: const Text('Add Ingredient',
+                    style: TextStyle(fontSize: 13)),
               ),
 
               const SizedBox(height: 24),
               _sectionLabel('Preparation Steps'),
               const SizedBox(height: 12),
               _buildInstructionsList(),
-              
+
               const SizedBox(height: 12),
               TextButton.icon(
                 onPressed: () => setState(() => _instructions.add('')),
                 icon: const Icon(Icons.add_task, size: 18),
                 label: const Text('Add Step', style: TextStyle(fontSize: 13)),
               ),
-              
+
               if (_foodCostPct > 0) ...[
                 const SizedBox(height: 16),
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: _foodCostPct > 35 ? Colors.red.shade50 : Colors.green.shade50,
+                    color: _foodCostPct > 35
+                        ? Colors.red.shade50
+                        : Colors.green.shade50,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: _foodCostPct > 35 ? Colors.red.shade100 : Colors.green.shade100),
+                    border: Border.all(
+                        color: _foodCostPct > 35
+                            ? Colors.red.shade100
+                            : Colors.green.shade100),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.analytics_outlined, size: 18, color: _foodCostPct > 35 ? Colors.red : Colors.green),
+                      Icon(Icons.analytics_outlined,
+                          size: 18,
+                          color: _foodCostPct > 35 ? Colors.red : Colors.green),
                       const SizedBox(width: 12),
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Est. Food Cost', style: TextStyle(fontSize: 11, color: Colors.grey[600])),
-                          Text('${_foodCostPct.toStringAsFixed(1)}%', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: _foodCostPct > 35 ? Colors.red : Colors.green)),
+                          Text('Est. Food Cost',
+                              style: TextStyle(
+                                  fontSize: 11, color: Colors.grey[600])),
+                          Text('${_foodCostPct.toStringAsFixed(1)}%',
+                              style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: _foodCostPct > 35
+                                      ? Colors.red
+                                      : Colors.green)),
                         ],
                       ),
                       const Spacer(),
-                      Text('Margin: ${(100 - _foodCostPct).toStringAsFixed(1)}%', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      Text(
+                          'Margin: ${(100 - _foodCostPct).toStringAsFixed(1)}%',
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w600)),
                     ],
                   ),
                 ),
@@ -5062,27 +5297,28 @@ class _CategoryDropdown extends StatelessWidget {
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
-        final items = snapshot.data!.docs.map((doc) {
+        final items = SafeDropdown.uniqueItems(snapshot.data!.docs.map((doc) {
           final data = doc.data() as Map<String, dynamic>;
           return DropdownMenuItem<String>(
             value: doc.id,
             child: Text(data['name'] ?? '...'),
           );
-        }).toList();
+        }));
+        final dropdownItems = [
+          const DropdownMenuItem<String>(
+              value: null, child: Text('Select a category')),
+          ...items,
+        ];
 
         return DropdownButtonFormField<String>(
-          initialValue: selectedId,
+          value: SafeDropdown.value(selectedId, dropdownItems),
           decoration: const InputDecoration(
             labelText: 'Category *',
             border: OutlineInputBorder(),
             filled: true,
             fillColor: Colors.white,
           ),
-          items: [
-            const DropdownMenuItem(
-                value: null, child: Text('Select a category')),
-            ...items,
-          ],
+          items: dropdownItems,
           onChanged: onChanged,
           validator: (val) => val == null ? 'Category is required' : null,
         );

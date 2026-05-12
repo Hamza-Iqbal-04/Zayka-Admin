@@ -9,15 +9,24 @@ import 'WasteEntryScreenLarge.dart';
 import 'WasteHistoryScreen.dart';
 import 'WasteLoggingScannerScreen.dart';
 import '../../utils/currency_formatter.dart';
+import '../../theme/app_theme_tokens.dart';
 
-// ─── Theme Colors (deepPurple-based to match app theme) ─────────────────────
+// ─── Theme Colors ───────────────────────────────────────────────────────────
 class _WColors {
-  static Color background(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
-  static Color surface(BuildContext context) => Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
-  static Color border(BuildContext context) => Theme.of(context).dividerColor;
-  static Color primary(BuildContext context) => const Color(0xFF4A148C);
-  static Color textMain(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.color ?? const Color(0xFF1E293B);
-  static Color textMuted(BuildContext context) => Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6) ?? const Color(0xFF64748B);
+  static Color background(BuildContext context) =>
+      context.appColors.pageBackground;
+  static Color surface(BuildContext context) => context.appColors.surface;
+  static Color surfaceSubtle(BuildContext context) =>
+      context.appColors.surfaceSubtle;
+  static Color border(BuildContext context) => context.appColors.border;
+  static Color primary(BuildContext context) => context.appColors.primary;
+  static Color onPrimary(BuildContext context) => context.appColors.onPrimary;
+  static Color textMain(BuildContext context) => context.appColors.textPrimary;
+  static Color textMuted(BuildContext context) => context.appColors.textMuted;
+  static Color success(BuildContext context) => context.appColors.success;
+  static Color warning(BuildContext context) => context.appColors.warning;
+  static Color danger(BuildContext context) => context.appColors.danger;
+  static Color info(BuildContext context) => context.appColors.info;
 }
 
 class WasteDashboardScreen extends StatefulWidget {
@@ -47,7 +56,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     } else if (preset == 'this_month') {
       setState(() {
         _datePreset = preset;
-        _range = DateTimeRange(start: DateTime(now.year, now.month, 1), end: todayEnd);
+        _range = DateTimeRange(
+            start: DateTime(now.year, now.month, 1), end: todayEnd);
       });
     } else if (preset == 'today') {
       setState(() {
@@ -57,12 +67,15 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     } else if (preset == 'last7') {
       setState(() {
         _datePreset = preset;
-        _range = DateTimeRange(start: todayStart.subtract(const Duration(days: 6)), end: todayEnd);
+        _range = DateTimeRange(
+            start: todayStart.subtract(const Duration(days: 6)), end: todayEnd);
       });
     } else if (preset == 'last30') {
       setState(() {
         _datePreset = preset;
-        _range = DateTimeRange(start: todayStart.subtract(const Duration(days: 29)), end: todayEnd);
+        _range = DateTimeRange(
+            start: todayStart.subtract(const Duration(days: 29)),
+            end: todayEnd);
       });
     } else if (preset == 'custom') {
       final picked = await showDateRangePicker(
@@ -79,9 +92,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       } else {
         // User cancelled, keep previous preset or revert to this_month
         if (_range == null) {
-           setState(() => _datePreset = 'all');
+          setState(() => _datePreset = 'all');
         } else {
-           setState(() => _datePreset = 'custom');
+          setState(() => _datePreset = 'custom');
         }
       }
     }
@@ -115,7 +128,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           return Center(
             child: Text(
               'Failed to load waste data: ${snapshot.error}',
-              style: const TextStyle(color: Colors.red),
+              style: TextStyle(color: _WColors.danger(context)),
             ),
           );
         }
@@ -125,11 +138,22 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.store_mall_directory_outlined, size: 64, color: _WColors.primary(context).withOpacity(0.5)),
+                Icon(
+                  Icons.store_mall_directory_outlined,
+                  size: 64,
+                  color: _WColors.primary(context).withValues(alpha: 0.5),
+                ),
                 const SizedBox(height: 16),
-                Text('No Branch Selected', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: _WColors.textMain(context))),
+                Text('No Branch Selected',
+                    style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: _WColors.textMain(context))),
                 const SizedBox(height: 8),
-                Text('Please select one or more branches from the top menu to view waste data.', style: TextStyle(color: _WColors.textMuted(context))),
+                Text(
+                  'Please select one or more branches from the top menu to view waste data.',
+                  style: TextStyle(color: _WColors.textMuted(context)),
+                ),
               ],
             ),
           );
@@ -138,19 +162,22 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         final entries = snapshot.data ?? [];
         final now = DateTime.now();
         DateTime startCurrent = DateTime(now.year, now.month, 1);
-        DateTime endCurrent = DateTime(now.year, now.month, now.day, 23, 59, 59);
-        
+        DateTime endCurrent =
+            DateTime(now.year, now.month, now.day, 23, 59, 59);
+
         // Define baseline ranges
         if (_range != null) {
           startCurrent = _range!.start;
           endCurrent = _range!.end;
         } else if (_datePreset == 'all') {
-           // For 'all time', let's say "startCurrent" is 10 years ago so everything matches current period
-           startCurrent = DateTime(now.year - 10);
+          // For 'all time', let's say "startCurrent" is 10 years ago so everything matches current period
+          startCurrent = DateTime(now.year - 10);
         }
 
         // Calculate a 'previous' period of equal length for comparison Delta
-        final rangeDurationDays = endCurrent.difference(startCurrent).inDays > 0 ? endCurrent.difference(startCurrent).inDays : 1;
+        final rangeDurationDays = endCurrent.difference(startCurrent).inDays > 0
+            ? endCurrent.difference(startCurrent).inDays
+            : 1;
         final endPrev = startCurrent.subtract(const Duration(seconds: 1));
         final startPrev = endPrev.subtract(Duration(days: rangeDurationDays));
 
@@ -159,7 +186,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           if (dt == null) return false;
           return !dt.isBefore(startCurrent) && !dt.isAfter(endCurrent);
         }).toList();
-        
+
         final prevWindow = entries.where((e) {
           final dt = (e['wasteDate'] as Timestamp?)?.toDate();
           if (dt == null) return false;
@@ -174,11 +201,14 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         final reasonBreakdown = _groupByReason(currentWindow);
         final trendPoints = _buildTrendData(currentWindow, mode: _trendMode);
         final topItems = _topItems(currentWindow);
-        final recent = entries.where((e) {
-           final dt = (e['wasteDate'] as Timestamp?)?.toDate();
-           if (dt == null) return false;
-           return !dt.isBefore(startCurrent) && !dt.isAfter(endCurrent);
-        }).take(5).toList();
+        final recent = entries
+            .where((e) {
+              final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+              if (dt == null) return false;
+              return !dt.isBefore(startCurrent) && !dt.isAfter(endCurrent);
+            })
+            .take(5)
+            .toList();
 
         return ListView(
           padding: const EdgeInsets.all(24),
@@ -192,7 +222,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                     color: _WColors.surface(context),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Icon(Icons.analytics_outlined, color: _WColors.primary(context), size: 22),
+                  child: Icon(Icons.analytics_outlined,
+                      color: _WColors.primary(context), size: 22),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -202,14 +233,17 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                       Text(
                         'Waste Management & Analytics',
                         style: TextStyle(
-                          fontSize: 22, fontWeight: FontWeight.w900, color: _WColors.textMain(context),
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          color: _WColors.textMain(context),
                           letterSpacing: -0.3,
                         ),
                       ),
                       SizedBox(height: 2),
                       Text(
                         'Track food waste, monitor costs, and optimize kitchen efficiency.',
-                        style: TextStyle(fontSize: 12, color: _WColors.textMuted(context)),
+                        style: TextStyle(
+                            fontSize: 12, color: _WColors.textMuted(context)),
                       ),
                     ],
                   ),
@@ -219,11 +253,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   width: 170,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+                    color: _WColors.surfaceSubtle(context),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
-                    ),
+                    border: Border.all(color: _WColors.border(context)),
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: DropdownButtonHideUnderline(
@@ -231,14 +263,21 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                       value: _datePreset,
                       isExpanded: true,
                       icon: const Icon(Icons.calendar_today, size: 16),
-                      style: TextStyle(fontSize: 13, color: _WColors.textMain(context), fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                          fontSize: 13,
+                          color: _WColors.textMain(context),
+                          fontWeight: FontWeight.w500),
                       items: const [
-                        DropdownMenuItem(value: 'this_month', child: Text('This Month')),
+                        DropdownMenuItem(
+                            value: 'this_month', child: Text('This Month')),
                         DropdownMenuItem(value: 'today', child: Text('Today')),
-                        DropdownMenuItem(value: 'last7', child: Text('Last 7 Days')),
-                        DropdownMenuItem(value: 'last30', child: Text('Last 30 Days')),
+                        DropdownMenuItem(
+                            value: 'last7', child: Text('Last 7 Days')),
+                        DropdownMenuItem(
+                            value: 'last30', child: Text('Last 30 Days')),
                         DropdownMenuItem(value: 'all', child: Text('All Time')),
-                        DropdownMenuItem(value: 'custom', child: Text('Custom Range')),
+                        DropdownMenuItem(
+                            value: 'custom', child: Text('Custom Range')),
                       ],
                       onChanged: (v) => _applyDatePreset(v ?? 'this_month'),
                     ),
@@ -249,7 +288,11 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   Text(
                     '${_range!.start.toLocal().toString().split(' ').first}\n${_range!.end.toLocal().toString().split(' ').first}',
                     textAlign: TextAlign.right,
-                    style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 12),
+                    style: TextStyle(
+                      color: _WColors.primary(context),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ],
@@ -257,34 +300,47 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
             const SizedBox(height: 20),
 
             // ─── KPI Cards ───────────────────────────────────────
-            _kpiRow(currentLoss: currentLoss, deltaPct: deltaPct, count: currentWindow.length),
+            _kpiRow(
+                currentLoss: currentLoss,
+                deltaPct: deltaPct,
+                count: currentWindow.length),
             const SizedBox(height: 20),
 
             // ─── Recent Entries Table ────────────────────────────
             _card(
               title: 'Recent Waste Entries',
               trailing: TextButton(
-                onPressed: () => Navigator.of(context, rootNavigator: true).push(
+                onPressed: () =>
+                    Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute(builder: (_) => const WasteHistoryScreen()),
                 ),
-                child: Text('View All History', style: TextStyle(color: _WColors.primary(context), fontWeight: FontWeight.w600, fontSize: 13)),
+                child: Text('View All History',
+                    style: TextStyle(
+                        color: _WColors.primary(context),
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13)),
               ),
               child: recent.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text('No recent waste entries.', style: TextStyle(color: _WColors.textMuted(context))),
+                      child: Text('No recent waste entries.',
+                          style: TextStyle(color: _WColors.textMuted(context))),
                     )
                   : Column(
                       children: recent.map((e) {
                         final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
-                        final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+                        final loss =
+                            (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
                         final dt = (e['wasteDate'] as Timestamp?)?.toDate();
                         final reason = (e['reason'] ?? '').toString();
                         return Container(
                           padding: const EdgeInsets.symmetric(vertical: 10),
                           decoration: BoxDecoration(
                             border: Border(
-                              bottom: BorderSide(color: _WColors.border(context).withOpacity(0.6)),
+                              bottom: BorderSide(
+                                color: _WColors.border(context)
+                                    .withValues(alpha: 0.6),
+                              ),
                             ),
                           ),
                           child: Row(
@@ -297,13 +353,22 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                     Text(
                                       (e['itemName'] ?? '').toString(),
                                       style: TextStyle(
-                                        fontSize: 13, fontWeight: FontWeight.w600, color: _WColors.textMain(context),
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: _WColors.textMain(context),
                                       ),
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      dt?.toLocal().toString().split('.').first ?? '-',
-                                      style: TextStyle(fontSize: 12, color: _WColors.textMuted(context)),
+                                      dt
+                                              ?.toLocal()
+                                              .toString()
+                                              .split('.')
+                                              .first ??
+                                          '-',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: _WColors.textMuted(context)),
                                     ),
                                   ],
                                 ),
@@ -312,7 +377,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                 flex: 1,
                                 child: Text(
                                   qty.toStringAsFixed(1),
-                                  style: TextStyle(fontSize: 13, color: _WColors.textMain(context)),
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      color: _WColors.textMain(context)),
                                 ),
                               ),
                               Expanded(
@@ -325,7 +392,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                   CurrencyFormatter.format(loss),
                                   textAlign: TextAlign.right,
                                   style: TextStyle(
-                                    fontSize: 13, fontWeight: FontWeight.bold, color: _WColors.textMain(context),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: _WColors.textMain(context),
                                   ),
                                 ),
                               ),
@@ -346,21 +415,28 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                 child: trendPoints.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: Text('No trend data.', style: TextStyle(color: _WColors.textMuted(context))),
+                        child: Text('No trend data.',
+                            style:
+                                TextStyle(color: _WColors.textMuted(context))),
                       )
                     : SizedBox(
                         height: 240,
                         child: SfCartesianChart(
                           plotAreaBorderWidth: 0,
                           primaryXAxis: CategoryAxis(
-                            labelStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 12),
+                            labelStyle: TextStyle(
+                                color: _WColors.textMuted(context),
+                                fontSize: 12),
                             majorGridLines: const MajorGridLines(width: 0),
                             axisLine: AxisLine(color: _WColors.border(context)),
                           ),
                           primaryYAxis: NumericAxis(
-                            labelStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 12),
+                            labelStyle: TextStyle(
+                                color: _WColors.textMuted(context),
+                                fontSize: 12),
                             majorGridLines: MajorGridLines(
-                              color: _WColors.border(context).withOpacity(0.5),
+                              color: _WColors.border(context)
+                                  .withValues(alpha: 0.5),
                               dashArray: const [4, 4],
                             ),
                             axisLine: const AxisLine(width: 0),
@@ -371,7 +447,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               xValueMapper: (p, _) => p.label,
                               yValueMapper: (p, _) => p.value,
                               color: _WColors.primary(context),
-                              borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+                              borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(4)),
                               width: 0.6,
                             ),
                           ],
@@ -384,7 +461,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                 child: reasonBreakdown.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: Text('No data this month.', style: TextStyle(color: _WColors.textMuted(context))),
+                        child: Text('No data this month.',
+                            style:
+                                TextStyle(color: _WColors.textMuted(context))),
                       )
                     : Column(
                         children: [
@@ -395,7 +474,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               legend: Legend(
                                 isVisible: true,
                                 position: LegendPosition.bottom,
-                                textStyle: TextStyle(color: _WColors.textMuted(context), fontSize: 12),
+                                textStyle: TextStyle(
+                                    color: _WColors.textMuted(context),
+                                    fontSize: 12),
                               ),
                               series: <CircularSeries>[
                                 DoughnutSeries<_ReasonPoint, String>(
@@ -406,9 +487,12 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                   pointColorMapper: (p, i) => _reasonColor(i),
                                   dataLabelSettings: DataLabelSettings(
                                     isVisible: true,
-                                    textStyle: const TextStyle(color: Colors.white, fontSize: 12),
-                                    labelPosition: ChartDataLabelPosition.outside,
-                                    connectorLineSettings: ConnectorLineSettings(
+                                    textStyle: const TextStyle(
+                                        color: Colors.white, fontSize: 12),
+                                    labelPosition:
+                                        ChartDataLabelPosition.outside,
+                                    connectorLineSettings:
+                                        ConnectorLineSettings(
                                       color: _WColors.border(context),
                                     ),
                                   ),
@@ -442,7 +526,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
               child: topItems.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text('No items this month.', style: TextStyle(color: _WColors.textMuted(context))),
+                      child: Text('No items this month.',
+                          style: TextStyle(color: _WColors.textMuted(context))),
                     )
                   : Column(
                       children: topItems.asMap().entries.map((entry) {
@@ -452,22 +537,31 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                           padding: const EdgeInsets.symmetric(vertical: 10),
                           decoration: BoxDecoration(
                             border: idx < topItems.length - 1
-                                ? Border(bottom: BorderSide(color: _WColors.border(context).withOpacity(0.5)))
+                                ? Border(
+                                    bottom: BorderSide(
+                                      color: _WColors.border(context)
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                  )
                                 : null,
                           ),
                           child: Row(
                             children: [
                               Container(
-                                width: 28, height: 28,
+                                width: 28,
+                                height: 28,
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
-                                  color: _WColors.primary(context).withOpacity(0.12),
+                                  color: _WColors.primary(context)
+                                      .withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
                                   '${idx + 1}',
                                   style: TextStyle(
-                                    color: _WColors.primary(context), fontWeight: FontWeight.bold, fontSize: 12,
+                                    color: _WColors.primary(context),
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
                                   ),
                                 ),
                               ),
@@ -475,17 +569,26 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               Expanded(
                                 child: Text(
                                   e.itemName,
-                                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _WColors.textMain(context)),
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: _WColors.textMain(context)),
                                 ),
                               ),
                               Text(
                                 e.quantity.toStringAsFixed(1),
-                                style: TextStyle(fontSize: 12, color: _WColors.textMuted(context)),
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: _WColors.textMuted(context)),
                               ),
                               const SizedBox(width: 14),
                               Text(
                                 CurrencyFormatter.format(e.loss),
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.red),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: _WColors.danger(context),
+                                ),
                               ),
                             ],
                           ),
@@ -502,8 +605,10 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      onTap: () => Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(builder: (_) => const WasteHistoryScreen()),
+                      onTap: () =>
+                          Navigator.of(context, rootNavigator: true).push(
+                        MaterialPageRoute(
+                            builder: (_) => const WasteHistoryScreen()),
                       ),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
@@ -515,9 +620,14 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.history, size: 18, color: _WColors.primary(context)),
+                            Icon(Icons.history,
+                                size: 18, color: _WColors.primary(context)),
                             const SizedBox(width: 8),
-                            Text('View History', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _WColors.primary(context))),
+                            Text('View History',
+                                style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: _WColors.primary(context))),
                           ],
                         ),
                       ),
@@ -529,8 +639,10 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      onTap: () => Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(builder: (_) => const WasteEntryScreenLarge()),
+                      onTap: () =>
+                          Navigator.of(context, rootNavigator: true).push(
+                        MaterialPageRoute(
+                            builder: (_) => const WasteEntryScreenLarge()),
                       ),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
@@ -538,14 +650,28 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                         decoration: BoxDecoration(
                           color: _WColors.primary(context),
                           borderRadius: BorderRadius.circular(10),
-                          boxShadow: [BoxShadow(color: _WColors.primary(context).withOpacity(0.3), blurRadius: 12)],
+                          boxShadow: [
+                            BoxShadow(
+                              color: _WColors.primary(context)
+                                  .withValues(alpha: 0.3),
+                              blurRadius: 12,
+                            ),
+                          ],
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(Icons.add_rounded, size: 18, color: Colors.white),
+                            Icon(Icons.add_rounded,
+                                size: 18, color: _WColors.onPrimary(context)),
                             const SizedBox(width: 8),
-                            const Text('Log Waste', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
+                            Text(
+                              'Log Waste',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: _WColors.onPrimary(context),
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -557,23 +683,37 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      onTap: () => Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(builder: (_) => const WasteLoggingScannerScreen()),
+                      onTap: () =>
+                          Navigator.of(context, rootNavigator: true).push(
+                        MaterialPageRoute(
+                            builder: (_) => const WasteLoggingScannerScreen()),
                       ),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         decoration: BoxDecoration(
-                          color: Colors.red.shade50,
+                          color:
+                              _WColors.danger(context).withValues(alpha: 0.08),
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.red.shade200),
+                          border: Border.all(
+                            color: _WColors.danger(context)
+                                .withValues(alpha: 0.24),
+                          ),
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.qr_code_scanner, size: 18, color: Colors.red),
-                            SizedBox(width: 8),
-                            Text('Scan Waste 🔫', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)),
+                            Icon(Icons.qr_code_scanner,
+                                size: 18, color: _WColors.danger(context)),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Scan Waste',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: _WColors.danger(context),
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -603,17 +743,23 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: sel ? _WColors.primary(context) : _WColors.primary(context).withOpacity(0.2),
+                color: sel
+                    ? _WColors.primary(context)
+                    : _WColors.primary(context).withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: sel ? _WColors.primary(context) : _WColors.primary(context).withOpacity(0.2),
+                  color: sel
+                      ? _WColors.primary(context)
+                      : _WColors.primary(context).withValues(alpha: 0.2),
                 ),
               ),
               child: Text(
                 mode[0].toUpperCase() + mode.substring(1),
                 style: TextStyle(
                   fontSize: 12,
-                  color: sel ? Colors.white : _WColors.primary(context),
+                  color: sel
+                      ? _WColors.onPrimary(context)
+                      : _WColors.primary(context),
                   fontWeight: sel ? FontWeight.bold : FontWeight.w500,
                 ),
               ),
@@ -630,18 +776,18 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       case 'expired / spoilage':
       case 'expired':
       case 'spoilage':
-        color = Colors.red;
+        color = _WColors.danger(context);
         break;
       case 'preparation error':
       case 'prep error':
-        color = Colors.orange;
+        color = _WColors.warning(context);
         break;
       case 'spilled / dropped':
       case 'spilled':
-        color = Colors.blue;
+        color = _WColors.info(context);
         break;
       case 'customer return':
-        color = Colors.amber;
+        color = _WColors.warning(context);
         break;
       default:
         color = _WColors.textMuted(context);
@@ -649,12 +795,13 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
         reason,
-        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: color),
+        style:
+            TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: color),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -662,7 +809,14 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   }
 
   Color _reasonColor(int index) {
-    final palette = [const Color(0xFF4A148C), const Color(0xFF4A148C).withOpacity(0.7), const Color(0xFF25254A), Colors.red, Colors.orange];
+    final primary = _WColors.primary(context);
+    final palette = [
+      primary,
+      primary.withValues(alpha: 0.72),
+      _WColors.info(context),
+      _WColors.danger(context),
+      _WColors.warning(context),
+    ];
     return palette[index % palette.length];
   }
 
@@ -678,8 +832,11 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           child: _kpiCard(
             title: 'This Month Loss',
             value: CurrencyFormatter.format(currentLoss),
-            subtitle: '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs last month',
-            color: improving ? Colors.green : Colors.red,
+            subtitle:
+                '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs last month',
+            color: improving
+                ? _WColors.success(context)
+                : _WColors.danger(context),
             icon: Icons.trending_down,
           ),
         ),
@@ -704,13 +861,14 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required Color color,
     required IconData icon,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = _WColors.surface(context);
+    final glassBorder = _WColors.border(context);
     final premiumShadow = [
       BoxShadow(
-        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-        blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+        color: context.appColors.shadow,
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
       ),
     ];
     return Container(
@@ -718,7 +876,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: isDark ? glassBorder : color.withOpacity(0.15), width: 1),
+        border: Border.all(color: glassBorder, width: 1),
         boxShadow: premiumShadow,
       ),
       child: Column(
@@ -727,25 +885,32 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: color.withOpacity(0.10),
+              color: color.withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(icon, color: color, size: 20),
           ),
           const SizedBox(height: 16),
-          Text(title, style: TextStyle(
-            color: _WColors.textMuted(context),
-            fontSize: 11,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.5,
-          )),
+          Text(title,
+              style: TextStyle(
+                color: _WColors.textMuted(context),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.5,
+              )),
           const SizedBox(height: 4),
           Text(
             value,
-            style: TextStyle(color: color, fontWeight: FontWeight.w900, fontSize: 28, letterSpacing: -1.0),
+            style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w900,
+                fontSize: 28,
+                letterSpacing: -1.0),
           ),
           const SizedBox(height: 4),
-          Text(subtitle, style: TextStyle(color: _WColors.textMuted(context), fontSize: 12)),
+          Text(subtitle,
+              style:
+                  TextStyle(color: _WColors.textMuted(context), fontSize: 12)),
         ],
       ),
     );
@@ -756,9 +921,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required Widget child,
     Widget? trailing,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = _WColors.surface(context);
+    final glassBorder = _WColors.border(context);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -767,8 +931,10 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-            blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
+            color: context.appColors.shadow,
+            blurRadius: 32,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -780,7 +946,10 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
               Expanded(
                 child: Text(
                   title,
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: _WColors.textMain(context)),
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18,
+                      color: _WColors.textMain(context)),
                 ),
               ),
               if (trailing != null) trailing,

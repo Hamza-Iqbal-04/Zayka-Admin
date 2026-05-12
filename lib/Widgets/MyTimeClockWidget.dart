@@ -2,7 +2,10 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../Widgets/AttendanceErrorDialog.dart';
 import '../Widgets/BranchFilterService.dart';
+import '../Widgets/TimeUtils.dart';
+import '../services/firestore_index_logger.dart';
 import '../services/staff/staff_service.dart';
 import '../main.dart'; // For UserScopeService
 
@@ -80,11 +83,9 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
 
     final clockInBranchIds = _resolveClockInBranchIds(userScope, branchFilter);
     if (clockInBranchIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No branch is assigned to this account.'),
-          backgroundColor: Colors.red,
-        ),
+      await showAttendanceErrorDialog(
+        context,
+        Exception('No branch is assigned for this attendance action.'),
       );
       return;
     }
@@ -101,14 +102,14 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                 : userScope.userIdentifier,
         branchIds: clockInBranchIds,
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      FirestoreIndexLogger.logIfMissingIndex(
+        e,
+        operation: 'MyTimeClockWidget.clockIn',
+        stackTrace: stackTrace,
+      );
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) {
@@ -129,12 +130,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
       await staffService.clockOut(docId);
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        await showAttendanceErrorDialog(context, e);
       }
     } finally {
       if (mounted) {
@@ -264,6 +260,65 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     );
   }
 
+  Widget _buildCompletedTodayChip(
+    BuildContext context,
+    Map<String, dynamic> data,
+  ) {
+    final clockOut = data['clockOut'] as Timestamp?;
+    final label = clockOut == null
+        ? 'CLOCKED OUT TODAY'
+        : 'CLOCKED OUT ${_formatClockTime(clockOut.toDate())}';
+    return Material(
+      color: Colors.transparent,
+      child: Tooltip(
+        message:
+            'Attendance is already completed for today. Use Attendance > Regularize to edit this record.',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: () => showAttendanceErrorDialog(
+            context,
+            Exception('already has a completed attendance record'),
+          ),
+          child: Container(
+            key: const ValueKey('time-clock-completed'),
+            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.blueGrey.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(20),
+              border:
+                  Border.all(color: Colors.blueGrey.withValues(alpha: 0.28)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.check_circle_outline,
+                    color: Colors.blueGrey, size: 16),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.blueGrey,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatClockTime(DateTime value) {
+    final qatarTime = TimeUtils.getRestaurantTime(value);
+    final hour = qatarTime.hour % 12 == 0 ? 12 : qatarTime.hour % 12;
+    final minute = qatarTime.minute.toString().padLeft(2, '0');
+    final suffix = qatarTime.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$minute $suffix';
+  }
+
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
@@ -277,6 +332,14 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
         staffId: userScope.userIdentifier,
       ),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          FirestoreIndexLogger.logIfMissingIndex(
+            snapshot.error,
+            operation: 'MyTimeClockWidget.todayAttendanceStream',
+            stackTrace: snapshot.stackTrace,
+          );
+        }
+
         if (snapshot.connectionState == ConnectionState.waiting &&
             !snapshot.hasData) {
           return _buildLoadingIndicator();
@@ -284,11 +347,17 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
 
         final docs = snapshot.data?.docs ?? const [];
         DocumentSnapshot? activeRecord;
+        DocumentSnapshot? completedTodayRecord;
         for (final doc in docs) {
           final data = doc.data() as Map<String, dynamic>;
           if (data['clockIn'] != null && data['clockOut'] == null) {
             activeRecord = doc;
             break;
+          }
+          if (data['clockIn'] != null &&
+              data['clockOut'] != null &&
+              data['status'] != 'rejected') {
+            completedTodayRecord ??= doc;
           }
         }
 
@@ -313,6 +382,19 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
               ),
             );
           }
+        }
+
+        if (completedTodayRecord != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _stopTimer();
+          });
+          return AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: _buildCompletedTodayChip(
+              context,
+              completedTodayRecord.data() as Map<String, dynamic>,
+            ),
+          );
         }
 
         WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -1,0 +1,1645 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../Models/IngredientModel.dart';
+import '../../Models/expense_model.dart';
+import '../../constants.dart';
+import '../aggregators/aggregator_service.dart';
+import '../expenses/expense_service.dart';
+import 'profit_loss_service.dart';
+
+class FinancialStatementSnapshot {
+  final ProfitLossSnapshot incomeStatement;
+  final CashFlowStatement cashFlow;
+  final BalanceSheetStatement balanceSheet;
+
+  const FinancialStatementSnapshot({
+    required this.incomeStatement,
+    required this.cashFlow,
+    required this.balanceSheet,
+  });
+
+  factory FinancialStatementSnapshot.empty() {
+    final cashFlow = CashFlowStatement.empty();
+    return FinancialStatementSnapshot(
+      incomeStatement: ProfitLossSnapshot.empty(),
+      cashFlow: cashFlow,
+      balanceSheet: BalanceSheetStatement.empty(),
+    );
+  }
+}
+
+class CashFlowStatement {
+  final double beginningCashBalance;
+  final double cashCollections;
+  final double cardCollections;
+  final double onlineCollections;
+  final double aggregatorCollections;
+  final double otherCollections;
+  final double totalOperatingCashInflow;
+  final double paidOperatingExpenses;
+  final double paidSupplierPurchases;
+  final double paidPayroll;
+  final double totalOperatingCashOutflow;
+  final double netCashFromOperations;
+  final double netCashFromInvesting;
+  final double netCashFromFinancing;
+  final double netChangeInCash;
+  final double endingCashBalance;
+  final double registerCashBalance;
+  final double registerVariance;
+  final double aggregatorDeductionsWithheld;
+  final double aggregatorReceivableCreated;
+  final int cashCollectionOrderCount;
+  final int expensePaymentCount;
+
+  const CashFlowStatement({
+    required this.beginningCashBalance,
+    required this.cashCollections,
+    required this.cardCollections,
+    required this.onlineCollections,
+    required this.aggregatorCollections,
+    required this.otherCollections,
+    required this.totalOperatingCashInflow,
+    required this.paidOperatingExpenses,
+    required this.paidSupplierPurchases,
+    required this.paidPayroll,
+    required this.totalOperatingCashOutflow,
+    required this.netCashFromOperations,
+    required this.netCashFromInvesting,
+    required this.netCashFromFinancing,
+    required this.netChangeInCash,
+    required this.endingCashBalance,
+    required this.registerCashBalance,
+    required this.registerVariance,
+    required this.aggregatorDeductionsWithheld,
+    required this.aggregatorReceivableCreated,
+    required this.cashCollectionOrderCount,
+    required this.expensePaymentCount,
+  });
+
+  factory CashFlowStatement.empty() => const CashFlowStatement(
+        beginningCashBalance: 0,
+        cashCollections: 0,
+        cardCollections: 0,
+        onlineCollections: 0,
+        aggregatorCollections: 0,
+        otherCollections: 0,
+        totalOperatingCashInflow: 0,
+        paidOperatingExpenses: 0,
+        paidSupplierPurchases: 0,
+        paidPayroll: 0,
+        totalOperatingCashOutflow: 0,
+        netCashFromOperations: 0,
+        netCashFromInvesting: 0,
+        netCashFromFinancing: 0,
+        netChangeInCash: 0,
+        endingCashBalance: 0,
+        registerCashBalance: 0,
+        registerVariance: 0,
+        aggregatorDeductionsWithheld: 0,
+        aggregatorReceivableCreated: 0,
+        cashCollectionOrderCount: 0,
+        expensePaymentCount: 0,
+      );
+}
+
+class BalanceSheetStatement {
+  final DateTime asOf;
+  final double cashAndCashEquivalents;
+  final double accountsReceivable;
+  final double aggregatorReceivable;
+  final double inventoryValue;
+  final double otherCurrentAssets;
+  final double totalAssets;
+  final double accountsPayable;
+  final double supplierPayable;
+  final double payrollPayable;
+  final double accruedExpenses;
+  final double totalLiabilities;
+  final double currentPeriodNetIncome;
+  final double retainedEarningsEstimate;
+  final double ownerEquity;
+  final double totalEquity;
+  final double balanceCheck;
+  final int openCustomerInvoiceCount;
+  final int openSupplierDocumentCount;
+
+  const BalanceSheetStatement({
+    required this.asOf,
+    required this.cashAndCashEquivalents,
+    required this.accountsReceivable,
+    required this.aggregatorReceivable,
+    required this.inventoryValue,
+    required this.otherCurrentAssets,
+    required this.totalAssets,
+    required this.accountsPayable,
+    required this.supplierPayable,
+    required this.payrollPayable,
+    required this.accruedExpenses,
+    required this.totalLiabilities,
+    required this.currentPeriodNetIncome,
+    required this.retainedEarningsEstimate,
+    required this.ownerEquity,
+    required this.totalEquity,
+    required this.balanceCheck,
+    required this.openCustomerInvoiceCount,
+    required this.openSupplierDocumentCount,
+  });
+
+  factory BalanceSheetStatement.empty({DateTime? asOf}) {
+    final date = asOf ?? DateTime.now();
+    return BalanceSheetStatement(
+      asOf: date,
+      cashAndCashEquivalents: 0,
+      accountsReceivable: 0,
+      aggregatorReceivable: 0,
+      inventoryValue: 0,
+      otherCurrentAssets: 0,
+      totalAssets: 0,
+      accountsPayable: 0,
+      supplierPayable: 0,
+      payrollPayable: 0,
+      accruedExpenses: 0,
+      totalLiabilities: 0,
+      currentPeriodNetIncome: 0,
+      retainedEarningsEstimate: 0,
+      ownerEquity: 0,
+      totalEquity: 0,
+      balanceCheck: 0,
+      openCustomerInvoiceCount: 0,
+      openSupplierDocumentCount: 0,
+    );
+  }
+
+  bool get isBalanced => balanceCheck.abs() < 0.01;
+}
+
+class _PaymentBreakdown {
+  double cash = 0;
+  double card = 0;
+  double online = 0;
+  double aggregator = 0;
+  double other = 0;
+
+  double get total => cash + card + online + aggregator + other;
+}
+
+class FinancialStatementService {
+  final FirebaseFirestore _db;
+
+  FinancialStatementService({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
+
+  Future<FinancialStatementSnapshot> getStatementSnapshot(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      if (end.isBefore(start)) return FinancialStatementSnapshot.empty();
+
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      final startOfDay = DateTime(start.year, start.month, start.day);
+      final endOfDay = DateTime(end.year, end.month, end.day, 23, 59, 59, 999);
+
+      final configs = await AggregatorService().getConfigsOnce();
+      final pnl = await ProfitLossService().getPnLSnapshot(
+        normalizedBranchIds,
+        startOfDay,
+        endOfDay,
+      );
+      final periodOrders = await _fetchOrdersForRange(
+        normalizedBranchIds,
+        startOfDay,
+        endOfDay,
+      );
+      final expenseDocs = await _fetchExpensesForScope(normalizedBranchIds);
+
+      final cashFlow = await _buildCashFlow(
+        branchIds: normalizedBranchIds,
+        start: startOfDay,
+        end: endOfDay,
+        orders: periodOrders,
+        expenseDocs: expenseDocs,
+        configs: configs,
+      );
+
+      final balanceSheet = await _buildBalanceSheet(
+        branchIds: normalizedBranchIds,
+        asOf: endOfDay,
+        pnl: pnl,
+        expenseDocs: expenseDocs,
+        configs: configs,
+      );
+
+      return FinancialStatementSnapshot(
+        incomeStatement: pnl,
+        cashFlow: cashFlow,
+        balanceSheet: balanceSheet,
+      );
+    } catch (e, st) {
+      debugPrint('FinancialStatementService error: $e\n$st');
+      return FinancialStatementSnapshot.empty();
+    }
+  }
+
+  Future<CashFlowStatement> _buildCashFlow({
+    required List<String> branchIds,
+    required DateTime start,
+    required DateTime end,
+    required List<Map<String, dynamic>> orders,
+    required List<ExpenseModel> expenseDocs,
+    required List<AggregatorConfig> configs,
+  }) async {
+    final beginningCash = await _cashEquivalentBalanceAsOf(
+      start.subtract(const Duration(microseconds: 1)),
+      branchIds,
+      configs,
+      expenseDocs: expenseDocs,
+    );
+    final endingCash = await _cashEquivalentBalanceAsOf(
+      end,
+      branchIds,
+      configs,
+      expenseDocs: expenseDocs,
+    );
+    final registerCash = await _cashBalanceAsOf(end, branchIds);
+    final registerVariance = await _registerVarianceForRange(
+      start: start,
+      end: end,
+      branchIds: branchIds,
+    );
+
+    final collections = _PaymentBreakdown();
+    double aggregatorDeductionsWithheld = 0;
+    double aggregatorReceivableCreated = 0;
+    int cashCollectionOrderCount = 0;
+
+    for (final order in orders) {
+      if (!_isRevenueOrder(order)) continue;
+      final charge = AggregatorService.calculateOrderCharge(
+        order,
+        configs: configs,
+      );
+      final payments = _paymentBreakdownForOrder(order, charge);
+      if (payments.total > 0) {
+        collections.cash += payments.cash;
+        collections.card += payments.card;
+        collections.online += payments.online;
+        collections.aggregator += payments.aggregator;
+        collections.other += payments.other;
+        cashCollectionOrderCount++;
+      }
+
+      if (charge.isAggregator) {
+        aggregatorDeductionsWithheld += charge.totalAggregatorDeduction;
+        if (!_isAggregatorSettled(order)) {
+          aggregatorReceivableCreated += charge.netReceivableFromAggregator;
+        }
+      }
+    }
+
+    double paidOperating = 0;
+    double paidSupplier = 0;
+    double paidPayroll = 0;
+    int expensePaymentCount = 0;
+
+    for (final expense in expenseDocs) {
+      final proration = _expenseProrationForScope(expense, branchIds);
+      if (proration <= 0) continue;
+      for (final payment in expense.paymentHistory) {
+        if (payment.paidAt.isBefore(start) || payment.paidAt.isAfter(end)) {
+          continue;
+        }
+        final amount = _roundMoney(payment.amount * proration);
+        if (amount <= 0) continue;
+        expensePaymentCount++;
+        if (_isPayrollExpense(expense)) {
+          paidPayroll += amount;
+        } else if (_isSupplierPurchaseExpense(expense)) {
+          paidSupplier += amount;
+        } else {
+          paidOperating += amount;
+        }
+      }
+    }
+
+    final inflow = _roundMoney(collections.total);
+    final outflow = _roundMoney(paidOperating + paidSupplier + paidPayroll);
+    final netOperations = _roundMoney(inflow - outflow);
+    const investing = 0.0;
+    final statementNetChange = _roundMoney(endingCash - beginningCash);
+    final financing = _roundMoney(statementNetChange - netOperations);
+    final netChange = _roundMoney(netOperations + investing + financing);
+
+    return CashFlowStatement(
+      beginningCashBalance: _roundMoney(beginningCash),
+      cashCollections: _roundMoney(collections.cash),
+      cardCollections: _roundMoney(collections.card),
+      onlineCollections: _roundMoney(collections.online),
+      aggregatorCollections: _roundMoney(collections.aggregator),
+      otherCollections: _roundMoney(collections.other),
+      totalOperatingCashInflow: inflow,
+      paidOperatingExpenses: _roundMoney(paidOperating),
+      paidSupplierPurchases: _roundMoney(paidSupplier),
+      paidPayroll: _roundMoney(paidPayroll),
+      totalOperatingCashOutflow: outflow,
+      netCashFromOperations: netOperations,
+      netCashFromInvesting: investing,
+      netCashFromFinancing: financing,
+      netChangeInCash: netChange,
+      endingCashBalance: _roundMoney(endingCash),
+      registerCashBalance: _roundMoney(registerCash),
+      registerVariance: _roundMoney(registerVariance),
+      aggregatorDeductionsWithheld: _roundMoney(aggregatorDeductionsWithheld),
+      aggregatorReceivableCreated: _roundMoney(aggregatorReceivableCreated),
+      cashCollectionOrderCount: cashCollectionOrderCount,
+      expensePaymentCount: expensePaymentCount,
+    );
+  }
+
+  Future<BalanceSheetStatement> _buildBalanceSheet({
+    required List<String> branchIds,
+    required DateTime asOf,
+    required ProfitLossSnapshot pnl,
+    required List<ExpenseModel> expenseDocs,
+    required List<AggregatorConfig> configs,
+  }) async {
+    final ordersToDate = await _fetchOrdersUpTo(branchIds, asOf);
+    double customerReceivable = 0;
+    double aggregatorReceivable = 0;
+    int openCustomerInvoices = 0;
+
+    for (final order in ordersToDate) {
+      if (!_isRevenueOrder(order)) continue;
+      final charge = AggregatorService.calculateOrderCharge(
+        order,
+        configs: configs,
+      );
+      if (charge.isAggregator) {
+        if (!_isAggregatorSettled(order)) {
+          aggregatorReceivable += charge.netReceivableFromAggregator;
+          openCustomerInvoices++;
+        }
+        continue;
+      }
+
+      final outstanding = _orderOutstandingAmount(order);
+      if (outstanding > 0) {
+        customerReceivable += outstanding;
+        openCustomerInvoices++;
+      }
+    }
+
+    final inventoryValue = await _inventoryValueAsOf(branchIds, asOf);
+    final expensePayables = _expensePayablesAsOf(
+      expenseDocs,
+      asOf,
+      branchIds,
+    );
+    final supplierPayables = await _supplierPayableAsOf(
+      branchIds,
+      asOf,
+      expenseDocs,
+    );
+    final payrollPayable = await _payrollPayableAsOf(
+      branchIds,
+      asOf,
+      expenseDocs,
+    );
+
+    final accountsPayable = _roundMoney(
+      expensePayables['accountsPayable'] ?? 0,
+    );
+    final accruedExpenses = _roundMoney(
+      expensePayables['accruedExpenses'] ?? 0,
+    );
+
+    final cash = await _cashEquivalentBalanceAsOf(
+      asOf,
+      branchIds,
+      configs,
+      expenseDocs: expenseDocs,
+    );
+    final ar = _roundMoney(customerReceivable);
+    final aggAr = _roundMoney(aggregatorReceivable);
+    final inventory = _roundMoney(inventoryValue);
+    const otherAssets = 0.0;
+    final totalAssets =
+        _roundMoney(cash + ar + aggAr + inventory + otherAssets);
+    final totalLiabilities = _roundMoney(
+      accountsPayable +
+          supplierPayables.amount +
+          payrollPayable +
+          accruedExpenses,
+    );
+    final totalEquity = _roundMoney(totalAssets - totalLiabilities);
+    final retainedEstimate = _roundMoney(totalEquity - pnl.netProfit);
+    final balanceCheck =
+        _roundMoney(totalAssets - totalLiabilities - totalEquity);
+
+    return BalanceSheetStatement(
+      asOf: asOf,
+      cashAndCashEquivalents: cash,
+      accountsReceivable: ar,
+      aggregatorReceivable: aggAr,
+      inventoryValue: inventory,
+      otherCurrentAssets: otherAssets,
+      totalAssets: totalAssets,
+      accountsPayable: accountsPayable,
+      supplierPayable: supplierPayables.amount,
+      payrollPayable: _roundMoney(payrollPayable),
+      accruedExpenses: accruedExpenses,
+      totalLiabilities: totalLiabilities,
+      currentPeriodNetIncome: _roundMoney(pnl.netProfit),
+      retainedEarningsEstimate: retainedEstimate,
+      ownerEquity: retainedEstimate,
+      totalEquity: totalEquity,
+      balanceCheck: balanceCheck,
+      openCustomerInvoiceCount: openCustomerInvoices,
+      openSupplierDocumentCount: supplierPayables.count,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchOrdersForRange(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    Query<Map<String, dynamic>> base = _db
+        .collection(AppConstants.collectionOrders)
+        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+    return _fetchOrderMaps(base, normalized);
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchOrdersUpTo(
+    List<String> branchIds,
+    DateTime asOf,
+  ) async {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    Query<Map<String, dynamic>> base = _db
+        .collection(AppConstants.collectionOrders)
+        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+        .limit(5000);
+
+    return _fetchOrderMaps(base, normalized);
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchOrderMaps(
+    Query<Map<String, dynamic>> base,
+    List<String> branchIds,
+  ) async {
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    if (branchIds.isEmpty) {
+      final snap = await base.get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < branchIds.length; i += 10) {
+        final chunk = branchIds.sublist(
+          i,
+          (i + 10).clamp(0, branchIds.length),
+        );
+        final snap =
+            await base.where('branchIds', arrayContainsAny: chunk).get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+    }
+
+    return docsById.values.map((doc) {
+      final data = doc.data();
+      return {'docId': doc.id, ...data};
+    }).toList();
+  }
+
+  Future<List<ExpenseModel>> _fetchExpensesForScope(
+      List<String> branchIds) async {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+    if (normalized.isEmpty) {
+      final snap = await _db.collection(AppConstants.collectionExpenses).get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < normalized.length; i += 10) {
+        final chunk = normalized.sublist(
+          i,
+          (i + 10).clamp(0, normalized.length),
+        );
+        final snap = await _db
+            .collection(AppConstants.collectionExpenses)
+            .where('branchIds', arrayContainsAny: chunk)
+            .get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+    }
+
+    return docsById.values.map(ExpenseModel.fromFirestore).toList();
+  }
+
+  Future<double> _cashBalanceAsOf(DateTime asOf, List<String> branchIds) async {
+    try {
+      final docs = await _fetchRegisterDocs(branchIds: branchIds, end: asOf);
+      final latestByBranch = <String, Map<String, dynamic>>{};
+      for (final doc in docs) {
+        final data = doc.data();
+        final ids = _branchIdsFromData(data);
+        final openedAt = _date(data['openedAt']) ?? DateTime(0);
+        for (final branchId in ids.isEmpty ? ['__all__'] : ids) {
+          final existing = latestByBranch[branchId];
+          final existingOpened = _date(existing?['openedAt']) ?? DateTime(0);
+          if (existing == null || openedAt.isAfter(existingOpened)) {
+            latestByBranch[branchId] = data;
+          }
+        }
+      }
+
+      double total = 0;
+      for (final data in latestByBranch.values) {
+        final closedAt = _date(data['closedAt']);
+        if (closedAt != null && !closedAt.isAfter(asOf)) {
+          total += _safeDouble(data['closingBalance']);
+          continue;
+        }
+        final expectedCash = _safeDouble(data['expectedCashBalance']);
+        if (expectedCash > 0) {
+          total += expectedCash;
+          continue;
+        }
+        total += _safeDouble(data['openingBalance']);
+      }
+      return _roundMoney(total);
+    } catch (e) {
+      debugPrint('FinancialStatementService cash balance error: $e');
+      return 0;
+    }
+  }
+
+  Future<double> _cashEquivalentBalanceAsOf(
+    DateTime asOf,
+    List<String> branchIds,
+    List<AggregatorConfig> configs, {
+    List<ExpenseModel>? expenseDocs,
+  }) async {
+    try {
+      final orders = await _fetchOrdersUpTo(branchIds, asOf);
+      final collections = _PaymentBreakdown();
+      for (final order in orders) {
+        if (!_isRevenueOrder(order)) continue;
+        final charge = AggregatorService.calculateOrderCharge(
+          order,
+          configs: configs,
+        );
+        final payments = _paymentBreakdownForOrder(order, charge);
+        collections.cash += payments.cash;
+        collections.card += payments.card;
+        collections.online += payments.online;
+        collections.aggregator += payments.aggregator;
+        collections.other += payments.other;
+      }
+
+      final expenses = expenseDocs ?? await _fetchExpensesForScope(branchIds);
+      double paidOut = 0;
+      for (final expense in expenses) {
+        final proration = _expenseProrationForScope(expense, branchIds);
+        if (proration <= 0) continue;
+        for (final payment in expense.paymentHistory) {
+          if (!payment.paidAt.isAfter(asOf)) {
+            paidOut += payment.amount * proration;
+          }
+        }
+      }
+
+      final initialFloat = await _initialRegisterFloatAsOf(asOf, branchIds);
+      return _roundMoney(initialFloat + collections.total - paidOut);
+    } catch (e) {
+      debugPrint('FinancialStatementService cash equivalent error: $e');
+      return 0;
+    }
+  }
+
+  Future<double> _initialRegisterFloatAsOf(
+    DateTime asOf,
+    List<String> branchIds,
+  ) async {
+    try {
+      final docs = await _fetchRegisterDocs(
+        branchIds: branchIds,
+        end: asOf,
+      );
+      final firstByBranch = <String, Map<String, dynamic>>{};
+      for (final doc in docs) {
+        final data = doc.data();
+        final openedAt = _date(data['openedAt']) ?? DateTime(9999);
+        final ids = _branchIdsFromData(data);
+        for (final branchId in ids.isEmpty ? ['__all__'] : ids) {
+          final existing = firstByBranch[branchId];
+          final existingOpened = _date(existing?['openedAt']) ?? DateTime(9999);
+          if (existing == null || openedAt.isBefore(existingOpened)) {
+            firstByBranch[branchId] = data;
+          }
+        }
+      }
+
+      double total = 0;
+      for (final data in firstByBranch.values) {
+        total += _safeDouble(data['openingBalance']);
+      }
+      return _roundMoney(total);
+    } catch (e) {
+      debugPrint('FinancialStatementService initial float error: $e');
+      return 0;
+    }
+  }
+
+  Future<double> _registerVarianceForRange({
+    required DateTime start,
+    required DateTime end,
+    required List<String> branchIds,
+  }) async {
+    try {
+      final docs = await _fetchRegisterDocs(
+        branchIds: branchIds,
+        end: end,
+      );
+      double variance = 0;
+      for (final doc in docs) {
+        final data = doc.data();
+        final closedAt = _date(data['closedAt']);
+        if (closedAt == null ||
+            closedAt.isBefore(start) ||
+            closedAt.isAfter(end)) {
+          continue;
+        }
+        final closing = _safeDouble(data['closingBalance']);
+        final expectedCash = _firstPositive([
+          data['expectedCashBalance'],
+          data['expectedBalance'],
+        ]);
+        variance += closing - expectedCash;
+      }
+      return _roundMoney(variance);
+    } catch (e) {
+      debugPrint('FinancialStatementService register variance error: $e');
+      return 0;
+    }
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _fetchRegisterDocs({
+    required List<String> branchIds,
+    DateTime? start,
+    required DateTime end,
+  }) async {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    final collection = _db.collection('pos_registers');
+
+    if (normalized.isEmpty) {
+      final snap = await collection
+          .where('openedAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
+          .limit(5000)
+          .get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < normalized.length; i += 10) {
+        final chunk = normalized.sublist(
+          i,
+          (i + 10).clamp(0, normalized.length),
+        );
+        final snap = await collection
+            .where('branchIds', arrayContainsAny: chunk)
+            .limit(5000)
+            .get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+    }
+    return docsById.values.where((doc) {
+      final openedAt = _date(doc.data()['openedAt']);
+      if (openedAt == null || openedAt.isAfter(end)) return false;
+      if (start != null && openedAt.isBefore(start)) return false;
+      return true;
+    }).toList();
+  }
+
+  Future<double> _inventoryValueAsOf(
+      List<String> branchIds, DateTime asOf) async {
+    try {
+      final normalized = ExpenseService.normalizeBranchIds(branchIds);
+      final ingredientDocs = await _fetchIngredientDocs(normalized);
+      final ingredientsById = <String, IngredientModel>{};
+      final ingredientBranches = <String, List<String>>{};
+
+      for (final doc in ingredientDocs) {
+        final ingredient = IngredientModel.fromFirestore(doc);
+        if (!ingredient.isActive) continue;
+
+        final stockedBranches = {
+          ...ingredient.branchIds,
+          ...ingredient.branchStocks.keys,
+        }.where((id) => id.trim().isNotEmpty).toSet().toList();
+        final relevantBranches = normalized.isEmpty
+            ? stockedBranches
+            : stockedBranches.where(normalized.contains).toList();
+        if (relevantBranches.isEmpty) continue;
+
+        ingredientsById[ingredient.id] = ingredient;
+        ingredientBranches[ingredient.id] = relevantBranches;
+      }
+
+      if (ingredientsById.isEmpty) return 0;
+
+      final latestByIngredientBranch = <String, _InventoryLedgerPoint>{};
+      final movementDocs = await _fetchStockMovementDocs(normalized, asOf);
+
+      for (final doc in movementDocs) {
+        final data = doc.data();
+        final ingredientId = _stringFromDynamic(
+          data['ingredientId'] ?? data['itemId'] ?? data['productId'],
+        );
+        final ingredient = ingredientsById[ingredientId];
+        if (ingredient == null) continue;
+
+        final movementDate = _date(data['createdAt']) ??
+            _date(data['timestamp']) ??
+            _date(data['date']);
+        if (movementDate == null || movementDate.isAfter(asOf)) continue;
+
+        final balanceAfter = _firstPresentDouble([
+          data['balanceAfter'],
+          data['stockAfter'],
+          data['newStock'],
+          data['quantityAfter'],
+        ]);
+        if (balanceAfter == null) continue;
+
+        final movementBranches = _movementBranchIds(data);
+        final relevantBranches = ingredientBranches[ingredientId] ?? const [];
+        final scopedMovementBranches = movementBranches
+            .where((id) => relevantBranches.contains(id))
+            .toSet()
+            .toList();
+        if (scopedMovementBranches.isEmpty) continue;
+
+        final unitCost = _firstPositive([
+          data['unitCost'],
+          data['costPerUnit'],
+          data['averageCost'],
+          data['weightedAverageCost'],
+          ingredient.costPerUnit,
+        ]);
+
+        for (final branchId in scopedMovementBranches) {
+          final key = '$ingredientId::$branchId';
+          final existing = latestByIngredientBranch[key];
+          if (existing == null || movementDate.isAfter(existing.date)) {
+            latestByIngredientBranch[key] = _InventoryLedgerPoint(
+              date: movementDate,
+              balanceAfter: balanceAfter,
+              unitCost: unitCost,
+            );
+          }
+        }
+      }
+
+      double total = 0;
+      for (final entry in ingredientBranches.entries) {
+        final ingredient = ingredientsById[entry.key];
+        if (ingredient == null) continue;
+        for (final branchId in entry.value) {
+          final ledgerPoint =
+              latestByIngredientBranch['${entry.key}::$branchId'];
+          if (ledgerPoint != null) {
+            final onHand =
+                ledgerPoint.balanceAfter.clamp(0.0, double.infinity).toDouble();
+            if (onHand > 0 && ledgerPoint.unitCost > 0) {
+              total += onHand * ledgerPoint.unitCost;
+            }
+            continue;
+          }
+
+          // Legacy fallback: older seed/live data may have branch stock without
+          // a movement ledger. Use it only when the ingredient existed by as-of.
+          if (ingredient.createdAt.isAfter(asOf)) continue;
+          final onHand = ingredient.getStock(branchId);
+          if (onHand > 0 && ingredient.costPerUnit > 0) {
+            total += onHand * ingredient.costPerUnit;
+          }
+        }
+      }
+
+      return _roundMoney(total);
+    } catch (e) {
+      debugPrint('FinancialStatementService inventory-as-of error: $e');
+      return _inventoryValue(branchIds);
+    }
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchIngredientDocs(
+    List<String> branchIds,
+  ) async {
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    if (branchIds.isEmpty) {
+      final snap =
+          await _db.collection(AppConstants.collectionIngredients).get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < branchIds.length; i += 10) {
+        final chunk = branchIds.sublist(
+          i,
+          (i + 10).clamp(0, branchIds.length),
+        );
+        final snap = await _db
+            .collection(AppConstants.collectionIngredients)
+            .where('branchIds', arrayContainsAny: chunk)
+            .get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+      final globalSnap = await _db
+          .collection(AppConstants.collectionIngredients)
+          .where('isGlobal', isEqualTo: true)
+          .get();
+      for (final doc in globalSnap.docs) {
+        docsById[doc.id] = doc;
+      }
+    }
+    return docsById.values.toList();
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchStockMovementDocs(
+    List<String> branchIds,
+    DateTime asOf,
+  ) async {
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    final collection = _db.collection(AppConstants.collectionStockMovements);
+
+    if (branchIds.isEmpty) {
+      final snap = await collection
+          .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+          .get();
+      for (final doc in snap.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < branchIds.length; i += 10) {
+        final chunk = branchIds.sublist(
+          i,
+          (i + 10).clamp(0, branchIds.length),
+        );
+        final snap =
+            await collection.where('branchIds', arrayContainsAny: chunk).get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+    }
+
+    return docsById.values.where((doc) {
+      final date = _date(doc.data()['createdAt']) ??
+          _date(doc.data()['timestamp']) ??
+          _date(doc.data()['date']);
+      return date != null && !date.isAfter(asOf);
+    }).toList();
+  }
+
+  List<String> _movementBranchIds(Map<String, dynamic> data) {
+    final ids = _branchIdsFromData(data);
+    if (ids.isNotEmpty) return ids;
+
+    final movementType =
+        (data['movementType'] ?? '').toString().toLowerCase().trim();
+    final fallback = <String>{};
+
+    final source = _stringFromDynamic(data['sourceBranchId']);
+    final destination = _stringFromDynamic(data['destinationBranchId']);
+    if (movementType.contains('transfer_out') && source.isNotEmpty) {
+      fallback.add(source);
+    } else if (movementType.contains('transfer_in') && destination.isNotEmpty) {
+      fallback.add(destination);
+    }
+    return fallback.toList();
+  }
+
+  Future<double> _inventoryValue(List<String> branchIds) async {
+    try {
+      final normalized = ExpenseService.normalizeBranchIds(branchIds);
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      if (normalized.isEmpty) {
+        final snap =
+            await _db.collection(AppConstants.collectionIngredients).get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < normalized.length; i += 10) {
+          final chunk = normalized.sublist(
+            i,
+            (i + 10).clamp(0, normalized.length),
+          );
+          final snap = await _db
+              .collection(AppConstants.collectionIngredients)
+              .where('branchIds', arrayContainsAny: chunk)
+              .get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
+
+      double total = 0;
+      for (final doc in docsById.values) {
+        final ingredient = IngredientModel.fromFirestore(doc);
+        if (!ingredient.isActive) continue;
+        final relevantBranches = normalized.isEmpty
+            ? ingredient.branchIds
+            : ingredient.branchIds.where(normalized.contains).toList();
+        for (final branchId in relevantBranches) {
+          final onHand = ingredient.getStock(branchId);
+          if (onHand <= 0) continue;
+          total += onHand * ingredient.costPerUnit;
+        }
+      }
+      return _roundMoney(total);
+    } catch (e) {
+      debugPrint('FinancialStatementService inventory value error: $e');
+      return 0;
+    }
+  }
+
+  Map<String, double> _expensePayablesAsOf(
+    List<ExpenseModel> expenses,
+    DateTime asOf,
+    List<String> branchIds,
+  ) {
+    double accountsPayable = 0;
+    double accruedExpenses = 0;
+    for (final expense in expenses) {
+      if (expense.status == ExpenseStatus.cancelled) continue;
+      if (expense.startDate.isAfter(asOf)) continue;
+      if (_isSupplierPurchaseExpense(expense) || _isPayrollExpense(expense)) {
+        continue;
+      }
+      final proration = _expenseProrationForScope(expense, branchIds);
+      if (proration <= 0) continue;
+      final paid = expense.paymentHistory
+              .where((payment) => !payment.paidAt.isAfter(asOf))
+              .fold<double>(0, (sum, payment) => sum + payment.amount) *
+          proration;
+      final obligation =
+          _expectedExpenseObligationAsOf(expense, asOf) * proration;
+      final outstanding = _roundMoney(obligation - paid);
+      if (outstanding <= 0) continue;
+      if (expense.isRecurring) {
+        accruedExpenses += outstanding;
+      } else {
+        accountsPayable += outstanding;
+      }
+    }
+    return {
+      'accountsPayable': _roundMoney(accountsPayable),
+      'accruedExpenses': _roundMoney(accruedExpenses),
+    };
+  }
+
+  double _expectedExpenseObligationAsOf(
+    ExpenseModel expense,
+    DateTime asOf,
+  ) {
+    if (expense.amount <= 0 || expense.startDate.isAfter(asOf)) return 0;
+    if (!expense.isRecurring || expense.frequency == ExpenseFrequency.oneTime) {
+      return expense.amount;
+    }
+
+    final stop = expense.endDate != null && expense.endDate!.isBefore(asOf)
+        ? expense.endDate!
+        : asOf;
+    if (stop.isBefore(expense.startDate)) return 0;
+
+    var cursor = DateTime(
+      expense.startDate.year,
+      expense.startDate.month,
+      expense.startDate.day,
+    );
+    final stopDay = DateTime(stop.year, stop.month, stop.day, 23, 59, 59);
+    var occurrences = 0;
+    while (!cursor.isAfter(stopDay) && occurrences < 2400) {
+      occurrences++;
+      cursor = _nextExpenseOccurrence(cursor, expense.frequency);
+    }
+    return _roundMoney(occurrences * expense.amount);
+  }
+
+  DateTime _nextExpenseOccurrence(
+      DateTime current, ExpenseFrequency frequency) {
+    switch (frequency) {
+      case ExpenseFrequency.daily:
+        return current.add(const Duration(days: 1));
+      case ExpenseFrequency.weekly:
+        return current.add(const Duration(days: 7));
+      case ExpenseFrequency.monthly:
+        return DateTime(current.year, current.month + 1, current.day);
+      case ExpenseFrequency.quarterly:
+        return DateTime(current.year, current.month + 3, current.day);
+      case ExpenseFrequency.yearly:
+        return DateTime(current.year + 1, current.month, current.day);
+      case ExpenseFrequency.oneTime:
+        return DateTime(9999);
+    }
+  }
+
+  Future<_PayableResult> _supplierPayableAsOf(
+    List<String> branchIds,
+    DateTime asOf,
+    List<ExpenseModel> expenses,
+  ) async {
+    try {
+      final normalized = ExpenseService.normalizeBranchIds(branchIds);
+      final paidByPoId = <String, double>{};
+      for (final expense in expenses) {
+        final poId = _stringFromDynamic(
+            expense.id.startsWith('po_') ? expense.id.substring(3) : null);
+        final linkedPoId = _stringFromDynamic(_expenseLinkedId(expense));
+        final effectivePoId = linkedPoId.isNotEmpty ? linkedPoId : poId;
+        if (effectivePoId.isEmpty || !_isSupplierPurchaseExpense(expense)) {
+          continue;
+        }
+        final proration = _expenseProrationForScope(expense, normalized);
+        if (proration <= 0) continue;
+        final paid = expense.paymentHistory
+                .where((payment) => !payment.paidAt.isAfter(asOf))
+                .fold<double>(0, (sum, payment) => sum + payment.amount) *
+            proration;
+        paidByPoId[effectivePoId] = (paidByPoId[effectivePoId] ?? 0) + paid;
+      }
+
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      Query<Map<String, dynamic>> base = _db
+          .collection(AppConstants.collectionPurchaseOrders)
+          .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+          .limit(5000);
+      if (normalized.isEmpty) {
+        final snap = await base.get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < normalized.length; i += 10) {
+          final chunk = normalized.sublist(
+            i,
+            (i + 10).clamp(0, normalized.length),
+          );
+          final snap =
+              await base.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
+
+      double payable = 0;
+      int count = 0;
+      for (final doc in docsById.values) {
+        final data = doc.data();
+        final status = data['status']?.toString().toLowerCase() ?? '';
+        if (status == 'cancelled' ||
+            status == 'deleted' ||
+            status == 'draft' ||
+            status == 'request_pending' ||
+            status == 'request_rejected') {
+          continue;
+        }
+        if (!_matchesBranchScope(data, normalized)) continue;
+        final proration = _mapProrationForScope(data, normalized);
+        if (proration <= 0) continue;
+        final obligation = _purchaseOrderObligation(data) * proration;
+        if (obligation <= 0) continue;
+        final paid = _firstPositive([
+          _safeDouble(data['paidAmount']) * proration,
+          _safeDouble(data['amountPaid']) * proration,
+          paidByPoId[doc.id],
+        ]);
+        final outstanding = _roundMoney(obligation - paid);
+        if (outstanding <= 0) continue;
+        payable += outstanding;
+        count++;
+      }
+      return _PayableResult(_roundMoney(payable), count);
+    } catch (e) {
+      debugPrint('FinancialStatementService supplier payable error: $e');
+      return const _PayableResult(0, 0);
+    }
+  }
+
+  Future<double> _payrollPayableAsOf(
+    List<String> branchIds,
+    DateTime asOf,
+    List<ExpenseModel> expenses,
+  ) async {
+    try {
+      final normalized = ExpenseService.normalizeBranchIds(branchIds);
+      final paidByRunId = <String, double>{};
+      for (final expense in expenses) {
+        if (!_isPayrollExpense(expense)) continue;
+        final runId = _stringFromDynamic(_expenseLinkedId(expense));
+        if (runId.isEmpty) continue;
+        final proration = _expenseProrationForScope(expense, normalized);
+        if (proration <= 0) continue;
+        final paid = expense.paymentHistory
+                .where((payment) => !payment.paidAt.isAfter(asOf))
+                .fold<double>(0, (sum, payment) => sum + payment.amount) *
+            proration;
+        paidByRunId[runId] = (paidByRunId[runId] ?? 0) + paid;
+      }
+
+      final snap = await _db.collection('payroll_runs').limit(2000).get();
+      double payable = 0;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        if (_isVoidPayableStatus(data)) continue;
+        if (!_matchesBranchScope(data, normalized)) continue;
+        final periodEnd = _payrollPeriodEnd(data);
+        if (periodEnd == null || periodEnd.isAfter(asOf)) continue;
+        final amount = _firstPositive([
+              data['adjustedTotalNetPay'],
+              data['totalNetPay'],
+            ]) *
+            _mapProrationForScope(data, normalized);
+        final paid = paidByRunId[doc.id] ?? 0;
+        final outstanding = _roundMoney(amount - paid);
+        if (outstanding > 0) payable += outstanding;
+      }
+
+      payable += await _openPayrollAccrualAsOf(
+        branchIds: normalized,
+        asOf: asOf,
+        expenses: expenses,
+        payrollRuns: snap.docs,
+      );
+      return _roundMoney(payable);
+    } catch (e) {
+      debugPrint('FinancialStatementService payroll payable error: $e');
+      return 0;
+    }
+  }
+
+  Future<double> _openPayrollAccrualAsOf({
+    required List<String> branchIds,
+    required DateTime asOf,
+    required List<ExpenseModel> expenses,
+    required Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> payrollRuns,
+  }) async {
+    final monthStart = DateTime(asOf.year, asOf.month, 1);
+    final yearMonth = _yearMonthKey(monthStart);
+
+    final hasClosedRunForMonth = payrollRuns.any((doc) {
+      final data = doc.data();
+      if (_isVoidPayableStatus(data)) return false;
+      if (!_matchesBranchScope(data, branchIds)) return false;
+      if (_safeInt(data['month']) != asOf.month ||
+          _safeInt(data['year']) != asOf.year) {
+        return false;
+      }
+      final periodEnd = _payrollPeriodEnd(data);
+      return periodEnd != null && !periodEnd.isAfter(asOf);
+    });
+    if (hasClosedRunForMonth) return 0;
+
+    final pnl = await ProfitLossService().getPnLSnapshot(
+      branchIds,
+      monthStart,
+      asOf,
+    );
+    final accruedPayroll = pnl.totalLabourCost;
+    if (accruedPayroll <= 0) return 0;
+
+    double paidForThisPayrollMonth = 0;
+    for (final expense in expenses) {
+      if (!_isPayrollExpense(expense)) continue;
+      if (expense.status == ExpenseStatus.cancelled) continue;
+      if (!_payrollExpenseBelongsToMonth(expense, yearMonth, monthStart)) {
+        continue;
+      }
+      final proration = _expenseProrationForScope(expense, branchIds);
+      if (proration <= 0) continue;
+      for (final payment in expense.paymentHistory) {
+        if (payment.paidAt.isBefore(monthStart) ||
+            payment.paidAt.isAfter(asOf)) {
+          continue;
+        }
+        paidForThisPayrollMonth += payment.amount * proration;
+      }
+    }
+
+    return _roundMoney(
+      (accruedPayroll - paidForThisPayrollMonth)
+          .clamp(0.0, double.infinity)
+          .toDouble(),
+    );
+  }
+
+  bool _payrollExpenseBelongsToMonth(
+    ExpenseModel expense,
+    String yearMonth,
+    DateTime monthStart,
+  ) {
+    final monthTags = expense.tags
+        .map((tag) => tag.toLowerCase().trim())
+        .where(_isYearMonthTag)
+        .toSet();
+    if (monthTags.isNotEmpty) return monthTags.contains(yearMonth);
+
+    if (expense.startDate.year == monthStart.year &&
+        expense.startDate.month == monthStart.month) {
+      return true;
+    }
+    final lastPaid = expense.lastPaidDate;
+    return lastPaid != null &&
+        lastPaid.year == monthStart.year &&
+        lastPaid.month == monthStart.month;
+  }
+
+  bool _isYearMonthTag(String value) {
+    return RegExp(r'^\d{4}-\d{2}$').hasMatch(value);
+  }
+
+  String _yearMonthKey(DateTime value) {
+    return '${value.year}-${value.month.toString().padLeft(2, '0')}';
+  }
+
+  _PaymentBreakdown _paymentBreakdownForOrder(
+    Map<String, dynamic> order,
+    AggregatorOrderCharge charge,
+  ) {
+    final breakdown = _PaymentBreakdown();
+    final payments = order['payments'];
+    if (payments is Iterable && payments.isNotEmpty) {
+      for (final rawPayment in payments) {
+        _addPaymentToBreakdown(rawPayment, breakdown);
+      }
+      return breakdown;
+    }
+
+    final paidAmount = _firstPositive([
+      order['paidAmount'],
+      order['amountPaid'],
+      order['collectedAmount'],
+    ]);
+    final total = paidAmount > 0 ? paidAmount : _orderTotal(order);
+    if (total <= 0) return breakdown;
+
+    if (charge.isAggregator) {
+      if (_isAggregatorSettled(order)) {
+        breakdown.aggregator += charge.netReceivableFromAggregator;
+      }
+      return breakdown;
+    }
+
+    if (!_isPaidOrder(order)) return breakdown;
+    _addAmountByMethod(_paymentMethod(order), total, breakdown);
+    return breakdown;
+  }
+
+  void _addPaymentToBreakdown(dynamic rawPayment, _PaymentBreakdown breakdown) {
+    if (rawPayment is! Map) return;
+    final payment = Map<String, dynamic>.from(rawPayment);
+    final nested = payment['payments'];
+    if (nested is Iterable && nested.isNotEmpty) {
+      for (final rawNested in nested) {
+        _addPaymentToBreakdown(rawNested, breakdown);
+      }
+      return;
+    }
+
+    final amount = _firstPositive([
+      payment['appliedAmount'],
+      _safeDouble(payment['amount']) - _safeDouble(payment['change']),
+      payment['amount'],
+    ]);
+    if (amount <= 0) return;
+    _addAmountByMethod(payment['method']?.toString() ?? '', amount, breakdown);
+  }
+
+  void _addAmountByMethod(
+    String rawMethod,
+    double amount,
+    _PaymentBreakdown breakdown,
+  ) {
+    final method = rawMethod.toLowerCase().trim();
+    if (method.contains('cash') || method == 'cod') {
+      breakdown.cash += amount;
+    } else if (method.contains('card') ||
+        method.contains('visa') ||
+        method.contains('master') ||
+        method.contains('debit') ||
+        method.contains('credit')) {
+      breakdown.card += amount;
+    } else if (method.contains('aggregator') ||
+        method.contains('talabat') ||
+        method.contains('snoonu') ||
+        method.contains('rafeeq') ||
+        method.contains('keeta')) {
+      breakdown.aggregator += amount;
+    } else if (method.contains('online') ||
+        method.contains('wallet') ||
+        method.contains('bank') ||
+        method.contains('tap') ||
+        method.contains('stripe') ||
+        method.contains('upi')) {
+      breakdown.online += amount;
+    } else if (method.isEmpty) {
+      breakdown.cash += amount;
+    } else {
+      breakdown.other += amount;
+    }
+  }
+
+  bool _isRevenueOrder(Map<String, dynamic> data) {
+    final status = _status(data);
+    const billableStatuses = {
+      'delivered',
+      'paid',
+      'completed',
+      'collected',
+      'done',
+      'served',
+      'settled',
+      'closed',
+    };
+    return billableStatuses.contains(status) ||
+        (data['isExchange'] == true && status == AppConstants.statusPreparing);
+  }
+
+  bool _isPaidOrder(Map<String, dynamic> data) {
+    final paymentStatus =
+        data['paymentStatus']?.toString().toLowerCase().trim() ?? '';
+    final status = _status(data);
+    if (data['isPaid'] == true ||
+        paymentStatus == 'paid' ||
+        paymentStatus == 'settled') {
+      return true;
+    }
+    if (paymentStatus == 'unpaid' ||
+        paymentStatus == 'pending' ||
+        paymentStatus == 'partial') {
+      return false;
+    }
+    return status == 'paid' || status == 'collected' || status == 'delivered';
+  }
+
+  bool _isAggregatorSettled(Map<String, dynamic> data) {
+    if (data['aggregatorSettled'] == true ||
+        data['aggregatorPaidOut'] == true) {
+      return true;
+    }
+    final settlement = [
+      data['aggregatorSettlementStatus'],
+      data['settlementStatus'],
+      data['aggregatorPaymentStatus'],
+    ].map((v) => v?.toString().toLowerCase().trim() ?? '').join(' ');
+    return settlement.contains('settled') ||
+        settlement.contains('paid_out') ||
+        settlement.contains('remitted');
+  }
+
+  double _orderOutstandingAmount(Map<String, dynamic> data) {
+    if (_isPaidOrder(data)) return 0;
+    final total = _orderTotal(data);
+    final paidFromPayments = _paymentBreakdownTotal(data['payments']);
+    final paid = _firstPositive([
+      data['paidAmount'],
+      data['amountPaid'],
+      data['collectedAmount'],
+      paidFromPayments,
+    ]);
+    return _roundMoney((total - paid).clamp(0, double.infinity));
+  }
+
+  double _paymentBreakdownTotal(dynamic payments) {
+    if (payments is! Iterable) return 0;
+    double total = 0;
+    for (final raw in payments) {
+      if (raw is! Map) continue;
+      final data = Map<String, dynamic>.from(raw);
+      final nested = data['payments'];
+      if (nested is Iterable && nested.isNotEmpty) {
+        total += _paymentBreakdownTotal(nested);
+      } else {
+        total += _firstPositive([
+          data['appliedAmount'],
+          _safeDouble(data['amount']) - _safeDouble(data['change']),
+          data['amount'],
+        ]);
+      }
+    }
+    return _roundMoney(total);
+  }
+
+  double _purchaseOrderObligation(Map<String, dynamic> data) {
+    final lineItems = (data['lineItems'] as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item));
+    double receivedTotal = 0;
+    for (final item in lineItems) {
+      final receivedQty = _safeDouble(item['receivedQty']);
+      final unitCost = _safeDouble(item['unitCost']);
+      if (receivedQty > 0 && unitCost > 0) {
+        receivedTotal += receivedQty * unitCost;
+      }
+    }
+    if (receivedTotal > 0) return _roundMoney(receivedTotal);
+    return _orderTotal(data);
+  }
+
+  bool _isPayrollExpense(ExpenseModel expense) {
+    return expense.category == ExpenseCategory.salaries ||
+        expense.tags.any((tag) => tag.toLowerCase() == 'payroll') ||
+        expense.id.startsWith('payroll_');
+  }
+
+  bool _isSupplierPurchaseExpense(ExpenseModel expense) {
+    final tags = expense.tags.map((tag) => tag.toLowerCase()).toSet();
+    return tags.contains('purchase_order') ||
+        tags.contains('supplier') ||
+        expense.id.startsWith('po_') ||
+        expense.vendorName?.toLowerCase().contains('supplier') == true;
+  }
+
+  dynamic _expenseLinkedId(ExpenseModel expense) {
+    if (expense.id.startsWith('payroll_')) return expense.id.substring(8);
+    if (expense.id.startsWith('po_')) return expense.id.substring(3);
+    return null;
+  }
+
+  DateTime? _payrollPeriodEnd(Map<String, dynamic> data) {
+    final month = _safeInt(data['month']);
+    final year = _safeInt(data['year']);
+    if (month <= 0 || year <= 0) return _date(data['runAt']);
+    return DateTime(year, month + 1, 0, 23, 59, 59);
+  }
+
+  bool _matchesBranchScope(Map<String, dynamic> data, List<String> branchIds) {
+    if (branchIds.isEmpty) return true;
+    final docBranchIds = _branchIdsFromData(data);
+    if (docBranchIds.isEmpty) return false;
+    return docBranchIds.any(branchIds.contains);
+  }
+
+  double _expenseProrationForScope(
+    ExpenseModel expense,
+    List<String> branchIds,
+  ) {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    if (normalized.isEmpty) return 1.0;
+    return ExpenseService.prorationFactorForBranches(
+      expense.branchIds,
+      normalized,
+    );
+  }
+
+  double _mapProrationForScope(
+    Map<String, dynamic> data,
+    List<String> branchIds,
+  ) {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    if (normalized.isEmpty) return 1.0;
+    final docBranchIds = _branchIdsFromData(data);
+    if (docBranchIds.isEmpty) return 0.0;
+    final overlap = docBranchIds.where(normalized.contains).length;
+    return overlap == 0 ? 0.0 : overlap / docBranchIds.length;
+  }
+
+  List<String> _branchIdsFromData(Map<String, dynamic> data) {
+    final ids = <String>{};
+    final raw = data['branchIds'];
+    if (raw is Iterable) {
+      ids.addAll(
+          raw.map((id) => id.toString().trim()).where((id) => id.isNotEmpty));
+    }
+    return ids.toList()..sort();
+  }
+
+  bool _isVoidPayableStatus(Map<String, dynamic> data) {
+    final status = _status(data);
+    return status == 'cancelled' ||
+        status == 'canceled' ||
+        status == 'deleted' ||
+        status == 'void' ||
+        status == 'voided' ||
+        status == 'rejected';
+  }
+
+  String _status(Map<String, dynamic> data) {
+    return (data['status'] ?? data['orderStatus'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+  }
+
+  String _paymentMethod(Map<String, dynamic> data) {
+    return [
+      data['paymentMethod'],
+      data['payment_mode'],
+      data['paymentType'],
+      data['payment_method'],
+    ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
+  }
+
+  double _orderTotal(Map<String, dynamic> data) {
+    return _firstPositive([
+      data['totalAmount'],
+      data['grandTotal'],
+      data['finalTotal'],
+      data['netTotal'],
+      data['amount'],
+      data['total'],
+    ]);
+  }
+
+  double _firstPositive(Iterable<dynamic> values) {
+    for (final value in values) {
+      final parsed = _safeDouble(value);
+      if (parsed > 0) return parsed;
+    }
+    return 0;
+  }
+
+  double? _firstPresentDouble(Iterable<dynamic> values) {
+    for (final value in values) {
+      if (value is num) return value.toDouble();
+      if (value is String) {
+        final trimmed = value.replaceAll(',', '').trim();
+        if (trimmed.isEmpty) continue;
+        final parsed = double.tryParse(trimmed);
+        if (parsed != null) return parsed;
+      }
+    }
+    return null;
+  }
+
+  double _safeDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0;
+    }
+    return 0;
+  }
+
+  int _safeInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
+  }
+
+  DateTime? _date(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
+  String _stringFromDynamic(dynamic value) => value?.toString().trim() ?? '';
+
+  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
+}
+
+class _PayableResult {
+  final double amount;
+  final int count;
+
+  const _PayableResult(this.amount, this.count);
+}
+
+class _InventoryLedgerPoint {
+  final DateTime date;
+  final double balanceAfter;
+  final double unitCost;
+
+  const _InventoryLedgerPoint({
+    required this.date,
+    required this.balanceAfter,
+    required this.unitCost,
+  });
+}

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'AppErrorDialog.dart';
 import '../main.dart';
 import '../services/bug_report/bug_report_service.dart';
 
@@ -40,8 +41,7 @@ class BugReportDialog extends StatefulWidget {
         builder: (_, scrollController) => Container(
           decoration: BoxDecoration(
             color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: BugReportDialog(scrollController: scrollController),
         ),
@@ -75,8 +75,7 @@ class _BugReportDialogState extends State<BugReportDialog> {
     _ChipOption('ui', 'UI Bug', Icons.palette_outlined, Color(0xFF7C4DFF)),
     _ChipOption('crash', 'Crash', Icons.warning_amber, Color(0xFFEF5350)),
     _ChipOption('data', 'Data Issue', Icons.storage, Color(0xFF42A5F5)),
-    _ChipOption(
-        'performance', 'Slow/Lag', Icons.speed, Color(0xFFFFA726)),
+    _ChipOption('performance', 'Slow/Lag', Icons.speed, Color(0xFFFFA726)),
     _ChipOption('other', 'Other', Icons.help_outline, Color(0xFF78909C)),
   ];
 
@@ -100,9 +99,8 @@ class _BugReportDialogState extends State<BugReportDialog> {
         description: _descriptionController.text,
         priority: _selectedPriority,
         category: _selectedCategory,
-        stepsToReproduce: _stepsController.text.isNotEmpty
-            ? _stepsController.text
-            : null,
+        stepsToReproduce:
+            _stepsController.text.isNotEmpty ? _stepsController.text : null,
         reportedBy: userScope.userIdentifier,
         role: userScope.role,
         branchIds: userScope.branchIds,
@@ -122,11 +120,9 @@ class _BugReportDialogState extends State<BugReportDialog> {
     } catch (e) {
       if (mounted) {
         setState(() => _isSubmitting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to submit report: $e'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to submit report: $e'),
         );
       }
     }
@@ -164,8 +160,9 @@ class _BugReportDialogState extends State<BugReportDialog> {
                     icon: Icons.title,
                   ),
                   maxLength: 100,
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Title is required' : null,
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? 'Title is required'
+                      : null,
                 ),
                 const SizedBox(height: 16),
 
@@ -181,8 +178,9 @@ class _BugReportDialogState extends State<BugReportDialog> {
                   maxLines: 4,
                   minLines: 3,
                   maxLength: 1000,
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Description is required' : null,
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? 'Description is required'
+                      : null,
                 ),
                 const SizedBox(height: 16),
 
@@ -212,7 +210,8 @@ class _BugReportDialogState extends State<BugReportDialog> {
                 TextFormField(
                   controller: _stepsController,
                   decoration: _inputDecoration(
-                    hint: '1. Go to Orders page\n2. Click the assign button\n3. ...',
+                    hint:
+                        '1. Go to Orders page\n2. Click the assign button\n3. ...',
                     icon: Icons.format_list_numbered,
                   ),
                   maxLines: 4,
@@ -322,7 +321,8 @@ class _BugReportDialogState extends State<BugReportDialog> {
     );
   }
 
-  Widget _buildLabel(String text, {bool isRequired = false, bool isOptional = false}) {
+  Widget _buildLabel(String text,
+      {bool isRequired = false, bool isOptional = false}) {
     return Row(
       children: [
         Text(
@@ -348,7 +348,8 @@ class _BugReportDialogState extends State<BugReportDialog> {
     );
   }
 
-  InputDecoration _inputDecoration({required String hint, required IconData icon}) {
+  InputDecoration _inputDecoration(
+      {required String hint, required IconData icon}) {
     return InputDecoration(
       hintText: hint,
       prefixIcon: Icon(icon, size: 20),

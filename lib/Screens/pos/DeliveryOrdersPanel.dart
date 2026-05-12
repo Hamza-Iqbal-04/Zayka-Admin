@@ -7,14 +7,38 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
+import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/OrderUIComponents.dart';
 import '../../../../Widgets/PrintingService.dart';
+import '../../../../Widgets/RafeeqDeliveryStatusCard.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../../../services/aggregators/aggregator_service.dart';
+import '../../../../services/integrations/rafeeq_delivery_service.dart';
+
+bool _isDeliveryOrderPaymentCaptured(Map<String, dynamic> data) {
+  final paymentStatus = data['paymentStatus']?.toString().toLowerCase();
+  final status =
+      AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+  return data['isPaid'] == true ||
+      paymentStatus == 'paid' ||
+      status == AppConstants.statusPaid ||
+      status == AppConstants.statusCollected;
+}
 
 // ── Platform Filter ─────────────────────────────────────────────
-enum DeliveryPlatform { all, snoonu, talabat, rafeeq, keeta, whatsapp, takeaway, dineIn }
+enum DeliveryPlatform {
+  all,
+  snoonu,
+  talabat,
+  rafeeq,
+  keeta,
+  whatsapp,
+  takeaway,
+  dineIn
+}
 
 extension DeliveryPlatformExt on DeliveryPlatform {
   String get label {
@@ -94,10 +118,14 @@ class DeliveryOrdersPanel extends StatefulWidget {
 
 class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     with SingleTickerProviderStateMixin {
+  final AggregatorService _aggregatorService = AggregatorService();
   DeliveryPlatform _selectedPlatform = DeliveryPlatform.all;
+  String? _selectedAggregatorSourceKey;
   String? _selectedOrderId;
   DocumentSnapshot? _selectedOrderDoc;
   late final TabController _tabController;
+  StreamSubscription<List<AggregatorConfig>>? _aggregatorConfigSubscription;
+  List<AggregatorConfig> _aggregatorConfigs = const [];
   bool _isGridView = false;
 
   @override
@@ -109,31 +137,40 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
       if (!_tabController.indexIsChanging) {
         setState(() {
           _selectedPlatform = DeliveryPlatform.values[_tabController.index];
+          _selectedAggregatorSourceKey = null;
         });
       }
+    });
+    _aggregatorConfigSubscription =
+        _aggregatorService.streamConfigs().listen((configs) {
+      if (!mounted) return;
+      setState(() {
+        _aggregatorConfigs = configs;
+        if (_selectedAggregatorSourceKey != null &&
+            !configs.any((config) =>
+                config.isActive &&
+                config.sourceKey == _selectedAggregatorSourceKey)) {
+          _selectedAggregatorSourceKey = null;
+        }
+      });
+    }, onError: (error) {
+      debugPrint('⚠️ DeliveryOrdersPanel aggregator config error: $error');
     });
   }
 
   @override
   void dispose() {
+    _aggregatorConfigSubscription?.cancel();
     _tabController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
-    final List<BoxShadow> premiumShadow = [
-      BoxShadow(
-        color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-        blurRadius: 32,
-        spreadRadius: -4,
-        offset: const Offset(0, 12),
-      )
-    ];
+    final colors = context.appColors;
+    final Color cardBg = colors.surface;
+    final Color glassBorder = colors.border;
+    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
 
     return Padding(
       padding: const EdgeInsets.all(24.0),
@@ -201,6 +238,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
     return _OrderDetailView(
       order: _selectedOrderDoc!,
+      aggregatorConfigs: _aggregatorConfigs,
       onSwitchToPos: widget.onSwitchToPos,
       onClose: () => setState(() {
         _selectedOrderId = null;
@@ -211,10 +249,20 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
   // ── Platform Tabs ──────────────────────────────────────────────
   Widget _buildPlatformTabs() {
+    final customAggregators = _aggregatorConfigs
+        .where((config) =>
+            config.isActive &&
+            !AggregatorService.defaultAggregatorNames
+                .containsKey(config.sourceKey))
+        .toList();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.02)
+            : Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -225,60 +273,18 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
       ),
       child: Row(
         children: [
-          ...DeliveryPlatform.values.map((platform) {
-            final isSelected = _selectedPlatform == platform;
-            return Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () {
-                    setState(() => _selectedPlatform = platform);
-                    _tabController.animateTo(platform.index);
-                  },
-                  borderRadius: BorderRadius.circular(12),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 18, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? platform.color.withValues(alpha: 0.12)
-                          : Colors.grey[100],
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isSelected
-                            ? platform.color
-                            : Colors.grey.withValues(alpha: 0.2),
-                        width: isSelected ? 1.5 : 1,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(platform.icon,
-                            size: 18,
-                            color:
-                                isSelected ? platform.color : Colors.grey[600]),
-                        const SizedBox(width: 8),
-                        Text(
-                          platform.label,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight:
-                                isSelected ? FontWeight.bold : FontWeight.w500,
-                            color:
-                                isSelected ? platform.color : Colors.grey[700],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ...DeliveryPlatform.values.map(_buildPlatformChip),
+                  ...customAggregators.map(_buildAggregatorChipFilter),
+                ],
               ),
-            );
-          }),
-          const Spacer(),
+            ),
+          ),
+          const SizedBox(width: 12),
           // Layout Toggle
           Container(
             decoration: BoxDecoration(
@@ -307,6 +313,111 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     );
   }
 
+  Widget _buildPlatformChip(DeliveryPlatform platform) {
+    final isSelected =
+        _selectedPlatform == platform && _selectedAggregatorSourceKey == null;
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            setState(() {
+              _selectedPlatform = platform;
+              _selectedAggregatorSourceKey = null;
+            });
+            _tabController.animateTo(platform.index);
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? platform.color.withValues(alpha: 0.12)
+                  : Colors.grey[100],
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isSelected
+                    ? platform.color
+                    : Colors.grey.withValues(alpha: 0.2),
+                width: isSelected ? 1.5 : 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(platform.icon,
+                    size: 18,
+                    color: isSelected ? platform.color : Colors.grey[600]),
+                const SizedBox(width: 8),
+                Text(
+                  platform.label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    color: isSelected ? platform.color : Colors.grey[700],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAggregatorChipFilter(AggregatorConfig config) {
+    final isSelected = _selectedAggregatorSourceKey == config.sourceKey;
+    const color = Color(0xFF0F9D58);
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            setState(() {
+              _selectedPlatform = DeliveryPlatform.all;
+              _selectedAggregatorSourceKey = config.sourceKey;
+              _selectedOrderId = null;
+              _selectedOrderDoc = null;
+            });
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            decoration: BoxDecoration(
+              color:
+                  isSelected ? color.withValues(alpha: 0.12) : Colors.grey[100],
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isSelected ? color : Colors.grey.withValues(alpha: 0.2),
+                width: isSelected ? 1.5 : 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.hub_outlined,
+                    size: 18, color: isSelected ? color : Colors.grey[600]),
+                const SizedBox(width: 8),
+                Text(
+                  config.name,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    color: isSelected ? color : Colors.grey[700],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLayoutToggleButton({
     required IconData icon,
     required bool isSelected,
@@ -320,8 +431,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: isSelected 
-              ? (isDark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.white) 
+          color: isSelected
+              ? (isDark
+                  ? const Color(0xFF8AB4F8).withOpacity(0.1)
+                  : Colors.white)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           boxShadow: isSelected && !isDark
@@ -372,8 +485,14 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         }).toList();
 
         if (orders.isEmpty) {
+          final selectedAggregatorName = _selectedAggregatorSourceKey == null
+              ? null
+              : AggregatorService.displayNameForSource(
+                  _selectedAggregatorSourceKey,
+                  configs: _aggregatorConfigs,
+                );
           return _buildEmptyState(
-            'No active ${_selectedPlatform == DeliveryPlatform.all ? 'delivery' : _selectedPlatform.label} orders',
+            'No active ${selectedAggregatorName ?? (_selectedPlatform == DeliveryPlatform.all ? 'delivery' : _selectedPlatform.label)} orders',
             Icons.delivery_dining_outlined,
           );
         }
@@ -401,6 +520,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                 child: _DeliveryOrderGridCard(
                   orderId: doc.id,
                   data: data,
+                  aggregatorConfigs: _aggregatorConfigs,
                   isSelected: isSelected,
                 ),
               );
@@ -425,6 +545,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                 orderId: doc.id,
                 data: data,
                 branchIds: effectiveBranchIds,
+                aggregatorConfigs: _aggregatorConfigs,
                 isSelected: isSelected,
               ),
             );
@@ -446,16 +567,11 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     // Filter by order category
     switch (_selectedPlatform) {
       case DeliveryPlatform.snoonu:
-        query = query.where('source', isEqualTo: 'snoonu');
-        break;
       case DeliveryPlatform.talabat:
-        query = query.where('source', isEqualTo: 'talabat');
-        break;
       case DeliveryPlatform.keeta:
-        query = query.where('source', isEqualTo: 'keeta');
-        break;
       case DeliveryPlatform.rafeeq:
-        query = query.where('source', isEqualTo: 'rafeeq');
+        // Aggregator source aliases are normalized client-side so values like
+        // `keta`, `rafeq`, or metadata-only `aggregatorSource` still appear.
         break;
       case DeliveryPlatform.whatsapp:
         query = query.where('source', isEqualTo: 'whatsapp');
@@ -469,7 +585,6 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
             query.where('Order_type', isEqualTo: AppConstants.orderTypeDineIn);
         break;
       case DeliveryPlatform.all:
-      default:
         // By default, if "All" is selected in this specific panel, we might want
         // to show all ACTIVE orders across these categories.
         // But the previous logic was specifically for delivery aggregators.
@@ -486,22 +601,46 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     return query.snapshots();
   }
 
-  /// Filter out terminal (completed) orders client-side
-  static const _terminalStatuses = {
-    'delivered',
-    'cancelled',
-    'paid',
-    'collected',
-  };
-
   bool _isActiveOrder(Map<String, dynamic> data) {
-    final status = (data['status']?.toString() ?? '').toLowerCase();
+    final status =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
     final orderType = (data['Order_type'] ?? '').toString();
-    final source = (data['source'] ?? '').toString().toLowerCase();
+    final source = AggregatorService.sourceFromOrder(data);
+    final isAggregatorOrder = AggregatorService.isAggregatorOrderData(
+      data,
+      configs: _aggregatorConfigs,
+    );
+
+    if (_selectedAggregatorSourceKey != null &&
+        source != _selectedAggregatorSourceKey) {
+      return false;
+    }
+
+    if (_selectedAggregatorSourceKey == null) {
+      switch (_selectedPlatform) {
+        case DeliveryPlatform.snoonu:
+          if (source != 'snoonu') return false;
+          break;
+        case DeliveryPlatform.talabat:
+          if (source != 'talabat') return false;
+          break;
+        case DeliveryPlatform.keeta:
+          if (source != 'keeta') return false;
+          break;
+        case DeliveryPlatform.rafeeq:
+          if (source != 'rafeeq') return false;
+          break;
+        case DeliveryPlatform.all:
+        case DeliveryPlatform.whatsapp:
+        case DeliveryPlatform.takeaway:
+        case DeliveryPlatform.dineIn:
+          break;
+      }
+    }
 
     // Client-side filter for "All" view to include user's requested types
     if (_selectedPlatform == DeliveryPlatform.all) {
-      final isRequestedSource = ['snoonu', 'talabat', 'rafeeq', 'keeta', 'whatsapp'].contains(source);
+      final isRequestedSource = source == 'whatsapp' || isAggregatorOrder;
       final isRequestedType = [
         AppConstants.orderTypeDineIn,
         AppConstants.orderTypeTakeaway
@@ -509,9 +648,17 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
       if (!isRequestedSource && !isRequestedType) return false;
     }
 
-    // Show paid/collected orders in the list even though they are terminal statuses
-    if (status == AppConstants.statusPaid ||
-        status == AppConstants.statusCollected) {
+    if (status == AppConstants.statusCancelled ||
+        status == AppConstants.statusRefunded) {
+      return false;
+    }
+
+    // Keep today's settled orders visible in POS so cashiers can audit and
+    // print receipts after payment/aggregator handoff. Aggregator-rider orders
+    // often end as "delivered" instead of "paid" because collection happens
+    // with the third party, so they must not disappear from this panel.
+    if (_isDeliveryOrderPaymentCaptured(data) ||
+        (isAggregatorOrder && status == AppConstants.statusDelivered)) {
       return true;
     }
 
@@ -567,7 +714,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
           ),
           const SizedBox(height: 8),
           Text(
-            'Delivery orders from Snoonu & Talabat\nwill appear here in real-time',
+            'Orders from configured aggregators\nwill appear here in real-time',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 13, color: Colors.grey[400]),
           ),
@@ -599,7 +746,11 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
-                color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                color: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
+                    ?.color
+                    ?.withOpacity(0.87),
               ),
             ),
             const SizedBox(height: 8),
@@ -635,12 +786,14 @@ class _DeliveryOrderCard extends StatefulWidget {
   final String orderId;
   final Map<String, dynamic> data;
   final List<String> branchIds;
+  final List<AggregatorConfig> aggregatorConfigs;
   final bool isSelected;
 
   const _DeliveryOrderCard({
     required this.orderId,
     required this.data,
     required this.branchIds,
+    required this.aggregatorConfigs,
     this.isSelected = false,
   });
 
@@ -651,20 +804,39 @@ class _DeliveryOrderCard extends StatefulWidget {
 class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
   bool _isUpdating = false;
 
-  String get _source =>
-      (widget.data['source']?.toString() ?? 'unknown').toLowerCase();
+  String get _source {
+    final source = AggregatorService.sourceFromOrder(widget.data);
+    return source.isEmpty ? 'unknown' : source;
+  }
+
   String get _status => AppConstants.normalizeStatus(
       widget.data['status']?.toString() ?? AppConstants.statusPending);
 
   Color get _platformColor {
     if (_source == 'snoonu') return const Color(0xFF00C853);
     if (_source == 'talabat') return const Color(0xFFFF6F00);
+    if (AggregatorService.isAggregatorOrderData(
+      widget.data,
+      configs: widget.aggregatorConfigs,
+    )) {
+      return const Color(0xFF0F9D58);
+    }
     return Colors.grey;
   }
 
   String get _platformLabel {
     if (_source == 'snoonu') return 'SNOONU';
     if (_source == 'talabat') return 'TALABAT';
+    if (AggregatorService.isAggregatorOrderData(
+      widget.data,
+      configs: widget.aggregatorConfigs,
+    )) {
+      return AggregatorService.displayNameForSource(
+        _source,
+        configs: widget.aggregatorConfigs,
+        orderData: widget.data,
+      ).toUpperCase();
+    }
     return _source.toUpperCase();
   }
 
@@ -674,10 +846,8 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
         orderId: widget.orderId);
     final customerName = widget.data['customerName']?.toString() ?? 'Customer';
     final totalAmount = (widget.data['totalAmount'] ?? 0).toDouble();
-    final timestamp = widget.data['timestamp'];
     final tableNum = widget.data['tableNumber']?.toString() ??
         widget.data['tableName']?.toString();
-    final orderType = widget.data['Order_type']?.toString() ?? 'delivery';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -727,7 +897,10 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                       ),
                     ],
                     const SizedBox(width: 8),
-                    _buildPaymentTag(widget.data['isPaid'] == true),
+                    _buildPaymentTag(
+                        _isDeliveryOrderPaymentCaptured(widget.data)),
+                    const SizedBox(width: 8),
+                    Flexible(child: _buildSourceBadge()),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -737,6 +910,18 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (RafeeqDeliveryService.isRafeeqOrder(
+                  widget.data,
+                  configs: widget.aggregatorConfigs,
+                )) ...[
+                  const SizedBox(height: 8),
+                  RafeeqDeliveryStatusCard(
+                    orderId: widget.orderId,
+                    orderData: widget.data,
+                    aggregatorConfigs: widget.aggregatorConfigs,
+                    compact: true,
+                  ),
+                ],
               ],
             ),
           ),
@@ -760,6 +945,28 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
     );
   }
 
+  Widget _buildSourceBadge() {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 120),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: _platformColor.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: _platformColor.withValues(alpha: 0.2)),
+      ),
+      child: Text(
+        _platformLabel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: _platformColor,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
   Widget _buildStatusBadge() {
     final displayText = AppConstants.getStatusDisplayText(_status);
     Color badgeColor;
@@ -772,6 +979,9 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
         break;
       case AppConstants.statusPrepared:
         badgeColor = Colors.green;
+        break;
+      case AppConstants.statusDelivered:
+        badgeColor = Colors.green.shade700;
         break;
       case AppConstants.statusRiderAssigned:
       case AppConstants.statusPickedUp:
@@ -846,6 +1056,11 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
     Color color;
     IconData icon;
     String? nextStatus;
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      widget.data,
+      configs: widget.aggregatorConfigs,
+    );
+    final usesAggregatorRider = aggregatorCharge.isThirdPartyRiderFlow;
 
     switch (_status) {
       case AppConstants.statusPending:
@@ -855,16 +1070,18 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
         nextStatus = AppConstants.statusPreparing;
         break;
       case AppConstants.statusPreparing:
-        label = 'Mark Ready';
+        label = usesAggregatorRider ? 'Handed Over' : 'Mark Ready';
         color = Colors.blue;
-        icon = Icons.kitchen;
+        icon = usesAggregatorRider ? Icons.handshake_outlined : Icons.kitchen;
         nextStatus = AppConstants.statusPrepared;
         break;
       case AppConstants.statusPrepared:
-        label = 'Picked Up';
-        color = Colors.teal;
-        icon = Icons.delivery_dining;
-        nextStatus = AppConstants.statusPickedUp;
+        label = usesAggregatorRider ? 'Delivered' : 'Picked Up';
+        color = usesAggregatorRider ? Colors.green.shade700 : Colors.teal;
+        icon = usesAggregatorRider ? Icons.done_all : Icons.delivery_dining;
+        nextStatus = usesAggregatorRider
+            ? AppConstants.statusDelivered
+            : AppConstants.statusPickedUp;
         break;
       default:
         // No action available for other statuses
@@ -914,12 +1131,34 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
     try {
       final updates = <String, dynamic>{
         'status': newStatus,
+        'orderStatus': newStatus,
         'timestamps.$newStatus': FieldValue.serverTimestamp(),
       };
+      final aggregatorCharge = AggregatorService.calculateOrderCharge(
+        widget.data,
+        configs: widget.aggregatorConfigs,
+      );
 
       // Add preparing timestamp when accepting
       if (newStatus == AppConstants.statusPreparing) {
         updates['preparingAt'] = FieldValue.serverTimestamp();
+      } else if (newStatus == AppConstants.statusPrepared) {
+        updates['preparedAt'] = FieldValue.serverTimestamp();
+      } else if (newStatus == AppConstants.statusDelivered) {
+        updates['deliveredAt'] = FieldValue.serverTimestamp();
+      }
+
+      if (aggregatorCharge.isThirdPartyRiderFlow) {
+        updates['riderId'] = FieldValue.delete();
+        updates['autoAssignStarted'] = FieldValue.delete();
+        updates['assignmentNotes'] =
+            'Aggregator rider order - handled by third party';
+        if (newStatus == AppConstants.statusPrepared) {
+          updates['aggregatorHandoffStatus'] = 'handed_to_aggregator';
+          updates['aggregatorHandedAt'] = FieldValue.serverTimestamp();
+        } else if (newStatus == AppConstants.statusDelivered) {
+          updates['aggregatorDeliveredAt'] = FieldValue.serverTimestamp();
+        }
       }
 
       await FirebaseFirestore.instance
@@ -941,12 +1180,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to update order: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        showAppErrorDialog(context, Exception('Failed to update order: $e'));
       }
     } finally {
       if (mounted) {
@@ -961,11 +1195,13 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
 // ═══════════════════════════════════════════════════════════════════
 class _OrderDetailView extends StatefulWidget {
   final DocumentSnapshot order;
+  final List<AggregatorConfig> aggregatorConfigs;
   final VoidCallback onClose;
   final VoidCallback onSwitchToPos;
 
   const _OrderDetailView({
     required this.order,
+    required this.aggregatorConfigs,
     required this.onClose,
     required this.onSwitchToPos,
   });
@@ -1001,11 +1237,20 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
         final total = (data['totalAmount'] as num? ?? 0).toDouble();
         final orderType = (data['Order_type'] ?? 'delivery').toString();
+        final aggregatorCharge = AggregatorService.calculateOrderCharge(
+          data,
+          configs: widget.aggregatorConfigs,
+        );
 
         return Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-            border: Border(left: BorderSide(color: Theme.of(context).dividerColor)),
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.white.withOpacity(0.02)
+                : Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
+            border:
+                Border(left: BorderSide(color: Theme.of(context).dividerColor)),
           ),
           child: Column(
             children: [
@@ -1019,6 +1264,21 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildStatusBanner(status, orderType),
+                      if (aggregatorCharge.isAggregator) ...[
+                        const SizedBox(height: 12),
+                        _buildAggregatorSettlementStrip(aggregatorCharge),
+                      ],
+                      if (RafeeqDeliveryService.isRafeeqOrder(
+                        data,
+                        configs: widget.aggregatorConfigs,
+                      )) ...[
+                        const SizedBox(height: 12),
+                        RafeeqDeliveryStatusCard(
+                          orderId: doc.id,
+                          orderData: data,
+                          aggregatorConfigs: widget.aggregatorConfigs,
+                        ),
+                      ],
                       const SizedBox(height: 24),
                       _buildSectionTitle('Items'),
                       const SizedBox(height: 12),
@@ -1042,7 +1302,8 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
+        border:
+            Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
       ),
       child: Row(
         children: [
@@ -1098,6 +1359,53 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                     fontWeight: FontWeight.w900,
                     letterSpacing: 0.5,
                   ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAggregatorSettlementStrip(AggregatorOrderCharge charge) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F9D58).withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border:
+            Border.all(color: const Color(0xFF0F9D58).withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.hub_outlined, color: Color(0xFF0F9D58), size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  charge.displayName.toUpperCase(),
+                  style: const TextStyle(
+                    color: Color(0xFF0F9D58),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${charge.usesAggregatorRider ? 'Aggregator rider' : 'Own rider'} · Deduction ${AppConstants.currencySymbol}${charge.totalAggregatorDeduction.toStringAsFixed(2)}',
+                  style: TextStyle(
+                    color: Theme.of(context).textTheme.bodySmall?.color,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -1176,7 +1484,19 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
 
     final status = (data['status']?.toString() ?? 'pending').toLowerCase();
     final orderType = (data['Order_type'] ?? '').toString();
-    final source = (data['source'] ?? '').toString().toLowerCase();
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
+    final usesAggregatorRider = aggregatorCharge.isThirdPartyRiderFlow;
+    final rafeeqExternalStatus = RafeeqDeliveryService.externalStatus(data);
+    final isRafeeqApiActive = RafeeqDeliveryService.isRafeeqOrder(
+          data,
+          configs: widget.aggregatorConfigs,
+        ) &&
+        RafeeqDeliveryService.hasExternalDelivery(data) &&
+        !const {'completed', 'cancelled', 'failed'}
+            .contains(rafeeqExternalStatus);
 
     // Check if it's an ongoing dine-in or takeaway order that is NOT paid
     final isPaid = data['isPaid'] == true;
@@ -1185,8 +1505,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         !AppConstants.isTerminalStatus(status) &&
         !isPaid;
 
-    // Aggregators usually don't have "LOAD ORDER" as they flow to KDS/Rider assignment
-    final isAggregator = ['snoonu', 'talabat', 'rafeeq', 'keeta'].contains(source);
+    // Aggregators usually don't have "LOAD ORDER" as they flow through third-party settlement.
+    final isAggregator = AggregatorService.isAggregatorOrderData(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
     final showLoadOrder = isOngoing && !isAggregator;
 
     if (data['status'] == AppConstants.statusPending) {
@@ -1196,15 +1519,28 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       statusIcon = Icons.check_circle;
     } else if (data['status'] == AppConstants.statusPreparing) {
       nextStatus = AppConstants.statusPrepared;
-      statusLabel = 'MARK AS READY';
+      statusLabel =
+          usesAggregatorRider ? 'HANDED TO AGGREGATOR' : 'MARK AS READY';
       statusColor = Colors.blue;
-      statusIcon = Icons.kitchen;
+      statusIcon =
+          usesAggregatorRider ? Icons.handshake_outlined : Icons.kitchen;
+    } else if (usesAggregatorRider &&
+        !isRafeeqApiActive &&
+        data['status'] == AppConstants.statusPrepared) {
+      nextStatus = AppConstants.statusDelivered;
+      statusLabel = 'MARK DELIVERED';
+      statusColor = Colors.green.shade700;
+      statusIcon = Icons.done_all;
     }
 
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.02)
+            : Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
         boxShadow: [
           BoxShadow(
@@ -1228,7 +1564,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                         width: 24,
                         height: 24,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
+                            strokeWidth: 2,
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? const Color(0xFF303134)
+                                    : Colors.white))
                     : Icon(statusIcon, size: 28),
                 label: Text(statusLabel,
                     style: const TextStyle(
@@ -1292,10 +1632,32 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     try {
       final updates = <String, dynamic>{
         'status': newStatus,
+        'orderStatus': newStatus,
         'timestamps.$newStatus': FieldValue.serverTimestamp(),
       };
+      final data = widget.order.data() as Map<String, dynamic>? ?? {};
+      final aggregatorCharge = AggregatorService.calculateOrderCharge(
+        data,
+        configs: widget.aggregatorConfigs,
+      );
       if (newStatus == AppConstants.statusPreparing) {
         updates['preparingAt'] = FieldValue.serverTimestamp();
+      } else if (newStatus == AppConstants.statusPrepared) {
+        updates['preparedAt'] = FieldValue.serverTimestamp();
+      } else if (newStatus == AppConstants.statusDelivered) {
+        updates['deliveredAt'] = FieldValue.serverTimestamp();
+      }
+      if (aggregatorCharge.isThirdPartyRiderFlow) {
+        updates['riderId'] = FieldValue.delete();
+        updates['autoAssignStarted'] = FieldValue.delete();
+        updates['assignmentNotes'] =
+            'Aggregator rider order - handled by third party';
+        if (newStatus == AppConstants.statusPrepared) {
+          updates['aggregatorHandoffStatus'] = 'handed_to_aggregator';
+          updates['aggregatorHandedAt'] = FieldValue.serverTimestamp();
+        } else if (newStatus == AppConstants.statusDelivered) {
+          updates['aggregatorDeliveredAt'] = FieldValue.serverTimestamp();
+        }
       }
       await FirebaseFirestore.instance
           .collection(AppConstants.collectionOrders)
@@ -1354,11 +1716,13 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
 class _DeliveryOrderGridCard extends StatelessWidget {
   final String orderId;
   final Map<String, dynamic> data;
+  final List<AggregatorConfig> aggregatorConfigs;
   final bool isSelected;
 
   const _DeliveryOrderGridCard({
     required this.orderId,
     required this.data,
+    required this.aggregatorConfigs,
     this.isSelected = false,
   });
 
@@ -1370,8 +1734,14 @@ class _DeliveryOrderGridCard extends StatelessWidget {
     final totalAmount = (data['totalAmount'] ?? 0).toDouble();
     final tableNum =
         data['tableNumber']?.toString() ?? data['tableName']?.toString();
-    final source = (data['source']?.toString() ?? 'unknown').toLowerCase();
+    final source = AggregatorService.sourceFromOrder(data).isNotEmpty
+        ? AggregatorService.sourceFromOrder(data)
+        : 'unknown';
     final status = data['status']?.toString() ?? AppConstants.statusPending;
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: aggregatorConfigs,
+    );
 
     return Container(
       padding: const EdgeInsets.all(10), // Reduced padding
@@ -1410,12 +1780,18 @@ class _DeliveryOrderGridCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (aggregatorCharge.isAggregator) ...[
+                const SizedBox(width: 4),
+                Flexible(
+                  child: _buildAggregatorChip(aggregatorCharge.displayName),
+                ),
+              ],
               const SizedBox(width: 4),
-              _buildSourceIcon(source),
+              _buildSourceIcon(source, data),
             ],
           ),
           const SizedBox(height: 6),
-          _buildPaymentTag(data['isPaid'] == true),
+          _buildPaymentTag(_isDeliveryOrderPaymentCaptured(data)),
           const SizedBox(height: 6),
           if (tableNum != null)
             Container(
@@ -1456,7 +1832,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
     );
   }
 
-  Widget _buildSourceIcon(String source) {
+  Widget _buildSourceIcon(String source, Map<String, dynamic> data) {
     IconData iconData;
     Color color;
 
@@ -1469,12 +1845,51 @@ class _DeliveryOrderGridCard extends StatelessWidget {
     } else if (source == 'keeta' || source == 'rafeeq') {
       iconData = Icons.shopping_bag;
       color = Colors.blueAccent;
+    } else if (AggregatorService.isAggregatorOrderData(
+      data,
+      configs: aggregatorConfigs,
+    )) {
+      iconData = Icons.delivery_dining_rounded;
+      color = const Color(0xFF0F9D58);
     } else {
       iconData = Icons.restaurant;
       color = Colors.grey;
     }
 
-    return Icon(iconData, size: 16, color: color);
+    return Tooltip(
+      message: AggregatorService.isAggregatorOrderData(
+        data,
+        configs: aggregatorConfigs,
+      )
+          ? AggregatorService.displayNameForSource(
+              source,
+              configs: aggregatorConfigs,
+              orderData: data,
+            )
+          : source.toUpperCase(),
+      child: Icon(iconData, size: 16, color: color),
+    );
+  }
+
+  Widget _buildAggregatorChip(String label) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 82),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F9D58).withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label.toUpperCase(),
+        style: const TextStyle(
+          color: Color(0xFF0F9D58),
+          fontSize: 9,
+          fontWeight: FontWeight.w900,
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
   }
 
   Widget _buildStatusBadge(String status) {
@@ -1490,6 +1905,9 @@ class _DeliveryOrderGridCard extends StatelessWidget {
       case AppConstants.statusPrepared:
       case 'ready':
         badgeColor = Colors.green;
+        break;
+      case AppConstants.statusDelivered:
+        badgeColor = Colors.green.shade700;
         break;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:

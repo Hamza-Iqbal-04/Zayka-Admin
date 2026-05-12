@@ -53,6 +53,52 @@ class TimeUtils {
     return Timestamp.fromDate(getBusinessEndDateTime());
   }
 
+  /// Start of the restaurant calendar day in Qatar time.
+  static DateTime restaurantDateTime(
+    int year, [
+    int month = 1,
+    int day = 1,
+    int hour = 0,
+    int minute = 0,
+    int second = 0,
+    int millisecond = 0,
+  ]) {
+    if (!_isInitialized) initialize();
+    final qatar = tz.getLocation(_qatarLocation);
+    return tz.TZDateTime(
+      qatar,
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      millisecond,
+    );
+  }
+
+  /// Start of the restaurant calendar day in Qatar time.
+  static DateTime startOfRestaurantDay([DateTime? date]) {
+    if (!_isInitialized) initialize();
+    final qatar = tz.getLocation(_qatarLocation);
+    final qatarDate = date == null
+        ? tz.TZDateTime.now(qatar)
+        : tz.TZDateTime.from(date, qatar);
+    return tz.TZDateTime(
+      qatar,
+      qatarDate.year,
+      qatarDate.month,
+      qatarDate.day,
+    );
+  }
+
+  /// End of the restaurant calendar day in Qatar time.
+  static DateTime endOfRestaurantDay([DateTime? date]) {
+    return startOfRestaurantDay(date)
+        .add(const Duration(days: 1))
+        .subtract(const Duration(milliseconds: 1));
+  }
+
   /// Converts any Date (Server/Device) to Qatar Time for Display
   static DateTime getRestaurantTime(DateTime date) {
     if (!_isInitialized) initialize();

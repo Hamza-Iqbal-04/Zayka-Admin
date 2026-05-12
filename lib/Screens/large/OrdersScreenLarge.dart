@@ -4,18 +4,24 @@ import 'package:provider/provider.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart';
 import '../../Widgets/OrderService.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/OrderUIComponents.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../Widgets/CancellationDialog.dart';
+import '../../Widgets/RafeeqDeliveryStatusCard.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../pos/pos_payment_dialog.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/aggregators/aggregator_service.dart';
+import '../../services/integrations/rafeeq_delivery_service.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/currency_formatter.dart';
+import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
 
 class OrdersScreenLarge extends StatefulWidget {
@@ -30,6 +36,7 @@ class OrdersScreenLarge extends StatefulWidget {
 class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  final AggregatorService _aggregatorService = AggregatorService();
   final _orderTypeMap = {
     'Delivery': 'delivery',
     'Takeaway': 'takeaway',
@@ -40,8 +47,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   String? _selectedOrderId;
   DocumentSnapshot? _selectedOrderDoc;
   String _statusFilter = 'all';
-  final String _searchQuery = '';
   final _searchController = TextEditingController();
+
+  // Track last branch so we can clear selection when it changes
+  String? _lastBranchFilterId;
 
   @override
   void initState() {
@@ -70,12 +79,27 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
 
+    // ✅ Bug #2: Clear selected order when branch filter changes
+    final currentBranchId = branchFilter.selectedBranchId;
+    if (_lastBranchFilterId != currentBranchId) {
+      _lastBranchFilterId = currentBranchId;
+      // Schedule post-frame to avoid setState during build
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (_selectedOrderDoc != null || _selectedOrderId != null)) {
+          setState(() {
+            _selectedOrderDoc = null;
+            _selectedOrderId = null;
+          });
+        }
+      });
+    }
+
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
     // ✅ Premium Layout Box Config
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -93,55 +117,65 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     return Scaffold(
       backgroundColor:
           Colors.transparent, // ✅ Let MainScreen canvas show through
-      body: Column(
-        children: [
-          const SizedBox(height: 24),
-          _buildOrderTypeTabs(primary, isDark),
-          const SizedBox(height: 8),
-          _buildStatusFilterBar(primary, isDark),
-          Expanded(
-            child: Row(
-              children: [
-                // ── Left: Order Table ──
-                Expanded(
-                  flex: _selectedOrderDoc != null ? 6 : 10,
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: _orderTypeMap.values
-                        .map((t) => _buildOrderTable(
-                            t,
-                            userScope,
-                            branchFilter,
-                            currentSearchQuery,
-                            cardBg,
-                            glassBorder,
-                            premiumShadow,
-                            isDark))
-                        .toList(),
-                  ),
-                ),
-                // ── Right: Detail Panel ──
-                if (_selectedOrderDoc != null)
-                  SizedBox(
-                    width: 420,
-                    child: _OrderDetailPanel(
-                      key: ValueKey(_selectedOrderId),
-                      order: _selectedOrderDoc!,
-                      userScope: userScope,
-                      onClose: () => setState(() {
-                        _selectedOrderDoc = null;
-                        _selectedOrderId = null;
-                      }),
-                      cardBg: cardBg,
-                      glassBorder: glassBorder,
-                      premiumShadow: premiumShadow,
-                      isDark: isDark,
+      body: StreamBuilder<List<AggregatorConfig>>(
+        stream: _aggregatorService.streamConfigs(),
+        builder: (context, aggregatorSnapshot) {
+          final aggregatorConfigs =
+              aggregatorSnapshot.data ?? const <AggregatorConfig>[];
+
+          return Column(
+            children: [
+              const SizedBox(height: 24),
+              _buildOrderTypeTabs(primary, isDark),
+              const SizedBox(height: 8),
+              _buildStatusFilterBar(primary, isDark),
+              Expanded(
+                child: Row(
+                  children: [
+                    // ── Left: Order Table ──
+                    Expanded(
+                      flex: _selectedOrderDoc != null ? 6 : 10,
+                      child: TabBarView(
+                        controller: _tabController,
+                        children: _orderTypeMap.values
+                            .map((t) => _buildOrderTable(
+                                t,
+                                userScope,
+                                branchFilter,
+                                currentSearchQuery,
+                                cardBg,
+                                glassBorder,
+                                premiumShadow,
+                                isDark,
+                                aggregatorConfigs))
+                            .toList(),
+                      ),
                     ),
-                  ),
-              ],
-            ),
-          ),
-        ],
+                    // ── Right: Detail Panel ──
+                    if (_selectedOrderDoc != null)
+                      SizedBox(
+                        width: 420,
+                        child: _OrderDetailPanel(
+                          key: ValueKey(_selectedOrderId),
+                          order: _selectedOrderDoc!,
+                          userScope: userScope,
+                          aggregatorConfigs: aggregatorConfigs,
+                          onClose: () => setState(() {
+                            _selectedOrderDoc = null;
+                            _selectedOrderId = null;
+                          }),
+                          cardBg: cardBg,
+                          glassBorder: glassBorder,
+                          premiumShadow: premiumShadow,
+                          isDark: isDark,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -178,11 +212,13 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
   // ─── Status Filter Bar ───
   Widget _buildStatusFilterBar(Color primary, bool isDark) {
+    // ✅ Edge #10: Added Served, Collected, Refunded chips
     final statuses = [
       ('All', 'all', Icons.apps),
       ('Pending', AppConstants.statusPending, Icons.schedule),
       ('Preparing', AppConstants.statusPreparing, Icons.restaurant),
       ('Ready', AppConstants.statusPrepared, Icons.check_circle_outline),
+      ('Served', AppConstants.statusServed, Icons.restaurant_menu),
       (
         'Needs Rider',
         AppConstants.statusNeedsAssignment,
@@ -195,8 +231,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       ),
       ('Picked Up', AppConstants.statusPickedUp, Icons.local_shipping),
       ('Delivered', AppConstants.statusDelivered, Icons.done_all),
+      ('Collected', AppConstants.statusCollected, Icons.shopping_bag_outlined),
       ('Paid', AppConstants.statusPaid, Icons.payments),
       ('Cancelled', AppConstants.statusCancelled, Icons.cancel),
+      ('Refunded', 'refunded', Icons.assignment_return_outlined),
     ];
 
     return Container(
@@ -248,7 +286,8 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       Color cardBg,
       Color glassBorder,
       List<BoxShadow> premiumShadow,
-      bool isDark) {
+      bool isDark,
+      List<AggregatorConfig> aggregatorConfigs) {
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
     final primary = Theme.of(context).colorScheme.primary;
@@ -337,8 +376,8 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                     final order = orders[index];
                     final data = order.data();
                     final isSelected = _selectedOrderId == order.id;
-                    return _buildOrderRow(
-                        order, data, isSelected, orderType, primary, isDark);
+                    return _buildOrderRow(order, data, isSelected, orderType,
+                        primary, isDark, aggregatorConfigs);
                   },
                 ),
               ),
@@ -355,7 +394,8 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       bool isSelected,
       String orderType,
       Color primary,
-      bool isDark) {
+      bool isDark,
+      List<AggregatorConfig> aggregatorConfigs) {
     final status = data['status'] ?? 'pending';
     final statusColor = StatusUtils.getColor(status);
     final orderNum =
@@ -374,6 +414,10 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
         .map(
             (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
         .join(' ');
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: aggregatorConfigs,
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -439,19 +483,34 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                 flex: 2,
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: primary.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(displayOrderType,
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: primary),
-                        textAlign: TextAlign.center),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: primary.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(displayOrderType,
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: primary),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center),
+                      ),
+                      if (aggregatorCharge.isAggregator) ...[
+                        const SizedBox(height: 5),
+                        _buildAggregatorBadge(
+                          aggregatorCharge.displayName,
+                          isDark: isDark,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -513,6 +572,43 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       ),
     );
   }
+
+  Widget _buildAggregatorBadge(String name, {required bool isDark}) {
+    final label = name.trim().isEmpty ? 'Aggregator' : name.trim();
+    final color = Colors.deepOrange.shade600;
+    return Tooltip(
+      message: 'Aggregator order: $label',
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 170),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: isDark ? 0.18 : 0.1),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.storefront_rounded, size: 11, color: color),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                'AGGREGATOR · ${label.toUpperCase()}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.2,
+                  color: color,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ─── Column Header ───
@@ -534,6 +630,7 @@ class _ColHeader extends StatelessWidget {
 class _OrderDetailPanel extends StatefulWidget {
   final DocumentSnapshot order;
   final UserScopeService userScope;
+  final List<AggregatorConfig> aggregatorConfigs;
   final VoidCallback onClose;
   final Color cardBg;
   final Color glassBorder;
@@ -544,6 +641,7 @@ class _OrderDetailPanel extends StatefulWidget {
     super.key,
     required this.order,
     required this.userScope,
+    required this.aggregatorConfigs,
     required this.onClose,
     required this.cardBg,
     required this.glassBorder,
@@ -562,22 +660,11 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   @override
   void didUpdateWidget(covariant _OrderDetailPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-
-    final data = widget.order.data() as Map<String, dynamic>? ?? {};
-    final status =
-        AppConstants.normalizeStatus((data['status'] ?? '').toString());
-    final orderType =
-        (data['Order_type'] ?? data['orderType'] ?? '').toString();
-    final riderId = (data['riderId'] ?? '').toString();
-    final hasAutoAssignStarted = data.containsKey('autoAssignStarted') &&
-        data['autoAssignStarted'] != null;
-
-    if (!AppConstants.isDeliveryOrder(orderType) ||
-        riderId.isNotEmpty ||
-        hasAutoAssignStarted ||
-        status == AppConstants.statusNeedsAssignment ||
-        status == AppConstants.statusRiderAssigned ||
-        AppConstants.isTerminalStatus(status)) {
+    // ✅ Bug #6 fix: Only reset _isStartingAutoAssignment if the order ID
+    // actually changed (new order selected). Previously this ran on every
+    // widget rebuild (including stream updates), causing the spinner to
+    // disappear prematurely when Firestore data arrived mid-animation.
+    if (oldWidget.order.id != widget.order.id) {
       _isStartingAutoAssignment = false;
     }
   }
@@ -586,7 +673,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       DocumentSnapshot order, Map<String, dynamic> data) async {
     final branchIds = data['branchIds'] is List
         ? List<String>.from(data['branchIds'])
-        : [data['branchId']?.toString() ?? ''];
+        : <String>[];
 
     final totalAmount = (data['totalAmount'] as num? ?? 0).toDouble();
 
@@ -631,12 +718,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: $e'),
-              backgroundColor: Colors.red,
-            ),
-          );
+          showAppErrorDialog(context, e);
         }
       } finally {
         if (mounted) setState(() => _isLoading = false);
@@ -650,10 +732,15 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? '').toString();
     final riderId = (data['riderId'] ?? '').toString();
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
     final shouldShowAutoAssignLoading =
         newStatus == AppConstants.statusPreparing &&
             AppConstants.isDeliveryOrder(orderType) &&
-            riderId.isEmpty;
+            riderId.isEmpty &&
+            aggregatorCharge.requiresOwnRider;
     bool statusUpdated = false;
 
     setState(() {
@@ -681,11 +768,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(NetworkUtils.getUserFriendlyError(e)),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception(NetworkUtils.getUserFriendlyError(e)),
         );
       }
     } finally {
@@ -717,6 +802,20 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   Future<void> _assignRiderManually() async {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
     final data = widget.order.data() as Map<String, dynamic>? ?? {};
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
+    if (aggregatorCharge.isThirdPartyRiderFlow) {
+      scaffoldMessenger.showSnackBar(
+        SnackBar(
+          content: Text(
+              '${aggregatorCharge.displayName} rider orders are handled by the aggregator.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     String? branchId;
     if (data['branchIds'] is List && (data['branchIds'] as List).isNotEmpty) {
       branchId = data['branchIds'][0].toString();
@@ -724,20 +823,25 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     if (branchId == null && widget.userScope.branchIds.isNotEmpty) {
       branchId = widget.userScope.branchIds.first;
     }
-    final riderId = await showDialog<String>(
+    // ✅ Bug #1 fix: Dialog now returns a record (riderId, forceAssign)
+    // so we can correctly pass forceAssign:true for busy riders.
+    final result = await showDialog<(String, bool)>(
       context: context,
       builder: (_) => _RiderSelectionDialog(currentBranchId: branchId),
     );
-    if (riderId != null && riderId.isNotEmpty) {
+    if (result != null && result.$1.isNotEmpty) {
+      final riderId = result.$1;
+      final forceAssign = result.$2;
+      if (!mounted) return;
       setState(() => _isLoading = true);
-      final result = await RiderAssignmentService.manualAssignRider(
-          orderId: widget.order.id, riderId: riderId);
+      final assignResult = await RiderAssignmentService.manualAssignRider(
+          orderId: widget.order.id, riderId: riderId, forceAssign: forceAssign);
       if (mounted) {
         setState(() => _isLoading = false);
         scaffoldMessenger.showSnackBar(
           SnackBar(
-            content: Text(result.message),
-            backgroundColor: result.backgroundColor,
+            content: Text(assignResult.message),
+            backgroundColor: assignResult.backgroundColor,
           ),
         );
       }
@@ -773,8 +877,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+        showAppErrorDialog(context, e);
       }
     } finally {
       if (mounted) setState(() => _isProcessingRefund = false);
@@ -811,9 +914,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         final bool isDelivery = AppConstants.isDeliveryOrder(orderType);
         final bool isDineIn = AppConstants.isDineInOrder(orderType);
         final riderId = data['riderId']?.toString() ?? '';
+        final aggregatorCharge = AggregatorService.calculateOrderCharge(
+          data,
+          configs: widget.aggregatorConfigs,
+        );
         final bool isAutoAssigning = (data.containsKey('autoAssignStarted') ||
                 _isStartingAutoAssignment) &&
             isDelivery &&
+            aggregatorCharge.requiresOwnRider &&
             riderId.isEmpty &&
             !AppConstants.isTerminalStatus(status) &&
             status != AppConstants.statusRiderAssigned;
@@ -880,6 +988,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                                   color: statusColor)),
                         ]),
                       ),
+                      if (aggregatorCharge.isAggregator) ...[
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: _buildAggregatorHeaderBadge(
+                              aggregatorCharge.displayName),
+                        ),
+                      ],
                       const Spacer(),
                       if (ts != null)
                         Text(DateFormat('MMM d, hh:mm a').format(ts),
@@ -963,6 +1078,17 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                             onManualAssign: _assignRiderManually,
                           ),
                         ),
+                      if (RafeeqDeliveryService.isRafeeqOrder(
+                        data,
+                        configs: widget.aggregatorConfigs,
+                      )) ...[
+                        RafeeqDeliveryStatusCard(
+                          orderId: widget.order.id,
+                          orderData: data,
+                          aggregatorConfigs: widget.aggregatorConfigs,
+                        ),
+                        const SizedBox(height: 24),
+                      ],
                       // Items
                       _sectionTitle('Itemized Order'),
                       const SizedBox(height: 12),
@@ -1028,6 +1154,18 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                             _summaryRow('Subtotal', subtotal),
                             if (deliveryFee > 0)
                               _summaryRow('Delivery Fee', deliveryFee),
+                            if (aggregatorCharge.isAggregator &&
+                                aggregatorCharge.totalAggregatorDeduction > 0)
+                              _summaryRow(
+                                'Aggregator Deduction',
+                                aggregatorCharge.totalAggregatorDeduction,
+                              ),
+                            if (aggregatorCharge.isAggregator &&
+                                aggregatorCharge.ownRiderCost > 0)
+                              _summaryRow(
+                                'Own Rider Cost',
+                                aggregatorCharge.ownRiderCost,
+                              ),
                             Divider(height: 24, color: widget.glassBorder),
                             _summaryRow('Total', total, isTotal: true),
                           ],
@@ -1053,6 +1191,42 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           fontWeight: FontWeight.w800,
           color: Theme.of(context).colorScheme.primary.withOpacity(0.5),
           letterSpacing: 1.2));
+
+  Widget _buildAggregatorHeaderBadge(String name) {
+    final label = name.trim().isEmpty ? 'Aggregator' : name.trim();
+    final color = Colors.deepOrange.shade600;
+    return Tooltip(
+      message: 'Aggregator order: $label',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: widget.isDark ? 0.18 : 0.1),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.storefront_rounded, size: 12, color: color),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                'AGGREGATOR · ${label.toUpperCase()}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.2,
+                  color: color,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _summaryRow(String label, double amount, {bool isTotal = false}) {
     return Padding(
@@ -1081,13 +1255,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final phone = data['customerPhone']?.toString() ?? 'N/A';
     final table = data['tableNumber']?.toString() ?? '';
     final carPlate = data['carPlateNumber']?.toString() ?? '';
-    String addressText = 'N/A';
-    final rawAddr = data['deliveryAddress'];
-    if (rawAddr is Map) {
-      addressText = '${rawAddr['street'] ?? ''}, ${rawAddr['city'] ?? ''}';
-    } else if (rawAddr is String) {
-      addressText = rawAddr;
-    }
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
+    final addressText =
+        OrderAddressFormatter.fromOrder(data, emptyFallback: 'N/A');
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1107,10 +1280,30 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           _detailRow(Icons.location_on, 'Address', addressText),
         if (AppConstants.isTakeawayOrder(orderType) && carPlate.isNotEmpty)
           _detailRow(Icons.directions_car, 'Car Plate', carPlate),
-        if (data['source'] != null &&
-            data['source'].toString().toLowerCase() != 'pos')
-          _detailRow(Icons.info_outline, 'Source',
-              data['source'].toString().toUpperCase()),
+        if (aggregatorCharge.isAggregator ||
+            (data['source'] != null &&
+                data['source'].toString().toLowerCase() != 'pos'))
+          _detailRow(
+            Icons.info_outline,
+            'Source',
+            aggregatorCharge.isAggregator
+                ? aggregatorCharge.displayName
+                : data['source'].toString().toUpperCase(),
+          ),
+        if (aggregatorCharge.isAggregator) ...[
+          _detailRow(
+            Icons.receipt_long_outlined,
+            'Aggregator Fee',
+            CurrencyFormatter.format(aggregatorCharge.totalAggregatorDeduction),
+          ),
+          _detailRow(
+            Icons.delivery_dining,
+            'Rider Mode',
+            aggregatorCharge.usesAggregatorRider
+                ? 'Aggregator rider'
+                : 'Own rider',
+          ),
+        ],
         if (data['riderId']?.toString().isNotEmpty == true)
           _detailRow(
               Icons.delivery_dining, 'Rider', data['riderId'].toString()),
@@ -1372,9 +1565,20 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final isTakeaway = AppConstants.normalizeOrderType(orderType) ==
         AppConstants.orderTypeTakeaway;
     final riderId = data['riderId']?.toString() ?? '';
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
+    // ✅ Bug #5 fix: isAutoAssigning must also check riderId is empty and not
+    // terminal. This prevents the ghost spinner when autoAssignStarted is a
+    // stale field from a previous run.
     final isAutoAssigning =
         (data.containsKey('autoAssignStarted') || _isStartingAutoAssignment) &&
-            isDelivery;
+            isDelivery &&
+            aggregatorCharge.requiresOwnRider &&
+            riderId.isEmpty &&
+            !AppConstants.isTerminalStatus(status) &&
+            status != AppConstants.statusRiderAssigned;
     final needsManualAssignment = status == AppConstants.statusNeedsAssignment;
 
     return Container(
@@ -1410,6 +1614,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       bool isAutoAssigning,
       bool needsManualAssignment) {
     final List<Widget> buttons = [];
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      data,
+      configs: widget.aggregatorConfigs,
+    );
     final String paymentMethod =
         (data['payment_method'] ?? data['paymentMethod'] ?? '')
             .toString()
@@ -1423,13 +1631,19 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
             (data['status'] == AppConstants.statusPaid);
     final bool isAlreadyPaid = isPrepaid || isPaymentStatusPaid;
+    final rafeeqExternalStatus = RafeeqDeliveryService.externalStatus(data);
+    final bool isRafeeqApiActive = RafeeqDeliveryService.isRafeeqOrder(data,
+            configs: widget.aggregatorConfigs) &&
+        RafeeqDeliveryService.hasExternalDelivery(data) &&
+        !const {'completed', 'cancelled', 'failed'}
+            .contains(rafeeqExternalStatus);
 
     // Accept Order
     if (status == AppConstants.statusPending) {
       buttons.add(_actionBtn('Accept Order', Icons.check_circle,
           Theme.of(context).colorScheme.primary, () async {
         await _updateStatus(AppConstants.statusPreparing);
-        if (isDelivery) {
+        if (isDelivery && aggregatorCharge.requiresOwnRider) {
           await RiderAssignmentService.autoAssignRider(
               orderId: widget.order.id);
         }
@@ -1497,7 +1711,28 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     }
 
     // Delivery flows
-    if (isDelivery && !ResponsiveHelper.isMobile(context)) {
+    if (isDelivery &&
+        aggregatorCharge.isThirdPartyRiderFlow &&
+        !ResponsiveHelper.isMobile(context)) {
+      if (status == AppConstants.statusPreparing ||
+          status == AppConstants.statusNeedsAssignment) {
+        buttons.add(_actionBtn(
+            'Handed to ${aggregatorCharge.displayName}',
+            Icons.handshake_outlined,
+            Colors.teal.shade700,
+            () => _updateStatus(AppConstants.statusPrepared)));
+      }
+      if (!isRafeeqApiActive &&
+          (status == AppConstants.statusPrepared ||
+              status == AppConstants.statusRiderAssigned ||
+              status == AppConstants.statusPickedUp)) {
+        buttons.add(_actionBtn(
+            'Mark Delivered',
+            Icons.done_all,
+            Colors.green.shade700,
+            () => _updateStatus(AppConstants.statusDelivered)));
+      }
+    } else if (isDelivery && !ResponsiveHelper.isMobile(context)) {
       // When auto-assigning, the tracker is shown in the body — just show a compact status here
       if (isAutoAssigning && riderId.isEmpty && !needsManualAssignment) {
         buttons.add(
@@ -1542,12 +1777,25 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         );
       }
 
-      if ((status == AppConstants.statusPreparing || needsManualAssignment) &&
+      // ✅ Bug #5 fix: Show Assign Driver button whenever rider is absent
+      // and we're not mid-auto-assign, regardless of needsManualAssignment.
+      if ((status == AppConstants.statusPreparing ||
+              status == AppConstants.statusNeedsAssignment) &&
           !isAutoAssigning &&
           !_isStartingAutoAssignment &&
-          (riderId.isEmpty)) {
-        buttons.add(_actionBtn('Assign Driver', Icons.person_add,
-            Theme.of(context).colorScheme.primary, _assignRiderManually));
+          riderId.isEmpty &&
+          aggregatorCharge.requiresOwnRider) {
+        buttons.add(_actionBtn(
+            aggregatorCharge.isAggregator
+                ? 'Assign Own Rider'
+                : (needsManualAssignment
+                    ? 'Assign Driver (Manual)'
+                    : 'Assign Driver'),
+            Icons.person_add,
+            needsManualAssignment
+                ? Colors.orange.shade700
+                : Theme.of(context).colorScheme.primary,
+            _assignRiderManually));
       }
       if (status == AppConstants.statusRiderAssigned) {
         buttons.add(_actionBtn('Mark Picked Up', Icons.local_shipping,
@@ -1910,7 +2158,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                               ? null
                               : () => _handleRiderTap(
                                   context, doc.id, name, riderStatus,
-                                  assignedOrder: assignedOrder),
+                                  assignedOrder:
+                                      assignedOrder), // ✅ returns (riderId, forceAssign)
                           child: Container(
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
@@ -2064,7 +2313,6 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   Widget _buildStatusChip(
       String label, String value, IconData icon, Color color) {
     final isSelected = _statusFilter == value;
-    final theme = Theme.of(context);
     return FilterChip(
       showCheckmark: false,
       avatar: Icon(icon, size: 14, color: isSelected ? Colors.white : color),
@@ -2167,16 +2415,18 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   }
 
   /// Handle rider tap — available riders get assigned immediately,
-  /// busy riders get a confirmation dialog, offline riders are blocked.
+  /// busy riders get a confirmation dialog (with forceAssign=true),
+  /// offline riders are blocked.
+  /// ✅ Bug #1 fix: Returns a record (riderId, forceAssign) so the caller
+  /// can correctly invoke manualAssignRider(forceAssign: true) for busy riders.
   void _handleRiderTap(
       BuildContext context, String riderId, String riderName, String status,
       {String assignedOrder = ''}) {
     if (status == 'offline') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-              'Cannot assign an offline rider. They must come online first.'),
-          backgroundColor: Colors.red,
+      showAppErrorDialog(
+        context,
+        Exception(
+          'Cannot assign an offline rider. They must come online first.',
         ),
       );
       return;
@@ -2190,7 +2440,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 24),
+            const Icon(Icons.warning_amber_rounded,
+                color: Colors.orange, size: 24),
             const SizedBox(width: 10),
             const Expanded(
               child: Text('Reassign Busy Rider?',
@@ -2231,13 +2482,14 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
         ),
       ).then((confirmed) {
         if (confirmed == true && context.mounted) {
-          Navigator.pop(context, riderId);
+          // ✅ forceAssign = true for busy riders
+          Navigator.pop(context, (riderId, true));
         }
       });
       return;
     }
 
-    // Available rider — assign directly
-    Navigator.pop(context, riderId);
+    // Available rider — assign directly, no force needed
+    Navigator.pop(context, (riderId, false));
   }
 }

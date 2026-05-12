@@ -108,6 +108,136 @@ class RecipeMapResult {
 class MenuItemStockAssessmentService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
+  static List<String> normalizeBranchList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((branchId) => branchId.toString().trim())
+          .where((branchId) => branchId.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
+  }
+
+  static bool hasExplicitManualOutOfStockField(Map<String, dynamic> data) {
+    return data.containsKey('manualOutOfStockBranches');
+  }
+
+  static List<String> manualOutOfStockBranches(Map<String, dynamic> data) {
+    return normalizeBranchList(data['manualOutOfStockBranches']);
+  }
+
+  static List<String> legacyOutOfStockBranches(Map<String, dynamic> data) {
+    return normalizeBranchList(data['outOfStockBranches']);
+  }
+
+  static List<String> computedIngredientOutOfStockBranches(
+      Map<String, dynamic> data) {
+    final computed = normalizeBranchList(
+      data['computedIngredientOutOfStockBranches'],
+    );
+    if (computed.isNotEmpty) return computed;
+    return normalizeBranchList(data['dynamicOutOfStockBranches']);
+  }
+
+  static bool isComputedIngredientOutOfStockForBranch(
+    Map<String, dynamic> data,
+    String branchId,
+  ) {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return false;
+    return computedIngredientOutOfStockBranches(data).contains(cleanBranchId);
+  }
+
+  static String? computedUnavailableReasonForBranch(
+    Map<String, dynamic> data,
+    String branchId,
+  ) {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return null;
+
+    final reasons = data['computedUnavailableReasons'];
+    if (reasons is Map && reasons[cleanBranchId] != null) {
+      final reason = reasons[cleanBranchId].toString().trim();
+      if (reason.isNotEmpty) return reason;
+    }
+
+    final availability = data['computedAvailability'];
+    if (availability is Map && availability[cleanBranchId] is Map) {
+      final branchStatus =
+          Map<String, dynamic>.from(availability[cleanBranchId] as Map);
+      final reason = branchStatus['reason']?.toString().trim() ?? '';
+      if (reason.isNotEmpty) return reason;
+    }
+
+    return null;
+  }
+
+  /// Canonical manual override check.
+  ///
+  /// `manualOutOfStockBranches` is the source of truth going forward. The old
+  /// `outOfStockBranches` field was previously used for both manual and
+  /// ingredient-derived stock states, so recipe-linked legacy values are not
+  /// treated as manual overrides. Live recipe/ingredient streams handle those.
+  static bool isManuallyOutOfStockForBranch(
+    Map<String, dynamic> data,
+    String branchId,
+  ) {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return false;
+
+    if (hasExplicitManualOutOfStockField(data)) {
+      return manualOutOfStockBranches(data).contains(cleanBranchId);
+    }
+
+    final overrideSource =
+        (data['outOfStockOverrideSource'] ?? '').toString().trim();
+    if (overrideSource != 'manual') return false;
+    return legacyOutOfStockBranches(data).contains(cleanBranchId);
+  }
+
+  static Map<String, dynamic> manualOutOfStockUpdate({
+    required Iterable<String> branchIds,
+    required bool isOutOfStock,
+    String? updatedBy,
+  }) {
+    final cleanBranchIds = normalizeBranchList(branchIds);
+    if (cleanBranchIds.isEmpty) return {};
+
+    final operation = isOutOfStock
+        ? FieldValue.arrayUnion(cleanBranchIds)
+        : FieldValue.arrayRemove(cleanBranchIds);
+
+    return {
+      'manualOutOfStockBranches': operation,
+      // Mirror manual changes into the public effective field. The backend
+      // recomputes this as manual + ingredient-driven out-of-stock branches.
+      'outOfStockBranches': operation,
+      'outOfStockOverrideSource': 'manual',
+      'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
+      if (updatedBy?.trim().isNotEmpty == true)
+        'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
+    };
+  }
+
+  static Map<String, dynamic> manualOutOfStockCreateFields({
+    required Iterable<String> branchIds,
+    required bool isOutOfStock,
+    String? updatedBy,
+  }) {
+    final cleanBranchIds = isOutOfStock ? normalizeBranchList(branchIds) : [];
+    return {
+      'manualOutOfStockBranches': cleanBranchIds,
+      'outOfStockBranches': cleanBranchIds,
+      'outOfStockOverrideSource': 'manual',
+      'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
+      if (updatedBy?.trim().isNotEmpty == true)
+        'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
+    };
+  }
+
   Future<MenuItemStockAssessment> assessMenuItem({
     required String menuItemId,
     String? menuItemName,
@@ -176,14 +306,17 @@ class MenuItemStockAssessmentService {
     List<IngredientModel> updatedIngredients = ingredients;
     if (branchId != null) {
       try {
-        final branchSnap = await _db.collection(AppConstants.collectionBranch).doc(branchId).get();
+        final branchSnap = await _db
+            .collection(AppConstants.collectionBranch)
+            .doc(branchId)
+            .get();
         final branchData = branchSnap.data() ?? {};
         final reservations = branchData['bulkIngredientReservations'];
         if (reservations is Map) {
           final resMap = reservations.cast<String, dynamic>().map(
-            (k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0),
-          );
-          
+                (k, v) => MapEntry(k, _safeDouble(v)),
+              );
+
           updatedIngredients = ingredients.map((ing) {
             final res = resMap[ing.id];
             if (res == null || res == 0) return ing;
@@ -196,7 +329,8 @@ class MenuItemStockAssessmentService {
           }).toList();
         }
       } catch (e) {
-        debugPrint('MenuItemStockAssessmentService: Error merging reservations: $e');
+        debugPrint(
+            'MenuItemStockAssessmentService: Error merging reservations: $e');
       }
     }
 
@@ -226,13 +360,13 @@ class MenuItemStockAssessmentService {
         .doc(branchId)
         .snapshots()
         .map((snap) {
-          final data = snap.data() ?? {};
-          final raw = data['bulkIngredientReservations'];
-          if (raw is! Map) return <String, double>{};
-          return raw.cast<String, dynamic>().map(
-                (k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0),
-              );
-        });
+      final data = snap.data() ?? {};
+      final raw = data['bulkIngredientReservations'];
+      if (raw is! Map) return <String, double>{};
+      return raw.cast<String, dynamic>().map(
+            (k, v) => MapEntry(k, _safeDouble(v)),
+          );
+    });
 
     final recipeStream = _db
         .collection(AppConstants.collectionRecipes)
@@ -245,22 +379,23 @@ class MenuItemStockAssessmentService {
         .snapshots();
 
     return Rx.combineLatest4<
-      QuerySnapshot<Map<String, dynamic>>,
-      Map<String, double>,
-      QuerySnapshot<Map<String, dynamic>>,
-      QuerySnapshot<Map<String, dynamic>>,
-      Set<String>
-    >(
+            QuerySnapshot<Map<String, dynamic>>,
+            Map<String, double>,
+            QuerySnapshot<Map<String, dynamic>>,
+            QuerySnapshot<Map<String, dynamic>>,
+            Set<String>>(
       ingredientStream,
       reservationStream,
       recipeStream,
       menuStream,
       (ingredientSnap, reservations, recipeSnap, menuSnap) {
-        return _calculateOutOfStockIds(branchId, ingredientSnap, reservations, recipeSnap, menuSnap);
+        return _calculateOutOfStockIds(
+            branchId, ingredientSnap, reservations, recipeSnap, menuSnap);
       },
-    ).debounceTime(const Duration(milliseconds: 300))
-     .distinct((a, b) => a.length == b.length && a.containsAll(b))
-     .shareReplay(maxSize: 1);
+    )
+        .debounceTime(const Duration(milliseconds: 300))
+        .distinct((a, b) => a.length == b.length && a.containsAll(b))
+        .shareReplay(maxSize: 1);
   }
 
   /// Returns a stream of detailed stock status for all menu items.
@@ -277,13 +412,13 @@ class MenuItemStockAssessmentService {
         .doc(branchId)
         .snapshots()
         .map((snap) {
-          final data = snap.data() ?? {};
-          final raw = data['bulkIngredientReservations'];
-          if (raw is! Map) return <String, double>{};
-          return raw.cast<String, dynamic>().map(
-                (k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0),
-              );
-        });
+      final data = snap.data() ?? {};
+      final raw = data['bulkIngredientReservations'];
+      if (raw is! Map) return <String, double>{};
+      return raw.cast<String, dynamic>().map(
+            (k, v) => MapEntry(k, _safeDouble(v)),
+          );
+    });
 
     final recipeStream = _db
         .collection(AppConstants.collectionRecipes)
@@ -296,18 +431,18 @@ class MenuItemStockAssessmentService {
         .snapshots();
 
     return Rx.combineLatest4<
-      QuerySnapshot<Map<String, dynamic>>,
-      Map<String, double>,
-      QuerySnapshot<Map<String, dynamic>>,
-      QuerySnapshot<Map<String, dynamic>>,
-      Map<String, List<MenuItemStockStatus>>
-    >(
+            QuerySnapshot<Map<String, dynamic>>,
+            Map<String, double>,
+            QuerySnapshot<Map<String, dynamic>>,
+            QuerySnapshot<Map<String, dynamic>>,
+            Map<String, List<MenuItemStockStatus>>>(
       ingredientStream,
       reservationStream,
       recipeStream,
       menuStream,
       (ingredientSnap, reservations, recipeSnap, menuSnap) {
-        final ingredientMap = _buildIngredientMap(branchId, ingredientSnap, reservations);
+        final ingredientMap =
+            _buildIngredientMap(branchId, ingredientSnap, reservations);
         final recipeMaps = _buildRecipeMaps(recipeSnap);
 
         final results = <String, List<MenuItemStockStatus>>{};
@@ -315,8 +450,9 @@ class MenuItemStockAssessmentService {
           final data = doc.data();
           final menuItemId = doc.id;
           final recipeId = data['recipeId']?.toString() ?? '';
-          
-          final recipe = recipeMaps.byId[recipeId] ?? recipeMaps.byMenu[menuItemId];
+
+          final recipe =
+              recipeMaps.byId[recipeId] ?? recipeMaps.byMenu[menuItemId];
           if (recipe == null) continue;
 
           final issues = <MenuItemStockStatus>[];
@@ -325,7 +461,8 @@ class MenuItemStockAssessmentService {
             if (ing == null) {
               issues.add(MenuItemStockStatus(
                 severity: MenuItemStockSeverity.out,
-                reason: 'Ingredient "${line.ingredientId}" is not assigned to this branch.',
+                reason:
+                    'Ingredient "${line.ingredientId}" is not assigned to this branch.',
               ));
               continue;
             }
@@ -346,20 +483,52 @@ class MenuItemStockAssessmentService {
         }
         return results;
       },
-    );
+    )
+        .debounceTime(const Duration(milliseconds: 300))
+        .distinct(_stockDetailsEqual)
+        .shareReplay(maxSize: 1);
+  }
+
+  bool _stockDetailsEqual(
+    Map<String, List<MenuItemStockStatus>> previous,
+    Map<String, List<MenuItemStockStatus>> next,
+  ) {
+    if (previous.length != next.length) return false;
+    for (final entry in previous.entries) {
+      final nextIssues = next[entry.key];
+      if (nextIssues == null || nextIssues.length != entry.value.length) {
+        return false;
+      }
+      for (var i = 0; i < entry.value.length; i++) {
+        final a = entry.value[i];
+        final b = nextIssues[i];
+        if (a.severity != b.severity ||
+            a.reason != b.reason ||
+            a.affectedIngredientId != b.affectedIngredientId ||
+            a.affectedIngredientName != b.affectedIngredientName) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   Map<String, IngredientModel> _buildIngredientMap(
-      String branchId, QuerySnapshot<Map<String, dynamic>> snap, Map<String, double> reservations) {
+      String branchId,
+      QuerySnapshot<Map<String, dynamic>> snap,
+      Map<String, double> reservations) {
     final map = <String, IngredientModel>{};
     for (final doc in snap.docs) {
       try {
         final ingredient = IngredientModel.fromFirestore(doc);
         // Bulk-order reservation from Branch doc — clamp to 0 to guard against
         // negative values that can occur if increment/decrement ops race.
-        final bulkReserved = (reservations[ingredient.id] ?? 0.0).clamp(0.0, double.infinity);
+        final bulkReserved = (reservations[ingredient.id] ?? 0.0)
+            .clamp(0.0, double.infinity)
+            .toDouble();
         // Existing ingredient-level reservations (e.g. manual holds)
-        final existingReserved = ingredient.branchReservedStocks[branchId] ?? 0.0;
+        final existingReserved =
+            ingredient.branchReservedStocks[branchId] ?? 0.0;
         // ADDITIVE: total reserved = ingredient-level + bulk-order-level
         final totalReserved = existingReserved + bulkReserved;
         map[ingredient.id] = ingredient.copyWith(
@@ -395,43 +564,46 @@ class MenuItemStockAssessmentService {
     QuerySnapshot<Map<String, dynamic>> recipeSnap,
     QuerySnapshot<Map<String, dynamic>> menuSnap,
   ) {
-    final ingredientMap = _buildIngredientMap(branchId, ingredientSnap, reservations);
+    final ingredientMap =
+        _buildIngredientMap(branchId, ingredientSnap, reservations);
     final recipeMaps = _buildRecipeMaps(recipeSnap);
-    
+
     final outOfStockIds = <String>{};
     for (final doc in menuSnap.docs) {
       final data = doc.data();
       final menuItemId = doc.id;
       final recipeId = data['recipeId']?.toString() ?? '';
-      
+
       final recipe = recipeMaps.byId[recipeId] ?? recipeMaps.byMenu[menuItemId];
       if (recipe == null) continue;
 
       for (final line in recipe.ingredients) {
         if (line.ingredientId.isEmpty || line.quantity <= 0) continue;
-        
+
         final ing = ingredientMap[line.ingredientId];
         if (ing == null) {
-          // Ingredient not assigned to this branch — skip but don't flag OOS
-          // (it may be a central kitchen ingredient handled separately)
-          debugPrint('⚠️ StockAssessment[$menuItemId]: ingredient ${line.ingredientId} not in branch $branchId — skipping');
+          // Ingredient not assigned to this branch: skip but don't flood the
+          // browser console on every live stock tick.
           continue;
         }
 
-        final converted = IngredientService.convertUnit(line.quantity, line.unit, ing.unit);
+        final lineUnit =
+            line.unit.trim().isNotEmpty ? line.unit.trim() : ing.unit;
+        final converted =
+            IngredientService.convertUnit(line.quantity, lineUnit, ing.unit);
         if (converted == null) {
           // Unit conversion impossible — treat as OOS only if conversion is required
-          if (line.unit.isNotEmpty && ing.unit.isNotEmpty && line.unit != ing.unit) {
-            debugPrint('⚠️ StockAssessment[$menuItemId]: unit conversion ${line.unit}→${ing.unit} failed for ${ing.name}');
+          if (lineUnit.isNotEmpty &&
+              ing.unit.isNotEmpty &&
+              lineUnit != ing.unit) {
             outOfStockIds.add(menuItemId);
             break;
           }
           continue;
         }
-        
+
         final available = ing.getAvailable(branchId);
         if (available < converted) {
-          debugPrint('⚠️ StockAssessment[$menuItemId]: ${ing.name} needs $converted${ing.unit} but only $available${ing.unit} available (onHand=${ing.getStock(branchId)}, reserved=${ing.getReserved(branchId)})');
           outOfStockIds.add(menuItemId);
           break;
         }
@@ -453,12 +625,13 @@ class MenuItemStockAssessmentService {
     final effectiveQuantity = quantity < 1 ? 1 : quantity;
     final warnings = <String>[];
     final issues = <MenuItemIngredientIssue>[];
-    
+
     final hasSpecificBranches = branchIds != null && branchIds.isNotEmpty;
 
     final ingredientMap = <String, IngredientModel>{
       for (final ingredient in ingredients)
-        if (!hasSpecificBranches || ingredient.branchIds.any((id) => branchIds.contains(id)))
+        if (!hasSpecificBranches ||
+            ingredient.branchIds.any((id) => branchIds.contains(id)))
           ingredient.id: ingredient,
     };
 
@@ -497,14 +670,16 @@ class MenuItemStockAssessmentService {
             possibleServings: 0,
             minStockThreshold: 0,
             severity: MenuItemStockSeverity.out,
-            note: 'Ingredient record is missing, inactive, or not assigned to the selected branches.',
+            note:
+                'Ingredient record is missing, inactive, or not assigned to the selected branches.',
           ),
         );
         continue;
       }
 
       var requiredStock = line.quantity * effectiveQuantity;
-      var displayUnit = ingredient.unit.isNotEmpty ? ingredient.unit : line.unit;
+      var displayUnit =
+          ingredient.unit.isNotEmpty ? ingredient.unit : line.unit;
       String? note;
 
       if (line.unit.isNotEmpty &&
@@ -520,17 +695,22 @@ class MenuItemStockAssessmentService {
             MenuItemIngredientIssue(
               ingredientId: ingredient.id,
               ingredientName: ingredient.name,
-              availableStock: hasSpecificBranches 
-                  ? ingredient.getStockForBranches(branchIds) 
-                  : ingredient.getStock(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default'),
+              availableStock: hasSpecificBranches
+                  ? ingredient.getStockForBranches(branchIds)
+                  : ingredient.getStock(ingredient.branchIds.isNotEmpty
+                      ? ingredient.branchIds.first
+                      : 'default'),
               requiredStock: requiredStock,
               unit: ingredient.unit,
               possibleServings: 0,
-              minStockThreshold: hasSpecificBranches 
-                  ? ingredient.getMinThresholdForBranches(branchIds) 
-                  : ingredient.getMinThreshold(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default'),
+              minStockThreshold: hasSpecificBranches
+                  ? ingredient.getMinThresholdForBranches(branchIds)
+                  : ingredient.getMinThreshold(ingredient.branchIds.isNotEmpty
+                      ? ingredient.branchIds.first
+                      : 'default'),
               severity: MenuItemStockSeverity.out,
-              note: 'Unit conversion failed: ${line.unit} cannot be converted to ${ingredient.unit}.',
+              note:
+                  'Unit conversion failed: ${line.unit} cannot be converted to ${ingredient.unit}.',
             ),
           );
           continue;
@@ -541,31 +721,41 @@ class MenuItemStockAssessmentService {
 
       if (requiredStock <= 0) continue;
 
-      final availableStock = hasSpecificBranches 
-          ? ingredient.getAvailableForBranches(branchIds) 
-          : ingredient.getAvailable(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default');
-      
-      final minThreshold = hasSpecificBranches 
-          ? ingredient.getMinThresholdForBranches(branchIds) 
-          : ingredient.getMinThreshold(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default');
+      final availableStock = hasSpecificBranches
+          ? ingredient.getAvailableForBranches(branchIds)
+          : ingredient.getAvailable(ingredient.branchIds.isNotEmpty
+              ? ingredient.branchIds.first
+              : 'default');
+
+      final minThreshold = hasSpecificBranches
+          ? ingredient.getMinThresholdForBranches(branchIds)
+          : ingredient.getMinThreshold(ingredient.branchIds.isNotEmpty
+              ? ingredient.branchIds.first
+              : 'default');
 
       final possibleServings = (availableStock / requiredStock).floor();
       MenuItemStockSeverity severity = MenuItemStockSeverity.ok;
-      
-      final isOut = hasSpecificBranches 
-          ? ingredient.isOutOfStockForBranches(branchIds) 
-          : ingredient.isOutOfStock(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default');
 
-      final isLow = hasSpecificBranches 
-          ? ingredient.isLowStockForBranches(branchIds) 
-          : ingredient.isLowStock(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default');
+      final isOut = hasSpecificBranches
+          ? ingredient.isOutOfStockForBranches(branchIds)
+          : ingredient.isOutOfStock(ingredient.branchIds.isNotEmpty
+              ? ingredient.branchIds.first
+              : 'default');
+
+      final isLow = hasSpecificBranches
+          ? ingredient.isLowStockForBranches(branchIds)
+          : ingredient.isLowStock(ingredient.branchIds.isNotEmpty
+              ? ingredient.branchIds.first
+              : 'default');
 
       if (isOut || possibleServings <= 0) {
         severity = MenuItemStockSeverity.out;
-        final reserved = hasSpecificBranches 
-            ? ingredient.getReservedForBranches(branchIds) 
-            : ingredient.getReserved(ingredient.branchIds.isNotEmpty ? ingredient.branchIds.first : 'default');
-        note = reserved > 0 
+        final reserved = hasSpecificBranches
+            ? ingredient.getReservedForBranches(branchIds)
+            : ingredient.getReserved(ingredient.branchIds.isNotEmpty
+                ? ingredient.branchIds.first
+                : 'default');
+        note = reserved > 0
             ? 'Insufficient available stock ($availableStock ${ingredient.unit} remaining after bulk order reservations).'
             : 'Required stock is not available.';
       } else if (isLow || possibleServings <= 5) {
@@ -593,9 +783,12 @@ class MenuItemStockAssessmentService {
     }
 
     issues.sort((a, b) {
-      final severityCompare = _severityRank(a.severity).compareTo(_severityRank(b.severity));
+      final severityCompare =
+          _severityRank(a.severity).compareTo(_severityRank(b.severity));
       if (severityCompare != 0) return severityCompare;
-      return a.ingredientName.toLowerCase().compareTo(b.ingredientName.toLowerCase());
+      return a.ingredientName
+          .toLowerCase()
+          .compareTo(b.ingredientName.toLowerCase());
     });
 
     return MenuItemStockAssessment(
@@ -614,7 +807,10 @@ class MenuItemStockAssessmentService {
     required String recipeId,
   }) async {
     if (recipeId.isNotEmpty) {
-      final recipeSnap = await _db.collection(AppConstants.collectionRecipes).doc(recipeId).get();
+      final recipeSnap = await _db
+          .collection(AppConstants.collectionRecipes)
+          .doc(recipeId)
+          .get();
       final recipeData = recipeSnap.data();
       if (recipeSnap.exists && (recipeData?['isActive'] ?? true) == true) {
         return recipeSnap;
@@ -638,12 +834,19 @@ class MenuItemStockAssessmentService {
     required String lineUnit,
   }) {
     final available = ingredient.getAvailable(branchId);
-    final convertedRequired = IngredientService.convertUnit(requiredQty, lineUnit, ingredient.unit);
+    final effectiveLineUnit =
+        lineUnit.trim().isNotEmpty ? lineUnit.trim() : ingredient.unit;
+    final convertedRequired = IngredientService.convertUnit(
+      requiredQty,
+      effectiveLineUnit,
+      ingredient.unit,
+    );
 
     if (convertedRequired == null) {
       return MenuItemStockStatus(
         severity: MenuItemStockSeverity.out,
-        reason: 'Invalid unit conversion from $lineUnit to ${ingredient.unit}',
+        reason:
+            'Invalid unit conversion from $effectiveLineUnit to ${ingredient.unit}',
       );
     }
 
@@ -651,7 +854,8 @@ class MenuItemStockAssessmentService {
       final deficit = convertedRequired - available;
       return MenuItemStockStatus(
         severity: MenuItemStockSeverity.out,
-        reason: 'Insufficient stock: ${available.toStringAsFixed(2)}${ingredient.unit} available, needs ${convertedRequired.toStringAsFixed(2)}${ingredient.unit} (Short by ${deficit.toStringAsFixed(2)})',
+        reason:
+            'Insufficient stock: ${available.toStringAsFixed(2)}${ingredient.unit} available, needs ${convertedRequired.toStringAsFixed(2)}${ingredient.unit} (Short by ${deficit.toStringAsFixed(2)})',
         affectedIngredientId: ingredient.id,
         affectedIngredientName: ingredient.name,
       );
@@ -660,7 +864,8 @@ class MenuItemStockAssessmentService {
     if (available < ingredient.getMinThreshold(branchId)) {
       return MenuItemStockStatus(
         severity: MenuItemStockSeverity.low,
-        reason: 'Low stock: ${available.toStringAsFixed(2)}${ingredient.unit} remaining',
+        reason:
+            'Low stock: ${available.toStringAsFixed(2)}${ingredient.unit} remaining',
       );
     }
 
@@ -669,9 +874,25 @@ class MenuItemStockAssessmentService {
 
   int _severityRank(MenuItemStockSeverity severity) {
     switch (severity) {
-      case MenuItemStockSeverity.out: return 0;
-      case MenuItemStockSeverity.low: return 1;
-      case MenuItemStockSeverity.ok: return 2;
+      case MenuItemStockSeverity.out:
+        return 0;
+      case MenuItemStockSeverity.low:
+        return 1;
+      case MenuItemStockSeverity.ok:
+        return 2;
     }
   }
+}
+
+double _safeDouble(dynamic value) {
+  if (value is num) {
+    return value.toDouble().clamp(0.0, double.infinity).toDouble();
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) {
+      return parsed.clamp(0.0, double.infinity).toDouble();
+    }
+  }
+  return 0.0;
 }

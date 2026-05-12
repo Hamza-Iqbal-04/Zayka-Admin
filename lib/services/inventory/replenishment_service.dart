@@ -3,7 +3,9 @@ import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import '../pos/bulk_order_service.dart';
+import 'offline_inventory_queue.dart';
 import 'package:rxdart/rxdart.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -53,32 +55,33 @@ class ReplenishmentService {
     }
 
     final ingredientsStream = q.snapshots().map((snap) {
-      return snap.docs
-          .map((d) => IngredientModel.fromFirestore(d))
-          .toList();
+      return snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
     });
 
     final targetBranchIds = branchIds.where((id) => id.isNotEmpty).toList();
-    
+
     final mergedStream = targetBranchIds.isEmpty
         ? ingredientsStream
         : Rx.combineLatest2(
             ingredientsStream,
             Rx.combineLatest(
-              targetBranchIds.map((bid) => _bulkOrderService.streamIngredientReservationMap(bid)),
+              targetBranchIds.map((bid) =>
+                  _bulkOrderService.streamIngredientReservationMap(bid)),
               (List<Map<String, double>> maps) {
                 final combined = <String, Map<String, double>>{};
                 for (int i = 0; i < targetBranchIds.length; i++) {
                   final bid = targetBranchIds[i];
                   final map = maps[i];
                   for (final entry in map.entries) {
-                    combined.putIfAbsent(entry.key, () => {})[bid] = entry.value;
+                    combined.putIfAbsent(entry.key, () => {})[bid] =
+                        entry.value;
                   }
                 }
                 return combined;
               },
             ),
-            (List<IngredientModel> ingredients, Map<String, Map<String, double>> resMap) {
+            (List<IngredientModel> ingredients,
+                Map<String, Map<String, double>> resMap) {
               return ingredients.map((ing) {
                 final ingRes = resMap[ing.id];
                 if (ingRes == null) return ing;
@@ -126,14 +129,16 @@ class ReplenishmentService {
           totalOnHand: totalOnHand,
           totalReserved: totalReserved,
           totalInTransit: totalInTransit,
-          totalAvailable: (totalOnHand - totalReserved), // Removed clamp to surface negative stock anomalies
+          totalAvailable: (totalOnHand -
+              totalReserved), // Removed clamp to surface negative stock anomalies
           perBranch: perBranch,
           worstStatus: worstStatus,
         );
       }).toList()
         ..sort((a, b) {
           // Sort by worst status first (most urgent), then by name
-          final cmp = a.worstStatus.severityIndex.compareTo(b.worstStatus.severityIndex);
+          final cmp = a.worstStatus.severityIndex
+              .compareTo(b.worstStatus.severityIndex);
           return cmp != 0 ? cmp : a.ingredientName.compareTo(b.ingredientName);
         });
     });
@@ -160,32 +165,33 @@ class ReplenishmentService {
     }
 
     final ingredientsStream = q.snapshots().map((snap) {
-      return snap.docs
-          .map((d) => IngredientModel.fromFirestore(d))
-          .toList();
+      return snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
     });
 
     final targetBranchIds = branchIds.where((id) => id.isNotEmpty).toList();
-    
+
     final mergedStream = targetBranchIds.isEmpty
         ? ingredientsStream
         : Rx.combineLatest2(
             ingredientsStream,
             Rx.combineLatest(
-              targetBranchIds.map((bid) => _bulkOrderService.streamIngredientReservationMap(bid)),
+              targetBranchIds.map((bid) =>
+                  _bulkOrderService.streamIngredientReservationMap(bid)),
               (List<Map<String, double>> maps) {
                 final combined = <String, Map<String, double>>{};
                 for (int i = 0; i < targetBranchIds.length; i++) {
                   final bid = targetBranchIds[i];
                   final map = maps[i];
                   for (final entry in map.entries) {
-                    combined.putIfAbsent(entry.key, () => {})[bid] = entry.value;
+                    combined.putIfAbsent(entry.key, () => {})[bid] =
+                        entry.value;
                   }
                 }
                 return combined;
               },
             ),
-            (List<IngredientModel> ingredients, Map<String, Map<String, double>> resMap) {
+            (List<IngredientModel> ingredients,
+                Map<String, Map<String, double>> resMap) {
               return ingredients.map((ing) {
                 final ingRes = resMap[ing.id];
                 if (ingRes == null) return ing;
@@ -207,7 +213,8 @@ class ReplenishmentService {
         for (final bid in branchIds) {
           if (!ing.branchIds.contains(bid)) continue;
 
-          final breakdown = ing.getStockBreakdown(bid, branchName: branchNames[bid] ?? bid);
+          final breakdown =
+              ing.getStockBreakdown(bid, branchName: branchNames[bid] ?? bid);
 
           // Only suggest reorder if below PAR or at reorder point
           final needsReorder = breakdown.status == StockStatus.outOfStock ||
@@ -218,7 +225,8 @@ class ReplenishmentService {
           if (!needsReorder) continue;
 
           final suggestedQty = breakdown.reorderSuggestion;
-          if (suggestedQty <= 0 && breakdown.status != StockStatus.outOfStock) continue;
+          if (suggestedQty <= 0 && breakdown.status != StockStatus.outOfStock)
+            continue;
 
           suggestions.add(ReorderSuggestion(
             ingredientId: ing.id,
@@ -229,8 +237,11 @@ class ReplenishmentService {
             currentAvailable: breakdown.available,
             parLevel: breakdown.parLevel,
             reorderPoint: breakdown.reorderPoint,
-            suggestedQuantity: suggestedQty > 0 ? suggestedQty : breakdown.reorderPoint,
-            estimatedCost: (suggestedQty > 0 ? suggestedQty : breakdown.reorderPoint) * ing.costPerUnit,
+            suggestedQuantity:
+                suggestedQty > 0 ? suggestedQty : breakdown.reorderPoint,
+            estimatedCost:
+                (suggestedQty > 0 ? suggestedQty : breakdown.reorderPoint) *
+                    ing.costPerUnit,
             currentStatus: breakdown.status,
           ));
         }
@@ -238,7 +249,8 @@ class ReplenishmentService {
 
       // Sort by urgency (out of stock first, then critical, etc.)
       suggestions.sort((a, b) {
-        final cmp = a.currentStatus.severityIndex.compareTo(b.currentStatus.severityIndex);
+        final cmp = a.currentStatus.severityIndex
+            .compareTo(b.currentStatus.severityIndex);
         return cmp != 0 ? cmp : b.estimatedCost.compareTo(a.estimatedCost);
       });
 
@@ -252,13 +264,32 @@ class ReplenishmentService {
   Future<String> createBranchOrder({
     required String branchId,
     required String branchName,
-    required String targetSourceId,  // CK or sibling branch ID
+    required String targetSourceId, // CK or sibling branch ID
     required String targetSourceName,
     required List<Map<String, dynamic>> items,
     required String createdBy,
     String? notes,
   }) async {
     if (items.isEmpty) throw Exception('Order must contain at least one item');
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      return OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.create_branch_order',
+        branchIds: [branchId, targetSourceId],
+        createdBy: createdBy,
+        description: 'Create replenishment order',
+        idempotencyKey:
+            'replenishment_create_${branchId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'branchIds': [branchId],
+          'branchName': branchName,
+          'targetSourceId': targetSourceId,
+          'targetSourceName': targetSourceName,
+          'items': items,
+          'createdBy': createdBy,
+          'notes': notes,
+        },
+      );
+    }
 
     final orderNumber = await _generateOrderNumber(branchId);
     double totalEstimatedCost = 0;
@@ -281,7 +312,7 @@ class ReplenishmentService {
     final doc = _branchOrdersCol.doc();
     await doc.set({
       'orderNumber': orderNumber,
-      'branchId': branchId,
+      'branchIds': [branchId],
       'branchName': branchName,
       'targetSourceId': targetSourceId,
       'targetSourceName': targetSourceName,
@@ -310,6 +341,19 @@ class ReplenishmentService {
     required String orderId,
     required String submittedBy,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.submit_branch_order',
+        createdBy: submittedBy,
+        description: 'Submit replenishment order $orderId',
+        idempotencyKey: 'replenishment_submit_$orderId',
+        payload: {
+          'orderId': orderId,
+          'submittedBy': submittedBy,
+        },
+      );
+      return;
+    }
     await _branchOrdersCol.doc(orderId).update({
       'status': AppConstants.branchOrderStatusSubmitted,
       'submittedBy': submittedBy,
@@ -322,6 +366,19 @@ class ReplenishmentService {
     required String orderId,
     required String approvedBy,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.approve_branch_order',
+        createdBy: approvedBy,
+        description: 'Approve replenishment order $orderId',
+        idempotencyKey: 'replenishment_approve_$orderId',
+        payload: {
+          'orderId': orderId,
+          'approvedBy': approvedBy,
+        },
+      );
+      return;
+    }
     await _branchOrdersCol.doc(orderId).update({
       'status': AppConstants.branchOrderStatusApproved,
       'approvedBy': approvedBy,
@@ -335,6 +392,20 @@ class ReplenishmentService {
     required String rejectedBy,
     String? reason,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.reject_branch_order',
+        createdBy: rejectedBy,
+        description: 'Reject replenishment order $orderId',
+        idempotencyKey: 'replenishment_reject_$orderId',
+        payload: {
+          'orderId': orderId,
+          'rejectedBy': rejectedBy,
+          'reason': reason,
+        },
+      );
+      return;
+    }
     await _branchOrdersCol.doc(orderId).update({
       'status': AppConstants.branchOrderStatusRejected,
       'rejectedBy': rejectedBy,
@@ -348,6 +419,18 @@ class ReplenishmentService {
     required String orderId,
     required String transferId,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.fulfill_branch_order',
+        description: 'Fulfill replenishment order $orderId',
+        idempotencyKey: 'replenishment_fulfill_$orderId',
+        payload: {
+          'orderId': orderId,
+          'transferId': transferId,
+        },
+      );
+      return;
+    }
     await _branchOrdersCol.doc(orderId).update({
       'status': AppConstants.branchOrderStatusFulfilled,
       'transferId': transferId,
@@ -361,7 +444,7 @@ class ReplenishmentService {
     String? statusFilter,
   }) {
     Query<Map<String, dynamic>> q =
-        _branchOrdersCol.where('branchId', isEqualTo: branchId);
+        _branchOrdersCol.where('branchIds', arrayContains: branchId);
 
     if (statusFilter != null && statusFilter.isNotEmpty) {
       q = q.where('status', isEqualTo: statusFilter);
@@ -383,8 +466,8 @@ class ReplenishmentService {
     String? targetSourceId,
     bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q = _branchOrdersCol
-        .where('status', isEqualTo: AppConstants.branchOrderStatusSubmitted);
+    Query<Map<String, dynamic>> q = _branchOrdersCol.where('status',
+        isEqualTo: AppConstants.branchOrderStatusSubmitted);
 
     if (targetSourceId != null && targetSourceId.isNotEmpty && !isSuperAdmin) {
       q = q.where('targetSourceId', isEqualTo: targetSourceId);
@@ -409,6 +492,21 @@ class ReplenishmentService {
     required String branchId,
     required double parLevel,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.update_par_level',
+        branchIds: [branchId],
+        description: 'Update PAR level for $ingredientId',
+        idempotencyKey:
+            'par_${ingredientId}_${branchId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'ingredientId': ingredientId,
+          'branchIds': [branchId],
+          'parLevel': parLevel,
+        },
+      );
+      return;
+    }
     await _ingredientsCol.doc(ingredientId).update({
       'branchParLevels.$branchId': parLevel,
       'updatedAt': FieldValue.serverTimestamp(),
@@ -420,6 +518,20 @@ class ReplenishmentService {
     required String branchId,
     required Map<String, double> parLevels, // ingredientId → parLevel
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'replenishment.batch_update_par_levels',
+        branchIds: [branchId],
+        description: 'Batch update PAR levels',
+        idempotencyKey:
+            'par_batch_${branchId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'branchIds': [branchId],
+          'parLevels': parLevels,
+        },
+      );
+      return;
+    }
     final batch = _db.batch();
     for (final entry in parLevels.entries) {
       batch.update(_ingredientsCol.doc(entry.key), {
@@ -444,7 +556,8 @@ class ReplenishmentService {
     final result = <String, StockBreakdown>{};
 
     for (final bid in ing.branchIds) {
-      result[bid] = ing.getStockBreakdown(bid, branchName: branchNames[bid] ?? bid);
+      result[bid] =
+          ing.getStockBreakdown(bid, branchName: branchNames[bid] ?? bid);
     }
 
     return result;
@@ -493,7 +606,7 @@ class ReplenishmentService {
     final now = DateTime.now();
     final prefix = 'BO-${now.year}-${now.month.toString().padLeft(2, '0')}';
     final snap = await _branchOrdersCol
-        .where('branchId', isEqualTo: branchId)
+        .where('branchIds', arrayContains: branchId)
         .get();
     return '$prefix-${(snap.docs.length + 1).toString().padLeft(3, '0')}';
   }

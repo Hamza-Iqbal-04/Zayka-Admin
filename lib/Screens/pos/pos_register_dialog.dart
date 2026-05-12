@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../../../services/pos/pos_register_service.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
 
@@ -68,7 +69,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          backgroundColor: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
               side: BorderSide(
@@ -99,7 +102,12 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                       shape: BoxShape.circle,
                     ),
                     child: Icon(Icons.check_rounded,
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 48),
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white.withOpacity(0.02)
+                            : Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF303134)
+                                : Colors.white,
+                        size: 48),
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -108,7 +116,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w900,
-                      color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyLarge
+                          ?.color
+                          ?.withOpacity(0.87)),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -125,7 +137,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     return PopScope(
       canPop: true, // Allow dismissal to return to branch selection
       child: Dialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(
@@ -160,7 +174,12 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(Icons.point_of_sale,
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 24),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white.withOpacity(0.02)
+                              : Theme.of(context).brightness == Brightness.dark
+                                  ? const Color(0xFF303134)
+                                  : Colors.white,
+                          size: 24),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
@@ -172,7 +191,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                             style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.w900,
-                                color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color
+                                    ?.withOpacity(0.87)),
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -196,7 +219,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     decoration: BoxDecoration(
                       color: Colors.red.withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
+                      border:
+                          Border.all(color: Colors.red.withValues(alpha: 0.3)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -204,7 +228,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(Icons.warning_amber_rounded, size: 20, color: Colors.red[800]),
+                            Icon(Icons.warning_amber_rounded,
+                                size: 20, color: Colors.red[800]),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
@@ -222,7 +247,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                         SizedBox(
                           width: double.infinity,
                           child: ElevatedButton.icon(
-                            onPressed: _isForceClosingStale ? null : _forceCloseStale,
+                            onPressed:
+                                _isForceClosingStale ? null : _forceCloseStale,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: Colors.red[700],
                               foregroundColor: Colors.white,
@@ -232,10 +258,22 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                               elevation: 0,
                             ),
                             icon: _isForceClosingStale
-                                ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
+                                ? SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Theme.of(context).brightness ==
+                                                Brightness.dark
+                                            ? const Color(0xFF303134)
+                                            : Colors.white))
                                 : const Icon(Icons.close, size: 16),
-                            label: Text(_isForceClosingStale ? 'Force Closing...' : 'FORCE CLOSE PREVIOUS REGISTER',
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                            label: Text(
+                                _isForceClosingStale
+                                    ? 'Force Closing...'
+                                    : 'FORCE CLOSE PREVIOUS REGISTER',
+                                style: const TextStyle(
+                                    fontSize: 12, fontWeight: FontWeight.bold)),
                           ),
                         ),
                       ],
@@ -248,8 +286,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     decoration: BoxDecoration(
                       color: Colors.blue.withValues(alpha: 0.06),
                       borderRadius: BorderRadius.circular(12),
-                      border:
-                          Border.all(color: Colors.blue.withValues(alpha: 0.15)),
+                      border: Border.all(
+                          color: Colors.blue.withValues(alpha: 0.15)),
                     ),
                     child: Row(
                       children: [
@@ -294,7 +332,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   style: TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.bold,
-                      color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyLarge
+                          ?.color
+                          ?.withOpacity(0.87)),
                   decoration: InputDecoration(
                     prefixText: 'QAR ',
                     prefixStyle: TextStyle(
@@ -302,13 +344,23 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                         fontWeight: FontWeight.w600,
                         color: Colors.grey[600]),
                     filled: true,
-                    fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
+                    fillColor: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withOpacity(0.05)
+                        : Colors.grey[50],
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
+                        borderSide: BorderSide(
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? Colors.white.withOpacity(0.08)
+                                    : Colors.grey[300]!)),
                     enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
+                        borderSide: BorderSide(
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? Colors.white.withOpacity(0.08)
+                                    : Colors.grey[300]!)),
                     focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: const BorderSide(
@@ -317,7 +369,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   validator: (v) {
                     if (v == null || v.isEmpty) return 'Enter opening balance';
                     final amount = double.tryParse(v);
-                    if (amount == null || amount < 0) return 'Amount cannot be negative';
+                    if (amount == null || amount < 0)
+                      return 'Amount cannot be negative';
                     return null;
                   },
                 ),
@@ -330,13 +383,23 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     labelText: 'Notes (optional)',
                     hintText: 'Any observations about the register...',
                     filled: true,
-                    fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
+                    fillColor: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withOpacity(0.05)
+                        : Colors.grey[50],
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
+                        borderSide: BorderSide(
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? Colors.white.withOpacity(0.08)
+                                    : Colors.grey[300]!)),
                     enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.08) : Colors.grey[300]!)),
+                        borderSide: BorderSide(
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? Colors.white.withOpacity(0.08)
+                                    : Colors.grey[300]!)),
                     focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: const BorderSide(
@@ -367,7 +430,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                     const SizedBox(width: 12),
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: (_isOpening || _isForceClosingStale || _staleSession != null) ? null : _openRegister,
+                        onPressed: (_isOpening ||
+                                _isForceClosingStale ||
+                                _staleSession != null)
+                            ? null
+                            : _openRegister,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF8AB4F8),
                           disabledBackgroundColor: Colors.grey[300],
@@ -382,7 +449,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
+                                    strokeWidth: 2,
+                                    color: Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? const Color(0xFF303134)
+                                        : Colors.white))
                             : const Icon(Icons.lock_open, size: 18),
                         label: Text(
                           _isOpening ? 'Opening...' : 'OPEN REGISTER',
@@ -427,7 +498,11 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
-                      color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87))),
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyLarge
+                          ?.color
+                          ?.withOpacity(0.87))),
             ],
           ),
         ],
@@ -438,7 +513,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
   Future<void> _forceCloseStale() async {
     if (_staleSession == null) return;
     setState(() => _isForceClosingStale = true);
-    
+
     try {
       await widget.registerService.forceCloseStaleSession(_staleSession!);
       if (mounted) {
@@ -447,7 +522,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
         });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Previous register session was successfully force-closed.'),
+            content: Text(
+                'Previous register session was successfully force-closed.'),
             backgroundColor: Colors.green,
             duration: Duration(seconds: 3),
           ),
@@ -456,12 +532,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     } catch (e) {
       if (mounted) {
         final errorMessage = PosRegisterService.displayError(e);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to force close: $errorMessage'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to force close: $errorMessage'),
         );
       }
     } finally {
@@ -479,7 +552,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
       final confirm = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
               Icon(Icons.warning_amber_rounded, color: Colors.orange),
@@ -498,7 +572,9 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx, true),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange,
+                  foregroundColor: Colors.white),
               child: const Text('Yes, start with 0.00'),
             ),
           ],
@@ -526,13 +602,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     } catch (e) {
       if (mounted) {
         final errorMessage = PosRegisterService.displayError(e);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errorMessage),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
-          ),
-        );
+        showAppErrorDialog(context, Exception(errorMessage));
       }
     } finally {
       if (mounted && !_succeeded) setState(() => _isOpening = false);
@@ -630,7 +700,9 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          backgroundColor: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
               side: BorderSide(
@@ -666,7 +738,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       widget.isForceClosed
                           ? Icons.warning_amber_rounded
                           : Icons.lock_rounded,
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withOpacity(0.02)
+                          : Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
                       size: 48,
                     ),
                   ),
@@ -679,7 +755,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w900,
-                      color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyLarge
+                          ?.color
+                          ?.withOpacity(0.87)),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -700,7 +780,9 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final m = widget.metrics ?? RegisterSessionMetrics.empty();
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
           side: BorderSide(
@@ -739,7 +821,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         widget.isForceClosed
                             ? Icons.warning_amber_rounded
                             : Icons.lock,
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white.withOpacity(0.02)
+                            : Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF303134)
+                                : Colors.white,
                         size: 24,
                       ),
                     ),
@@ -755,7 +841,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                             style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.w900,
-                                color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color
+                                    ?.withOpacity(0.87)),
                           ),
                           const SizedBox(height: 2),
                           const Text('End of day cash reconciliation',
@@ -880,8 +970,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
                                   color: Colors.grey[700])),
-                          Text(
-                              CurrencyFormatter.format(_expectedCashBalance),
+                          Text(CurrencyFormatter.format(_expectedCashBalance),
                               style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w900,
@@ -1045,7 +1134,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white))
+                                    strokeWidth: 2,
+                                    color: Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? const Color(0xFF303134)
+                                        : Colors.white))
                             : const Icon(Icons.lock, size: 18),
                         label: Text(
                           _isClosing
@@ -1101,11 +1194,9 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
     if (_hasLargeVariance) {
       if (_notesController.text.trim().isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please add a note explaining the large cash variance.'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Please add a note explaining the large cash variance.'),
         );
         return;
       }
@@ -1171,13 +1262,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     } catch (e) {
       if (mounted) {
         final errorMessage = PosRegisterService.displayError(e);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errorMessage),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
-          ),
-        );
+        showAppErrorDialog(context, Exception(errorMessage));
       }
     } finally {
       if (mounted && !_succeeded) setState(() => _isClosing = false);

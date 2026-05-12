@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:provider/provider.dart';
 
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/aggregators/aggregator_service.dart';
+import '../../services/integrations/rafeeq_delivery_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
 
@@ -227,8 +229,9 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
       await _service.upsertConfig(config.copyWith(isActive: enabled));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not update aggregator: $e')),
+      showAppErrorDialog(
+        context,
+        Exception('Could not update aggregator: $e'),
       );
     }
   }
@@ -262,8 +265,9 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
       await _service.deleteConfig(config);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not remove aggregator: $e')),
+      showAppErrorDialog(
+        context,
+        Exception('Could not remove aggregator: $e'),
       );
     }
   }
@@ -390,8 +394,8 @@ class _AggregatorCard extends StatelessWidget {
         CurrencyFormatter.format(config.commissionPerOrder),
     ].join(' + ');
     final riderLabel = config.riderMode == AggregatorService.riderModeAggregator
-        ? 'Aggregator rider'
-        : 'Own rider';
+        ? 'Aggregator rider - no assignment'
+        : 'Own rider - auto/manual';
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -470,6 +474,16 @@ class _AggregatorCard extends StatelessWidget {
                         text:
                             '${config.branchRates.length} branch override${config.branchRates.length == 1 ? '' : 's'}',
                         color: Colors.indigo,
+                      ),
+                    if (config.sourceKey == 'rafeeq')
+                      _InfoChip(
+                        icon: Icons.route_outlined,
+                        text: config.apiIntegration?.enabled == true
+                            ? 'Rafeeq API ${config.apiIntegration?.dispatchMode == 'on_prepared' ? 'auto' : 'manual'}'
+                            : 'Rafeeq API off',
+                        color: config.apiIntegration?.enabled == true
+                            ? Colors.teal
+                            : Colors.blueGrey,
                       ),
                   ],
                 ),
@@ -590,11 +604,23 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
   late final TextEditingController _percentController;
   late final TextEditingController _fixedController;
   late final TextEditingController _riderRateController;
+  late final TextEditingController _rafeeqBaseUrlController;
+  late final TextEditingController _rafeeqDefaultLocationController;
+  late final TextEditingController _rafeeqVehicleChoiceController;
   late final Map<String, _BranchRateEditState> _branchRateStates;
+  late final Map<String, TextEditingController>
+      _rafeeqBranchLocationControllers;
   late bool _isActive;
   late String _riderMode;
+  late bool _rafeeqApiEnabled;
+  late String _rafeeqEnvironment;
+  late String _rafeeqDispatchMode;
   bool _isSaving = false;
+  bool _isTestingRafeeq = false;
   bool _sourceManuallyEdited = false;
+
+  bool get _isRafeeqSource =>
+      AggregatorService.normalizeSource(_sourceController.text) == 'rafeeq';
 
   @override
   void initState() {
@@ -617,6 +643,18 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
           ? ''
           : initial.riderRatePerDelivery.toStringAsFixed(2),
     );
+    final rafeqApi = initial?.apiIntegration ??
+        (AggregatorService.normalizeSource(initial?.sourceKey) == 'rafeeq'
+            ? RafeeqApiIntegrationConfig.disabled()
+            : RafeeqApiIntegrationConfig.disabled());
+    _rafeeqApiEnabled = rafeqApi.enabled;
+    _rafeeqEnvironment = rafeqApi.environment;
+    _rafeeqDispatchMode = rafeqApi.dispatchMode;
+    _rafeeqBaseUrlController = TextEditingController(text: rafeqApi.baseUrl);
+    _rafeeqDefaultLocationController =
+        TextEditingController(text: rafeqApi.defaultLocationId);
+    _rafeeqVehicleChoiceController =
+        TextEditingController(text: rafeqApi.vehicleChoice.toString());
     _isActive = initial?.isActive ?? true;
     _riderMode = initial?.riderMode ?? AggregatorService.riderModeAggregator;
     _branchRateStates = {
@@ -626,22 +664,36 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
           initial: initial?.branchRates[branch.id],
         )
     };
+    _rafeeqBranchLocationControllers = {
+      for (final branch in widget.branchOptions)
+        branch.id: TextEditingController(
+          text: rafeqApi.branchLocationIds[branch.id] ?? '',
+        ),
+    };
 
     if (initial == null) {
       _nameController.addListener(_syncSourceFromName);
     }
+    _sourceController.addListener(_handleSourceChanged);
   }
 
   @override
   void dispose() {
     _nameController.removeListener(_syncSourceFromName);
+    _sourceController.removeListener(_handleSourceChanged);
     _nameController.dispose();
     _sourceController.dispose();
     _percentController.dispose();
     _fixedController.dispose();
     _riderRateController.dispose();
+    _rafeeqBaseUrlController.dispose();
+    _rafeeqDefaultLocationController.dispose();
+    _rafeeqVehicleChoiceController.dispose();
     for (final state in _branchRateStates.values) {
       state.dispose();
+    }
+    for (final controller in _rafeeqBranchLocationControllers.values) {
+      controller.dispose();
     }
     super.dispose();
   }
@@ -650,6 +702,11 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     if (_sourceManuallyEdited) return;
     _sourceController.text =
         AggregatorService.normalizeSource(_nameController.text);
+  }
+
+  void _handleSourceChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   @override
@@ -715,7 +772,8 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                 TextFormField(
                   controller: _sourceController,
                   enabled: widget.initial?.isBuiltIn != true,
-                  onChanged: (_) => _sourceManuallyEdited = true,
+                  onChanged: (_) =>
+                      setState(() => _sourceManuallyEdited = true),
                   decoration: const InputDecoration(
                     labelText: 'Order source key',
                     hintText: 'keeta',
@@ -735,6 +793,35 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                     }
                     return null;
                   },
+                ),
+                const SizedBox(height: 18),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: primary.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: primary.withOpacity(0.18)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.info_outline_rounded,
+                          color: primary, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Aggregator rider disables internal rider assignment. Own rider uses your normal auto/manual rider flow. These rates feed order labels, analytics, export reports, profit/loss, and cashflow.',
+                          style: TextStyle(
+                            color: theme.textTheme.bodyMedium?.color,
+                            fontSize: 12.5,
+                            height: 1.35,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 18),
                 Row(
@@ -764,7 +851,9 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                       child: DropdownButtonFormField<String>(
                         value: _riderMode,
                         decoration: const InputDecoration(
-                          labelText: 'Delivery rider handled by',
+                          labelText: 'Rider assignment mode',
+                          helperText:
+                              'Aggregator = third party handles rider. Own = auto/manual assignment.',
                           prefixIcon: Icon(Icons.delivery_dining_rounded),
                         ),
                         items: const [
@@ -795,6 +884,10 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                 if (widget.branchOptions.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   _buildBranchOverridesSection(theme),
+                ],
+                if (_isRafeeqSource) ...[
+                  const SizedBox(height: 16),
+                  _buildRafeeqIntegrationSection(theme),
                 ],
                 const SizedBox(height: 14),
                 SwitchListTile(
@@ -884,7 +977,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         leading:
             Icon(Icons.account_tree_outlined, color: theme.colorScheme.primary),
         title: const Text(
-          'Branch-specific commission',
+          'Branch-specific commission & rider rules',
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
         subtitle: Text(
@@ -934,8 +1027,8 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                     ),
                     Text(
                       state.isEnabled
-                          ? 'Uses custom aggregator settlement for this branch'
-                          : 'Uses global aggregator settlement',
+                          ? 'Overrides commission, rider rate, and rider assignment mode'
+                          : 'Uses global aggregator settlement and rider mode',
                       style: TextStyle(
                         color: theme.textTheme.bodySmall?.color,
                         fontSize: 12,
@@ -977,7 +1070,9 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                   child: DropdownButtonFormField<String>(
                     value: state.riderMode,
                     decoration: const InputDecoration(
-                      labelText: 'Branch rider handled by',
+                      labelText: 'Branch rider mode',
+                      helperText:
+                          'Aggregator disables assignment; own uses your riders.',
                     ),
                     items: const [
                       DropdownMenuItem(
@@ -1010,6 +1105,234 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRafeeqIntegrationSection(ThemeData theme) {
+    final primary = theme.colorScheme.primary;
+    final isQa = _rafeeqEnvironment == RafeeqApiIntegrationConfig.qaEnvironment;
+    if (isQa &&
+        _rafeeqBaseUrlController.text != RafeeqApiIntegrationConfig.qaBaseUrl) {
+      _rafeeqBaseUrlController.text = RafeeqApiIntegrationConfig.qaBaseUrl;
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.dividerColor),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ExpansionTile(
+        initiallyExpanded: _rafeeqApiEnabled,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        leading: Icon(Icons.route_outlined, color: primary),
+        title: const Text(
+          'Rafeeq Last Mile API',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+        subtitle: Text(
+          _rafeeqApiEnabled
+              ? 'Server-side dispatch is enabled. Credentials stay in Firebase Functions.'
+              : 'Enable only after branch location IDs are correct.',
+        ),
+        children: [
+          SwitchListTile(
+            value: _rafeeqApiEnabled,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enable Rafeeq dispatch'),
+            subtitle: const Text(
+              'Manual mode creates delivery from order screens; auto mode creates it when KDS marks the order prepared.',
+            ),
+            onChanged: (value) => setState(() => _rafeeqApiEnabled = value),
+          ),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: primary.withOpacity(0.18)),
+            ),
+            child: Text(
+              'QA is pinned to ${RafeeqApiIntegrationConfig.qaBaseUrl}. Production calls remain blocked by the backend unless explicitly enabled in Functions.',
+              style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  value: _rafeeqEnvironment,
+                  decoration: const InputDecoration(
+                    labelText: 'Environment',
+                    prefixIcon: Icon(Icons.cloud_queue_rounded),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: RafeeqApiIntegrationConfig.qaEnvironment,
+                      child: Text('QA'),
+                    ),
+                    DropdownMenuItem(
+                      value: RafeeqApiIntegrationConfig.productionEnvironment,
+                      child: Text('Production'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() {
+                      _rafeeqEnvironment = value;
+                      if (value == RafeeqApiIntegrationConfig.qaEnvironment) {
+                        _rafeeqBaseUrlController.text =
+                            RafeeqApiIntegrationConfig.qaBaseUrl;
+                      }
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  value: _rafeeqDispatchMode,
+                  decoration: const InputDecoration(
+                    labelText: 'Dispatch mode',
+                    prefixIcon: Icon(Icons.send_time_extension_outlined),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'manual',
+                      child: Text('Manual'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'on_prepared',
+                      child: Text('Auto on prepared'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) {
+                      setState(() => _rafeeqDispatchMode = value);
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _rafeeqBaseUrlController,
+            enabled: !isQa,
+            decoration: const InputDecoration(
+              labelText: 'Base URL',
+              prefixIcon: Icon(Icons.link_rounded),
+            ),
+            validator: (value) {
+              if (!_isRafeeqSource || !_rafeeqApiEnabled) return null;
+              final text = value?.trim() ?? '';
+              if (text.isEmpty) return 'Rafeeq base URL is required';
+              final parsed = Uri.tryParse(text);
+              if (parsed == null || parsed.scheme != 'https') {
+                return 'Use a valid HTTPS URL';
+              }
+              if (_rafeeqEnvironment ==
+                      RafeeqApiIntegrationConfig.qaEnvironment &&
+                  text != RafeeqApiIntegrationConfig.qaBaseUrl) {
+                return 'QA must use the Rafeeq QA base URL';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
+                  controller: _rafeeqDefaultLocationController,
+                  enabled: _rafeeqApiEnabled,
+                  decoration: const InputDecoration(
+                    labelText: 'Default location ID',
+                    prefixIcon: Icon(Icons.store_mall_directory_outlined),
+                  ),
+                  validator: (value) {
+                    if (!_isRafeeqSource || !_rafeeqApiEnabled) return null;
+                    if ((value ?? '').trim().isEmpty) {
+                      return 'Location ID is required';
+                    }
+                    return null;
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
+                  controller: _rafeeqVehicleChoiceController,
+                  enabled: _rafeeqApiEnabled,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Vehicle choice',
+                    prefixIcon: Icon(Icons.two_wheeler_rounded),
+                  ),
+                  validator: (value) {
+                    if (!_isRafeeqSource || !_rafeeqApiEnabled) return null;
+                    final parsed = int.tryParse((value ?? '').trim());
+                    if (parsed == null || parsed <= 0) {
+                      return 'Enter a valid vehicle choice';
+                    }
+                    return null;
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (widget.branchOptions.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Branch location IDs',
+                style: TextStyle(
+                  color: theme.textTheme.titleSmall?.color,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final branch in widget.branchOptions)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: TextFormField(
+                  controller: _rafeeqBranchLocationControllers[branch.id],
+                  enabled: _rafeeqApiEnabled,
+                  decoration: InputDecoration(
+                    labelText: branch.name,
+                    hintText:
+                        'Blank uses default ${_rafeeqDefaultLocationController.text.trim().isEmpty ? RafeeqApiIntegrationConfig.qaLocationId : _rafeeqDefaultLocationController.text.trim()}',
+                    prefixIcon: const Icon(Icons.location_on_outlined),
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: _isTestingRafeeq ? null : _testRafeeqConnection,
+              icon: _isTestingRafeeq
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.wifi_tethering_rounded),
+              label: Text(_isTestingRafeeq ? 'Testing...' : 'Test Saved Setup'),
+            ),
+          ),
         ],
       ),
     );
@@ -1053,6 +1376,31 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     setState(() => _isSaving = true);
     try {
       final initial = widget.initial;
+      final rafeqBranchLocationIds = <String, String>{};
+      for (final entry in _rafeeqBranchLocationControllers.entries) {
+        final value = entry.value.text.trim();
+        if (value.isNotEmpty) rafeqBranchLocationIds[entry.key] = value;
+      }
+      final apiIntegration = _isRafeeqSource
+          ? RafeeqApiIntegrationConfig(
+              enabled: _rafeeqApiEnabled,
+              provider: RafeeqApiIntegrationConfig.providerKey,
+              environment: _rafeeqEnvironment,
+              baseUrl: _rafeeqBaseUrlController.text.trim().isNotEmpty
+                  ? _rafeeqBaseUrlController.text.trim()
+                  : RafeeqApiIntegrationConfig.qaBaseUrl,
+              defaultLocationId:
+                  _rafeeqDefaultLocationController.text.trim().isNotEmpty
+                      ? _rafeeqDefaultLocationController.text.trim()
+                      : RafeeqApiIntegrationConfig.qaLocationId,
+              branchLocationIds: rafeqBranchLocationIds,
+              dispatchMode: _rafeeqDispatchMode,
+              vehicleChoice: int.tryParse(
+                    _rafeeqVehicleChoiceController.text.trim(),
+                  ) ??
+                  1,
+            )
+          : null;
       final config = AggregatorConfig(
         id: initial?.id ?? '',
         name: _nameController.text.trim(),
@@ -1064,6 +1412,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         riderRatePerDelivery: riderRate < 0 ? 0 : riderRate,
         riderMode: AggregatorService.normalizeRiderMode(_riderMode),
         branchRates: branchRates,
+        apiIntegration: apiIntegration,
         createdAt: initial?.createdAt,
         updatedAt: initial?.updatedAt,
       );
@@ -1071,8 +1420,9 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save aggregator: $e')),
+      showAppErrorDialog(
+        context,
+        Exception('Could not save aggregator: $e'),
       );
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -1081,6 +1431,30 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
 
   double _parseMoney(TextEditingController controller) {
     return double.tryParse(controller.text.replaceAll(',', '').trim()) ?? 0.0;
+  }
+
+  Future<void> _testRafeeqConnection() async {
+    setState(() => _isTestingRafeeq = true);
+    try {
+      final result = await RafeeqDeliveryService().healthCheck(pingApi: true);
+      if (!mounted) return;
+      final ping = result['ping'] is Map
+          ? Map<String, dynamic>.from(result['ping'] as Map)
+          : const <String, dynamic>{};
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Rafeeq connection OK${ping['latencyMs'] == null ? '' : ' · ${ping['latencyMs']} ms'}',
+          ),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(context, Exception('Rafeeq test failed: $e'));
+    } finally {
+      if (mounted) setState(() => _isTestingRafeeq = false);
+    }
   }
 }
 

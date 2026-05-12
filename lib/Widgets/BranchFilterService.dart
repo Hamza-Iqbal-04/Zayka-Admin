@@ -32,10 +32,13 @@ class BranchFilterService with ChangeNotifier {
   /// Always notifies listeners to ensure UI refresh when user makes explicit selection
   void selectBranch(String? branchId) {
     // Convert sentinel value to null (internal representation)
-    if (branchId == allBranchesValue) {
+    final normalized = branchId?.trim();
+    if (normalized == null ||
+        normalized.isEmpty ||
+        normalized == allBranchesValue) {
       _selectedBranchId = null;
     } else {
-      _selectedBranchId = branchId;
+      _selectedBranchId = normalized;
     }
     debugPrint('BranchFilterService: Selected branch = $_selectedBranchId');
     notifyListeners();
@@ -45,26 +48,50 @@ class BranchFilterService with ChangeNotifier {
   /// - If a specific branch is selected, return [selectedBranchId]
   /// - If "All Branches" (null), return the full list
   List<String> getFilterBranchIds(List<String> userBranchIds) {
-    if (_selectedBranchId != null) {
-      return [_selectedBranchId!];
+    final uniqueBranchIds = userBranchIds.toSet().toList();
+    final effectiveBranchId = effectiveSelectedBranchId(uniqueBranchIds);
+    if (effectiveBranchId != null) {
+      return [effectiveBranchId];
     }
-    return userBranchIds;
+    return uniqueBranchIds;
+  }
+
+  /// Returns the concrete branch selected by the user, or the user's only
+  /// branch. Returns null only when the current scope can truly view all
+  /// accessible branches.
+  String? effectiveSelectedBranchId(List<String> userBranchIds) {
+    final uniqueBranchIds = userBranchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    if (_selectedBranchId != null &&
+        uniqueBranchIds.contains(_selectedBranchId)) {
+      return _selectedBranchId;
+    }
+    if (uniqueBranchIds.length == 1) return uniqueBranchIds.first;
+    return null;
   }
 
   final Set<String> _loadingIds = {};
 
   /// Load branch names from Firestore for the given branch IDs
   Future<void> loadBranchNames(List<String> branchIds) async {
-    final toLoad = branchIds.where((id) => !_branchNames.containsKey(id) && !_loadingIds.contains(id)).toList();
+    final toLoad = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .where(
+            (id) => !_branchNames.containsKey(id) && !_loadingIds.contains(id))
+        .toList();
     if (toLoad.isEmpty) return;
 
     _loadingIds.addAll(toLoad);
 
     try {
       // Fetch branch documents in parallel
-      final futures = toLoad.map((id) =>
-          _db.collection('Branch').doc(id).get()
-      ).toList();
+      final futures =
+          toLoad.map((id) => _db.collection('Branch').doc(id).get()).toList();
 
       final snapshots = await Future.wait(futures);
 
@@ -101,9 +128,25 @@ class BranchFilterService with ChangeNotifier {
   /// Validate current selection against a list of valid branch IDs
   /// Call this when UserScope updates (e.g., branch removed from profile)
   void validateSelection(List<String> validBranchIds) {
-    if (_selectedBranchId != null && !validBranchIds.contains(_selectedBranchId)) {
-      _selectedBranchId = null; // Reset to "All" if current selection is no longer valid
-      notifyListeners();
+    final uniqueBranchIds = validBranchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    String? nextSelection = _selectedBranchId;
+
+    if (uniqueBranchIds.length == 1) {
+      nextSelection = uniqueBranchIds.first;
+    } else if (_selectedBranchId != null &&
+        !uniqueBranchIds.contains(_selectedBranchId)) {
+      nextSelection = null; // Reset to "All" if selection is no longer valid
+    }
+
+    if (nextSelection != _selectedBranchId) {
+      _selectedBranchId = nextSelection;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        notifyListeners();
+      });
     }
   }
 }

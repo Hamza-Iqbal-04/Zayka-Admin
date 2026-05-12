@@ -1,0 +1,449 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../services/core/app_notification_service.dart';
+import '../theme/app_theme_tokens.dart';
+
+class AppNotificationBell extends StatelessWidget {
+  final void Function(String routeKey, String entityId) onNavigate;
+
+  const AppNotificationBell({
+    super.key,
+    required this.onNavigate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final service = context.watch<AppNotificationService>();
+    final unread = service.unreadCount;
+    final colors = context.appColors;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        IconButton(
+          tooltip: 'Notifications',
+          onPressed: () => _showNotificationPanel(context),
+          icon: Icon(
+            unread > 0
+                ? Icons.notifications_active_rounded
+                : Icons.notifications_none_rounded,
+            color: colors.primary,
+          ),
+        ),
+        if (unread > 0)
+          Positioned(
+            right: 7,
+            top: 7,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Colors.red.shade600,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: colors.surface, width: 1.5),
+              ),
+              child: Text(
+                unread > 99 ? '99+' : unread.toString(),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _showNotificationPanel(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => _NotificationCenterDialog(
+        onNavigate: (routeKey, entityId) {
+          Navigator.of(dialogContext).pop();
+          onNavigate(routeKey, entityId);
+        },
+      ),
+    );
+  }
+}
+
+class _NotificationCenterDialog extends StatefulWidget {
+  final void Function(String routeKey, String entityId) onNavigate;
+
+  const _NotificationCenterDialog({required this.onNavigate});
+
+  @override
+  State<_NotificationCenterDialog> createState() =>
+      _NotificationCenterDialogState();
+}
+
+class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
+  String _filter = 'unread';
+
+  @override
+  Widget build(BuildContext context) {
+    final service = context.watch<AppNotificationService>();
+    final colors = context.appColors;
+    final all = service.notifications;
+    final visible = all.where((item) {
+      if (_filter == 'critical') {
+        return item.severity == 'critical' || item.severity == 'warning';
+      }
+      if (_filter == 'unread') {
+        return !item.isReadBy(service.currentUserKey);
+      }
+      return true;
+    }).toList();
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 12, 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(Icons.notifications_rounded,
+                        color: colors.primary, size: 21),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Notifications',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 18,
+                          ),
+                        ),
+                        Text(
+                          '${service.unreadCount} unread',
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed:
+                        service.unreadCount == 0 ? null : service.markAllRead,
+                    child: const Text('Mark all read'),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  _FilterChip(
+                    label: 'Unread',
+                    selected: _filter == 'unread',
+                    onTap: () => setState(() => _filter = 'unread'),
+                  ),
+                  const SizedBox(width: 8),
+                  _FilterChip(
+                    label: 'Critical',
+                    selected: _filter == 'critical',
+                    onTap: () => setState(() => _filter = 'critical'),
+                  ),
+                  const SizedBox(width: 8),
+                  _FilterChip(
+                    label: 'All',
+                    selected: _filter == 'all',
+                    onTap: () => setState(() => _filter = 'all'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Divider(height: 1, color: colors.border),
+            Expanded(
+              child: visible.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No notifications here.',
+                        style: TextStyle(
+                          color: colors.textMuted,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(14),
+                      itemBuilder: (context, index) {
+                        final item = visible[index];
+                        return _NotificationTile(
+                          item: item,
+                          onOpen: () async {
+                            await service.markRead(item.id);
+                            widget.onNavigate(item.routeKey, item.entityId);
+                          },
+                          onRead: () => service.markRead(item.id),
+                          onDismiss: () => service.dismiss(item.id),
+                        );
+                      },
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemCount: visible.length,
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? colors.primary : colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: selected ? colors.primary : colors.border),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : colors.textSecondary,
+            fontWeight: FontWeight.w800,
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NotificationTile extends StatelessWidget {
+  final AppNotificationItem item;
+  final VoidCallback onOpen;
+  final VoidCallback onRead;
+  final VoidCallback onDismiss;
+
+  const _NotificationTile({
+    required this.item,
+    required this.onOpen,
+    required this.onRead,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final severityColor = _severityColor(item.severity);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: severityColor.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child:
+                Icon(_iconFor(item.category), color: severityColor, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        item.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _ageLabel(item.createdAt),
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                if (item.body.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    item.body,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      height: 1.35,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _MetaPill(label: item.category.replaceAll('_', ' ')),
+                    _MetaPill(label: item.severity),
+                    if (item.routeKey.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: onOpen,
+                        icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                        label: const Text('Open'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                      ),
+                    TextButton(
+                      onPressed: onRead,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: const Text('Read'),
+                    ),
+                    TextButton(
+                      onPressed: onDismiss,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: const Text('Dismiss'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _severityColor(String severity) {
+    switch (severity) {
+      case 'critical':
+        return Colors.red.shade600;
+      case 'warning':
+        return Colors.orange.shade700;
+      case 'success':
+        return Colors.green.shade600;
+      default:
+        return Colors.blue.shade600;
+    }
+  }
+
+  IconData _iconFor(String category) {
+    switch (category) {
+      case 'inventory':
+        return Icons.inventory_2_rounded;
+      case 'attendance':
+        return Icons.badge_rounded;
+      case 'central_kitchen':
+        return Icons.factory_rounded;
+      case 'orders':
+        return Icons.receipt_long_rounded;
+      case 'pos':
+        return Icons.table_restaurant_rounded;
+      default:
+        return Icons.notifications_rounded;
+    }
+  }
+
+  String _ageLabel(DateTime createdAt) {
+    final diff = DateTime.now().difference(createdAt);
+    if (diff.inMinutes < 1) return 'now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    return '${diff.inDays}d';
+  }
+}
+
+class _MetaPill extends StatelessWidget {
+  final String label;
+
+  const _MetaPill({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: colors.border),
+      ),
+      child: Text(
+        label.toUpperCase(),
+        style: TextStyle(
+          color: colors.textMuted,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+}

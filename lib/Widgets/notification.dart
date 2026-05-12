@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
 
 import '../main.dart'; // Imports UserScopeService
+import '../services/aggregators/aggregator_service.dart';
+import '../utils/order_address_formatter.dart';
 import 'PrintingService.dart';
 import 'RiderAssignment.dart';
 
@@ -33,6 +35,12 @@ class OrderItem {
 class OrderNotificationService with ChangeNotifier {
   static const String _soundKey = 'notification_sound_enabled';
   static const String _vibrateKey = 'notification_vibrate_enabled';
+  static const List<String> _alertStatuses = [
+    'pending',
+    'pending_payment',
+    'placed',
+    'new',
+  ];
 
   final AudioPlayer _audioPlayer = AudioPlayer();
 
@@ -46,10 +54,17 @@ class OrderNotificationService with ChangeNotifier {
   // Multiple subscriptions — one per chunk of branches (≤10 each) to
   // work around Firestore's arrayContainsAny hard limit of 10 items.
   final List<StreamSubscription> _backupSubscriptions = [];
+  StreamSubscription<List<AggregatorConfig>>? _aggregatorConfigSubscription;
+  List<AggregatorConfig> _aggregatorConfigs = const [];
 
   GlobalKey<NavigatorState>? _navigatorKey;
   bool _isDialogOpen = false;
+  bool _isProcessingQueue =
+      false; // ✅ Mutex: prevents concurrent queue processing
   String? _currentOrderId;
+
+  // ✅ Cap seen IDs to avoid unbounded memory growth in high-volume restaurants
+  static const int _maxSeenIds = 200;
 
   // Preferences
   bool _playSound = true;
@@ -103,9 +118,10 @@ class OrderNotificationService with ChangeNotifier {
     // ✅ NEW: Listen for branch changes
     _scopeListener = () => _onScopeChanged(scopeService);
     scopeService.addListener(_scopeListener!);
-    
+
     // START FIX: Ensure listener starts immediately on init
     debugPrint("🚀 OrderNotificationService: Initializing listeners...");
+    _startAggregatorConfigListener();
     _startBackupListener(scopeService);
 
     debugPrint("✅ OrderNotificationService initialized with navigator key");
@@ -154,6 +170,9 @@ class OrderNotificationService with ChangeNotifier {
       sub.cancel();
     }
     _backupSubscriptions.clear();
+    _aggregatorConfigSubscription?.cancel();
+    _aggregatorConfigSubscription = null;
+    _aggregatorConfigs = const [];
     if (_scopeService != null && _scopeListener != null) {
       _scopeService!.removeListener(_scopeListener!);
     }
@@ -164,7 +183,29 @@ class OrderNotificationService with ChangeNotifier {
     _seenOrderIds.clear();
     _currentOrderId = null;
     _isDialogOpen = false;
+    _isProcessingQueue = false; // ✅ reset mutex
     notifyListeners();
+  }
+
+  void _startAggregatorConfigListener() {
+    _aggregatorConfigSubscription?.cancel();
+    _aggregatorConfigSubscription =
+        AggregatorService().streamConfigs().listen((configs) {
+      _aggregatorConfigs = configs;
+    }, onError: (error) {
+      debugPrint('⚠️ Aggregator config listener error: $error');
+    });
+  }
+
+  Future<List<AggregatorConfig>> _getAggregatorConfigs() async {
+    if (_aggregatorConfigs.isNotEmpty) return _aggregatorConfigs;
+    _aggregatorConfigs = await AggregatorService().getConfigsOnce();
+    return _aggregatorConfigs;
+  }
+
+  bool _isAlertPendingStatus(String? status) {
+    final normalized = (status ?? '').toLowerCase().trim().replaceAll('-', '_');
+    return _alertStatuses.contains(normalized);
   }
 
   void _startBackupListener(UserScopeService scopeService) {
@@ -180,37 +221,46 @@ class OrderNotificationService with ChangeNotifier {
 
       if (branchIds.isEmpty) {
         if (isSuperAdmin) {
-          debugPrint("👑 OrderNotificationService: SuperAdmin detected with no branch restriction. Listening to ALL orders.");
-          _backupSubscriptions.add(FirebaseFirestore.instance.collection('Orders')
-            .where('status', whereIn: ['pending', 'pending_payment'])
-            .orderBy('timestamp', descending: true)
-            .limit(20)
-            .snapshots()
-            .listen((s) => _handleOrderSnapshot(s, scopeService),
-              onError: (error) => debugPrint("⚠️ Order backup listener error: $error")));
+          debugPrint(
+              "👑 OrderNotificationService: SuperAdmin detected with no branch restriction. Listening to ALL orders.");
+          _backupSubscriptions.add(FirebaseFirestore.instance
+              .collection('Orders')
+              .where('status', whereIn: _alertStatuses)
+              .orderBy('timestamp', descending: true)
+              .limit(100)
+              .snapshots()
+              .listen((s) => _handleOrderSnapshot(s, scopeService),
+                  onError: (error) =>
+                      debugPrint("⚠️ Order backup listener error: $error")));
           return;
         } else {
-          debugPrint("⚠️ OrderNotificationService: No branch IDs in scope, skipping backup listener.");
+          debugPrint(
+              "⚠️ OrderNotificationService: No branch IDs in scope, skipping backup listener.");
           return;
         }
       }
 
-      debugPrint("📡 OrderNotificationService: Starting backup listener for branches: $branchIds");
+      debugPrint(
+          "📡 OrderNotificationService: Starting backup listener for branches: $branchIds");
 
       // Firestore array-contains-any is limited to 10 items.
       for (var i = 0; i < branchIds.length; i += 10) {
-        final chunk = branchIds.sublist(i, i + 10 > branchIds.length ? branchIds.length : i + 10);
-        _backupSubscriptions.add(FirebaseFirestore.instance.collection('Orders')
-          .where('branchIds', arrayContainsAny: chunk)
-          .where('status', whereIn: ['pending', 'pending_payment'])
-          .orderBy('timestamp', descending: true)
-          .limit(20)
-          .snapshots()
-          .listen((s) => _handleOrderSnapshot(s, scopeService),
-            onError: (error) => debugPrint("⚠️ Order backup listener error: $error")));
+        final chunk = branchIds.sublist(
+            i, i + 10 > branchIds.length ? branchIds.length : i + 10);
+        _backupSubscriptions.add(FirebaseFirestore.instance
+            .collection('Orders')
+            .where('branchIds', arrayContainsAny: chunk)
+            .where('status', whereIn: _alertStatuses)
+            .orderBy('timestamp', descending: true)
+            .limit(100)
+            .snapshots()
+            .listen((s) => _handleOrderSnapshot(s, scopeService),
+                onError: (error) =>
+                    debugPrint("⚠️ Order backup listener error: $error")));
       }
     } catch (e) {
-      debugPrint("❌ OrderNotificationService: Failed to start backup listener: $e");
+      debugPrint(
+          "❌ OrderNotificationService: Failed to start backup listener: $e");
     }
   }
 
@@ -236,11 +286,14 @@ class OrderNotificationService with ChangeNotifier {
         }
 
         // ✅ Seen-ID guard: never re-queue an order we already processed
-        // in this session (prevents ghost dialogs on listener restarts).
         if (_seenOrderIds.contains(orderId)) continue;
 
         if (orderId != _currentOrderId && !_orderQueue.contains(orderId)) {
           debugPrint("📥 Backup Listener queuing order: $orderId");
+          // ✅ Evict oldest IDs when cap is reached
+          if (_seenOrderIds.length >= _maxSeenIds) {
+            _seenOrderIds.remove(_seenOrderIds.first);
+          }
           _seenOrderIds.add(orderId);
           _orderQueue.add(orderId);
           _processOrderQueue(scopeService);
@@ -251,8 +304,10 @@ class OrderNotificationService with ChangeNotifier {
 
   void handleFCMOrder(Map<String, dynamic> data, UserScopeService scope) {
     // Robustly extract orderId from data payload
-    final String? orderId = data['orderId']?.toString() ?? data['id']?.toString() ?? data['order_id']?.toString();
-    
+    final String? orderId = data['orderId']?.toString() ??
+        data['id']?.toString() ??
+        data['order_id']?.toString();
+
     if (orderId == null) {
       debugPrint("⚠️ FCM Message received but no orderId found in data: $data");
       return;
@@ -264,43 +319,72 @@ class OrderNotificationService with ChangeNotifier {
       return;
     }
 
+    if (_seenOrderIds.length >= _maxSeenIds) {
+      _seenOrderIds.remove(_seenOrderIds.first);
+    }
     _seenOrderIds.add(orderId);
     _orderQueue.add(orderId);
     _processOrderQueue(scope);
   }
 
   void _processOrderQueue(UserScopeService scopeService) async {
-    if (_isDialogOpen || _orderQueue.isEmpty) return;
+    // ✅ Mutex: prevent concurrent queue processing (race condition fix)
+    if (_isDialogOpen || _orderQueue.isEmpty || _isProcessingQueue) return;
+    _isProcessingQueue = true;
 
     final String nextOrderId = _orderQueue.removeFirst();
 
-    // ✅ NEW: Check if order is from POS to suppress popup and start auto-accept timer
     try {
+      // ✅ Check if order is still pending before showing popup (skip if already handled)
       final orderSnap = await FirebaseFirestore.instance
           .collection('Orders')
           .doc(nextOrderId)
-          .get();
+          .get()
+          .timeout(const Duration(seconds: 8));
 
       if (orderSnap.exists) {
         final data = orderSnap.data() as Map<String, dynamic>;
-        final String source = data['source']?.toString().toLowerCase() ?? '';
-        final bool showPopup = (data['showPopupAlert'] as bool?) ?? (source != 'pos');
+        final status = data['status']?.toString() ?? '';
 
-        if (!showPopup) {
-          debugPrint("🚫 Skipping popup for order $nextOrderId (Source: $source)");
-
-          // Start 15-second auto-accept timer for POS orders
-          _startPosAutoAcceptTimer(nextOrderId);
-
-          // Process next in queue
+        // ✅ Skip if already handled by another user while in queue
+        if (!_isAlertPendingStatus(status)) {
+          debugPrint("⏭️ Skipping order $nextOrderId — already $status");
+          _isProcessingQueue = false;
           _processOrderQueue(scopeService);
           return;
         }
+
+        final configs = await _getAggregatorConfigs();
+        final String source = AggregatorService.sourceFromOrder(data);
+        final bool isAggregator = AggregatorService.isAggregatorOrderData(
+          data,
+          configs: configs,
+        );
+        final bool showPopup = isAggregator
+            ? true
+            : ((data['showPopupAlert'] as bool?) ?? (source != 'pos'));
+
+        if (!showPopup) {
+          debugPrint(
+              "🚫 Skipping popup for order $nextOrderId (Source: $source)");
+          _startPosAutoAcceptTimer(nextOrderId);
+          _isProcessingQueue = false;
+          _processOrderQueue(scopeService);
+          return;
+        }
+      } else {
+        // Order document doesn't exist — skip silently
+        debugPrint("⚠️ Order $nextOrderId not found in Firestore, skipping.");
+        _isProcessingQueue = false;
+        _processOrderQueue(scopeService);
+        return;
       }
     } catch (e) {
-      debugPrint("⚠️ Error checking order source: $e");
+      debugPrint("⚠️ Error pre-checking order $nextOrderId: $e");
+      // On error, still show the dialog — let it handle the error state
     }
 
+    _isProcessingQueue = false;
     _showRobustOrderDialog(nextOrderId, scopeService);
   }
 
@@ -308,13 +392,14 @@ class OrderNotificationService with ChangeNotifier {
     debugPrint("⏳ Starting 15s auto-accept timer for POS order $orderId");
     Timer(const Duration(seconds: 15), () async {
       try {
-        final docRef = FirebaseFirestore.instance.collection('Orders').doc(orderId);
+        final docRef =
+            FirebaseFirestore.instance.collection('Orders').doc(orderId);
         await FirebaseFirestore.instance.runTransaction((transaction) async {
           final snapshot = await transaction.get(docRef);
           if (!snapshot.exists) return;
 
           final status = snapshot.get('status');
-          if (status == 'pending' || status == 'pending_payment') {
+          if (_isAlertPendingStatus(status)) {
             transaction.update(docRef, {
               'status': 'preparing',
               'orderStatus': 'preparing',
@@ -325,7 +410,8 @@ class OrderNotificationService with ChangeNotifier {
             });
             debugPrint("✅ Auto-accepted POS order $orderId after 15s");
           } else {
-            debugPrint("ℹ️ POS order $orderId was already handled (Status: $status)");
+            debugPrint(
+                "ℹ️ POS order $orderId was already handled (Status: $status)");
           }
         }).timeout(const Duration(seconds: 10), onTimeout: () {
           debugPrint("⏳ Auto-accept transaction timed out for $orderId");
@@ -334,6 +420,28 @@ class OrderNotificationService with ChangeNotifier {
         debugPrint("❌ Failed to auto-accept POS order $orderId: $e");
       }
     });
+  }
+
+  Future<void> _printAcceptedOrderSafely(String orderId) async {
+    try {
+      // Let the popup close and the accepted status settle first. Printing is a
+      // convenience, not part of the critical accept transaction.
+      await Future.delayed(const Duration(milliseconds: 600));
+      final orderDoc = await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(orderId)
+          .get()
+          .timeout(const Duration(seconds: 8));
+      if (!orderDoc.exists) return;
+
+      final printContext = _navigatorKey?.currentContext;
+      if (printContext == null || !printContext.mounted) return;
+      await PrintingService.printReceipt(printContext, orderDoc)
+          .timeout(const Duration(seconds: 25));
+      debugPrint("✅ Printed accepted order $orderId");
+    } catch (printError) {
+      debugPrint("⚠️ Accepted order print skipped safely: $printError");
+    }
   }
 
   void _showRobustOrderDialog(String orderId, UserScopeService scopeService,
@@ -372,8 +480,10 @@ class OrderNotificationService with ChangeNotifier {
           return NewOrderDialog(
             orderId: orderId,
             scopeService: scopeService,
+            aggregatorConfigs: _aggregatorConfigs,
             playSound: _playSound,
             vibrate: _vibrate,
+            pendingQueueCount: _orderQueue.length, // ✅ pass current queue depth
             onClose: () {
               _isDialogOpen = false;
               _currentOrderId = null;
@@ -394,48 +504,46 @@ class OrderNotificationService with ChangeNotifier {
                 await FirebaseFirestore.instance
                     .runTransaction((transaction) async {
                   final snapshot = await transaction.get(docRef);
-
                   if (!snapshot.exists) {
                     throw Exception("Order no longer exists!");
                   }
-                  final status = snapshot.get('status');
-                  // Allow accepting 'pending' AND 'pending_payment'
-                  if (status != 'pending' && status != 'pending_payment') {
-                    throw Exception(
-                        "Order was already accepted by someone else.");
+                  final data = snapshot.data() ?? {};
+                  final status = data['status']?.toString() ?? '';
+                  if (!_isAlertPendingStatus(status)) {
+                    throw Exception("Order already handled (status: $status).");
                   }
-
                   transaction.update(docRef, {
                     'status': 'preparing',
+                    'orderStatus': 'preparing',
+                    'preparingAt': FieldValue.serverTimestamp(),
                     'acceptedBy': acceptedBy,
                     'acceptedAt': FieldValue.serverTimestamp(),
+                    'isAutoAccepted': false,
+                    'kitchenDecisionStatus': 'accepted',
+                    'kitchenDecisionAt': FieldValue.serverTimestamp(),
+                    'kitchenDecisionBy': acceptedBy,
+                    'showPopupAlert': false,
+                    'popupAlertAcknowledged': true,
+                    'lastUpdated': FieldValue.serverTimestamp(),
+                    'timestamps.preparing': FieldValue.serverTimestamp(),
                   });
+                  // ✅ Hard 20s timeout — no more infinite spinner
+                }).timeout(const Duration(seconds: 20), onTimeout: () {
+                  throw Exception(
+                      "Accept timed out. Please check your connection and try again.");
                 });
 
-                // Auto-print receipt after successful acceptance
-                try {
-                  final orderDoc = await FirebaseFirestore.instance
-                      .collection('Orders')
-                      .doc(orderId)
-                      .get();
-                  if (orderDoc.exists && context.mounted) {
-                    // Start printing in background, don't await it here to avoid blocking UI feedback
-                    unawaited(PrintingService.printReceipt(context, orderDoc).catchError((printError) {
-                      debugPrint("⚠️ Background auto-print failed: $printError");
-                    }));
-                    debugPrint("✅ Initiated auto-print for order $orderId");
-                  }
-                } catch (printError) {
-                  debugPrint(
-                      "⚠️ Auto-print preparation failed (non-blocking): $printError");
-                }
+                // Auto-print is deliberately detached from the accept path. A
+                // printer/plugin/browser issue must never block or blank the app.
+                unawaited(_printAcceptedOrderSafely(orderId));
               } catch (e) {
                 debugPrint("❌ CRITICAL: Failed to accept order $orderId: $e");
                 if (context.mounted) {
                   String msg = e.toString().contains("MissingPluginException")
                       ? "Plugin error: Please restart the app completely."
                       : e.toString().replaceAll("Exception:", "").trim();
-                  ScaffoldMessenger.of(context).showSnackBar(
+                  final messenger = ScaffoldMessenger.maybeOf(context);
+                  messenger?.showSnackBar(
                     SnackBar(content: Text(msg), backgroundColor: Colors.red),
                   );
                 }
@@ -461,7 +569,7 @@ class OrderNotificationService with ChangeNotifier {
               } catch (e) {
                 debugPrint("❌ Failed to reject order: $e");
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                     SnackBar(
                         content: Text("Error rejecting order: $e"),
                         backgroundColor: Colors.red),
@@ -469,45 +577,46 @@ class OrderNotificationService with ChangeNotifier {
                 }
               }
             },
-            // ✅ CRITICAL UPDATE: AUTO-ACCEPT LOGIC
+            // ✅ AUTO-ACCEPT LOGIC with 15s timeout + status check
             onAutoAccept: () async {
               try {
-                debugPrint("⏳ Timer expired. Attempting to Auto-Accept...");
-
-                // ✅ SAFE AUTO-ACCEPT: Use Transaction to check status first
+                debugPrint(
+                    "⏳ Timer expired. Attempting to Auto-Accept order $orderId...");
                 final docRef = FirebaseFirestore.instance
                     .collection('Orders')
                     .doc(orderId);
-
-                await FirebaseFirestore.instance
-                    .runTransaction((transaction) async {
-                  final snapshot = await transaction.get(docRef);
-
-                  if (!snapshot.exists) {
-                    throw Exception("Order no longer exists!");
-                  }
-
-                  final currentStatus = snapshot.get('status');
-
-                  // 🛑 CRITICAL CHECK: Only auto-accept if STILL PENDING or PENDING PAYMENT
-                  if (currentStatus != 'pending' &&
-                      currentStatus != 'pending_payment') {
+                await FirebaseFirestore.instance.runTransaction((tx) async {
+                  final snap = await tx.get(docRef);
+                  if (!snap.exists) return;
+                  final data = snap.data() ?? {};
+                  final st = data['status']?.toString() ?? '';
+                  if (!_isAlertPendingStatus(st)) {
                     debugPrint(
-                        "⚠️ Order $orderId was already handled (Status: $currentStatus). Aborting Auto-Accept.");
-                    return; // Do nothing, let the listener dismiss the dialog
+                        "⚠️ Auto-accept skipped — order $orderId already has status: $st");
+                    return;
                   }
-
-                  transaction.update(docRef, {
+                  tx.update(docRef, {
                     'status': 'preparing',
+                    'orderStatus': 'preparing',
+                    'preparingAt': FieldValue.serverTimestamp(),
                     'autoAccepted': true,
+                    'isAutoAccepted': true,
                     'acceptedBy': 'Auto-Accept System',
                     'acceptedAt': FieldValue.serverTimestamp(),
+                    'kitchenDecisionStatus': 'auto_accepted',
+                    'kitchenDecisionAt': FieldValue.serverTimestamp(),
+                    'kitchenDecisionBy': 'Auto-Accept System',
+                    'showPopupAlert': false,
+                    'popupAlertAcknowledged': true,
+                    'lastUpdated': FieldValue.serverTimestamp(),
+                    'timestamps.preparing': FieldValue.serverTimestamp(),
                   });
+                  debugPrint("✅ Auto-accepted order $orderId");
                 }).timeout(const Duration(seconds: 15), onTimeout: () {
-                  debugPrint("⏳ NewOrderDialog auto-accept transaction timed out for $orderId");
+                  debugPrint("⏳ Auto-accept timed out for $orderId");
                 });
               } catch (e) {
-                debugPrint("❌ Auto-accept transaction failed: $e");
+                debugPrint("❌ Auto-accept failed: $e");
               }
             },
           );
@@ -519,13 +628,18 @@ class OrderNotificationService with ChangeNotifier {
       });
     }
   }
+
+  /// ✅ Expose pending queue count for badge display in the dialog
+  int get pendingQueueCount => _orderQueue.length;
 }
 
 class NewOrderDialog extends StatefulWidget {
   final String orderId;
   final UserScopeService scopeService;
+  final List<AggregatorConfig> aggregatorConfigs;
   final bool playSound;
   final bool vibrate;
+  final int pendingQueueCount; // ✅ how many more orders are waiting
   final Future<void> Function() onAccept;
   final Function(String) onReject;
   final VoidCallback onAutoAccept;
@@ -535,8 +649,10 @@ class NewOrderDialog extends StatefulWidget {
     super.key,
     required this.orderId,
     required this.scopeService,
+    this.aggregatorConfigs = const [],
     required this.playSound,
     required this.vibrate,
+    this.pendingQueueCount = 0,
     required this.onAccept,
     required this.onReject,
     required this.onAutoAccept,
@@ -551,17 +667,22 @@ class NewOrderDialogState extends State<NewOrderDialog>
     with WidgetsBindingObserver {
   Timer? _timer;
   Timer? _vibrationTimer;
+  Timer? _loadTimeoutTimer; // ✅ NEW: guards against infinite load
   int _countdown = 60;
   bool _isStale = false;
 
   final AudioPlayer _player = AudioPlayer();
   bool _isAudioPlaying = false;
   bool _isProcessing = false;
-  bool _isClosing = false; // Prevent multiple pop() calls
+  bool _isClosing = false;
+  int _streamErrorCount = 0; // ✅ NEW: max retries on stream error
 
   Map<String, dynamic>? _orderData;
   bool _isLoading = true;
+  bool _hasError = false; // ✅ NEW: separate error flag
   String? _errorMessage;
+  int _autoDismissCountdown = 3; // ✅ NEW: shows countdown before dismiss
+  bool _canPop = false; // ✅ NEW: allows programmatic popping of PopScope
 
   String get orderNumber =>
       _orderData?['dailyOrderNumber']?.toString() ?? '---';
@@ -570,16 +691,28 @@ class NewOrderDialogState extends State<NewOrderDialog>
 
   String get address {
     try {
-      if (_orderData?['deliveryAddress'] is Map) {
-        return _orderData?['deliveryAddress']['street']?.toString() ??
-            'No Address';
-      }
-    } catch (e) {}
+      return OrderAddressFormatter.fromOrder(_orderData, emptyFallback: 'N/A');
+    } catch (e) {
+      debugPrint('⚠️ Failed to parse order address: $e');
+    }
     return 'N/A';
   }
 
   String get sourcePlatform {
-    final src = _orderData?['source']?.toString().toUpperCase() ?? 'APP';
+    final data = _orderData;
+    if (data != null &&
+        AggregatorService.isAggregatorOrderData(
+          data,
+          configs: widget.aggregatorConfigs,
+        )) {
+      final label = AggregatorService.displayNameForSource(
+        AggregatorService.sourceFromOrder(data),
+        configs: widget.aggregatorConfigs,
+        orderData: data,
+      ).toUpperCase();
+      return label.isEmpty ? 'APP' : label;
+    }
+    final src = data?['source']?.toString().toUpperCase() ?? 'APP';
     return src.isEmpty ? 'APP' : src;
   }
 
@@ -592,7 +725,8 @@ class NewOrderDialogState extends State<NewOrderDialog>
           return {
             'name': itemMap['name']?.toString() ?? 'Item',
             'qty': int.tryParse(itemMap['quantity']?.toString() ?? '1') ?? 1,
-            'price': double.tryParse(itemMap['price']?.toString() ?? '0') ?? 0.0,
+            'price':
+                double.tryParse(itemMap['price']?.toString() ?? '0') ?? 0.0,
             'discountedPrice': itemMap['discountedPrice'],
             'finalPrice': itemMap['finalPrice'],
           };
@@ -620,11 +754,14 @@ class NewOrderDialogState extends State<NewOrderDialog>
   double get discountTotal {
     double totalD = 0;
     for (var item in items) {
-      final double price = double.tryParse(item['price']?.toString() ?? '0') ?? 0.0;
-      final double? dPrice = (item['discountedPrice'] ?? item['finalPrice']) != null 
-          ? double.tryParse((item['discountedPrice'] ?? item['finalPrice']).toString()) 
-          : null;
-      
+      final double price =
+          double.tryParse(item['price']?.toString() ?? '0') ?? 0.0;
+      final double? dPrice =
+          (item['discountedPrice'] ?? item['finalPrice']) != null
+              ? double.tryParse(
+                  (item['discountedPrice'] ?? item['finalPrice']).toString())
+              : null;
+
       if (dPrice != null && dPrice < price) {
         int qty = item['qty'] as int? ?? 0;
         totalD += (price - dPrice) * qty;
@@ -634,7 +771,11 @@ class NewOrderDialogState extends State<NewOrderDialog>
   }
 
   double get deliveryFee =>
-      double.tryParse((_orderData?['riderPaymentAmount'] ?? _orderData?['deliveryFee'])?.toString() ?? '0') ?? 0.0;
+      double.tryParse(
+          (_orderData?['riderPaymentAmount'] ?? _orderData?['deliveryFee'])
+                  ?.toString() ??
+              '0') ??
+      0.0;
   String get specialInstructions =>
       _orderData?['specialInstructions']?.toString() ?? '';
 
@@ -645,16 +786,27 @@ class NewOrderDialogState extends State<NewOrderDialog>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _startListeningToOrder();
+    // ✅ NEW: 8-second timeout — if Firestore hasn't responded, show error
+    _loadTimeoutTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted && _isLoading && !_hasError) {
+        debugPrint("⏰ Order ${widget.orderId} load timed out after 8s");
+        _triggerError(
+            "Order details are taking too long to load. Check your connection.");
+      }
+    });
   }
 
   void _startListeningToOrder() {
+    _orderSubscription?.cancel();
     _orderSubscription = FirebaseFirestore.instance
         .collection('Orders')
         .doc(widget.orderId)
         .snapshots()
         .listen((snapshot) {
+      if (!mounted) return;
+
       if (!snapshot.exists) {
-        _handleError("Order not found or deleted.");
+        _triggerError("Order not found — it may have been deleted.");
         return;
       }
 
@@ -662,69 +814,151 @@ class NewOrderDialogState extends State<NewOrderDialog>
       if (data == null) return;
       data['orderId'] = widget.orderId;
 
-      // Access Control
+      // Access control
       if (!_isUserAuthorized(data)) {
-        if (mounted) Navigator.of(context).pop();
+        _safePop();
         return;
       }
 
-      // Live Status Check
-      final status = data['status'];
-      if (status != 'pending' && status != 'pending_payment') {
-        if (mounted && !_isClosing) {
+      final status = (data['status'] as String? ?? '').toLowerCase();
+
+      // ✅ Order was accepted/cancelled by someone else — close gracefully
+      if (status != 'pending' &&
+          status != 'pending_payment' &&
+          status != 'placed' &&
+          status != 'new') {
+        if (!_isClosing) {
           _isClosing = true;
-          final acceptedBy = data['acceptedBy'] ?? 'another user';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Order handled by $acceptedBy'),
-                backgroundColor: Colors.blue),
-          );
-          Navigator.of(context).pop();
+          _loadTimeoutTimer?.cancel();
+          _stopAlarm();
+          final acceptedBy = data['acceptedBy'] as String? ?? 'another user';
+          final friendlyStatus =
+              status == 'cancelled' ? 'cancelled' : 'accepted';
+          if (mounted) {
+            _showSafeSnackBar(
+              Row(
+                children: [
+                  const Icon(Icons.info_outline, color: Colors.white, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Order $friendlyStatus by $acceptedBy')),
+                ],
+              ),
+              backgroundColor: Colors.blue.shade700,
+            );
+            _safePop();
+          }
         }
         return;
       }
 
-      if (mounted) {
-        setState(() {
-          _orderData = data;
-          _isLoading = false;
-        });
+      // ✅ Data loaded — cancel load timeout, update UI
+      _loadTimeoutTimer?.cancel();
+      _streamErrorCount = 0;
+      setState(() {
+        _orderData = data;
+        _isLoading = false;
+        _hasError = false;
+        _errorMessage = null;
+      });
 
-        if (_timer == null) {
-          _initializeCountdown();
-          startTimer();
-          _startAlarm();
-        }
+      if (_timer == null) {
+        _initializeCountdown();
+        startTimer();
+        _startAlarm();
       }
     }, onError: (e) {
-      debugPrint("❌ Error listening to order: $e");
-      _handleError("Connection Error");
+      debugPrint("❌ Order stream error (attempt $_streamErrorCount): $e");
+      _streamErrorCount++;
+      if (_streamErrorCount >= 3) {
+        _triggerError("Lost connection to order. Please check your network.");
+      } else {
+        // Retry after brief delay
+        Future.delayed(const Duration(seconds: 2), () {
+          if (mounted && !_hasError) _startListeningToOrder();
+        });
+      }
     });
   }
 
   bool _isUserAuthorized(Map<String, dynamic> data) {
-    List<dynamic> orderBranchIds = [];
-    if (data['branchIds'] is List && (data['branchIds'] as List).isNotEmpty) {
-      orderBranchIds = data['branchIds'];
-    }
+    // ✅ SuperAdmins always see all orders regardless of branchIds
+    if (widget.scopeService.isSuperAdmin) return true;
 
-    if (orderBranchIds.isNotEmpty) {
+    final orderBranchIds = data['branchIds'];
+    if (orderBranchIds is List && orderBranchIds.isNotEmpty) {
       return orderBranchIds
           .any((id) => widget.scopeService.branchIds.contains(id.toString()));
     }
 
-    return false;
+    // If no branchIds on the order, allow all authenticated users to see it
+    return true;
   }
 
-  void _handleError(String msg) {
+  /// ✅ FIXED: Proper error state — separate from loading state
+  void _triggerError(String msg) {
+    if (!mounted || _isClosing) return;
+    _isClosing = true;
+    _loadTimeoutTimer?.cancel();
+    _stopAlarm();
+    _orderSubscription?.cancel();
+    setState(() {
+      _isLoading = false;
+      _hasError = true;
+      _errorMessage = msg;
+      _autoDismissCountdown = 4;
+    });
+    // Count down 4→0 then pop
+    Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_autoDismissCountdown <= 1) {
+        t.cancel();
+        _safePop();
+      } else {
+        setState(() => _autoDismissCountdown--);
+      }
+    });
+  }
+
+  void _safePop() {
     if (mounted) {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = msg;
+      setState(() => _canPop = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        try {
+          final navigator = Navigator.maybeOf(context);
+          if (navigator != null && navigator.canPop()) {
+            navigator.pop();
+          }
+        } catch (e) {
+          debugPrint('⚠️ Failed to close new-order dialog safely: $e');
+        }
       });
-      Future.delayed(const Duration(seconds: 3), () {
-        if (mounted) Navigator.of(context).pop();
-      });
+    }
+  }
+
+  void _showSafeSnackBar(
+    Widget content, {
+    required Color backgroundColor,
+    Duration duration = const Duration(seconds: 3),
+  }) {
+    if (!mounted) return;
+    try {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: content,
+            backgroundColor: backgroundColor,
+            duration: duration,
+          ),
+        );
+    } catch (e) {
+      debugPrint('⚠️ Failed to show order popup snackbar: $e');
     }
   }
 
@@ -744,7 +978,8 @@ class NewOrderDialogState extends State<NewOrderDialog>
 
       if (orderTime != null) {
         final now = DateTime.now();
-        final elapsedSeconds = now.difference(orderTime).inSeconds;
+        final elapsedSeconds =
+            now.difference(orderTime).inSeconds.clamp(0, 1 << 31).toInt();
 
         if (elapsedSeconds > 300) {
           _isStale = true;
@@ -752,11 +987,13 @@ class NewOrderDialogState extends State<NewOrderDialog>
         } else {
           _isStale = false;
           final remaining = 60 - elapsedSeconds;
-          _countdown = remaining > 0 ? remaining : 0;
+          _countdown = remaining.clamp(0, 60).toInt();
         }
       }
     } catch (e) {
       debugPrint("Error initializing countdown: $e");
+      _isStale = false;
+      _countdown = 60;
     }
   }
 
@@ -773,10 +1010,11 @@ class NewOrderDialogState extends State<NewOrderDialog>
 
     if (widget.vibrate) {
       try {
-        final hasVibrator = await Vibration.hasVibrator() ?? false;
+        final hasVibrator = await Vibration.hasVibrator();
         if (hasVibrator) {
           _vibrationTimer?.cancel();
-          _vibrationTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
+          _vibrationTimer =
+              Timer.periodic(const Duration(seconds: 3), (timer) async {
             try {
               await Vibration.vibrate(pattern: [500, 1000, 500, 1000]);
             } catch (e) {
@@ -813,10 +1051,12 @@ class NewOrderDialogState extends State<NewOrderDialog>
   }
 
   void startTimer() {
+    _timer?.cancel();
+    _timer = null;
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_countdown <= 0) {
         timer.cancel();
-
+        _timer = null;
         if (_isStale) {
           _stopAlarm();
         } else {
@@ -829,14 +1069,21 @@ class NewOrderDialogState extends State<NewOrderDialog>
   }
 
   void _handleAutoAction() {
+    // ✅ Guard: if user already tapped Accept at the same moment timer fired, abort
+    if (_isClosing || _isProcessing) {
+      debugPrint("⚠️ Auto-action aborted — dialog already closing/processing");
+      return;
+    }
+    _isClosing = true;
     _stopAlarm();
     widget.onAutoAccept();
-    if (mounted) Navigator.of(context).pop();
+    _safePop();
   }
 
   @override
   void dispose() {
     _orderSubscription?.cancel();
+    _loadTimeoutTimer?.cancel();
     _stopAlarm();
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -846,34 +1093,86 @@ class NewOrderDialogState extends State<NewOrderDialog>
   }
 
   Future<void> _handleRejectPress() async {
-    await _stopAlarm();
+    if (_isProcessing || _isClosing) return;
+    // ✅ Don't stop alarm until user confirms rejection — they might cancel
+    _timer?.cancel(); // Pause countdown while choosing reason
+    _timer = null;
     final String? reason = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => const CancellationReasonDialog(),
     );
-    if (reason != null && mounted && !_isClosing) {
-      _isClosing = true;
-      setState(() => _isProcessing = true);
-      await _orderSubscription?.cancel();
-      await widget.onReject(reason);
-      if (mounted) Navigator.of(context).pop();
+    if (reason == null || !mounted || _isClosing) {
+      // ✅ User cancelled the rejection dialog — resume countdown + alarm
+      if (mounted && !_isClosing) {
+        startTimer(); // Resume countdown
+        _startAlarm(); // Restart alarm
+      }
+      return;
+    }
+    _isClosing = true;
+    setState(() => _isProcessing = true);
+    await _stopAlarm();
+    await _orderSubscription?.cancel();
+    try {
+      await widget.onReject(reason).timeout(const Duration(seconds: 15),
+          onTimeout: () {
+        throw Exception("Rejection timed out. Please try again.");
+      });
+      _safePop();
+    } catch (e) {
+      // ✅ Rejection failed — reset so user can retry
+      debugPrint("❌ Reject failed: $e");
+      _isClosing = false;
+      if (mounted) {
+        setState(() => _isProcessing = false);
+        _startListeningToOrder();
+        _startAlarm();
+        startTimer();
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              'Failed to reject: ${e.toString().replaceAll("Exception: ", "")}'),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 4),
+        ));
+      }
     }
   }
 
   Future<void> _handleAcceptPress() async {
     if (_isProcessing || _isClosing) return;
+    _timer?.cancel();
+    _timer = null;
     _isClosing = true;
     setState(() => _isProcessing = true);
-
     await _stopAlarm();
     await _orderSubscription?.cancel();
+    _orderSubscription = null;
     try {
       await widget.onAccept();
-      if (mounted) Navigator.of(context).pop();
+      _loadTimeoutTimer?.cancel();
+      _safePop();
     } catch (e) {
-      _isClosing = false;
-      setState(() => _isProcessing = false);
-      _startListeningToOrder();
+      // ✅ FIXED: fully reset state so user can retry
+      debugPrint("❌ Accept failed: $e");
+      if (mounted) {
+        _isClosing = false;
+        setState(() => _isProcessing = false);
+        // Restart alarm + listener so dialog stays usable
+        _startListeningToOrder();
+        _startAlarm();
+        startTimer();
+        _showSafeSnackBar(
+          Row(
+            children: [
+              const Icon(Icons.error_outline, color: Colors.white, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: Text(e.toString().replaceAll('Exception: ', ''))),
+            ],
+          ),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 5),
+        );
+      }
     }
   }
 
@@ -895,37 +1194,77 @@ class NewOrderDialogState extends State<NewOrderDialog>
 
   @override
   Widget build(BuildContext context) {
-    bool isLargeScreen = MediaQuery.of(context).size.width > 600;
+    final bool isLargeScreen = MediaQuery.of(context).size.width > 600;
 
     return PopScope(
-      canPop: false,
-      child: _isLoading
-          ? Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        elevation: 10,
-        backgroundColor: Colors.white,
-        insetPadding: const EdgeInsets.all(16),
-        child: Container(
-          padding: const EdgeInsets.all(30),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_errorMessage == null)
-                const CircularProgressIndicator(),
-              const SizedBox(height: 20),
-              Text(_errorMessage ?? "Loading Order...",
-                  style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: _errorMessage != null
-                          ? Colors.red
-                          : Colors.black)),
-            ],
-          ),
-        ),
-      )
+      canPop: _canPop,
+      child: (_isLoading || _hasError)
+          ? _buildLoadingOrErrorDialog(context)
           : isLargeScreen
-          ? _buildLargeScreenDialog(context)
-          : _buildSmallScreenDialog(context),
+              ? _buildLargeScreenDialog(context)
+              : _buildSmallScreenDialog(context),
+    );
+  }
+
+  /// ✅ NEW: Unified loading + error dialog — no more infinite spinner
+  Widget _buildLoadingOrErrorDialog(BuildContext context) {
+    final theme = Theme.of(context);
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      elevation: 10,
+      backgroundColor: theme.colorScheme.surface,
+      insetPadding: const EdgeInsets.all(32),
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_hasError) ...[
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: Colors.red.withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.error_outline,
+                    color: Colors.red, size: 28),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Order Unavailable',
+                style: theme.textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _errorMessage ?? 'An error occurred.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(color: Colors.red.shade700),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Closing in $_autoDismissCountdown...',
+                style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
+              ),
+            ] else ...[
+              const CircularProgressIndicator(),
+              const SizedBox(height: 20),
+              Text(
+                'Order #${widget.orderId.substring(0, 8).toUpperCase()}',
+                style: theme.textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Fetching order details...',
+                style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -935,11 +1274,14 @@ class NewOrderDialogState extends State<NewOrderDialog>
     final primaryColor = colorScheme.primary;
 
     List<OrderItem> mappedItems = items.map((item) {
-      final double price = double.tryParse(item['price']?.toString() ?? '0') ?? 0.0;
-      final double? dPrice = (item['discountedPrice'] ?? item['finalPrice']) != null 
-          ? double.tryParse((item['discountedPrice'] ?? item['finalPrice']).toString()) 
-          : null;
-      
+      final double price =
+          double.tryParse(item['price']?.toString() ?? '0') ?? 0.0;
+      final double? dPrice =
+          (item['discountedPrice'] ?? item['finalPrice']) != null
+              ? double.tryParse(
+                  (item['discountedPrice'] ?? item['finalPrice']).toString())
+              : null;
+
       final bool hasDiscount = dPrice != null && dPrice < price;
 
       return OrderItem(
@@ -952,400 +1294,404 @@ class NewOrderDialogState extends State<NewOrderDialog>
       );
     }).toList();
 
+    final screenH = MediaQuery.of(context).size.height;
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       backgroundColor: Colors.transparent,
       elevation: 0,
-      child: Container(
-        width: 500,
-        decoration: BoxDecoration(
-          color: colorScheme.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: colorScheme.primary.withOpacity(0.2)),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black26,
-              blurRadius: 15,
-              offset: Offset(0, 8),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: primaryColor,
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: [
-                            BoxShadow(
-                              color: primaryColor.withOpacity(0.4),
-                              blurRadius: 15,
-                              spreadRadius: 2,
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          Icons.shopping_bag,
-                          color: colorScheme.onPrimary,
-                          size: 24,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Text(
-                                'NEW ORDER',
-                                style: GoogleFonts.inter(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: -0.5,
-                                  color: primaryColor,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: primaryColor.withOpacity(0.2),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  orderNumber,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                    color: primaryColor,
-                                  ),
-                                ),
+      child: ConstrainedBox(
+        // ✅ Prevent dialog from overflowing screen on large screens
+        constraints: BoxConstraints(maxWidth: 520, maxHeight: screenH * 0.9),
+        child: Container(
+          decoration: BoxDecoration(
+            color: colorScheme.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: colorScheme.primary.withOpacity(0.2)),
+            boxShadow: const [
+              BoxShadow(
+                color: Colors.black26,
+                blurRadius: 15,
+                offset: Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: primaryColor,
+                            borderRadius: BorderRadius.circular(8),
+                            boxShadow: [
+                              BoxShadow(
+                                color: primaryColor.withOpacity(0.4),
+                                blurRadius: 15,
+                                spreadRadius: 2,
                               ),
                             ],
                           ),
-                          Text(
-                            'Incoming Transmission',
-                            style: GoogleFonts.inter(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.5,
-                              color: primaryColor.withOpacity(0.7),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.timer,
-                            color: _isStale ? Colors.red : primaryColor,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _isStale ? 'LATE' : '${_countdown}s',
-                            style: GoogleFonts.inter(
-                              fontSize: 24,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
-                              color: _isStale ? Colors.red : primaryColor,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      if (!_isStale)
-                        SizedBox(
-                          width: 100,
-                          child: LinearProgressIndicator(
-                            value: _countdown / 60,
-                            backgroundColor: primaryColor.withOpacity(0.2),
-                            color: primaryColor,
-                            minHeight: 4,
-                            borderRadius: BorderRadius.circular(2),
+                          child: Icon(
+                            Icons.shopping_bag,
+                            color: colorScheme.onPrimary,
+                            size: 24,
                           ),
                         ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1, thickness: 0.5),
-
-            // Customer Details
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'CUSTOMER IDENTITY',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        customerName,
-                        style: GoogleFonts.inter(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.location_on,
-                            size: 16,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            address,
-                            style: GoogleFonts.inter(
-                              fontSize: 12,
-                              color: colorScheme.onSurfaceVariant,
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  'NEW ORDER',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: -0.5,
+                                    color: primaryColor,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: primaryColor.withOpacity(0.2),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    orderNumber,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: primaryColor,
+                                    ),
+                                  ),
+                                ),
+                                // ✅ Queue badge: shows when more orders are waiting
+                                if (widget.pendingQueueCount > 0) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: Colors.orange.shade600,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      '+${widget.pendingQueueCount} waiting',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: colorScheme.outline.withOpacity(0.1)),
-                      borderRadius: BorderRadius.circular(8),
+                            Text(
+                              'Incoming Transmission',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.5,
+                                color: primaryColor.withOpacity(0.7),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    child: Column(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.timer,
+                              color: _isStale ? Colors.red : primaryColor,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _isStale ? 'LATE' : '${_countdown}s',
+                              style: GoogleFonts.inter(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.5,
+                                color: _isStale ? Colors.red : primaryColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        if (!_isStale)
+                          SizedBox(
+                            width: 100,
+                            child: LinearProgressIndicator(
+                              value:
+                                  (_countdown / 60).clamp(0.0, 1.0).toDouble(),
+                              backgroundColor: primaryColor.withOpacity(0.2),
+                              color: primaryColor,
+                              minHeight: 4,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, thickness: 0.5),
+
+              // Customer Details
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'SOURCE PLATFORM',
+                          'CUSTOMER IDENTITY',
                           style: GoogleFonts.inter(
-                            fontSize: 9,
+                            fontSize: 10,
                             fontWeight: FontWeight.bold,
                             letterSpacing: 0.5,
                             color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(height: 4),
+                        Text(
+                          customerName,
+                          style: GoogleFonts.inter(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.5,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
                         Row(
                           children: [
                             Icon(
-                              Icons.bolt,
+                              Icons.location_on,
                               size: 16,
-                              color: colorScheme.primary,
+                              color: colorScheme.onSurfaceVariant,
                             ),
                             const SizedBox(width: 4),
-                            Text(
-                              sourcePlatform,
-                              style: GoogleFonts.inter(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.primary,
+                            Expanded(
+                              child: Text(
+                                address,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ],
                     ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1, thickness: 0.5),
-
-            // Items List
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'PAYLOAD MANIFEST',
-                    style: GoogleFonts.inter(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 200),
-                    child: SingleChildScrollView(
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                            color: colorScheme.outline.withOpacity(0.1)),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       child: Column(
-                        children: mappedItems
-                            .map(
-                              (item) => Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      width: 32,
-                                      height: 32,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        border: Border.all(
-                                          color: colorScheme.outline.withOpacity(0.1),
-                                        ),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '${item.quantity}x',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w900,
-                                          color: colorScheme.primary,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item.name,
-                                          style: GoogleFonts.inter(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w700,
-                                            color: colorScheme.onSurface,
-                                          ),
-                                        ),
-                                        if (item.note != null)
-                                          Text(
-                                            item.note!,
-                                            style: GoogleFonts.inter(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w600,
-                                              letterSpacing: 0.5,
-                                              color: colorScheme.onSurfaceVariant,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    if (item.originalPrice != null)
-                                      Text(
-                                        item.originalPrice!,
-                                        style: GoogleFonts.inter(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
-                                          color: colorScheme.onSurfaceVariant.withOpacity(0.5),
-                                          decoration: TextDecoration.lineThrough,
-                                        ),
-                                      ),
-                                    Text(
-                                      item.discountedPrice ?? item.price,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w700,
-                                        color: item.discountedPrice != null 
-                                            ? Colors.green 
-                                            : colorScheme.onSurface,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
+                        children: [
+                          Text(
+                            'SOURCE PLATFORM',
+                            style: GoogleFonts.inter(
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                              color: colorScheme.onSurfaceVariant,
                             ),
                           ),
-                        )
-                            .toList(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'SUBTOTAL',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      Text(
-                        'QAR ${subTotal.toStringAsFixed(2)}',
-                        style: GoogleFonts.inter(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (discountTotal > 0) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'DISCOUNT',
-                          style: GoogleFonts.inter(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.5,
-                            color: Colors.green,
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.bolt,
+                                size: 16,
+                                color: colorScheme.primary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                sourcePlatform,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: colorScheme.primary,
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        Text(
-                          '- QAR ${discountTotal.toStringAsFixed(2)}',
-                          style: GoogleFonts.inter(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.green,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
-                  if (deliveryFee > 0) ...[
-                    const SizedBox(height: 8),
+                ),
+              ),
+              const Divider(height: 1, thickness: 0.5),
+
+              // Items List
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'PAYLOAD MANIFEST',
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 200),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: mappedItems
+                              .map(
+                                (item) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Row(
+                                          children: [
+                                            Container(
+                                              width: 32,
+                                              height: 32,
+                                              alignment: Alignment.center,
+                                              decoration: BoxDecoration(
+                                                border: Border.all(
+                                                  color: colorScheme.outline
+                                                      .withOpacity(0.1),
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                '${item.quantity}x',
+                                                style: GoogleFonts.inter(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: colorScheme.primary,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    item.name,
+                                                    style: GoogleFonts.inter(
+                                                      fontSize: 16,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color:
+                                                          colorScheme.onSurface,
+                                                    ),
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                  if (item.note != null)
+                                                    Text(
+                                                      item.note!,
+                                                      style: GoogleFonts.inter(
+                                                        fontSize: 10,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        letterSpacing: 0.5,
+                                                        color: colorScheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                      maxLines: 2,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.end,
+                                        children: [
+                                          if (item.originalPrice != null)
+                                            Text(
+                                              item.originalPrice!,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w500,
+                                                color: colorScheme
+                                                    .onSurfaceVariant
+                                                    .withOpacity(0.5),
+                                                decoration:
+                                                    TextDecoration.lineThrough,
+                                              ),
+                                            ),
+                                          Text(
+                                            item.discountedPrice ?? item.price,
+                                            style: GoogleFonts.inter(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w700,
+                                              color:
+                                                  item.discountedPrice != null
+                                                      ? Colors.green
+                                                      : colorScheme.onSurface,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'DELIVERY FEE',
+                          'SUBTOTAL',
                           style: GoogleFonts.inter(
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
@@ -1354,7 +1700,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                           ),
                         ),
                         Text(
-                          'QAR ${deliveryFee.toStringAsFixed(2)}',
+                          'QAR ${subTotal.toStringAsFixed(2)}',
                           style: GoogleFonts.inter(
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
@@ -1363,158 +1709,218 @@ class NewOrderDialogState extends State<NewOrderDialog>
                         ),
                       ],
                     ),
-                  ],
-                ],
-              ),
-            ),
-
-            // Note section if specialInstructions exists
-            if (specialInstructions.isNotEmpty) ...[
-              Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                        color: Colors.yellow[50],
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.yellow[200]!)),
-                    child: Text("Note: $specialInstructions",
-                        style: GoogleFonts.inter(
-                            color: Colors.brown,
-                            fontStyle: FontStyle.italic)),
-                  )
-              ),
-              const SizedBox(height: 12),
-            ],
-
-            // Total Section
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: colorScheme.outline.withOpacity(0.1), width: 0.5),
-                  bottom: BorderSide(color: colorScheme.outline.withOpacity(0.1), width: 0.5),
-                ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'TOTAL RECEIVABLE',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      Text(
-                        'Includes delivery',
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          color: colorScheme.onSurfaceVariant.withOpacity(0.6),
-                        ),
+                    if (discountTotal > 0) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'DISCOUNT',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                              color: Colors.green,
+                            ),
+                          ),
+                          Text(
+                            '- QAR ${discountTotal.toStringAsFixed(2)}',
+                            style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.green,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
-                  ),
-                  Text(
-                    'QAR ${totalAmount.toStringAsFixed(2)}',
-                    style: GoogleFonts.inter(
-                      fontSize: 32,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: -0.5,
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // Action Buttons
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _isProcessing ? null : _handleRejectPress,
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: colorScheme.outline.withOpacity(0.1)),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                    if (deliveryFee > 0) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Icon(Icons.close, size: 18, color: colorScheme.onSurfaceVariant),
-                          const SizedBox(width: 8),
                           Text(
-                            'REJECT',
+                            'DELIVERY FEE',
                             style: GoogleFonts.inter(
-                              fontSize: 12,
+                              fontSize: 10,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 0.5,
                               color: colorScheme.onSurfaceVariant,
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _isProcessing ? null : _handleAcceptPress,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: colorScheme.primary,
-                        foregroundColor: colorScheme.onPrimary,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        elevation: 0,
-                        shadowColor: colorScheme.primary.withOpacity(0.3),
-                      ),
-                      child: _isProcessing
-                          ? SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(color: colorScheme.onPrimary, strokeWidth: 2),
-                      )
-                          : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.check_circle,
-                            size: 18,
-                            color: colorScheme.onPrimary,
-                          ),
-                          const SizedBox(width: 8),
                           Text(
-                            'ACCEPT ORDER',
+                            'QAR ${deliveryFee.toStringAsFixed(2)}',
                             style: GoogleFonts.inter(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 0.5,
-                              color: colorScheme.onPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: colorScheme.onSurface,
                             ),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                ],
+                    ],
+                  ],
+                ),
               ),
-            ),
-          ],
+
+              // Note section if specialInstructions exists
+              if (specialInstructions.isNotEmpty) ...[
+                Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                          color: Colors.yellow[50],
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.yellow[200]!)),
+                      child: Text("Note: $specialInstructions",
+                          style: GoogleFonts.inter(
+                              color: Colors.brown,
+                              fontStyle: FontStyle.italic)),
+                    )),
+                const SizedBox(height: 12),
+              ],
+
+              // Total Section
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                        color: colorScheme.outline.withOpacity(0.1),
+                        width: 0.5),
+                    bottom: BorderSide(
+                        color: colorScheme.outline.withOpacity(0.1),
+                        width: 0.5),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'TOTAL RECEIVABLE',
+                          style: GoogleFonts.inter(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        Text(
+                          'Includes delivery',
+                          style: GoogleFonts.inter(
+                            fontSize: 10,
+                            color:
+                                colorScheme.onSurfaceVariant.withOpacity(0.6),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'QAR ${totalAmount.toStringAsFixed(2)}',
+                      style: GoogleFonts.inter(
+                        fontSize: 32,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.5,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Action Buttons
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _isProcessing ? null : _handleRejectPress,
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(
+                              color: colorScheme.outline.withOpacity(0.1)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.close,
+                                size: 18, color: colorScheme.onSurfaceVariant),
+                            const SizedBox(width: 8),
+                            Text(
+                              'REJECT',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.5,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: _isProcessing ? null : _handleAcceptPress,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: colorScheme.primary,
+                          foregroundColor: colorScheme.onPrimary,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          elevation: 0,
+                          shadowColor: colorScheme.primary.withOpacity(0.3),
+                        ),
+                        child: _isProcessing
+                            ? SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                    color: colorScheme.onPrimary,
+                                    strokeWidth: 2),
+                              )
+                            : Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.check_circle,
+                                    size: 18,
+                                    color: colorScheme.onPrimary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'ACCEPT ORDER',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5,
+                                      color: colorScheme.onPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
+      ), // ConstrainedBox
     );
   }
 
@@ -1568,16 +1974,15 @@ class NewOrderDialogState extends State<NewOrderDialog>
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                         color: _isStale ? Colors.red : Colors.white24,
                         borderRadius: BorderRadius.circular(20)),
                     child: Text(
                       _isStale ? 'LATE' : '$_countdown s',
                       style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold),
+                          color: Colors.white, fontWeight: FontWeight.bold),
                     ),
                   )
                 ],
@@ -1593,8 +1998,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.person,
-                            color: Colors.grey, size: 20),
+                        const Icon(Icons.person, color: Colors.grey, size: 20),
                         const SizedBox(width: 8),
                         Expanded(
                             child: Text(customerName,
@@ -1614,63 +2018,69 @@ class NewOrderDialogState extends State<NewOrderDialog>
                           Expanded(
                               child: Text(address,
                                   style: const TextStyle(
-                                      fontSize: 14,
-                                      color: Colors.black87),
+                                      fontSize: 14, color: Colors.black87),
                                   maxLines: 2)),
                         ],
                       ),
                     ],
                     const Divider(height: 24),
-                    ...items
-                        .map((item) => Padding(
-                      padding: const EdgeInsets.only(bottom: 8.0),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                                color: Colors.grey[200],
-                                borderRadius:
-                                BorderRadius.circular(4)),
-                            child: Text('${item['qty']}x',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold)),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                              child: Text(item['name'],
-                                  style: const TextStyle(
-                                      fontSize: 15))),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
+                    ...items.map((item) => Padding(
+                          padding: const EdgeInsets.only(bottom: 8.0),
+                          child: Row(
                             children: [
-                              if ((item['discountedPrice'] ?? item['finalPrice']) != null && 
-                                  double.tryParse((item['discountedPrice'] ?? item['finalPrice']).toString())! < double.tryParse(item['price'].toString())!)
-                                Text(
-                                  'QAR ${item['price']}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
-                                    decoration: TextDecoration.lineThrough,
-                                  ),
-                                ),
-                              Text(
-                                'QAR ${item['discountedPrice'] ?? item['finalPrice'] ?? item['price']}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: (item['discountedPrice'] ?? item['finalPrice']) != null && 
-                                      double.tryParse((item['discountedPrice'] ?? item['finalPrice']).toString())! < double.tryParse(item['price'].toString())!
-                                      ? Colors.green 
-                                      : Colors.black,
-                                ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                    color: Colors.grey[200],
+                                    borderRadius: BorderRadius.circular(4)),
+                                child: Text('${item['qty']}x',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold)),
                               ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(item['name']?.toString() ?? '',
+                                    style: const TextStyle(fontSize: 15)),
+                              ),
+                              // ✅ FIXED: null-safe discount comparison (no force-unwrap)
+                              Builder(builder: (_) {
+                                final rawPrice = double.tryParse(
+                                        item['price']?.toString() ?? '') ??
+                                    0.0;
+                                final discountRaw = item['discountedPrice'] ??
+                                    item['finalPrice'];
+                                final discounted = discountRaw != null
+                                    ? double.tryParse(discountRaw.toString())
+                                    : null;
+                                final hasDiscount =
+                                    discounted != null && discounted < rawPrice;
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    if (hasDiscount)
+                                      Text(
+                                        'QAR ${rawPrice.toStringAsFixed(2)}',
+                                        style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.grey,
+                                            decoration:
+                                                TextDecoration.lineThrough),
+                                      ),
+                                    Text(
+                                      'QAR ${hasDiscount ? discounted.toStringAsFixed(2) : rawPrice.toStringAsFixed(2)}',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: hasDiscount
+                                              ? Colors.green
+                                              : Colors.black),
+                                    ),
+                                  ],
+                                );
+                              }),
                             ],
                           ),
-                        ],
-                      ),
-                    ))
-                        ,
+                        )),
                     if (specialInstructions.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       Container(
@@ -1679,8 +2089,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                         decoration: BoxDecoration(
                             color: Colors.yellow[50],
                             borderRadius: BorderRadius.circular(8),
-                            border:
-                            Border.all(color: Colors.yellow[200]!)),
+                            border: Border.all(color: Colors.yellow[200]!)),
                         child: Text("Note: $specialInstructions",
                             style: const TextStyle(
                                 color: Colors.brown,
@@ -1692,13 +2101,11 @@ class NewOrderDialogState extends State<NewOrderDialog>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text("Subtotal",
-                            style: TextStyle(
-                                fontSize: 14,
-                                color: Colors.black54)),
+                            style:
+                                TextStyle(fontSize: 14, color: Colors.black54)),
                         Text("QAR ${subTotal.toStringAsFixed(2)}",
                             style: const TextStyle(
-                                fontSize: 14,
-                                color: Colors.black87)),
+                                fontSize: 14, color: Colors.black87)),
                       ],
                     ),
                     if (discountTotal > 0) ...[
@@ -1707,13 +2114,11 @@ class NewOrderDialogState extends State<NewOrderDialog>
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text("Discount",
-                              style: TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.green)),
+                              style:
+                                  TextStyle(fontSize: 14, color: Colors.green)),
                           Text("- QAR ${discountTotal.toStringAsFixed(2)}",
                               style: const TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.green)),
+                                  fontSize: 14, color: Colors.green)),
                         ],
                       ),
                     ],
@@ -1724,12 +2129,10 @@ class NewOrderDialogState extends State<NewOrderDialog>
                         children: [
                           const Text("Delivery Fee",
                               style: TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.black54)),
+                                  fontSize: 14, color: Colors.black54)),
                           Text("QAR ${deliveryFee.toStringAsFixed(2)}",
                               style: const TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.black87)),
+                                  fontSize: 14, color: Colors.black87)),
                         ],
                       ),
                     ],
@@ -1739,8 +2142,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                       children: [
                         const Text("Total Amount",
                             style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold)),
+                                fontSize: 16, fontWeight: FontWeight.bold)),
                         Text("QAR ${totalAmount.toStringAsFixed(2)}",
                             style: const TextStyle(
                                 fontSize: 18,
@@ -1760,8 +2162,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed:
-                      _isProcessing ? null : _handleRejectPress,
+                      onPressed: _isProcessing ? null : _handleRejectPress,
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.red,
                         padding: const EdgeInsets.symmetric(vertical: 14),
@@ -1776,8 +2177,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
                   Expanded(
                     flex: 2,
                     child: ElevatedButton(
-                      onPressed:
-                      _isProcessing ? null : _handleAcceptPress,
+                      onPressed: _isProcessing ? null : _handleAcceptPress,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.green,
                         padding: const EdgeInsets.symmetric(vertical: 14),
@@ -1939,7 +2339,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                     }),
                     AnimatedCrossFade(
                       firstChild:
-                      const SizedBox(width: double.infinity, height: 0),
+                          const SizedBox(width: double.infinity, height: 0),
                       secondChild: Padding(
                         padding: const EdgeInsets.only(top: 8.0, bottom: 8.0),
                         child: TextField(
@@ -1956,7 +2356,7 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                             focusedBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(8),
                               borderSide:
-                              const BorderSide(color: Colors.red, width: 2),
+                                  const BorderSide(color: Colors.red, width: 2),
                             ),
                           ),
                           maxLines: 2,
@@ -1991,13 +2391,13 @@ class _CancellationReasonDialogState extends State<CancellationReasonDialog> {
                     child: ElevatedButton(
                       onPressed: isValid
                           ? () {
-                        String finalReason = _selectedReason!;
-                        if (finalReason == 'Other') {
-                          finalReason =
-                              _otherReasonController.text.trim();
-                        }
-                        Navigator.of(context).pop(finalReason);
-                      }
+                              String finalReason = _selectedReason!;
+                              if (finalReason == 'Other') {
+                                finalReason =
+                                    _otherReasonController.text.trim();
+                              }
+                              Navigator.of(context).pop(finalReason);
+                            }
                           : null,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.red,

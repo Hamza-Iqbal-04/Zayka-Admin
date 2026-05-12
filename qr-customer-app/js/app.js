@@ -28,10 +28,11 @@ function showError(message) {
 // ─── URL Params ───────────────────────────────────────────────────────────────
 function getUrlParams() {
     const params = new URLSearchParams(window.location.search);
+    const selectedBranchId = params.get('b');
     return {
         token:       params.get('token'),
         tableId:     params.get('t'),
-        branchId:    params.get('b'),
+        branchIds:   selectedBranchId ? [selectedBranchId] : [],
         rotationKey: params.get('r'),
     };
 }
@@ -40,7 +41,9 @@ function getUrlParams() {
 function getDeviceId() {
     let id = localStorage.getItem('qr_device_id');
     if (!id) {
-        id = 'dev_' + crypto.randomUUID?.() ?? (Math.random().toString(36).substr(2,9) + Date.now().toString(36));
+        const randomId = (crypto.randomUUID && crypto.randomUUID()) ||
+            (Math.random().toString(36).substr(2, 9) + Date.now().toString(36));
+        id = `dev_${randomId}`;
         localStorage.setItem('qr_device_id', id);
     }
     return id;
@@ -53,6 +56,7 @@ window.AppState = {
     branchInfo: { currency: 'QAR', name: '', tableName: '' }, // safe defaults (fixes H2)
     cart:       [],
     params:     getUrlParams(),
+    customer:   { name: '', phone: '', email: '', marketingConsent: true },
 };
 
 // ─── Entry Point ──────────────────────────────────────────────────────────────
@@ -71,7 +75,11 @@ async function _init() {
     await initFirebase();
 
     // 2. Validate URL params
-    let { token, tableId, branchId } = window.AppState.params;
+    let { token, tableId } = window.AppState.params;
+    let branchIds = Array.isArray(window.AppState.params.branchIds)
+        ? window.AppState.params.branchIds
+        : [];
+    let branchId = branchIds[0] || '';
     
     // DEV MODE BYPASS: Allow loading without params if on localhost
     const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -80,7 +88,8 @@ async function _init() {
         token = 'dev-token';
         tableId = 'Table 1';
         branchId = 'dev-branch';
-        window.AppState.params = { token, tableId, branchId };
+        branchIds = [branchId];
+        window.AppState.params = { token, tableId, branchIds };
     } else if (!token || !tableId || !branchId) {
         showError('Invalid QR Code. Please scan the code on your table again.');
         return;
@@ -97,7 +106,7 @@ async function _init() {
             const result = await validateFn({
                 token,
                 tableId,
-                branchId,
+                branchIds: [branchId],
                 rotationKey: window.AppState.params.rotationKey,
                 deviceId: getDeviceId(),
             });
@@ -132,6 +141,7 @@ async function _init() {
     document.getElementById('restaurant-name').textContent      = name;
     document.getElementById('menu-restaurant-name').textContent = name;
     document.getElementById('table-badge').textContent          = data.session.tableName || tableId;
+    hydrateCustomerContactForm(data.session.customer);
 
     // 6. Start real-time listeners (skip for dev mode as Firestore won't have the dev session)
     if (token !== 'dev-token') {
@@ -160,6 +170,53 @@ async function _init() {
     } else {
         showScreen('menu');
     }
+}
+
+function storedCustomerContact() {
+    try {
+        const raw = localStorage.getItem('qr_customer_contact');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function hydrateCustomerContactForm(sessionCustomer) {
+    const saved = storedCustomerContact() || {};
+    const source = sessionCustomer && typeof sessionCustomer === 'object'
+        ? { ...saved, ...sessionCustomer }
+        : saved;
+    const customer = {
+        name: (source.name || '').toString(),
+        phone: (source.phone || '').toString(),
+        email: (source.email || '').toString(),
+        marketingConsent: source.marketingConsent !== false,
+    };
+    window.AppState.customer = customer;
+
+    const nameEl = document.getElementById('customer-name');
+    const phoneEl = document.getElementById('customer-phone');
+    const emailEl = document.getElementById('customer-email');
+    const consentEl = document.getElementById('marketing-consent');
+    if (nameEl) nameEl.value = customer.name;
+    if (phoneEl) phoneEl.value = customer.phone;
+    if (emailEl) emailEl.value = customer.email;
+    if (consentEl) consentEl.checked = customer.marketingConsent;
+}
+
+function persistCustomerContact(customer) {
+    const clean = {
+        name: (customer.name || '').toString().trim(),
+        phone: (customer.phone || '').toString().trim(),
+        email: (customer.email || '').toString().trim().toLowerCase(),
+        marketingConsent: customer.marketingConsent !== false,
+    };
+    window.AppState.customer = clean;
+    try {
+        localStorage.setItem('qr_customer_contact', JSON.stringify(clean));
+    } catch (_) {}
 }
 
 /**

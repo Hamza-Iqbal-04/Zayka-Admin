@@ -23,6 +23,8 @@ class IngredientModel {
   final String? barcode;
   final String? sku;
   final bool isActive;
+  final bool
+      isGlobal; // ✅ true = visible to all branches (shared across network)
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -48,6 +50,7 @@ class IngredientModel {
     this.barcode,
     this.sku,
     required this.isActive,
+    this.isGlobal = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -57,7 +60,8 @@ class IngredientModel {
   double getMinThreshold(String branchId) =>
       branchMinThresholds[branchId] ?? 0.0;
   double getReserved(String branchId) => branchReservedStocks[branchId] ?? 0.0;
-  double getInTransit(String branchId) => branchInTransitStocks[branchId] ?? 0.0;
+  double getInTransit(String branchId) =>
+      branchInTransitStocks[branchId] ?? 0.0;
   double getParLevel(String branchId) => branchParLevels[branchId] ?? 0.0;
 
   double getStockForBranches(List<String> bIds) {
@@ -92,13 +96,13 @@ class IngredientModel {
 
   DateTime? getEarliestExpiryDate(String branchId) {
     if (!isPerishable) return null;
-    
+
     if (branchExpiryBatches.isNotEmpty) {
       DateTime? earliest;
       final batches = branchExpiryBatches[branchId] ?? [];
       for (final b in batches) {
-        final d = b['expiryDate'] as DateTime?;
-        final q = (b['quantity'] as num?)?.toDouble() ?? 0.0;
+        final d = _safeDate(b['expiryDate']);
+        final q = _safeDouble(b['quantity']);
         if (d != null && q > 0) {
           if (earliest == null || d.isBefore(earliest)) {
             earliest = d;
@@ -181,7 +185,8 @@ class IngredientModel {
   /// This ensures bulk order reservations properly reduce sellable stock.
   bool isOutOfStock(String branchId) => getAvailable(branchId) <= 0;
   bool isLowStock(String branchId) =>
-      getAvailable(branchId) > 0 && getAvailable(branchId) <= getMinThreshold(branchId);
+      getAvailable(branchId) > 0 &&
+      getAvailable(branchId) <= getMinThreshold(branchId);
 
   /// Returns true if ANY of the given branches has this ingredient out of stock.
   /// Used for alert counts so that a per-branch stockout isn't hidden by
@@ -189,11 +194,12 @@ class IngredientModel {
   bool isOutOfStockInAnyBranch(List<String> branchIds) {
     final effective = _effectiveBranchIds(branchIds);
     if (effective.isEmpty) return false;
-    
+
     // Only check branches where this ingredient is actually assigned
-    final relevant = effective.where((id) => this.branchIds.contains(id)).toList();
+    final relevant =
+        effective.where((id) => this.branchIds.contains(id)).toList();
     if (relevant.isEmpty) return false;
-    
+
     return relevant.any((bId) => getAvailable(bId) <= 0);
   }
 
@@ -201,13 +207,14 @@ class IngredientModel {
   bool isLowStockInAnyBranch(List<String> branchIds) {
     final effective = _effectiveBranchIds(branchIds);
     if (effective.isEmpty) return false;
-    
+
     // Only check branches where this ingredient is actually assigned
-    final relevant = effective.where((id) => this.branchIds.contains(id)).toList();
+    final relevant =
+        effective.where((id) => this.branchIds.contains(id)).toList();
     if (relevant.isEmpty) return false;
 
     return relevant.any((bId) {
-      final s = getStock(bId);
+      final s = getAvailable(bId);
       final t = getMinThreshold(bId);
       return s > 0 && t > 0 && s <= t;
     });
@@ -219,7 +226,7 @@ class IngredientModel {
     final effective = _effectiveBranchIds(branchIds);
     final result = <String, String>{};
     for (final bId in effective) {
-      final s = getStock(bId);
+      final s = getAvailable(bId);
       final t = getMinThreshold(bId);
       if (s <= 0) {
         result[bId] = 'out';
@@ -258,42 +265,38 @@ class IngredientModel {
 
   factory IngredientModel.fromFirestore(
       DocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data()!;
+    return IngredientModel.fromMap(doc.id, doc.data() ?? {});
+  }
 
+  factory IngredientModel.fromMap(String id, Map<String, dynamic> data) {
     // Robust branch parsing
-    List<String> bIds = [];
-    if (data['branchIds'] is List) {
-      bIds = List<String>.from(data['branchIds'] as List);
-    } else if (data['branchids'] is List) {
-      bIds = List<String>.from(data['branchids'] as List);
-    } else if (data['branchId'] is String && (data['branchId'] as String).isNotEmpty) {
-      bIds = [data['branchId'] as String];
-    }
+    final bIds = _parseBranchIds(data);
 
     return IngredientModel(
-      id: doc.id,
+      id: id,
       branchIds: bIds,
       name: data['name'] as String? ?? '',
       category: data['category'] as String? ?? 'other',
       unit: data['unit'] as String? ?? 'pieces',
-      costPerUnit: (data['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+      costPerUnit: _safeDouble(data['costPerUnit']),
       branchStocks: _parseBranchStocks(data),
       branchMinThresholds: _parseBranchThresholds(data),
       branchReservedStocks: _parseNumMap(data, 'branchReservedStocks'),
       branchInTransitStocks: _parseNumMap(data, 'branchInTransitStocks'),
       branchParLevels: _parseNumMap(data, 'branchParLevels'),
       branchExpiryBatches: _parseBranchExpiryBatches(data),
-      supplierIds: List<String>.from(data['supplierIds'] as List? ?? []),
-      allergenTags: List<String>.from(data['allergenTags'] as List? ?? []),
+      supplierIds: _stringList(data['supplierIds']),
+      allergenTags: _stringList(data['allergenTags']),
       isPerishable: data['isPerishable'] as bool? ?? false,
-      shelfLifeDays: data['shelfLifeDays'] as int?,
-      expiryDate: (data['expiryDate'] as Timestamp?)?.toDate(),
+      shelfLifeDays: _safeInt(data['shelfLifeDays']),
+      expiryDate: _safeDate(data['expiryDate']),
       imageUrl: data['imageUrl'] as String?,
       barcode: data['barcode'] as String?,
       sku: data['sku'] as String?,
       isActive: data['isActive'] as bool? ?? true,
-      createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      isGlobal: data['isGlobal'] as bool? ?? false,
+      createdAt: _safeDate(data['createdAt']) ?? DateTime.now(),
+      updatedAt: _safeDate(data['updatedAt']) ?? DateTime.now(),
     );
   }
 
@@ -319,6 +322,7 @@ class IngredientModel {
       'barcode': barcode,
       'sku': sku,
       'isActive': isActive,
+      'isGlobal': isGlobal,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
     };
@@ -346,6 +350,7 @@ class IngredientModel {
     String? barcode,
     String? sku,
     bool? isActive,
+    bool? isGlobal,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -360,7 +365,8 @@ class IngredientModel {
       branchMinThresholds:
           branchMinThresholds ?? Map.from(this.branchMinThresholds),
       branchReservedStocks: branchReservedStocks ?? this.branchReservedStocks,
-      branchInTransitStocks: branchInTransitStocks ?? this.branchInTransitStocks,
+      branchInTransitStocks:
+          branchInTransitStocks ?? this.branchInTransitStocks,
       branchParLevels: branchParLevels ?? this.branchParLevels,
       branchExpiryBatches: branchExpiryBatches ?? this.branchExpiryBatches,
       supplierIds: supplierIds ?? this.supplierIds,
@@ -372,6 +378,7 @@ class IngredientModel {
       barcode: barcode ?? this.barcode,
       sku: sku ?? this.sku,
       isActive: isActive ?? this.isActive,
+      isGlobal: isGlobal ?? this.isGlobal,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -380,13 +387,13 @@ class IngredientModel {
   static Map<String, double> _parseBranchStocks(Map<String, dynamic> data) {
     if (data['branchStocks'] is Map) {
       final map = data['branchStocks'] as Map;
-      return map.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()));
+      return _doubleMap(map);
     }
     // Migration logic from old structure
     if (data['currentStock'] != null &&
         data['branchIds'] is List &&
         (data['branchIds'] as List).isNotEmpty) {
-      final oldStock = (data['currentStock'] as num).toDouble();
+      final oldStock = _safeDouble(data['currentStock']);
       final String firstBranch = (data['branchIds'] as List).first.toString();
       return {firstBranch: oldStock};
     }
@@ -396,13 +403,13 @@ class IngredientModel {
   static Map<String, double> _parseBranchThresholds(Map<String, dynamic> data) {
     if (data['branchMinThresholds'] is Map) {
       final map = data['branchMinThresholds'] as Map;
-      return map.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()));
+      return _doubleMap(map);
     }
     // Migration logic
     if (data['minStockThreshold'] != null &&
         data['branchIds'] is List &&
         (data['branchIds'] as List).isNotEmpty) {
-      final oldThreshold = (data['minStockThreshold'] as num).toDouble();
+      final oldThreshold = _safeDouble(data['minStockThreshold']);
       final String firstBranch = (data['branchIds'] as List).first.toString();
       return {firstBranch: oldThreshold};
     }
@@ -410,10 +417,11 @@ class IngredientModel {
   }
 
   /// Generic num-map parser for reserved/inTransit/parLevel fields.
-  static Map<String, double> _parseNumMap(Map<String, dynamic> data, String key) {
+  static Map<String, double> _parseNumMap(
+      Map<String, dynamic> data, String key) {
     if (data[key] is Map) {
       final map = data[key] as Map;
-      return map.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()));
+      return _doubleMap(map);
     }
     return {};
   }
@@ -498,17 +506,18 @@ class IngredientModel {
     return labels[a] ?? a;
   }
 
-  static Map<String, List<Map<String, dynamic>>> _parseBranchExpiryBatches(Map<String, dynamic> data) {
-    if (data['branchExpiryBatches'] == null) return {};
-    final map = data['branchExpiryBatches'] as Map<String, dynamic>;
+  static Map<String, List<Map<String, dynamic>>> _parseBranchExpiryBatches(
+      Map<String, dynamic> data) {
+    if (data['branchExpiryBatches'] is! Map) return {};
+    final map = data['branchExpiryBatches'] as Map;
     final result = <String, List<Map<String, dynamic>>>{};
     map.forEach((key, value) {
       if (value is List) {
         result[key] = value.map((e) {
           if (e is Map) {
             return {
-              'quantity': (e['quantity'] as num?)?.toDouble() ?? 0.0,
-              'expiryDate': (e['expiryDate'] as Timestamp?)?.toDate(),
+              'quantity': _safeDouble(e['quantity']),
+              'expiryDate': _safeDate(e['expiryDate']),
               'poId': e['poId']?.toString(),
             };
           }
@@ -517,6 +526,59 @@ class IngredientModel {
       }
     });
     return result;
+  }
+
+  static List<String> _parseBranchIds(Map<String, dynamic> data) {
+    final ids = <String>{};
+    for (final key in const ['branchIds', 'branchids']) {
+      ids.addAll(_stringList(data[key]));
+    }
+    return ids.toList()..sort();
+  }
+
+  static List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((id) => id.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
+  }
+
+  static Map<String, double> _doubleMap(Map map) {
+    final result = <String, double>{};
+    map.forEach((key, value) {
+      final id = key.toString().trim();
+      if (id.isEmpty) return;
+      result[id] = _safeDouble(value);
+    });
+    return result;
+  }
+
+  static double _safeDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return 0.0;
+  }
+
+  static int? _safeInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  static DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
   }
 
   Map<String, dynamic> _formatBranchExpiryBatches() {

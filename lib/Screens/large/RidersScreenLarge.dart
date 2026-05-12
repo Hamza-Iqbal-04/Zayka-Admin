@@ -5,14 +5,20 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_tile_provider.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/ProfessionalErrorWidget.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/SafeNetworkAvatar.dart';
 import '../../main.dart'; // UserScopeService
 import '../management/BranchManagement.dart'; // MultiBranchSelector
 import '../../constants.dart'; // OrderNumberHelper
 import '../../utils/currency_formatter.dart';
+import '../../utils/order_address_formatter.dart';
+import '../../utils/rider_status_utils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
@@ -99,15 +105,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         }
       }
 
-      if (_filterStatus == 'online') {
-        query = query.where('status', isEqualTo: 'online');
-      } else if (_filterStatus == 'offline') {
-        query = query.where('status', isEqualTo: 'offline');
-      } else if (_filterStatus == 'available') {
-        query = query.where('isAvailable', isEqualTo: true);
-      } else if (_filterStatus == 'busy') {
-        query = query.where('isAvailable', isEqualTo: false);
-      }
       _directoryStream = query.snapshots();
 
       // 2. Map Query
@@ -131,7 +128,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       Query<Map<String, dynamic>> trackingQuery = FirebaseFirestore.instance
           .collection('staff')
           .where('staffType', isEqualTo: 'driver')
-          .where('status', isEqualTo: 'on_delivery');
+          .where('status', whereIn: ['online', 'on_delivery']);
 
       if (filterBranchIds.isNotEmpty) {
         if (filterBranchIds.length == 1) {
@@ -238,7 +235,8 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       }
     }
 
-    _deliveredOrdersSub = deliveredQuery.limit(500).snapshots().listen((snapshot) {
+    _deliveredOrdersSub =
+        deliveredQuery.limit(500).snapshots().listen((snapshot) {
       double totalRating = 0;
       int ratedCount = 0;
       double totalDuration = 0;
@@ -309,8 +307,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
     // ✅ 2. PREMIUM BOX STYLES: Match MainScreen's floating circular containers
     final bool isDark = theme.brightness == Brightness.dark;
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
@@ -673,7 +670,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               ],
             ),
           ),
-          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+          Divider(
+              height: 1,
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF5F6368)
+                  : Colors.grey.shade200),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: stream,
@@ -703,6 +704,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                     return name.contains(q) || email.contains(q);
                   }).toList();
                 }
+
+                docs = docs
+                    .where((doc) => RiderStatusUtils.matchesFilter(
+                        doc.data(), _filterStatus))
+                    .toList();
 
                 if (docs.isEmpty) {
                   return Center(
@@ -739,8 +745,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                           } else {
                             _selectedDriverId = doc.id;
                             _selectedDriverDoc = doc;
-                            final latLng = _driverLatLng(
-                                doc.data());
+                            final latLng = _driverLatLng(doc.data());
                             if (latLng != null) {
                               _mapController.move(latLng, 14.0);
                             }
@@ -807,9 +812,9 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   }) {
     final data = doc.data();
     final point = _driverLatLng(data)!;
-    final status = (data['status'] ?? '').toString();
-    final isOnline = status == 'online';
     final imageUrl = (data['profileImageUrl'] ?? '').toString();
+    final stateColor =
+        RiderStatusUtils.color(data, primary: Theme.of(context).primaryColor);
     final marker = Tooltip(
       message: (data['name'] ?? 'Rider').toString(),
       child: Stack(
@@ -818,19 +823,19 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
           Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF303134)
+                  : Colors.white,
               shape: BoxShape.circle,
               border: Border.all(
-                color: isOnline ? Colors.green : Colors.orange,
+                color: stateColor,
                 width: 2,
               ),
             ),
-            child: CircleAvatar(
+            child: SafeNetworkAvatar(
+              imageUrl: imageUrl,
               radius: 16,
-              backgroundImage:
-                  imageUrl.isNotEmpty ? NetworkImage(imageUrl) : null,
-              child:
-                  imageUrl.isEmpty ? const Icon(Icons.person, size: 16) : null,
+              icon: Icons.person,
             ),
           ),
           Positioned(
@@ -840,10 +845,13 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               width: 12,
               height: 12,
               decoration: BoxDecoration(
-                color: isOnline ? Colors.green : Colors.orange,
+                color: stateColor,
                 shape: BoxShape.circle,
-                border:
-                    Border.all(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, width: 2),
+                border: Border.all(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white,
+                    width: 2),
               ),
             ),
           ),
@@ -946,7 +954,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               ],
             ),
           ),
-          Divider(height: 1, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF5F6368) : Colors.grey.shade200),
+          Divider(
+              height: 1,
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF5F6368)
+                  : Colors.grey.shade200),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: _mapStream,
@@ -979,8 +991,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                           _selectedDriverId = doc.id;
                           _selectedDriverDoc = doc;
 
-                          final latLng =
-                              _driverLatLng(doc.data());
+                          final latLng = _driverLatLng(doc.data());
                           if (latLng != null) {
                             _mapController.move(latLng, 14.0);
                           }
@@ -1008,6 +1019,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                       urlTemplate:
                           'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                       userAgentPackageName: 'com.example.app',
+                      tileProvider: CancellableNetworkTileProvider(
+                          silenceExceptions: true),
+                      errorTileCallback: (tile, error, stackTrace) {
+                        debugPrint('Rider map tile failed: $error');
+                      },
                     ),
                     MarkerLayer(markers: markers),
                   ],
@@ -1092,7 +1108,9 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 if (!snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                final docs = snapshot.data!.docs;
+                final docs = snapshot.data!.docs
+                    .where((doc) => RiderStatusUtils.isBusy(doc.data()))
+                    .toList();
                 if (docs.isEmpty) {
                   return Center(
                     child: Text('No active deliveries',
@@ -1120,16 +1138,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                       ),
                       child: Row(
                         children: [
-                          CircleAvatar(
+                          SafeNetworkAvatar(
+                            imageUrl: data['profileImageUrl']?.toString(),
                             radius: 20,
-                            backgroundColor:
-                                Colors.transparent, // ✅ Removed grey background
-                            backgroundImage: data['profileImageUrl'] != null
-                                ? NetworkImage(data['profileImageUrl'])
-                                : null,
-                            child: data['profileImageUrl'] == null
-                                ? Icon(Icons.person, color: theme.dividerColor)
-                                : null,
+                            iconColor: theme.dividerColor,
+                            backgroundColor: Colors.transparent,
                           ),
                           const SizedBox(width: 14),
                           Expanded(
@@ -1271,6 +1284,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                             urlTemplate:
                                 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.example.app',
+                            tileProvider: CancellableNetworkTileProvider(
+                                silenceExceptions: true),
+                            errorTileCallback: (tile, error, stackTrace) {
+                              debugPrint('Rider tracking tile failed: $error');
+                            },
                           ),
                           MarkerLayer(
                             markers: [
@@ -1303,7 +1321,10 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold,
-                                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                                          color: Theme.of(context).brightness ==
+                                                  Brightness.dark
+                                              ? const Color(0xFF303134)
+                                              : Colors.white,
                                         ),
                                       ),
                                     ),
@@ -1328,7 +1349,9 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                 ),
                 Container(
                   padding: const EdgeInsets.all(16),
-                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF303134)
+                      : Colors.white,
                   child: Row(
                     children: [
                       Icon(Icons.info_outline,
@@ -1429,7 +1452,7 @@ class _DriverListTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final data = doc.data() as Map<String, dynamic>;
     final name = data['name'] ?? 'Unknown';
-    final status = data['status'] ?? 'offline';
+    final status = RiderStatusUtils.label(data);
 
     // Safely extract vehicle type
     String vehicleType = 'Bike';
@@ -1441,18 +1464,8 @@ class _DriverListTile extends StatelessWidget {
       }
     }
 
-    Color statusColor;
-    String statusLabel;
-    if (status == 'online') {
-      statusColor = Colors.green;
-      statusLabel = 'Available';
-    } else if (status == 'on_delivery') {
-      statusColor = Colors.orange;
-      statusLabel = 'On Delivery';
-    } else {
-      statusColor = Colors.grey;
-      statusLabel = 'Offline';
-    }
+    final statusColor = RiderStatusUtils.color(data, primary: primaryColor);
+    final statusLabel = status;
 
     return InkWell(
       onTap: onTap,
@@ -1475,15 +1488,11 @@ class _DriverListTile extends StatelessWidget {
           children: [
             Stack(
               children: [
-                CircleAvatar(
+                SafeNetworkAvatar(
+                  imageUrl: data['profileImageUrl']?.toString(),
                   radius: 22,
-                  backgroundColor: Colors.transparent, // ✅ Clean
-                  backgroundImage: data['profileImageUrl'] != null
-                      ? NetworkImage(data['profileImageUrl'])
-                      : null,
-                  child: data['profileImageUrl'] == null
-                      ? Icon(Icons.person, color: theme.dividerColor)
-                      : null,
+                  iconColor: theme.dividerColor,
+                  backgroundColor: Colors.transparent,
                 ),
                 Positioned(
                   bottom: 0,
@@ -1495,7 +1504,10 @@ class _DriverListTile extends StatelessWidget {
                       color: statusColor,
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, width: 2),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
+                          width: 2),
                     ),
                   ),
                 ),
@@ -1800,17 +1812,12 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                   Center(
                     child: Column(
                       children: [
-                        CircleAvatar(
+                        SafeNetworkAvatar(
+                          imageUrl: data['profileImageUrl']?.toString(),
                           radius: 54,
-                          backgroundColor:
-                              Colors.transparent, // ✅ Removed grey background
-                          backgroundImage: data['profileImageUrl'] != null
-                              ? NetworkImage(data['profileImageUrl'])
-                              : null,
-                          child: data['profileImageUrl'] == null
-                              ? Icon(Icons.person,
-                                  size: 48, color: theme.dividerColor)
-                              : null,
+                          icon: Icons.person,
+                          iconColor: theme.dividerColor,
+                          backgroundColor: Colors.transparent,
                         ),
                         const SizedBox(height: 16),
                         Text(
@@ -2150,10 +2157,9 @@ class _DriverDialogState extends State<_DriverDialog> {
     }
 
     if (_selectedBranchIds.isEmpty && !widget.userScope.isSuperAdmin) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Error: You are not assigned to any branch.'),
-            backgroundColor: Colors.red),
+      showAppErrorDialog(
+        context,
+        Exception('You are not assigned to any branch.'),
       );
       setState(() => _isLoading = false);
       return;
@@ -2161,15 +2167,18 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     try {
       final now = Timestamp.now();
-      final currentUserEmail = widget.userScope.userEmail ?? 'admin';
+      final currentUserEmail = widget.userScope.userEmail;
 
+      final existingAssignedOrderId =
+          _isEdit ? (widget.driverDoc!.data()!['assignedOrderId'] ?? '') : '';
       final driverData = {
         'name': _nameCtrl.text.trim(),
         'email': email,
         'phone': _phoneCtrl.text.trim(),
         'profileImageUrl': _profileImgCtrl.text.trim(),
         'status': _status,
-        'isAvailable': _isAvailable,
+        'isAvailable':
+            existingAssignedOrderId.toString().isEmpty ? _isAvailable : false,
         'isActive': _isActive,
         'branchIds': _selectedBranchIds,
         'passportNumber': _passportNumberCtrl.text.trim(),
@@ -2191,8 +2200,7 @@ class _DriverDialogState extends State<_DriverDialog> {
         'lastUpdatedBy': currentUserEmail,
 
         // Preserved fields
-        'assignedOrderId':
-            _isEdit ? widget.driverDoc!.data()!['assignedOrderId'] ?? '' : '',
+        'assignedOrderId': existingAssignedOrderId,
         'fcmToken': _isEdit ? widget.driverDoc!.data()!['fcmToken'] ?? '' : '',
         'rating': _rating,
         'ratingCount': _ratingCount,
@@ -2267,10 +2275,7 @@ class _DriverDialogState extends State<_DriverDialog> {
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Error: $errorMsg'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception(errorMsg));
       }
     } finally {
       if (mounted) {
@@ -2286,7 +2291,9 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     final inputDecoration = InputDecoration(
       filled: true,
-      fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      fillColor: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
       border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: theme.dividerColor)),
@@ -2304,7 +2311,9 @@ class _DriverDialogState extends State<_DriverDialog> {
     );
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520, maxHeight: 850),
@@ -2329,7 +2338,9 @@ class _DriverDialogState extends State<_DriverDialog> {
                         borderRadius: BorderRadius.circular(12)),
                     child: Icon(
                       _isEdit ? Icons.edit : Icons.person_add,
-                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF303134)
+                          : Colors.white,
                       size: 28,
                     ),
                   ),
@@ -2340,7 +2351,10 @@ class _DriverDialogState extends State<_DriverDialog> {
                       Text(
                         _isEdit ? 'Edit Rider' : 'Add New Rider',
                         style: TextStyle(
-                            color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? const Color(0xFF303134)
+                                    : Colors.white,
                             fontSize: 22,
                             fontWeight: FontWeight.bold),
                       ),
@@ -2511,47 +2525,58 @@ class _DriverDialogState extends State<_DriverDialog> {
                       const SizedBox(height: 20),
                       _SectionTitle('Status & Availability'),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        value: _status,
-                        decoration: inputDecoration.copyWith(
-                          labelText: 'Status',
-                          prefixIcon:
-                              Icon(Icons.signal_wifi_4_bar, color: primary),
-                        ),
-                        items: ['online', 'offline', 'on_delivery'].map((s) {
-                          IconData icon;
-                          Color color;
-                          switch (s) {
-                            case 'online':
-                              icon = Icons.check_circle;
-                              color = primary;
-                              break;
-                            case 'offline':
-                              icon = Icons.cancel;
-                              color = Colors.red;
-                              break;
-                            default:
-                              icon = Icons.delivery_dining;
-                              color = Colors.orange;
-                          }
-                          return DropdownMenuItem(
-                              value: s,
-                              child: Row(
-                                children: [
-                                  Icon(icon, color: color, size: 18),
-                                  const SizedBox(width: 8),
-                                  Text(s.replaceAll('_', ' ').toUpperCase()),
-                                ],
-                              ));
-                        }).toList(),
-                        onChanged: (v) => setState(() => _status = v!),
-                      ),
+                      Builder(builder: (context) {
+                        final statusItems = SafeDropdown.uniqueItems(
+                          ['online', 'offline', 'on_delivery'].map((s) {
+                            IconData icon;
+                            Color color;
+                            switch (s) {
+                              case 'online':
+                                icon = Icons.check_circle;
+                                color = primary;
+                                break;
+                              case 'offline':
+                                icon = Icons.cancel;
+                                color = Colors.red;
+                                break;
+                              default:
+                                icon = Icons.delivery_dining;
+                                color = Colors.orange;
+                            }
+                            return DropdownMenuItem<String>(
+                                value: s,
+                                child: Row(
+                                  children: [
+                                    Icon(icon, color: color, size: 18),
+                                    const SizedBox(width: 8),
+                                    Text(s.replaceAll('_', ' ').toUpperCase()),
+                                  ],
+                                ));
+                          }),
+                        );
+                        return DropdownButtonFormField<String>(
+                          value: SafeDropdown.value(
+                            _status,
+                            statusItems,
+                            fallback: 'offline',
+                          ),
+                          decoration: inputDecoration.copyWith(
+                            labelText: 'Status',
+                            prefixIcon:
+                                Icon(Icons.signal_wifi_4_bar, color: primary),
+                          ),
+                          items: statusItems,
+                          onChanged: (v) => setState(() => _status = v!),
+                        );
+                      }),
                       const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: theme.dividerColor),
                         ),
@@ -2563,28 +2588,47 @@ class _DriverDialogState extends State<_DriverDialog> {
                                   style: TextStyle(
                                       color: theme.textTheme.bodyLarge?.color)),
                               value: _isActive,
-                              thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
+                              thumbColor: WidgetStateProperty.resolveWith((s) =>
+                                  s.contains(WidgetState.selected)
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null),
                               onChanged: (v) => setState(() => _isActive = v),
                             ),
                             const Divider(height: 1),
-                            SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text('Available for Orders',
-                                  style: TextStyle(
-                                      color: theme.textTheme.bodyLarge?.color)),
-                              subtitle: Text(
-                                  _isAvailable
-                                      ? 'Can receive new orders'
-                                      : 'Not accepting orders',
-                                  style: TextStyle(
-                                      color: theme.textTheme.bodyMedium?.color
-                                          ?.withOpacity(0.5),
-                                      fontSize: 12)),
-                              value: _isAvailable,
-                              thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Theme.of(context).colorScheme.primary : null),
-                              onChanged: (v) =>
-                                  setState(() => _isAvailable = v),
-                            ),
+                            Builder(builder: (context) {
+                              final assignedOrderId = _isEdit
+                                  ? (widget.driverDoc!
+                                              .data()!['assignedOrderId'] ??
+                                          '')
+                                      .toString()
+                                  : '';
+                              final lockedByOrder = assignedOrderId.isNotEmpty;
+                              return SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text('Available for Orders',
+                                    style: TextStyle(
+                                        color:
+                                            theme.textTheme.bodyLarge?.color)),
+                                subtitle: Text(
+                                    lockedByOrder
+                                        ? 'Locked to active order $assignedOrderId'
+                                        : (_isAvailable
+                                            ? 'Can receive new orders'
+                                            : 'Not accepting orders'),
+                                    style: TextStyle(
+                                        color: theme.textTheme.bodyMedium?.color
+                                            ?.withOpacity(0.5),
+                                        fontSize: 12)),
+                                value: lockedByOrder ? false : _isAvailable,
+                                thumbColor: WidgetStateProperty.resolveWith(
+                                    (s) => s.contains(WidgetState.selected)
+                                        ? Theme.of(context).colorScheme.primary
+                                        : null),
+                                onChanged: lockedByOrder
+                                    ? null
+                                    : (v) => setState(() => _isAvailable = v),
+                              );
+                            }),
                           ],
                         ),
                       ),
@@ -2674,7 +2718,9 @@ class _DriverDialogState extends State<_DriverDialog> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
                 border: Border(top: BorderSide(color: theme.dividerColor)),
                 borderRadius:
                     const BorderRadius.vertical(bottom: Radius.circular(20)),
@@ -2830,7 +2876,9 @@ class _DriverOrderHistoryScreenState extends State<_DriverOrderHistoryScreen> {
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2997,13 +3045,8 @@ class _OrderHistoryCard extends StatelessWidget {
     } else if (rawRating is String) {
       rating = double.tryParse(rawRating) ?? 0.0;
     }
-    String address = 'No address';
-    final addrRaw = data['deliveryAddress'];
-    if (addrRaw is String) {
-      address = addrRaw;
-    } else if (addrRaw is Map) {
-      address = addrRaw['street']?.toString() ?? 'No address';
-    }
+    final address =
+        OrderAddressFormatter.fromOrder(data, emptyFallback: 'No address');
     final dateStr = timestamp != null
         ? "${timestamp.toDate().day}/${timestamp.toDate().month}/${timestamp.toDate().year}"
         : "N/A";
@@ -3048,7 +3091,9 @@ class _OrderHistoryCard extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: theme.dividerColor),
         boxShadow: [
@@ -3145,13 +3190,15 @@ class _OrderHistoryCard extends StatelessWidget {
               Text('📍 $address',
                   style: TextStyle(
                       fontSize: 12, color: theme.textTheme.bodyLarge?.color),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis),
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
                 border: Border.all(color: theme.dividerColor),
                 borderRadius: BorderRadius.circular(12),
               ),

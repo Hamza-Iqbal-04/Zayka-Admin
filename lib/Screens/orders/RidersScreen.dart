@@ -2,18 +2,25 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_tile_provider.dart';
 import 'package:latlong2/latlong.dart';
 import '../../Widgets/AccessDeniedWidget.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/ProfessionalErrorWidget.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/SafeNetworkAvatar.dart';
 import '../../main.dart';
 import '../management/BranchManagement.dart';
 import 'ManualAssignmentScreen.dart';
 import 'OrdersScreen.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../utils/responsive_helper.dart'; // ✅ Added
+import '../../utils/order_address_formatter.dart';
+import '../../utils/rider_status_utils.dart';
 import '../large/RidersScreenLarge.dart';
 import '../../constants.dart'; // OrderNumberHelper
+import '../../services/aggregators/aggregator_service.dart';
 
 class RidersScreen extends StatefulWidget {
   const RidersScreen({super.key});
@@ -46,8 +53,10 @@ class _RidersScreenState extends State<RidersScreen> {
     }
 
     // --- 2. Build Branch-Scoped Query ---
-    Query<Map<String, dynamic>> baseQuery =
-        FirebaseFirestore.instance.collection('staff').where('staffType', isEqualTo: 'driver').orderBy('name');
+    Query<Map<String, dynamic>> baseQuery = FirebaseFirestore.instance
+        .collection('staff')
+        .where('staffType', isEqualTo: 'driver')
+        .orderBy('name');
 
     // Get branch IDs properly from filter service
     // Note: We need to access branchFilter here. Since it wasn't watched in original code, we should technically check if it's available or use userScope fallback.
@@ -327,8 +336,9 @@ class _RidersScreenState extends State<RidersScreen> {
   Widget _buildEnhancedDriversList(UserScopeService userScope) {
     final branchFilter =
         Provider.of<BranchFilterService>(context); // Listen to branch changes
-    Query<Map<String, dynamic>> query =
-        FirebaseFirestore.instance.collection('staff').where('staffType', isEqualTo: 'driver');
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+        .collection('staff')
+        .where('staffType', isEqualTo: 'driver');
 
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
@@ -358,17 +368,6 @@ class _RidersScreenState extends State<RidersScreen> {
       // User with no branches - force empty result
       query =
           query.where(FieldPath.documentId, isEqualTo: 'force_empty_result');
-    }
-
-    // Apply status filters
-    if (_filterStatus == 'online') {
-      query = query.where('status', isEqualTo: 'online');
-    } else if (_filterStatus == 'offline') {
-      query = query.where('status', isEqualTo: 'offline');
-    } else if (_filterStatus == 'available') {
-      query = query.where('isAvailable', isEqualTo: true);
-    } else if (_filterStatus == 'busy') {
-      query = query.where('isAvailable', isEqualTo: false);
     }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -416,7 +415,9 @@ class _RidersScreenState extends State<RidersScreen> {
           final data = doc.data();
           final name = (data['name'] as String? ?? '').toLowerCase();
           final email = (data['email'] as String? ?? '').toLowerCase();
-          return name.contains(_searchQuery) || email.contains(_searchQuery);
+          return (name.contains(_searchQuery) ||
+                  email.contains(_searchQuery)) &&
+              RiderStatusUtils.matchesFilter(data, _filterStatus);
         }).toList();
 
         if (drivers.isEmpty && _searchQuery.isNotEmpty) {
@@ -552,12 +553,20 @@ class _AssignRiderTabBadge extends StatelessWidget {
     return StreamBuilder<QuerySnapshot>(
       stream: query.snapshots(),
       builder: (context, snapshot) {
-        final count = snapshot.data?.docs.length ?? 0;
+        final count = snapshot.data?.docs.where((doc) {
+              final data = doc.data() as Map<String, dynamic>? ?? {};
+              final aggregatorCharge =
+                  AggregatorService.calculateOrderCharge(data);
+              return !aggregatorCharge.isThirdPartyRiderFlow;
+            }).length ??
+            0;
         return Stack(
           clipBehavior: Clip.none,
           children: [
             Icon(
-              isActive ? Icons.person_pin_circle : Icons.person_pin_circle_outlined,
+              isActive
+                  ? Icons.person_pin_circle
+                  : Icons.person_pin_circle_outlined,
               color: isActive ? const Color(0xFF8AB4F8) : Colors.grey[600],
             ),
             if (count > 0)
@@ -571,7 +580,8 @@ class _AssignRiderTabBadge extends StatelessWidget {
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 1.5),
                   ),
-                  constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                  constraints:
+                      const BoxConstraints(minWidth: 18, minHeight: 18),
                   child: Text(
                     count > 9 ? '9+' : '$count',
                     style: const TextStyle(
@@ -1369,6 +1379,8 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
         return Colors.grey;
       case 'on_delivery':
         return Colors.orange;
+      case 'assigned':
+        return Colors.orange;
       case 'busy':
         return Colors.red;
       default:
@@ -1384,6 +1396,8 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
         return 'Offline';
       case 'on_delivery':
         return 'On Delivery';
+      case 'assigned':
+        return 'Assigned';
       case 'busy':
         return 'Busy';
       default:
@@ -1490,6 +1504,11 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
                             urlTemplate:
                                 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.zayka.admin',
+                            tileProvider: CancellableNetworkTileProvider(
+                                silenceExceptions: true),
+                            errorTileCallback: (tile, error, stackTrace) {
+                              debugPrint('Rider map tile failed: $error');
+                            },
                           ),
                           MarkerLayer(
                             markers: [
@@ -1584,12 +1603,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
     } catch (e) {
       if (mounted) {
         setState(() => _isActionLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        showAppErrorDialog(context, e);
       }
     }
   }
@@ -1695,11 +1709,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Failed to delete: $e'),
-              backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Failed to delete: $e'));
       }
     }
   }
@@ -1739,11 +1749,10 @@ class _DriverCard extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: ListTile(
         onTap: onTap,
-        leading: CircleAvatar(
+        leading: SafeNetworkAvatar(
+          imageUrl: profileImageUrl,
           radius: 25,
-          backgroundImage:
-              profileImageUrl.isNotEmpty ? NetworkImage(profileImageUrl) : null,
-          child: profileImageUrl.isEmpty ? const Icon(Icons.person) : null,
+          icon: Icons.person,
         ),
         title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
         subtitle: Text(email),
@@ -1946,11 +1955,9 @@ class _DriverDialogState extends State<_DriverDialog> {
     }
 
     if (_selectedBranchIds.isEmpty && !widget.userScope.isSuperAdmin) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Error: You are not assigned to any branch.'),
-          backgroundColor: Colors.red,
-        ),
+      showAppErrorDialog(
+        context,
+        Exception('You are not assigned to any branch.'),
       );
       setState(() => _isLoading = false);
       return;
@@ -1958,7 +1965,9 @@ class _DriverDialogState extends State<_DriverDialog> {
 
     try {
       final now = Timestamp.now();
-      final currentUserEmail = widget.userScope.userEmail ?? 'admin';
+      final currentUserEmail = widget.userScope.userEmail;
+      final existingAssignedOrderId =
+          _isEdit ? (widget.driverDoc!.data()!['assignedOrderId'] ?? '') : '';
 
       final driverData = {
         'name': _nameCtrl.text.trim(),
@@ -1966,7 +1975,8 @@ class _DriverDialogState extends State<_DriverDialog> {
         'phone': _phoneCtrl.text.trim(),
         'profileImageUrl': _profileImgCtrl.text.trim(),
         'status': _status,
-        'isAvailable': _isAvailable,
+        'isAvailable':
+            existingAssignedOrderId.toString().isEmpty ? _isAvailable : false,
         'isActive': _isActive,
         'branchIds': _selectedBranchIds,
         'passportNumber': _passportNumberCtrl.text.trim(),
@@ -1988,8 +1998,7 @@ class _DriverDialogState extends State<_DriverDialog> {
         'lastUpdatedBy': currentUserEmail,
 
         // Preserved fields
-        'assignedOrderId':
-            _isEdit ? widget.driverDoc!.data()!['assignedOrderId'] ?? '' : '',
+        'assignedOrderId': existingAssignedOrderId,
         'fcmToken': _isEdit ? widget.driverDoc!.data()!['fcmToken'] ?? '' : '',
         'rating': _rating,
         'ratingCount': _ratingCount,
@@ -2239,7 +2248,8 @@ class _DriverDialogState extends State<_DriverDialog> {
                           Expanded(
                             child: TextFormField(
                               controller: _vehicleNumCtrl,
-                              onChanged: (v) => _vehiclePlateNumberCtrl.text = v,
+                              onChanged: (v) =>
+                                  _vehiclePlateNumberCtrl.text = v,
                               decoration: inputDecoration.copyWith(
                                 labelText: 'Plate Number',
                                 prefixIcon: const Icon(Icons.pin,
@@ -2267,41 +2277,50 @@ class _DriverDialogState extends State<_DriverDialog> {
                               fontSize: 14,
                               color: Colors.grey[700])),
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        value: _status,
-                        decoration: inputDecoration.copyWith(
-                          labelText: 'Status',
-                          prefixIcon: const Icon(Icons.signal_wifi_4_bar,
-                              color: Color(0xFF8AB4F8)),
-                        ),
-                        items: ['online', 'offline', 'on_delivery'].map((s) {
-                          IconData icon;
-                          Color color;
-                          switch (s) {
-                            case 'online':
-                              icon = Icons.check_circle;
-                              color = Colors.green;
-                              break;
-                            case 'offline':
-                              icon = Icons.cancel;
-                              color = Colors.red;
-                              break;
-                            default:
-                              icon = Icons.delivery_dining;
-                              color = Colors.orange;
-                          }
-                          return DropdownMenuItem(
-                              value: s,
-                              child: Row(
-                                children: [
-                                  Icon(icon, color: color, size: 18),
-                                  const SizedBox(width: 8),
-                                  Text(s.replaceAll('_', ' ').toUpperCase()),
-                                ],
-                              ));
-                        }).toList(),
-                        onChanged: (v) => setState(() => _status = v!),
-                      ),
+                      Builder(builder: (context) {
+                        final statusItems = SafeDropdown.uniqueItems(
+                          ['online', 'offline', 'on_delivery'].map((s) {
+                            IconData icon;
+                            Color color;
+                            switch (s) {
+                              case 'online':
+                                icon = Icons.check_circle;
+                                color = Colors.green;
+                                break;
+                              case 'offline':
+                                icon = Icons.cancel;
+                                color = Colors.red;
+                                break;
+                              default:
+                                icon = Icons.delivery_dining;
+                                color = Colors.orange;
+                            }
+                            return DropdownMenuItem<String>(
+                                value: s,
+                                child: Row(
+                                  children: [
+                                    Icon(icon, color: color, size: 18),
+                                    const SizedBox(width: 8),
+                                    Text(s.replaceAll('_', ' ').toUpperCase()),
+                                  ],
+                                ));
+                          }),
+                        );
+                        return DropdownButtonFormField<String>(
+                          value: SafeDropdown.value(
+                            _status,
+                            statusItems,
+                            fallback: 'offline',
+                          ),
+                          decoration: inputDecoration.copyWith(
+                            labelText: 'Status',
+                            prefixIcon: const Icon(Icons.signal_wifi_4_bar,
+                                color: Color(0xFF8AB4F8)),
+                          ),
+                          items: statusItems,
+                          onChanged: (v) => setState(() => _status = v!),
+                        );
+                      }),
                       const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -2317,23 +2336,38 @@ class _DriverDialogState extends State<_DriverDialog> {
                               contentPadding: EdgeInsets.zero,
                               title: const Text('Is Active Account'),
                               value: _isActive,
-                              activeColor: Theme.of(context).colorScheme.primary,
+                              activeColor:
+                                  Theme.of(context).colorScheme.primary,
                               onChanged: (v) => setState(() => _isActive = v),
                             ),
                             const Divider(height: 1),
-                            SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('Available for Orders'),
-                              subtitle: Text(
-                                  _isAvailable
-                                      ? 'Can receive new orders'
-                                      : 'Not accepting orders',
-                                  style: TextStyle(
-                                      color: Colors.grey[600], fontSize: 12)),
-                              value: _isAvailable,
-                              activeColor: Theme.of(context).colorScheme.primary,
-                              onChanged: (v) => setState(() => _isAvailable = v),
-                            ),
+                            Builder(builder: (context) {
+                              final assignedOrderId = _isEdit
+                                  ? (widget.driverDoc!
+                                              .data()!['assignedOrderId'] ??
+                                          '')
+                                      .toString()
+                                  : '';
+                              final lockedByOrder = assignedOrderId.isNotEmpty;
+                              return SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('Available for Orders'),
+                                subtitle: Text(
+                                    lockedByOrder
+                                        ? 'Locked to active order $assignedOrderId'
+                                        : (_isAvailable
+                                            ? 'Can receive new orders'
+                                            : 'Not accepting orders'),
+                                    style: TextStyle(
+                                        color: Colors.grey[600], fontSize: 12)),
+                                value: lockedByOrder ? false : _isAvailable,
+                                activeColor:
+                                    Theme.of(context).colorScheme.primary,
+                                onChanged: lockedByOrder
+                                    ? null
+                                    : (v) => setState(() => _isAvailable = v),
+                              );
+                            }),
                           ],
                         ),
                       ),
@@ -2359,13 +2393,12 @@ class _DriverDialogState extends State<_DriverDialog> {
                             return CheckboxListTile(
                               title: Text(perm
                                   .replaceAll('can', '')
-                                  .replaceAllMapped(
-                                      RegExp(r'([A-Z])'),
+                                  .replaceAllMapped(RegExp(r'([A-Z])'),
                                       (match) => ' ${match.group(1)}')
                                   .trim()),
                               value: _permissions[perm],
-                              onChanged: (v) =>
-                                  setState(() => _permissions[perm] = v ?? false),
+                              onChanged: (v) => setState(
+                                  () => _permissions[perm] = v ?? false),
                             );
                           }).toList(),
                         ),
@@ -3021,6 +3054,11 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
                       urlTemplate:
                           'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                       userAgentPackageName: 'com.zayka.admin',
+                      tileProvider: CancellableNetworkTileProvider(
+                          silenceExceptions: true),
+                      errorTileCallback: (tile, error, stackTrace) {
+                        debugPrint('Rider tracking tile failed: $error');
+                      },
                     ),
                     MarkerLayer(
                       markers: [
@@ -3209,6 +3247,8 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
         return Colors.grey;
       case 'on_delivery':
         return Colors.orange;
+      case 'assigned':
+        return Colors.orange;
       case 'busy':
         return Colors.red;
       default:
@@ -3224,6 +3264,8 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
         return 'Offline';
       case 'on_delivery':
         return 'On Delivery';
+      case 'assigned':
+        return 'Assigned';
       case 'busy':
         return 'Busy';
       default:
@@ -3295,12 +3337,7 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
       // Close the bottom sheet
       Navigator.of(context).pop();
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error: $e'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      showAppErrorDialog(context, e);
     }
   }
 }
@@ -3572,14 +3609,8 @@ class _OrderHistoryCard extends StatelessWidget {
       rating = double.tryParse(rawRating) ?? 0.0;
     }
 
-    // ✅ Fix Delivery Address Crash (Handle Map vs String)
-    String address = 'No address';
-    final addrRaw = data['deliveryAddress'];
-    if (addrRaw is String) {
-      address = addrRaw;
-    } else if (addrRaw is Map) {
-      address = addrRaw['street']?.toString() ?? 'No address';
-    }
+    final address =
+        OrderAddressFormatter.fromOrder(data, emptyFallback: 'No address');
 
     final dateStr = timestamp != null
         ? "${timestamp.toDate().day}/${timestamp.toDate().month}/${timestamp.toDate().year}"
@@ -3619,7 +3650,8 @@ class _OrderHistoryCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       SelectableText(
-                        OrderNumberHelper.getDisplayNumber(data, orderId: orderId),
+                        OrderNumberHelper.getDisplayNumber(data,
+                            orderId: orderId),
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
@@ -3692,7 +3724,7 @@ class _OrderHistoryCard extends StatelessWidget {
             if (address != 'No address')
               Text('📍 $address',
                   style: const TextStyle(fontSize: 12),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis),
             const SizedBox(height: 8),
             Text('QAR ${totalAmount.toStringAsFixed(2)}',
@@ -3776,14 +3808,19 @@ class DriverInfo {
       phoneStr = rawPhone.toString();
     }
 
+    final effectiveAvailable = RiderStatusUtils.canReceiveOrders(data);
+    final effectiveStatus = RiderStatusUtils.hasAssignedOrder(data)
+        ? 'assigned'
+        : (data['status'] ?? 'offline').toString();
+
     return DriverInfo(
       name: (data['name'] ?? 'Unknown Driver').toString(),
       email: (data['email'] ?? '').toString(),
       phone: phoneStr,
       profileImageUrl: (data['profileImageUrl'] ?? '').toString(),
-      isAvailable: (data['isAvailable'] ?? false) == true,
+      isAvailable: effectiveAvailable,
       isActive: (data['isActive'] ?? true) == true,
-      status: (data['status'] ?? 'offline').toString(),
+      status: effectiveStatus,
       rating: (data['rating'] ?? '0').toString(),
       ratingCount: (data['ratingCount'] as num?)?.toInt() ?? 0,
       totalDeliveries: (data['totalDeliveries'] as num?)?.toInt() ?? 0,

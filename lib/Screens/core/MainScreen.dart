@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -23,15 +24,23 @@ import '../../Widgets/MyTimeClockWidget.dart';
 import '../../Widgets/ai/ask_qore_chat_sheet.dart';
 import '../expenses/ExpensesScreen.dart';
 import '../../Widgets/Authorization.dart';
+import '../../Widgets/order_cancellation_request_listener.dart';
+import '../../Widgets/AppNotificationBell.dart';
 import '../inventory/CentralKitchenScreen.dart';
 import '../../services/inventory/ck_alert_service.dart';
 import '../../services/staff/attendance_config_service.dart';
 import '../../services/staff/attendance_auto_absent_service.dart';
 import '../attendance/AttendanceScreen.dart';
+import '../management/StaffManagementScreen.dart';
+import '../payroll/PayrollScreen.dart';
+import '../large/analytics_screen_large.dart';
+import '../large/promotions_screen_large.dart';
+import '../large/customer_outreach_screen_large.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
-import '../large/analytics_screen_large.dart';
+import '../../services/aggregators/aggregator_service.dart';
 import '../../Widgets/HelpCenterDialog.dart';
+import '../../theme/app_theme_tokens.dart';
 
 // ── NEW: Helper class for Submenus ──
 class SidebarSection {
@@ -39,37 +48,6 @@ class SidebarSection {
   final IconData icon;
   final List<AppTab> tabs;
   SidebarSection(this.title, this.icon, this.tabs);
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-//  MODERN SIDEBAR — Google Dark Mode design constants
-// ═══════════════════════════════════════════════════════════════════════════
-class _SidebarColors {
-  // ── Google Dark Mode Palette ──────────────────────────────────────────────────────
-  static const Color surfaceContainerLowest = Color(0xFF202124); // Main Bg
-  static const Color surfaceContainerLow = Color(0xFF303134); // Surface / Cards
-  static const Color surfaceVariant = Color(0xFF303134); // Elevated Bg
-  static const Color outlineVariant = Color(0xFF303134); // Dividers & Borders
-  static const Color primaryText = Color(0xFFE8EAED); // Primary Text
-  static const Color secondaryText =
-      Color(0xFF9AA0A6); // Secondary Text & Icons
-  static const Color accent = Color(0xFF8AB4F8); // Accent / Primary
-  // ── Keep legacy aliases so downstream widgets compile unchanged ──────────
-  static const Color surfaceVariantLegacy = Color(0xFF303134);
-  static const Color surfaceDim = Color(0xFF1A1A1A); // Nav Bar
-  static const Color surfaceContainerHigh = Color(0xFF303134);
-  static const Color surfaceContainer = Color(0xFF303134);
-  static const Color surface = Color(0xFF202124);
-  static const Color onSurface = Color(0xFFE8EAED);
-  static const Color onSurfaceVariant = Color(0xFF9AA0A6);
-  static const Color primary = Color(0xFF8AB4F8);
-  static const Color onPrimary = Color(0xFF202124);
-  static const Color onPrimaryContainer = Color(0xFF8AB4F8);
-  static const Color primaryContainer = Color(0xFF303134);
-  static const Color error = Color(0xFFEF5350);
-  static const Color surfaceBright = Color(0xFF303134);
-  static const Color surfaceTint = Color(0xFF8AB4F8);
-  static const Color outline = Color(0xFF303134);
 }
 
 class HomeScreen extends StatefulWidget {
@@ -97,7 +75,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isCKDialogOpen = false;
 
   // ── Draggable AI Button position ──
-  final double _fabX = -1; // -1 means uninitialized; will be placed on first build
+  final double _fabX =
+      -1; // -1 means uninitialized; will be placed on first build
   final double _fabY = -1;
   final double _pointerOffsetDx = 0;
   final double _pointerOffsetDy = 0;
@@ -116,8 +95,16 @@ class _HomeScreenState extends State<HomeScreen> {
         [AppTab.kitchenDisplay, AppTab.centralKitchen]),
     SidebarSection('Supply Chain', Icons.inventory_2,
         [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
-    SidebarSection('Finance', Icons.account_balance_wallet,
-        [AppTab.expenses, AppTab.analytics]),
+    SidebarSection('Finance', Icons.account_balance_wallet, [AppTab.expenses]),
+    SidebarSection('Promotions', Icons.campaign_outlined,
+        [AppTab.promotions, AppTab.customerOutreach]),
+    SidebarSection('Reports', Icons.query_stats_rounded, [
+      AppTab.reportSales,
+      AppTab.reportFinance,
+      AppTab.reportOperations,
+    ]),
+    SidebarSection('Human Resources', Icons.people_alt_outlined,
+        [AppTab.staffManagement, AppTab.attendance, AppTab.payroll]),
   ];
 
   BranchFilterService get branchFilter =>
@@ -229,9 +216,9 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManagePurchases,
           screen: const PurchaseOrdersScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.shopping_cart_outlined),
-            activeIcon: Icon(Icons.shopping_cart),
-            label: 'Purchases',
+            icon: Icon(Icons.shopping_bag_outlined),
+            activeIcon: Icon(Icons.shopping_bag),
+            label: 'Procurement',
           ),
         ),
         AppTab.riders: AppScreen(
@@ -294,6 +281,62 @@ class _HomeScreenState extends State<HomeScreen> {
             label: 'Expenses',
           ),
         ),
+        AppTab.promotions: AppScreen(
+          tab: AppTab.promotions,
+          permissionKey: Permissions.canManageCoupons,
+          screen: const PromotionsScreenLarge(),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.local_offer_outlined),
+            activeIcon: Icon(Icons.local_offer),
+            label: 'Promotions',
+          ),
+        ),
+        AppTab.customerOutreach: AppScreen(
+          tab: AppTab.customerOutreach,
+          permissionKey: Permissions.canManageCoupons,
+          screen: const CustomerOutreachScreenLarge(),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.mark_email_unread_outlined),
+            activeIcon: Icon(Icons.mark_email_unread),
+            label: 'Customer Outreach',
+          ),
+        ),
+        AppTab.reportSales: AppScreen(
+          tab: AppTab.reportSales,
+          permissionKey: Permissions.canViewDashboard,
+          screen: const AnalyticsScreenLarge(
+            reportView: AnalyticsReportView.sales,
+          ),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.bar_chart_outlined),
+            activeIcon: Icon(Icons.bar_chart),
+            label: 'Sales Report',
+          ),
+        ),
+        AppTab.reportFinance: AppScreen(
+          tab: AppTab.reportFinance,
+          permissionKey: Permissions.canViewDashboard,
+          screen: const AnalyticsScreenLarge(
+            reportView: AnalyticsReportView.finance,
+          ),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.account_balance_outlined),
+            activeIcon: Icon(Icons.account_balance),
+            label: 'Finance Report',
+          ),
+        ),
+        AppTab.reportOperations: AppScreen(
+          tab: AppTab.reportOperations,
+          permissionKey: Permissions.canViewDashboard,
+          screen: const AnalyticsScreenLarge(
+            reportView: AnalyticsReportView.operations,
+          ),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.insights_outlined),
+            activeIcon: Icon(Icons.insights),
+            label: 'Operations Report',
+          ),
+        ),
         AppTab.centralKitchen: AppScreen(
           tab: AppTab.centralKitchen,
           permissionKey: Permissions.canManageCentralKitchen,
@@ -312,6 +355,26 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.fingerprint_outlined),
             activeIcon: Icon(Icons.fingerprint),
             label: 'Attendance',
+          ),
+        ),
+        AppTab.staffManagement: AppScreen(
+          tab: AppTab.staffManagement,
+          permissionKey: Permissions.canManageStaff,
+          screen: const StaffManagementScreen(embedded: true),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.groups_2_outlined),
+            activeIcon: Icon(Icons.groups_2),
+            label: 'Staff Management',
+          ),
+        ),
+        AppTab.payroll: AppScreen(
+          tab: AppTab.payroll,
+          permissionKey: Permissions.canManagePayroll,
+          screen: const PayrollScreen(),
+          navItem: const BottomNavigationBarItem(
+            icon: Icon(Icons.payments_outlined),
+            activeIcon: Icon(Icons.payments),
+            label: 'Payroll',
           ),
         ),
       }; // end _allScreens
@@ -334,8 +397,13 @@ class _HomeScreenState extends State<HomeScreen> {
         '${userScope.can(Permissions.canManagePOS)}'
         '${userScope.can(Permissions.canViewKitchenDisplay)}'
         '${userScope.can(Permissions.canManageExpenses)}'
+        '${userScope.can(Permissions.canManageCoupons)}'
+        '${userScope.can(Permissions.canViewAnalytics)}'
+        '${userScope.can(Permissions.canManageAnalytics)}'
         '${userScope.can(Permissions.canManageCentralKitchen)}'
+        '${userScope.can(Permissions.canManageStaff)}'
         '${userScope.can(Permissions.canManageAttendance)}'
+        '${userScope.can(Permissions.canManagePayroll)}'
         '${ResponsiveHelper.isMobile(context)}';
 
     final needsRebuild = _screens.isEmpty ||
@@ -403,7 +471,9 @@ class _HomeScreenState extends State<HomeScreen> {
               );
             },
             style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF8AB4F8)),
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+            ),
             child: const Text('Extend Time'),
           ),
         ],
@@ -413,8 +483,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildRestaurantToggle(RestaurantStatusService statusService) {
     final userScope = context.read<UserScopeService>();
-    final hasMultipleBranches =
-        userScope.isSuperAdmin && userScope.branchIds.length > 1;
+    final hasMultipleBranches = userScope.branchIds.length > 1;
 
     return Stack(
       alignment: Alignment.center,
@@ -427,12 +496,14 @@ class _HomeScreenState extends State<HomeScreen> {
               color: Colors.grey[200],
               borderRadius: BorderRadius.circular(15),
             ),
-            child: const Center(
+            child: Center(
               child: SizedBox(
                 width: 20,
                 height: 20,
                 child: CircularProgressIndicator(
-                    strokeWidth: 2, color: Color(0xFF8AB4F8)),
+                  strokeWidth: 2,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
               ),
             ),
           )
@@ -533,7 +604,9 @@ class _HomeScreenState extends State<HomeScreen> {
               icon: const Icon(Icons.edit_calendar, size: 16),
               label: const Text('Update Timings'),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF8AB4F8)),
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              ),
             ),
           ],
         ),
@@ -634,11 +707,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 }
               } catch (e) {
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('❌ Failed to update restaurant status: $e'),
-                      backgroundColor: Colors.red,
-                    ),
+                  showAppErrorDialog(
+                    context,
+                    Exception('Failed to update restaurant status: $e'),
                   );
                 }
               }
@@ -694,11 +765,32 @@ class _HomeScreenState extends State<HomeScreen> {
     if (userScope.can(Permissions.canManageExpenses)) {
       allowedScreens.add(_allScreens[AppTab.expenses]!);
     }
+    if (_canAccessTab(AppTab.promotions, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.promotions]!);
+    }
+    if (_canAccessTab(AppTab.customerOutreach, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.customerOutreach]!);
+    }
+    if (_canAccessTab(AppTab.reportSales, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.reportSales]!);
+    }
+    if (_canAccessTab(AppTab.reportFinance, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.reportFinance]!);
+    }
+    if (_canAccessTab(AppTab.reportOperations, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.reportOperations]!);
+    }
     if (userScope.can(Permissions.canManageCentralKitchen)) {
       allowedScreens.add(_allScreens[AppTab.centralKitchen]!);
     }
-    if (userScope.can(Permissions.canManageAttendance)) {
+    if (_canAccessTab(AppTab.staffManagement, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.staffManagement]!);
+    }
+    if (_canAccessTab(AppTab.attendance, userScope)) {
       allowedScreens.add(_allScreens[AppTab.attendance]!);
+    }
+    if (_canAccessTab(AppTab.payroll, userScope)) {
+      allowedScreens.add(_allScreens[AppTab.payroll]!);
     }
 
     if (mounted) {
@@ -710,6 +802,29 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         _isBuildingNavItems = false;
       });
+    }
+  }
+
+  bool _canAccessTab(AppTab tab, UserScopeService userScope) {
+    final screenConfig = _allScreens[tab];
+    if (screenConfig == null) return false;
+
+    switch (tab) {
+      case AppTab.staffManagement:
+        return userScope.isSuperAdmin &&
+            userScope.can(Permissions.canManageStaff);
+      case AppTab.manualAssignment:
+        return !ResponsiveHelper.isMobile(context) &&
+            userScope.can(Permissions.canManageManualAssignment);
+      case AppTab.reportSales:
+      case AppTab.reportFinance:
+      case AppTab.reportOperations:
+        return userScope.isSuperAdmin ||
+            userScope.can(Permissions.canManageAnalytics) ||
+            userScope.can(Permissions.canViewAnalytics) ||
+            userScope.can(Permissions.canViewDashboard);
+      default:
+        return userScope.can(screenConfig.permissionKey);
     }
   }
 
@@ -752,10 +867,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final userScope = context.watch<UserScopeService>();
     final statusService = context.watch<RestaurantStatusService>();
     final timeUntilClose = statusService.timeUntilClose;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final appColors = context.appColors;
 
     final bool isMobile = ResponsiveHelper.isMobile(context);
 
@@ -767,8 +882,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
 
     if (_navItems.isEmpty || _screens.isEmpty) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
+      return const OrderCancellationRequestListener(
+        child: Scaffold(
+          body: Center(child: CircularProgressIndicator()),
+        ),
       );
     }
 
@@ -812,60 +929,23 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (!isMobile) {
-      final Color cardBg = isDark
-          ? const Color(0xFF303134) // Google Surface
-          : Colors.white;
-      final Color glassBorder = isDark
-          ? const Color(0xFF3C4043).withOpacity(0.5) // Google Outline
-          : Colors.black.withOpacity(0.06);
+      final colors = context.appColors;
+      final Color cardBg = colors.surface;
+      final Color glassBorder = colors.border;
 
-      return Scaffold(
-        backgroundColor:
-            isDark ? const Color(0xFF202124) : const Color(0xFFF3F4F6),
-        body: Row(
-          children: [
-            _buildSidebar(context),
-            Expanded(
-              child: Column(
-                children: [
-                  Container(
-                    margin:
-                        const EdgeInsets.only(top: 16, right: 16, bottom: 8),
-                    height: hasBottomRow ? 140 : 80,
-                    decoration: BoxDecoration(
-                      color: cardBg,
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(
-                        color: glassBorder, // Removed the harsh black border
-                        width: 1,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: isDark
-                              ? Colors.black.withOpacity(0.4)
-                              : Colors.black.withOpacity(0.06),
-                          blurRadius: 32,
-                          spreadRadius: -4,
-                          offset: const Offset(0, 12),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(24),
-                      child: PreferredSize(
-                        preferredSize: Size.fromHeight(hasBottomRow ? 140 : 80),
-                        child: _buildAppBar(
-                          appBarTitle,
-                          statusService,
-                          isMobile: false,
-                          backgroundColor: Colors.transparent,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Container(
-                      margin: const EdgeInsets.only(right: 16, bottom: 16),
+      return OrderCancellationRequestListener(
+        child: Scaffold(
+          backgroundColor: colors.pageBackground,
+          body: Row(
+            children: [
+              _buildSidebar(context),
+              Expanded(
+                child: Column(
+                  children: [
+                    Container(
+                      margin:
+                          const EdgeInsets.only(top: 16, right: 16, bottom: 8),
+                      height: hasBottomRow ? 140 : 80,
                       decoration: BoxDecoration(
                         color: cardBg,
                         borderRadius: BorderRadius.circular(24),
@@ -875,9 +955,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: isDark
-                                ? Colors.black.withOpacity(0.4)
-                                : Colors.black.withOpacity(0.06),
+                            color: colors.shadow,
                             blurRadius: 32,
                             spreadRadius: -4,
                             offset: const Offset(0, 12),
@@ -886,131 +964,167 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(24),
-                        child: Theme(
-                          data: Theme.of(context).copyWith(
-                            scaffoldBackgroundColor: Colors.transparent,
+                        child: PreferredSize(
+                          preferredSize:
+                              Size.fromHeight(hasBottomRow ? 140 : 80),
+                          child: _buildAppBar(
+                            appBarTitle,
+                            statusService,
+                            isMobile: false,
+                            backgroundColor: Colors.transparent,
                           ),
-                          child: mainBody,
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    Expanded(
+                      child: Container(
+                        margin: const EdgeInsets.only(right: 16, bottom: 16),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color:
+                                glassBorder, // Removed the harsh black border
+                            width: 1,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: colors.shadow,
+                              blurRadius: 32,
+                              spreadRadius: -4,
+                              offset: const Offset(0, 12),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(24),
+                          child: Theme(
+                            data: Theme.of(context).copyWith(
+                              scaffoldBackgroundColor: Colors.transparent,
+                            ),
+                            child: mainBody,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
 
-    return Scaffold(
-      appBar: _buildAppBar(appBarTitle, statusService),
-      body: Stack(
-        children: [
-          Column(
-            children: [
-              Expanded(child: mainBody),
-            ],
-          ),
+    return OrderCancellationRequestListener(
+      child: Scaffold(
+        appBar: _buildAppBar(appBarTitle, statusService),
+        body: Stack(
+          children: [
+            Column(
+              children: [
+                Expanded(child: mainBody),
+              ],
+            ),
 
-          // ── UPGRADED MOBILE UI: Floating Circular Capsule Dock ──
-          Positioned(
-            bottom: 24,
-            left: 16,
-            right: 16,
-            child: SafeArea(
-              child: Container(
-                height: 70,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? _SidebarColors.surfaceContainerLow
-                      : Colors.white.withOpacity(0.9),
-                  borderRadius:
-                      BorderRadius.circular(35), // Heavy circular pill shape
-                  border: Border.all(
-                    color: isDark
-                        ? Colors.white.withOpacity(0.1)
-                        : Colors.black.withOpacity(0.05),
-                    width: 1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.15),
-                      blurRadius: 20,
-                      offset: const Offset(0, 10),
+            // ── UPGRADED MOBILE UI: Floating Circular Capsule Dock ──
+            Positioned(
+              bottom: 24,
+              left: 16,
+              right: 16,
+              child: SafeArea(
+                child: Container(
+                  height: 70,
+                  decoration: BoxDecoration(
+                    color:
+                        appColors.surface.withValues(alpha: isDark ? 1 : 0.92),
+                    borderRadius:
+                        BorderRadius.circular(35), // Heavy circular pill shape
+                    border: Border.all(
+                      color: isDark
+                          ? appColors.border
+                          : appColors.border.withValues(alpha: 0.8),
+                      width: 1,
                     ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(35),
-                  child: BackdropFilter(
-                    filter: ColorFilter.mode(
-                        isDark ? Colors.black26 : Colors.white10,
-                        BlendMode.srcOver),
-                    child: ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      itemCount: _navItems.length,
-                      itemBuilder: (context, index) {
-                        final item = _navItems[index];
-                        final isSelected = _currentIndex == index;
-                        final activeColor = isDark
-                            ? const Color(0xFF8AB4F8)
-                            : const Color(0xFF8AB4F8);
+                    boxShadow: [
+                      BoxShadow(
+                        color: appColors.shadow,
+                        blurRadius: 20,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(35),
+                    child: BackdropFilter(
+                      filter: ColorFilter.mode(
+                          isDark ? Colors.black26 : Colors.white10,
+                          BlendMode.srcOver),
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        itemCount: _navItems.length,
+                        itemBuilder: (context, index) {
+                          final item = _navItems[index];
+                          final isSelected = _currentIndex == index;
+                          final activeColor = appColors.primary;
 
-                        return GestureDetector(
-                          onTap: () {
-                            context.read<GlobalSearchService>().clearQuery();
-                            setState(() => _currentIndex = index);
-                          },
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 250),
-                            margin: const EdgeInsets.symmetric(
-                                horizontal: 4, vertical: 8),
-                            padding: EdgeInsets.symmetric(
-                                horizontal: isSelected ? 20 : 16, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? activeColor.withOpacity(0.15)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(25),
-                            ),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                IconTheme(
-                                  data: IconThemeData(
-                                    color: isSelected
-                                        ? activeColor
-                                        : Colors.grey.shade500,
-                                    size: isSelected ? 24 : 22,
-                                  ),
-                                  child:
-                                      isSelected ? item.activeIcon : item.icon,
-                                ),
-                                if (isSelected) ...[
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    item.label ?? '',
-                                    style: TextStyle(
-                                      color: activeColor,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
+                          return GestureDetector(
+                            onTap: () {
+                              context.read<GlobalSearchService>().clearQuery();
+                              setState(() => _currentIndex = index);
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 250),
+                              margin: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 8),
+                              padding: EdgeInsets.symmetric(
+                                  horizontal: isSelected ? 20 : 16,
+                                  vertical: 8),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? activeColor.withOpacity(0.15)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(25),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  IconTheme(
+                                    data: IconThemeData(
+                                      color: isSelected
+                                          ? activeColor
+                                          : Colors.grey.shade500,
+                                      size: isSelected ? 24 : 22,
                                     ),
+                                    child: isSelected
+                                        ? item.activeIcon
+                                        : item.icon,
                                   ),
-                                ]
-                              ],
+                                  if (isSelected) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      item.label ?? '',
+                                      style: TextStyle(
+                                        color: activeColor,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ]
+                                ],
+                              ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1018,10 +1132,46 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildGlobalBranchSelector() {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final showSelector =
-        userScope.isSuperAdmin && userScope.branchIds.length > 1;
+    final branchIds = userScope.branchIds.toSet().toList();
+    final effectiveBranchId = branchFilter.effectiveSelectedBranchId(branchIds);
+    final showSelector = branchIds.length > 1;
 
-    if (!showSelector) return const SizedBox.shrink();
+    if (branchIds.isEmpty) return const SizedBox.shrink();
+    branchFilter.loadBranchNames(branchIds);
+
+    if (!showSelector && effectiveBranchId != null) {
+      return Container(
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.store,
+                size: 16, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 120),
+              child: Text(
+                branchFilter.getBranchName(effectiveBranchId),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 4),
@@ -1046,10 +1196,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 120),
                 child: Text(
-                  branchFilter.selectedBranchId == null
+                  effectiveBranchId == null
                       ? 'All Branches'
-                      : branchFilter
-                          .getBranchName(branchFilter.selectedBranchId!),
+                      : branchFilter.getBranchName(effectiveBranchId),
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.primary,
                     fontWeight: FontWeight.w600,
@@ -1084,7 +1233,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const PopupMenuDivider(),
-          ...userScope.branchIds.map((branchId) => PopupMenuItem<String>(
+          ...branchIds.map((branchId) => PopupMenuItem<String>(
                 value: branchId,
                 child: Row(
                   children: [
@@ -1129,8 +1278,8 @@ class _HomeScreenState extends State<HomeScreen> {
         return 'Monitor stock levels, waste, and stocktakes';
       case 'Orders':
         return 'Monitor and manage real-time customer orders';
-      case 'Purchases':
-        return 'Create and manage purchase orders and suppliers';
+      case 'Procurement':
+        return 'Manage purchase requests, orders, receiving, and suppliers';
       case 'Riders':
         return 'Track rider locations and delivery performance';
       case 'Assignments':
@@ -1139,10 +1288,24 @@ class _HomeScreenState extends State<HomeScreen> {
         return 'Manage your procurement network and vendors';
       case 'Expenses':
         return 'Track and categorize business expenses';
+      case 'Promotions':
+        return 'Manage coupons, offers, combos, and campaign performance';
+      case 'Customer Outreach':
+        return 'Build customer audiences for WhatsApp, SMS, and email campaigns';
+      case 'Sales Report':
+        return 'Sales, channels, aggregators, customer behavior, and order trends';
+      case 'Finance Report':
+        return 'Profit and loss, food cost, cashflow, payroll, and deductions';
+      case 'Operations Report':
+        return 'Live order flow, staff attendance, riders, and service quality';
       case 'Central Kitchen':
         return 'Manage global production and distribution';
+      case 'Staff Management':
+        return 'Manage staff profiles, roles, shifts, and access';
       case 'Attendance':
         return 'Employee clock-in and attendance records';
+      case 'Payroll':
+        return 'Run payroll, review history, and manage pay rules';
       default:
         return '';
     }
@@ -1156,6 +1319,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required BuildContext context,
     bool filled = false,
   }) {
+    final colors = context.appColors;
     return Padding(
       padding: const EdgeInsets.only(right: 12),
       child: filled
@@ -1177,8 +1341,9 @@ class _HomeScreenState extends State<HomeScreen> {
               icon: Icon(icon, size: 18),
               label: Text(label),
               style: OutlinedButton.styleFrom(
-                foregroundColor: Theme.of(context).textTheme.bodyLarge?.color,
-                side: BorderSide(color: Theme.of(context).dividerColor),
+                foregroundColor: primary,
+                backgroundColor: primary.withValues(alpha: 0.08),
+                side: BorderSide(color: colors.border),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 shape: RoundedRectangleBorder(
@@ -1193,6 +1358,7 @@ class _HomeScreenState extends State<HomeScreen> {
       required BuildContext context,
       double width = 300}) {
     final searchService = context.watch<GlobalSearchService>();
+    final colors = context.appColors;
     return Container(
       width: width,
       margin: const EdgeInsets.only(right: 16),
@@ -1200,12 +1366,9 @@ class _HomeScreenState extends State<HomeScreen> {
         onChanged: (v) => searchService.updateQuery(v.trim().toLowerCase()),
         decoration: InputDecoration(
           hintText: hint,
-          prefixIcon: Icon(Icons.search,
-              color: Theme.of(context).disabledColor, size: 18),
+          prefixIcon: Icon(Icons.search, color: colors.textMuted, size: 18),
           filled: true,
-          fillColor: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.05)
-              : const Color(0xFFF1F5F9),
+          fillColor: colors.surfaceSubtle,
           border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
               borderSide: BorderSide.none),
@@ -1213,7 +1376,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
           isDense: true,
         ),
-        style: const TextStyle(fontSize: 14),
+        style: TextStyle(fontSize: 14, color: colors.textPrimary),
       ),
     );
   }
@@ -1256,9 +1419,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 preSelectedSections: {'attendance'}),
           ),
         ];
+      case 'Payroll':
+        return [];
       default:
         return [];
     }
+  }
+
+  void _handleAppNotificationNavigation(String routeKey, String entityId) {
+    final normalized = routeKey.trim().toLowerCase();
+    final targetTab = switch (normalized) {
+      'inventory' || 'inventory_menu_items' || 'menu_items' => AppTab.inventory,
+      'central_kitchen' || 'stock_transfer' => AppTab.centralKitchen,
+      'attendance' || 'hr' => AppTab.attendance,
+      'orders' || 'order' => AppTab.orders,
+      'pos' || 'floor_plan' => AppTab.pos,
+      'kds' || 'kitchen_display' => AppTab.kitchenDisplay,
+      _ => AppTab.dashboard,
+    };
+    final screen = _allScreens[targetTab]?.screen;
+    if (screen == null) return;
+    final index = _screens.indexOf(screen);
+    if (index < 0) return;
+    context.read<GlobalSearchService>().clearQuery();
+    setState(() => _currentIndex = index);
   }
 
   PreferredSizeWidget _buildAppBar(
@@ -1270,6 +1454,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final subtitle = _getScreenSubtitle(appBarTitle);
     final pageActions = _getScreenActions(appBarTitle, context);
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
+    final colors = context.appColors;
+    final primary = colors.primary;
 
     return AppBar(
       toolbarHeight: isMobile ? kToolbarHeight : 80,
@@ -1286,10 +1472,10 @@ class _HomeScreenState extends State<HomeScreen> {
           Text(
             appBarTitle == 'Dashboard' ? 'Dashboard Overview' : appBarTitle,
             style: TextStyle(
-              color: Theme.of(context).colorScheme.primary,
+              color: primary,
               fontWeight: FontWeight.bold,
               fontSize: isMobile ? 20 : 26,
-              letterSpacing: -0.5,
+              letterSpacing: 0,
             ),
           ),
           if (!isMobile && subtitle.isNotEmpty)
@@ -1299,7 +1485,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 subtitle,
                 style: TextStyle(
                   fontSize: 14,
-                  color: Colors.grey.shade500,
+                  color: colors.textMuted,
                   fontWeight: FontWeight.normal,
                 ),
               ),
@@ -1310,11 +1496,17 @@ class _HomeScreenState extends State<HomeScreen> {
         if (appBarTitle == 'Dashboard' ||
             appBarTitle == 'Inventory' ||
             appBarTitle == 'Orders' ||
-            appBarTitle == 'Purchases' ||
+            appBarTitle == 'Procurement' ||
             appBarTitle == 'Riders' ||
             appBarTitle == 'Assignments' ||
             appBarTitle == 'Suppliers' ||
             appBarTitle == 'Expenses' ||
+            appBarTitle == 'Analytics' ||
+            appBarTitle == 'Sales Report' ||
+            appBarTitle == 'Finance Report' ||
+            appBarTitle == 'Operations Report' ||
+            appBarTitle == 'Promotions' ||
+            appBarTitle == 'Customer Outreach' ||
             appBarTitle == 'Central Kitchen') ...[
           if (appBarTitle == 'Dashboard')
             TextButton.icon(
@@ -1391,13 +1583,13 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ],
-          if (appBarTitle == 'Purchases') ...[
+          if (appBarTitle == 'Procurement') ...[
             if (!isMobile)
               _buildAppBarSearch(
-                  hint: 'Search PO #, supplier...', context: context),
+                  hint: 'Search request, PO #, supplier...', context: context),
             _buildAppBarButton(
               icon: Icons.add,
-              label: 'New Order',
+              label: 'New Procurement',
               filled: true,
               onTap: () =>
                   actionService.triggerAction(ScreenAction.newPurchaseOrder),
@@ -1426,7 +1618,9 @@ class _HomeScreenState extends State<HomeScreen> {
           if (appBarTitle == 'Suppliers') ...[
             if (!isMobile)
               _buildAppBarSearch(
-                  hint: 'Search Suppliers...', width: 200, context: context),
+                  hint: 'Search supplier or ingredient...',
+                  width: 260,
+                  context: context),
             _buildAppBarButton(
               icon: Icons.upload_file_rounded,
               label: 'Import',
@@ -1448,6 +1642,23 @@ class _HomeScreenState extends State<HomeScreen> {
           if (appBarTitle == 'Expenses') ...[
             if (!isMobile)
               _buildAppBarSearch(hint: 'Search expenses...', context: context),
+            TextButton.icon(
+              onPressed: () => ExportReportDialog.show(context,
+                  preSelectedSections: {'expense_summary', 'cash_flow'}),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
             _buildAppBarButton(
               icon: Icons.settings,
               label: 'Budgets',
@@ -1464,6 +1675,51 @@ class _HomeScreenState extends State<HomeScreen> {
               context: context,
             ),
           ],
+          if (appBarTitle == 'Promotions') ...[
+            TextButton.icon(
+              onPressed: () =>
+                  ExportReportDialog.show(context, preSelectedSections: {
+                'promotions_performance',
+                'customer_summary',
+              }),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export Promotions',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          ],
+          if (appBarTitle == 'Customer Outreach') ...[
+            TextButton.icon(
+              onPressed: () =>
+                  ExportReportDialog.show(context, preSelectedSections: {
+                'customer_summary',
+                'promotions_performance',
+                'order_details',
+              }),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export Customers',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          ],
           if (appBarTitle == 'Central Kitchen') ...[
             if (!isMobile)
               _buildAppBarSearch(hint: 'Search transfers...', context: context),
@@ -1477,6 +1733,49 @@ class _HomeScreenState extends State<HomeScreen> {
               context: context,
             ),
           ],
+          if (appBarTitle == 'Analytics' ||
+              appBarTitle == 'Sales Report' ||
+              appBarTitle == 'Finance Report' ||
+              appBarTitle == 'Operations Report') ...[
+            TextButton.icon(
+              onPressed: () => ExportReportDialog.show(
+                context,
+                preSelectedSections: {
+                  if (appBarTitle == 'Sales Report') ...{
+                    'sales_summary',
+                    'revenue_by_source',
+                    'aggregator_summary',
+                    'item_wise_sales',
+                    'supplier_summary',
+                  } else if (appBarTitle == 'Finance Report') ...{
+                    'cash_flow',
+                    'balance_sheet',
+                    'expense_summary',
+                    'payroll_summary',
+                    'profit_margin',
+                    'supplier_summary',
+                  } else if (appBarTitle == 'Operations Report') ...{
+                    'order_details',
+                    'staff_summary',
+                    'ck_transfers',
+                  }
+                },
+              ),
+              icon: Icon(Icons.download_rounded,
+                  color: Theme.of(context).colorScheme.primary, size: 20),
+              label: Text(
+                'Export Report',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+            ),
+          ],
           Container(
             height: 24,
             width: 1,
@@ -1484,6 +1783,10 @@ class _HomeScreenState extends State<HomeScreen> {
             color: Theme.of(context).dividerColor,
           ),
         ],
+        if (!isMobile)
+          AppNotificationBell(
+            onNavigate: _handleAppNotificationNavigation,
+          ),
         IconButton(
           tooltip: 'Ask Qore AI',
           onPressed: () => AskQoreChatSheet.show(context),
@@ -1496,35 +1799,41 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 8.0),
           child: Row(
             children: [
-              if (branchFilter.selectedBranchId == null)
+              if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) ==
+                  null)
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                    color: Theme.of(context)
+                        .colorScheme
+                        .primary
+                        .withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: const Color(0xFF8AB4F8),
+                      color: Theme.of(context).colorScheme.primary,
                       width: 1,
                     ),
                   ),
-                  child: const Text(
+                  child: Text(
                     "ALL BRANCHES",
                     style: TextStyle(
-                      color: Color(0xFF8AB4F8),
+                      color: Theme.of(context).colorScheme.primary,
                       fontWeight: FontWeight.bold,
                       fontSize: 10,
                     ),
                   ),
                 )
               else if (statusService.isLoading)
-                const Padding(
-                  padding: EdgeInsets.only(right: 8),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
                   child: SizedBox(
                     width: 14,
                     height: 14,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Color(0xFF8AB4F8)),
+                      strokeWidth: 2,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
                   ),
                 )
               else
@@ -1551,7 +1860,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               const SizedBox(width: 8),
-              if (branchFilter.selectedBranchId != null)
+              if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) !=
+                  null)
                 _buildRestaurantToggle(statusService),
               const SizedBox(width: 8),
             ],
@@ -1593,14 +1903,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final userScope = context.watch<UserScopeService>();
     final authService = context.read<AuthService>();
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
 
-    final Color sidebarBg = isDark
-        ? const Color(0xFF303134) // Google Surface
-        : Colors.white;
-
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.5) // Match SettingsScreenLarge
-        : Colors.black.withOpacity(0.06); // Soft premium border
+    final Color sidebarBg = colors.surface;
+    final Color glassBorder = colors.border;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
@@ -1616,9 +1922,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         boxShadow: [
           BoxShadow(
-            color: isDark
-                ? Colors.black.withOpacity(0.4)
-                : Colors.black.withOpacity(0.06),
+            color: colors.shadow,
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -1628,58 +1932,53 @@ class _HomeScreenState extends State<HomeScreen> {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),
         child: Column(
-            children: [
-              _buildModernSidebarHeader(isDark),
-              const Divider(
-                  height: 1,
-                  color: _SidebarColors.outlineVariant,
-                  thickness: 0.5),
-              Expanded(
-                child: ListView.builder(
-                  padding: EdgeInsets.symmetric(
-                    vertical: 16,
-                    horizontal: _isSidebarCollapsed ? 0 : 16,
-                  ),
-                  itemCount: _menuLayout.length,
-                  itemBuilder: (context, index) {
-                    final node = _menuLayout[index];
-
-                    if (node is AppTab) {
-                      final screenConfig = _allScreens[node];
-                      if (screenConfig == null) return const SizedBox.shrink();
-
-                      if (!userScope.can(screenConfig.permissionKey)) {
-                        return const SizedBox.shrink();
-                      }
-
-                      final actualIndex = _screens.indexOf(screenConfig.screen);
-                      if (actualIndex == -1) return const SizedBox.shrink();
-
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: _buildModernSidebarItem(screenConfig.navItem,
-                            _currentIndex == actualIndex, actualIndex, isDark),
-                      );
-                    } else if (node is SidebarSection) {
-                      return _buildExpandableSection(node, userScope, isDark);
-                    }
-                    return const SizedBox.shrink();
-                  },
+          children: [
+            _buildModernSidebarHeader(isDark),
+            Divider(height: 1, color: colors.border, thickness: 0.5),
+            Expanded(
+              child: ListView.builder(
+                padding: EdgeInsets.symmetric(
+                  vertical: 16,
+                  horizontal: _isSidebarCollapsed ? 0 : 16,
                 ),
+                itemCount: _menuLayout.length,
+                itemBuilder: (context, index) {
+                  final node = _menuLayout[index];
+
+                  if (node is AppTab) {
+                    final screenConfig = _allScreens[node];
+                    if (screenConfig == null) return const SizedBox.shrink();
+
+                    if (!_canAccessTab(node, userScope)) {
+                      return const SizedBox.shrink();
+                    }
+
+                    final actualIndex = _screens.indexOf(screenConfig.screen);
+                    if (actualIndex == -1) return const SizedBox.shrink();
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _buildModernSidebarItem(screenConfig.navItem,
+                          _currentIndex == actualIndex, actualIndex, isDark),
+                    );
+                  } else if (node is SidebarSection) {
+                    return _buildExpandableSection(node, userScope, isDark);
+                  }
+                  return const SizedBox.shrink();
+                },
               ),
-              _buildModernSettingsItem(isDark),
-              const Divider(
-                  height: 1,
-                  color: _SidebarColors.outlineVariant,
-                  thickness: 0.5),
-              _buildModernSidebarFooter(isDark, userScope, authService),
-            ],
-          ),
+            ),
+            _buildModernSettingsItem(isDark),
+            Divider(height: 1, color: colors.border, thickness: 0.5),
+            _buildModernSidebarFooter(isDark, userScope, authService),
+          ],
         ),
+      ),
     );
   }
 
   Widget _buildModernSidebarHeader(bool isDark) {
+    final colors = context.appColors;
     return Container(
       height: 80,
       padding: EdgeInsets.symmetric(
@@ -1703,16 +2002,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
                     gradient: LinearGradient(
-                      colors: isDark
-                          ? [const Color(0xFF8AB4F8), const Color(0xFF4285F4)]
-                          : [
-                              Theme.of(context).colorScheme.primary.withOpacity(0.7),
-                              Theme.of(context).colorScheme.primary
-                            ],
+                      colors: [
+                        colors.primary.withValues(alpha: 0.7),
+                        colors.primary,
+                      ],
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: const Color(0xFF8AB4F8).withOpacity(0.3),
+                        color: colors.primary.withValues(alpha: 0.3),
                         blurRadius: 8,
                         offset: const Offset(0, 2),
                       ),
@@ -1738,7 +2035,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontSize: 24,
                           fontWeight: FontWeight.w600,
                           letterSpacing: -1,
-                          color: isDark ? Colors.white : Colors.black,
+                          color: colors.textPrimary,
                         ),
                       ),
                       Text(
@@ -1747,9 +2044,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 2,
-                          color: isDark
-                              ? const Color(0xFFA1A1A1)
-                              : Colors.grey.shade600,
+                          color: colors.textMuted,
                         ),
                       ),
                     ],
@@ -1764,12 +2059,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
                       gradient: LinearGradient(
-                        colors: isDark
-                            ? [const Color(0xFF8AB4F8), const Color(0xFF4285F4)]
-                            : [
-                                Theme.of(context).colorScheme.primary.withOpacity(0.7),
-                                Theme.of(context).colorScheme.primary
-                              ],
+                        colors: [
+                          colors.primary.withValues(alpha: 0.7),
+                          colors.primary,
+                        ],
                       ),
                     ),
                     child: ClipRRect(
@@ -1788,9 +2081,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       () => _isSidebarCollapsed = !_isSidebarCollapsed),
                   icon: Icon(
                     _isSidebarCollapsed ? Icons.menu : Icons.menu_open,
-                    color: isDark
-                        ? const Color(0xFFA1A1A1)
-                        : const Color(0xFF8AB4F8),
+                    color: isDark ? colors.textMuted : colors.primary,
                     size: 22,
                   ),
                   tooltip: _isSidebarCollapsed ? 'Expand' : 'Collapse',
@@ -1810,7 +2101,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final permittedTabs = section.tabs.where((t) {
       final config = _allScreens[t];
       return config != null &&
-          userScope.can(config.permissionKey) &&
+          _canAccessTab(t, userScope) &&
           _screens.contains(config.screen);
     }).toList();
 
@@ -1827,9 +2118,9 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    final Color parentColor = hasActiveChild
-        ? (isDark ? const Color(0xFF8AB4F8) : Theme.of(context).colorScheme.primary)
-        : (isDark ? Colors.white : Colors.black87);
+    final colors = context.appColors;
+    final Color parentColor =
+        hasActiveChild ? colors.primary : colors.textPrimary;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1856,14 +2147,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   : MainAxisAlignment.start,
               children: [
                 Icon(section.icon,
-                    size: 20, color: parentColor.withOpacity(0.8)),
+                    size: 20, color: parentColor.withValues(alpha: 0.8)),
                 if (!_isSidebarCollapsed) ...[
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       section.title.toUpperCase(),
                       style: TextStyle(
-                        color: parentColor.withOpacity(0.8),
+                        color: parentColor.withValues(alpha: 0.8),
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 1.2,
@@ -1875,7 +2166,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ? Icons.keyboard_arrow_up
                         : Icons.keyboard_arrow_down,
                     size: 16,
-                    color: parentColor.withOpacity(0.5),
+                    color: parentColor.withValues(alpha: 0.5),
                   )
                 ]
               ],
@@ -1907,10 +2198,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildModernSidebarItem(
       BottomNavigationBarItem item, bool isSelected, int index, bool isDark,
       {bool isSubmenuItem = false}) {
-    final Color activeColor =
-        isDark ? const Color(0xFF8AB4F8) : Theme.of(context).colorScheme.primary;
-    final Color inactiveColor =
-        isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+    final colors = context.appColors;
+    final Color activeColor = colors.primary;
+    final Color inactiveColor = colors.textMuted;
 
     return Material(
       color: Colors.transparent,
@@ -1927,14 +2217,10 @@ class _HomeScreenState extends State<HomeScreen> {
             vertical: isSubmenuItem ? 10 : 12,
           ),
           decoration: BoxDecoration(
-            color: isSelected
-                ? activeColor.withOpacity(isDark ? 0.1 : 0.1)
-                : Colors.transparent,
+            color: isSelected ? activeColor : Colors.transparent,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: isSelected
-                  ? activeColor.withOpacity(0.5)
-                  : Colors.transparent,
+              color: isSelected ? activeColor : Colors.transparent,
             ),
           ),
           child: SingleChildScrollView(
@@ -1951,7 +2237,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Center(
                       child: IconTheme(
                         data: IconThemeData(
-                          color: isSelected ? activeColor : inactiveColor,
+                          color: isSelected ? Colors.white : inactiveColor,
                           size: 24,
                         ),
                         child: isSelected ? item.activeIcon : item.icon,
@@ -1960,7 +2246,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   else ...[
                     IconTheme(
                       data: IconThemeData(
-                        color: isSelected ? activeColor : inactiveColor,
+                        color: isSelected ? Colors.white : inactiveColor,
                         size: 20,
                       ),
                       child: isSelected ? item.activeIcon : item.icon,
@@ -1970,7 +2256,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Text(
                         item.label ?? '',
                         style: TextStyle(
-                          color: isSelected ? activeColor : inactiveColor,
+                          color: isSelected ? Colors.white : inactiveColor,
                           fontWeight:
                               isSelected ? FontWeight.w700 : FontWeight.w500,
                           fontSize: isSubmenuItem ? 13 : 14,
@@ -1995,8 +2281,8 @@ class _HomeScreenState extends State<HomeScreen> {
       return const SizedBox.shrink();
     }
 
-    final Color inactiveColor =
-        isDark ? const Color(0xFFA1A1A1) : Colors.grey.shade600;
+    final colors = context.appColors;
+    final Color inactiveColor = colors.textMuted;
 
     return Padding(
       padding: EdgeInsets.symmetric(
@@ -2055,6 +2341,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildModernSidebarFooter(
       bool isDark, UserScopeService userScope, AuthService authService) {
+    final colors = context.appColors;
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: _isSidebarCollapsed ? 0 : 20,
@@ -2092,18 +2379,14 @@ class _HomeScreenState extends State<HomeScreen> {
                           Icon(
                             Icons.help_center,
                             size: _isSidebarCollapsed ? 24 : 20,
-                            color: isDark
-                                ? const Color(0xFFA1A1A1)
-                                : Colors.grey.shade600,
+                            color: colors.textMuted,
                           ),
                           if (!_isSidebarCollapsed) ...[
                             const SizedBox(width: 12),
                             Text(
                               'Help',
                               style: TextStyle(
-                                color: isDark
-                                    ? const Color(0xFFA1A1A1)
-                                    : Colors.grey.shade600,
+                                color: colors.textMuted,
                                 fontWeight: FontWeight.w500,
                                 fontSize: 14,
                               ),
@@ -2131,13 +2414,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   CircleAvatar(
                     radius: 16,
                     backgroundColor: isDark
-                        ? Colors.black.withOpacity(0.4)
-                        : const Color(0xFF8AB4F8).withOpacity(0.1),
+                        ? colors.surfaceSubtle
+                        : colors.primary.withValues(alpha: 0.1),
                     child: Icon(
                       Icons.person,
-                      color: isDark
-                          ? const Color(0xFF8AB4F8)
-                          : const Color(0xFF8AB4F8),
+                      color: colors.primary,
                       size: 18,
                     ),
                   ),
@@ -2154,7 +2435,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
-                              color: isDark ? Colors.white : Colors.black,
+                              color: colors.textPrimary,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -2163,9 +2444,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ? 'Super Admin'
                                 : 'Branch Admin',
                             style: TextStyle(
-                              color: isDark
-                                  ? const Color(0xFFA1A1A1)
-                                  : Colors.grey.shade600,
+                              color: colors.textMuted,
                               fontSize: 11,
                             ),
                           ),
@@ -2249,6 +2528,7 @@ class _CKAlertBanner extends StatelessWidget {
 
     final alert = ckAlerts.activeAlerts.first;
     final isRequest = alert.type == CKAlertType.inboundRequest;
+    final accent = Theme.of(context).colorScheme.primary;
 
     final banner = Material(
       color: Colors.transparent,
@@ -2258,13 +2538,12 @@ class _CKAlertBanner extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: LinearGradient(
             colors: isRequest
-                ? [Colors.deepPurple.shade700, Colors.deepPurple.shade900]
+                ? [accent, accent.withValues(alpha: 0.75)]
                 : [Colors.blue.shade700, Colors.blue.shade900],
           ),
           boxShadow: [
             BoxShadow(
-              color: (isRequest ? const Color(0xFF8AB4F8) : Colors.blue)
-                  .withOpacity(0.4),
+              color: (isRequest ? accent : Colors.blue).withValues(alpha: 0.4),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -2411,8 +2690,9 @@ class _CKTransferPopupDialogState extends State<_CKTransferPopupDialog> {
   @override
   Widget build(BuildContext context) {
     final isRequest = widget.alert.type == CKAlertType.inboundRequest;
-    final accentColor =
-        isRequest ? Colors.deepPurple.shade700 : Colors.blue.shade700;
+    final accentColor = isRequest
+        ? Theme.of(context).colorScheme.primary
+        : Colors.blue.shade700;
     final progress = _countdown / _totalSeconds;
 
     return Dialog(
@@ -2434,7 +2714,10 @@ class _CKTransferPopupDialogState extends State<_CKTransferPopupDialog> {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: isRequest
-                      ? [Colors.deepPurple.shade700, Colors.deepPurple.shade900]
+                      ? [
+                          accentColor,
+                          accentColor.withValues(alpha: 0.72),
+                        ]
                       : [Colors.blue.shade700, Colors.blue.shade900],
                 ),
                 borderRadius:
@@ -2628,13 +2911,14 @@ class ManualAssignmentBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final count = context.watch<BadgeCountProvider>().manualAssignmentCount;
+    final colors = context.appColors;
 
     return Stack(
       clipBehavior: Clip.none,
       children: [
         Icon(
           isActive ? Icons.person_pin_circle : Icons.person_pin_circle_outlined,
-          color: isActive ? const Color(0xFF8AB4F8) : Colors.grey[600],
+          color: isActive ? colors.primary : colors.textMuted,
         ),
         if (count > 0)
           Positioned(
@@ -2645,7 +2929,7 @@ class ManualAssignmentBadge extends StatelessWidget {
               decoration: BoxDecoration(
                 color: Colors.red,
                 shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 1.5),
+                border: Border.all(color: colors.surface, width: 1.5),
               ),
               constraints: const BoxConstraints(
                 minWidth: 18,
@@ -2712,6 +2996,8 @@ class BadgeCountProvider with ChangeNotifier {
 
       final todayDocs = snapshot.docs.where((doc) {
         final data = doc.data() as Map<String, dynamic>;
+        final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
+        if (aggregatorCharge.isThirdPartyRiderFlow) return false;
         final timestamp = data['timestamp'] as Timestamp?;
         if (timestamp == null) return false;
         return timestamp.toDate().isAfter(startOfDay) ||
@@ -2848,7 +3134,9 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),
                 style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF8AB4F8)),
+                  backgroundColor: Theme.of(context).colorScheme.primary,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                ),
               ),
             ],
           ),
@@ -2897,9 +3185,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     } catch (e) {
       debugPrint('Error toggling branch: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, e);
       }
     } finally {
       setState(() => _togglingIds.remove(branchId));
@@ -2943,6 +3229,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return Container(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.of(context).size.height * 0.6,
@@ -2954,14 +3241,14 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
         children: [
           Row(
             children: [
-              const Icon(Icons.store, color: Color(0xFF8AB4F8)),
+              Icon(Icons.store, color: colors.primary),
               const SizedBox(width: 12),
-              const Text(
+              Text(
                 'Branch Status Control',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF8AB4F8),
+                  color: colors.primary,
                 ),
               ),
               const Spacer(),

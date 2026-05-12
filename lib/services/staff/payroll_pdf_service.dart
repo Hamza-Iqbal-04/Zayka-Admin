@@ -1,4 +1,6 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -23,6 +25,7 @@ class PayrollPdfService {
     List<Map<String, dynamic>> adjustments = const [],
     String? runId,
     String branchLabel = 'All Branches',
+    String? branchId,
   }) async {
     final housingAllow = summary.housingAllowance;
     final transportAllow = summary.transportAllowance;
@@ -36,11 +39,10 @@ class PayrollPdfService {
       bold = pw.Font.helveticaBold();
     }
 
-    Uint8List? logoBytes;
-    try {
-      final data = await rootBundle.load('assets/Qore.JPG');
-      logoBytes = data.buffer.asUint8List();
-    } catch (_) {}
+    final branchIdentity =
+        await _loadBranchIdentity(branchId, fallbackName: branchLabel);
+    Uint8List? logoBytes = branchIdentity.logoBytes;
+    logoBytes ??= await _loadFallbackLogo();
 
     final theme = pw.ThemeData.withFont(base: regular, bold: bold);
     final period =
@@ -101,12 +103,12 @@ class PayrollPdfService {
               pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Qore Operations',
+                    pw.Text(branchIdentity.name,
                         style: pw.TextStyle(
                             fontSize: 14,
                             fontWeight: pw.FontWeight.bold,
                             color: PdfColors.white)),
-                    pw.Text('Intelligence',
+                    pw.Text('Payroll',
                         style: pw.TextStyle(
                             fontSize: 14,
                             fontWeight: pw.FontWeight.bold,
@@ -377,6 +379,7 @@ class PayrollPdfService {
     required PayrollRun run,
     required PayrollConfigService config,
     String branchLabel = 'All Branches',
+    String? branchId,
   }) async {
     final pdf = pw.Document();
     pw.Font? regular, bold;
@@ -388,11 +391,10 @@ class PayrollPdfService {
       bold = pw.Font.helveticaBold();
     }
 
-    Uint8List? logoBytes;
-    try {
-      final data = await rootBundle.load('assets/Qore.JPG');
-      logoBytes = data.buffer.asUint8List();
-    } catch (_) {}
+    final branchIdentity =
+        await _loadBranchIdentity(branchId, fallbackName: branchLabel);
+    Uint8List? logoBytes = branchIdentity.logoBytes;
+    logoBytes ??= await _loadFallbackLogo();
 
     final theme = pw.ThemeData.withFont(base: regular, bold: bold);
     final period =
@@ -622,6 +624,55 @@ class PayrollPdfService {
             style: pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
       ]);
 
+  static Future<Uint8List?> _loadFallbackLogo() async {
+    try {
+      final data = await rootBundle.load('assets/Qore.JPG');
+      return data.buffer.asUint8List();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<_PayrollBranchIdentity> _loadBranchIdentity(
+    String? branchId, {
+    required String fallbackName,
+  }) async {
+    if (branchId == null || branchId.trim().isEmpty) {
+      return _PayrollBranchIdentity(name: fallbackName);
+    }
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('Branch')
+          .doc(branchId.trim())
+          .get();
+      if (!snap.exists) return _PayrollBranchIdentity(name: fallbackName);
+      final data = snap.data() ?? {};
+      Uint8List? logoBytes;
+      final logoUrl = (data['logoUrl'] ?? '').toString().trim();
+      if (logoUrl.startsWith('http')) {
+        try {
+          final response = await http
+              .get(Uri.parse(logoUrl))
+              .timeout(const Duration(seconds: 6));
+          final contentType = response.headers['content-type'] ?? '';
+          if (response.statusCode >= 200 &&
+              response.statusCode < 300 &&
+              (contentType.contains('png') ||
+                  contentType.contains('jpeg') ||
+                  contentType.contains('jpg'))) {
+            logoBytes = response.bodyBytes;
+          }
+        } catch (_) {}
+      }
+      return _PayrollBranchIdentity(
+        name: (data['name'] ?? fallbackName).toString(),
+        logoBytes: logoBytes,
+      );
+    } catch (_) {
+      return _PayrollBranchIdentity(name: fallbackName);
+    }
+  }
+
   static String _formatRole(String role) {
     switch (role.toLowerCase().replaceAll('_', '').replaceAll(' ', '')) {
       case 'superadmin':
@@ -638,4 +689,14 @@ class PayrollPdfService {
         return role.isEmpty ? 'Staff' : role;
     }
   }
+}
+
+class _PayrollBranchIdentity {
+  final String name;
+  final Uint8List? logoBytes;
+
+  const _PayrollBranchIdentity({
+    required this.name,
+    this.logoBytes,
+  });
 }

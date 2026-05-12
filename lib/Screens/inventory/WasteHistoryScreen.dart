@@ -1,10 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../main.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class WasteHistoryScreen extends StatefulWidget {
   const WasteHistoryScreen({super.key});
@@ -41,12 +43,15 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     } else if (preset == 'last7') {
       setState(() {
         _datePreset = preset;
-        _range = DateTimeRange(start: todayStart.subtract(const Duration(days: 6)), end: todayEnd);
+        _range = DateTimeRange(
+            start: todayStart.subtract(const Duration(days: 6)), end: todayEnd);
       });
     } else if (preset == 'last30') {
       setState(() {
         _datePreset = preset;
-        _range = DateTimeRange(start: todayStart.subtract(const Duration(days: 29)), end: todayEnd);
+        _range = DateTimeRange(
+            start: todayStart.subtract(const Duration(days: 29)),
+            end: todayEnd);
       });
     } else if (preset == 'custom') {
       final picked = await showDateRangePicker(
@@ -93,18 +98,20 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final colors = context.appColors;
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: colors.pageBackground,
       appBar: AppBar(
         title: Text('Waste History',
-            style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87))),
-        backgroundColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white,
+            style: TextStyle(
+                color: colors.textPrimary, fontWeight: FontWeight.w800)),
+        backgroundColor: colors.surface,
         elevation: 0,
-        iconTheme: IconThemeData(color: Theme.of(context).colorScheme.primary),
+        iconTheme: IconThemeData(color: colors.primary),
         actions: [
           IconButton(
-            icon: const Icon(Icons.download, color: Color(0xFF8AB4F8)),
+            icon: Icon(Icons.download, color: colors.primary),
             tooltip: 'Export CSV',
             onPressed: () {
               final range = _range ??
@@ -125,22 +132,26 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
                   isSuperAdmin: userScope.isSuperAdmin),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(
-                    child: CircularProgressIndicator(color: Color(0xFF8AB4F8)),
+                  return Center(
+                    child: CircularProgressIndicator(color: colors.primary),
                   );
                 }
                 if (snapshot.hasError) {
                   return Center(
                     child: Text(
                       'Failed to load history: ${snapshot.error}',
-                      style: const TextStyle(color: Colors.red),
+                      style: TextStyle(color: colors.danger),
                     ),
                   );
                 }
                 final rows = _applyFilters(snapshot.data ?? []);
                 if (rows.isEmpty) {
-                  return const Center(
-                      child: Text('No matching waste entries.'));
+                  return Center(
+                    child: Text(
+                      'No matching waste entries.',
+                      style: TextStyle(color: colors.textMuted),
+                    ),
+                  );
                 }
                 return ListView.separated(
                   padding: const EdgeInsets.all(16),
@@ -157,8 +168,9 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
   }
 
   Widget _filters() {
+    final colors = context.appColors;
     return Container(
-      color: Colors.white,
+      color: colors.surface,
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       child: Column(
         children: [
@@ -166,12 +178,20 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
             controller: _searchCtrl,
             decoration: InputDecoration(
               hintText: 'Search item name...',
-              prefixIcon: Icon(Icons.search, color: Colors.deepPurple.shade300),
+              prefixIcon: Icon(Icons.search, color: colors.primary),
               filled: true,
-              fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : const Color(0xFF8AB4F8).withOpacity(0.05),
+              fillColor: colors.surfaceSubtle,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Theme.of(context).colorScheme.primary.withOpacity(0.2)),
+                borderSide: BorderSide(color: colors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.primary, width: 1.5),
               ),
             ),
             onChanged: (_) => setState(() {}),
@@ -208,9 +228,12 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
                   items: const [
                     DropdownMenuItem(value: 'all', child: Text('All Time')),
                     DropdownMenuItem(value: 'today', child: Text('Today')),
-                    DropdownMenuItem(value: 'last7', child: Text('Last 7 Days')),
-                    DropdownMenuItem(value: 'last30', child: Text('Last 30 Days')),
-                    DropdownMenuItem(value: 'custom', child: Text('Custom Range')),
+                    DropdownMenuItem(
+                        value: 'last7', child: Text('Last 7 Days')),
+                    DropdownMenuItem(
+                        value: 'last30', child: Text('Last 30 Days')),
+                    DropdownMenuItem(
+                        value: 'custom', child: Text('Custom Range')),
                   ],
                   onChanged: (v) => _applyDatePreset(v ?? 'all'),
                 ),
@@ -221,7 +244,10 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
             const SizedBox(height: 8),
             Text(
               'Selected: ${_range!.start.toLocal().toString().split(' ').first} - ${_range!.end.toLocal().toString().split(' ').first}',
-              style: const TextStyle(color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold, fontSize: 12),
+              style: TextStyle(
+                  color: colors.primary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12),
             ),
           ],
           const SizedBox(height: 8),
@@ -276,6 +302,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
   }
 
   Widget _entryCard(Map<String, dynamic> e) {
+    final colors = context.appColors;
     final photos = List<String>.from(e['photoUrls'] as List? ?? []);
     final dt = (e['wasteDate'] as Timestamp?)?.toDate();
     final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
@@ -283,16 +310,10 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).colorScheme.primary.withOpacity(0.1)),
-        boxShadow: [
-          BoxShadow(
-            color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 10, y: 4),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,32 +323,33 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
               Expanded(
                 child: Text(
                   (e['itemName'] ?? '').toString(),
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold, color: colors.textPrimary),
                 ),
               ),
               IconButton(
                 onPressed: () => _deleteEntry(e['id'].toString()),
-                icon: const Icon(Icons.delete_outline, color: Colors.red),
+                icon: Icon(Icons.delete_outline, color: colors.danger),
               ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             '${qty.toStringAsFixed(2)} ${(e['unit'] ?? '').toString()} • ${(e['reason'] ?? '').toString()}',
-            style: TextStyle(color: Colors.grey[700], fontSize: 13),
+            style: TextStyle(color: colors.textSecondary, fontSize: 13),
           ),
           const SizedBox(height: 2),
           Text(
             'Loss: QAR ${loss.toStringAsFixed(2)}',
-            style: const TextStyle(
-              color: Color(0xFF8AB4F8),
+            style: TextStyle(
+              color: colors.primary,
               fontWeight: FontWeight.bold,
             ),
           ),
           const SizedBox(height: 2),
           Text(
             dt?.toLocal().toString().split('.').first ?? '-',
-            style: TextStyle(color: Colors.grey[600], fontSize: 12),
+            style: TextStyle(color: colors.textMuted, fontSize: 12),
           ),
           if (photos.isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -369,7 +391,10 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
               ),
               ElevatedButton(
                 onPressed: () => Navigator.pop(context, true),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: context.appColors.danger,
+                  foregroundColor: context.appColors.onPrimary,
+                ),
                 child: const Text('Delete'),
               ),
             ],
@@ -383,16 +408,12 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Waste entry deleted'),
-            backgroundColor: Colors.green,
           ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Delete failed: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Delete failed: $e'));
       }
     }
   }

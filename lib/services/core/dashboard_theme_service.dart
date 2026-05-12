@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../theme/app_theme_tokens.dart';
+
 class DashboardThemeService with ChangeNotifier {
   static const String _themePrefKey = 'dashboard_is_dark_mode';
   static const String _primaryColorPrefKey = 'dashboard_primary_color';
 
   late SharedPreferences _prefs;
-  bool _isDarkMode = false; // Default to light mode (white background, blue text)
-  Color _primaryColor = const Color(0xFF8AB4F8);
+  bool _isDarkMode =
+      false; // Default to light mode (white background, blue text)
+  Color _primaryColor = AppThemeColors.defaultPrimary;
 
   bool get isDarkMode => _isDarkMode;
   Color get primaryColor => _primaryColor;
@@ -18,7 +21,7 @@ class DashboardThemeService with ChangeNotifier {
     _isDarkMode = _prefs.getBool(_themePrefKey) ?? _isDarkMode;
     final colorValue = _prefs.getInt(_primaryColorPrefKey);
     if (colorValue != null) {
-      _primaryColor = Color(colorValue);
+      _primaryColor = AppThemeColors.normalizePrimary(Color(colorValue));
     }
     notifyListeners();
   }
@@ -41,9 +44,10 @@ class DashboardThemeService with ChangeNotifier {
 
   /// Sets the primary brand color and saves the preference.
   Future<void> setPrimaryColor(Color color) async {
-    if (_primaryColor != color) {
-      _primaryColor = color;
-      await _prefs.setInt(_primaryColorPrefKey, color.value);
+    final safeColor = AppThemeColors.normalizePrimary(color);
+    if (_primaryColor != safeColor) {
+      _primaryColor = safeColor;
+      await _prefs.setInt(_primaryColorPrefKey, safeColor.value);
       notifyListeners();
     }
   }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
@@ -15,21 +14,27 @@ import 'Screens/core/ConnectionUtils.dart';
 import 'Screens/core/MainScreen.dart';
 import 'Screens/core/SplashScreen.dart';
 import 'Widgets/Authorization.dart';
+import 'Widgets/AppErrorDialog.dart';
 import 'Widgets/RestaurantStatusService.dart';
 import 'Widgets/notification.dart';
+import 'Widgets/QrServiceRequestNotificationService.dart';
 import 'Widgets/FCM_Service.dart';
 import 'services/ingredients/ingredient_service.dart';
 import 'services/ingredients/recipe_service.dart';
 import 'services/inventory/inventory_service.dart';
 import 'services/inventory/purchase_order_service.dart';
 import 'services/inventory/waste_service.dart';
+import 'services/inventory/offline_inventory_sync_service.dart';
 import 'firebase_options.dart';
 import 'constants.dart'; // ✅ Added
-import 'Widgets/AccessDeniedWidget.dart'; // ✅ Added
 import 'Widgets/BranchFilterService.dart'; // ✅ Branch filter for multi-branch users
+import 'Widgets/Permissions.dart';
+import 'Widgets/ProfessionalErrorWidget.dart';
 import 'services/core/dashboard_theme_service.dart'; // ✅ Added for Dashboard Dark/Light Theme
 import 'services/pos/pos_service.dart';
+import 'services/pos/offline_pos_sync_service.dart';
 import 'services/staff/staff_service.dart';
+import 'services/staff/offline_attendance_sync_service.dart';
 import 'services/ai/ai_cache_service.dart';
 import 'services/app/app_update_service.dart'; // ✅ Force cache clear & reload
 import 'services/ai/gemini_service.dart';
@@ -39,42 +44,48 @@ import 'services/expenses/expense_service.dart'; // ✅ Added
 import 'services/inventory/ck_alert_service.dart'; // ✅ CK Alerts
 import 'services/staff/attendance_config_service.dart'; // ✅ Attendance Config
 import 'services/staff/attendance_auto_absent_service.dart'; // ✅ Auto-Absent Timer
+import 'services/staff/payroll_config_service.dart'; // ✅ Payroll Config
+import 'services/staff/payroll_service.dart'; // ✅ Payroll Computation
 import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
+import 'services/core/app_notification_service.dart';
+import 'services/firestore_index_logger.dart';
+import 'theme/app_theme_tokens.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
-// ── Google Dark Mode Palette ────────────────────────────────────────────────
-const Color _darkScaffold        = Color(0xFF202124); // Main Background
-const Color _darkNavBar          = Color(0xFF1A1A1A); // Navigation / App Bar
-const Color _darkSurface         = Color(0xFF303134); // Surface / Cards
-const Color _darkSurfaceVariant  = Color(0xFF303134); // Elevated Background
-const Color _darkOutline         = Color(0xFF303134); // Dividers & Borders
-const Color _darkPrimaryText     = Color(0xFFE8EAED); // Primary Text
-const Color _darkSecondaryText   = Color(0xFF9AA0A6); // Secondary Text & Icons
-const Color _darkAccent          = Color(0xFF8AB4F8); // Accent / Primary App Color
+const Color _darkNavBar = Color(0xFF1A1A1A);
 
-TextTheme _googleDarkTextTheme(TextTheme base) {
-  // Primary text: #E8EAED  |  Secondary (body/label): #9AA0A6
-  const primary   = _darkPrimaryText;
-  const secondary = _darkSecondaryText;
+TextTheme _adminTextTheme(TextTheme base, AppThemeColors colors) {
   return base.copyWith(
-        displayLarge:  base.displayLarge?.copyWith(color: primary),
-        displayMedium: base.displayMedium?.copyWith(color: primary),
-        displaySmall:  base.displaySmall?.copyWith(color: primary),
-        headlineLarge: base.headlineLarge?.copyWith(color: primary),
-        headlineMedium:base.headlineMedium?.copyWith(color: primary),
-        headlineSmall: base.headlineSmall?.copyWith(color: primary),
-        titleLarge:    base.titleLarge?.copyWith(color: primary),
-        titleMedium:   base.titleMedium?.copyWith(color: primary),
-        titleSmall:    base.titleSmall?.copyWith(color: primary),
-        bodyLarge:     base.bodyLarge?.copyWith(color: primary),
-        bodyMedium:    base.bodyMedium?.copyWith(color: secondary),
-        bodySmall:     base.bodySmall?.copyWith(color: secondary),
-        labelLarge:    base.labelLarge?.copyWith(color: primary),
-        labelMedium:   base.labelMedium?.copyWith(color: secondary),
-        labelSmall:    base.labelSmall?.copyWith(color: secondary),
-      );
+    displayLarge: base.displayLarge?.copyWith(color: colors.textPrimary),
+    displayMedium: base.displayMedium?.copyWith(color: colors.textPrimary),
+    displaySmall: base.displaySmall?.copyWith(color: colors.textPrimary),
+    headlineLarge: base.headlineLarge?.copyWith(color: colors.textPrimary),
+    headlineMedium: base.headlineMedium?.copyWith(color: colors.textPrimary),
+    headlineSmall: base.headlineSmall?.copyWith(color: colors.textPrimary),
+    titleLarge: base.titleLarge?.copyWith(
+      color: colors.textPrimary,
+      fontWeight: FontWeight.w700,
+    ),
+    titleMedium: base.titleMedium?.copyWith(
+      color: colors.textPrimary,
+      fontWeight: FontWeight.w600,
+    ),
+    titleSmall: base.titleSmall?.copyWith(
+      color: colors.textPrimary,
+      fontWeight: FontWeight.w600,
+    ),
+    bodyLarge: base.bodyLarge?.copyWith(color: colors.textPrimary),
+    bodyMedium: base.bodyMedium?.copyWith(color: colors.textSecondary),
+    bodySmall: base.bodySmall?.copyWith(color: colors.textMuted),
+    labelLarge: base.labelLarge?.copyWith(
+      color: colors.textPrimary,
+      fontWeight: FontWeight.w700,
+    ),
+    labelMedium: base.labelMedium?.copyWith(color: colors.textSecondary),
+    labelSmall: base.labelSmall?.copyWith(color: colors.textMuted),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +154,29 @@ int getStableId(String id) {
   return hash & 0x7FFFFFFF;
 }
 
+bool _isDropdownValueAssertion(Object exception) {
+  final message = exception.toString();
+  return message
+          .contains('There should be exactly one item with [DropdownButton]') ||
+      (message.contains('DropdownButton') &&
+          message.contains('Either zero or 2 or more'));
+}
+
+Future<void> _configureFirestoreOfflinePersistence() async {
+  try {
+    FirebaseFirestore.instance.settings = const Settings(
+      persistenceEnabled: true,
+      cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+      ignoreUndefinedProperties: true,
+    );
+    debugPrint('✅ [DIAGNOSTIC] Firestore offline persistence enabled');
+  } catch (e) {
+    debugPrint('⚠️ [DIAGNOSTIC] Firestore offline persistence not enabled: $e');
+  }
+}
+
 void main() async {
+  AppErrorDialog.navigatorKey = navigatorKey;
   if (kIsWeb) {
     usePathUrlStrategy();
   }
@@ -158,6 +191,7 @@ void main() async {
         options: DefaultFirebaseOptions.currentPlatform,
       );
       debugPrint('🚀 [DIAGNOSTIC] Firebase initialized');
+      await _configureFirestoreOfflinePersistence();
 
       // ✅ Initialize Firebase App Check for security
       try {
@@ -181,8 +215,40 @@ void main() async {
 
       // Initialize Crashlytics for error reporting
       FlutterError.onError = (errorDetails) {
+        if (_isDropdownValueAssertion(errorDetails.exception)) {
+          debugPrint(
+              '⚠️ [DROPDOWN SAFETY] Ignored stale/duplicate dropdown value: ${errorDetails.exceptionAsString()}');
+          return;
+        }
+        if (AppErrorDialog.shouldSuppress(errorDetails.exception)) {
+          return;
+        }
+        FirestoreIndexLogger.logIfMissingIndex(
+          errorDetails.exception,
+          operation: 'FlutterError',
+          stackTrace: errorDetails.stack,
+        );
         debugPrint(
             '🔴 [DIAGNOSTIC] Flutter Error: ${errorDetails.exceptionAsString()}');
+        AppErrorDialog.showGlobal(
+          errorDetails.exception,
+          title: 'Something Went Wrong',
+          stackTrace: errorDetails.stack,
+        );
+      };
+
+      ErrorWidget.builder = (FlutterErrorDetails details) {
+        if (_isDropdownValueAssertion(details.exception)) {
+          return const SizedBox.shrink();
+        }
+        return Material(
+          child: ProfessionalErrorWidget(
+            title: 'Something went wrong',
+            message:
+                'This screen could not render safely. Please refresh or try again.',
+            icon: Icons.error_outline_rounded,
+          ),
+        );
       };
 
       FirebaseMessaging.onBackgroundMessage(
@@ -203,9 +269,27 @@ void main() async {
       debugPrint('🚀 [DIAGNOSTIC] runApp() executed');
     },
     (error, stackTrace) {
+      if (_isDropdownValueAssertion(error)) {
+        debugPrint(
+            '⚠️ [DROPDOWN SAFETY] Ignored stale/duplicate dropdown value outside build: $error');
+        return;
+      }
+      if (AppErrorDialog.shouldSuppress(error)) {
+        return;
+      }
       // Global error handler for async errors
+      FirestoreIndexLogger.logIfMissingIndex(
+        error,
+        operation: 'Unhandled async error',
+        stackTrace: stackTrace,
+      );
       debugPrint('🔴 Unhandled Error: $error');
       debugPrint('Stack trace: $stackTrace');
+      AppErrorDialog.showGlobal(
+        error,
+        title: 'Something Went Wrong',
+        stackTrace: stackTrace,
+      );
       // In production, send to Crashlytics:
       // FirebaseCrashlytics.instance.recordError(error, stackTrace, fatal: true);
     },
@@ -221,6 +305,13 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
+        ChangeNotifierProvider<ConnectivityService>(
+          create: (_) {
+            final service = ConnectivityService();
+            service.startMonitoring();
+            return service;
+          },
+        ),
         Provider<AuthService>(create: (_) => AuthService()),
         Provider<IngredientService>(create: (_) => IngredientService()),
         Provider<RecipeService>(create: (_) => RecipeService()),
@@ -233,8 +324,62 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider<UserScopeService>(
           create: (_) => UserScopeService(),
         ),
+        ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
+            OfflinePosSyncService>(
+          create: (_) => OfflinePosSyncService(),
+          update: (_, connectivity, userScope, service) {
+            final syncService = service ?? OfflinePosSyncService();
+            if (connectivity.isOnline && userScope.isLoaded) {
+              syncService.scheduleReconcile(
+                branchIds: userScope.branchIds,
+                performedBy: userScope.userIdentifier.isNotEmpty
+                    ? userScope.userIdentifier
+                    : userScope.userEmail,
+              );
+            }
+            return syncService;
+          },
+        ),
+        ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
+            OfflineInventorySyncService>(
+          create: (_) => OfflineInventorySyncService(),
+          update: (_, connectivity, userScope, service) {
+            final syncService = service ?? OfflineInventorySyncService();
+            if (connectivity.isOnline && userScope.isLoaded) {
+              syncService.scheduleReconcile(
+                branchIds: userScope.branchIds,
+                performedBy: userScope.userIdentifier.isNotEmpty
+                    ? userScope.userIdentifier
+                    : userScope.userEmail,
+              );
+            }
+            return syncService;
+          },
+        ),
+        ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
+            OfflineAttendanceSyncService>(
+          create: (_) => OfflineAttendanceSyncService(),
+          update: (_, connectivity, userScope, service) {
+            final syncService = service ?? OfflineAttendanceSyncService();
+            if (connectivity.isOnline && userScope.isLoaded) {
+              syncService.scheduleReconcile(
+                branchIds: userScope.branchIds,
+                performedBy: userScope.userIdentifier.isNotEmpty
+                    ? userScope.userIdentifier
+                    : userScope.userEmail,
+              );
+            }
+            return syncService;
+          },
+        ),
         ChangeNotifierProvider<OrderNotificationService>(
           create: (_) => OrderNotificationService(),
+        ),
+        ChangeNotifierProvider<QrServiceRequestNotificationService>(
+          create: (_) => QrServiceRequestNotificationService(),
+        ),
+        ChangeNotifierProvider<AppNotificationService>(
+          create: (_) => AppNotificationService(),
         ),
         ChangeNotifierProvider<RestaurantStatusService>(
           create: (_) => RestaurantStatusService(),
@@ -257,6 +402,7 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<PosService>(create: (_) => PosService()),
         Provider<StaffService>(create: (_) => StaffService()),
+        Provider<PayrollService>(create: (_) => PayrollService()),
         ChangeNotifierProvider<AIInsightsService>(
           create: (_) => AIInsightsService(
             geminiService: GeminiService(),
@@ -272,8 +418,23 @@ class MyApp extends StatelessWidget {
             return svc;
           },
         ),
-        ChangeNotifierProvider<AttendanceAutoAbsentService>(
-          create: (_) => AttendanceAutoAbsentService(),
+        ChangeNotifierProvider<PayrollConfigService>(
+          create: (ctx) {
+            final svc = PayrollConfigService();
+            svc.startListening();
+            return svc;
+          },
+        ),
+        // AttendanceAutoAbsentService needs StaffService injected
+        // so it can delegate absent-record creation and stale-session
+        // force-close to a single source of truth.
+        ChangeNotifierProxyProvider<StaffService, AttendanceAutoAbsentService>(
+          create: (ctx) => AttendanceAutoAbsentService(
+            staffService: ctx.read<StaffService>(),
+          ),
+          update: (_, staffService, previous) =>
+              previous ??
+              AttendanceAutoAbsentService(staffService: staffService),
         ),
         ChangeNotifierProvider<GlobalSearchService>(
           create: (_) => GlobalSearchService(),
@@ -284,22 +445,44 @@ class MyApp extends StatelessWidget {
       ],
       builder: (context, child) {
         final themeService = context.watch<DashboardThemeService>();
+        final primary =
+            AppThemeColors.normalizePrimary(themeService.primaryColor);
+        final lightColors = AppThemeColors.light(primary);
+        final darkColors = AppThemeColors.dark(primary);
         return MaterialApp(
           themeMode: themeService.isDarkMode ? ThemeMode.dark : ThemeMode.light,
           navigatorKey: navigatorKey,
           theme: ThemeData(
             useMaterial3: true,
             brightness: Brightness.light,
-            primaryColor: themeService.primaryColor,
+            primaryColor: primary,
             colorScheme: ColorScheme.fromSeed(
-              seedColor: themeService.primaryColor,
+              seedColor: primary,
               brightness: Brightness.light,
+            ).copyWith(
+              primary: primary,
+              onPrimary: lightColors.onPrimary,
+              secondary: primary,
+              onSecondary: lightColors.onPrimary,
+              surface: lightColors.surface,
+              onSurface: lightColors.textPrimary,
+              outline: lightColors.border,
+              outlineVariant: lightColors.border,
+            ),
+            extensions: [lightColors],
+            textTheme: _adminTextTheme(
+              ThemeData.light(useMaterial3: true).textTheme,
+              lightColors,
+            ),
+            primaryTextTheme: _adminTextTheme(
+              ThemeData.light(useMaterial3: true).primaryTextTheme,
+              lightColors,
             ),
             visualDensity: VisualDensity.adaptivePlatformDensity,
-            scaffoldBackgroundColor: Colors.grey[50],
-            cardColor: Colors.white,
+            scaffoldBackgroundColor: lightColors.pageBackground,
+            cardColor: lightColors.surface,
             cardTheme: CardThemeData(
-              color: Colors.white,
+              color: lightColors.surface,
               surfaceTintColor: Colors.transparent,
               elevation: 2,
               shape: RoundedRectangleBorder(
@@ -307,65 +490,70 @@ class MyApp extends StatelessWidget {
               ),
             ),
             appBarTheme: AppBarTheme(
-              backgroundColor: Colors.white,
+              backgroundColor: lightColors.surface,
+              foregroundColor: lightColors.textPrimary,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               centerTitle: true,
-              iconTheme: IconThemeData(color: themeService.primaryColor),
+              iconTheme: IconThemeData(color: primary),
+              actionsIconTheme: IconThemeData(color: primary),
+              toolbarTextStyle: TextStyle(color: lightColors.textPrimary),
               titleTextStyle: TextStyle(
-                color: themeService.primaryColor,
+                color: primary,
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
               ),
             ),
             bottomNavigationBarTheme: BottomNavigationBarThemeData(
-              backgroundColor: Colors.white,
-              selectedItemColor: themeService.primaryColor,
-              unselectedItemColor: Colors.grey,
+              backgroundColor: lightColors.surface,
+              selectedItemColor: primary,
+              unselectedItemColor: lightColors.textMuted,
               elevation: 10,
             ),
             tabBarTheme: TabBarThemeData(
-              labelColor: themeService.primaryColor,
-              unselectedLabelColor: Colors.grey,
-              indicatorColor: themeService.primaryColor,
+              labelColor: primary,
+              unselectedLabelColor: lightColors.textMuted,
+              indicatorColor: primary,
             ),
-            drawerTheme: const DrawerThemeData(
-              backgroundColor: Colors.white,
+            drawerTheme: DrawerThemeData(
+              backgroundColor: lightColors.surface,
               surfaceTintColor: Colors.transparent,
             ),
             dialogTheme: DialogThemeData(
-              backgroundColor: Colors.white,
+              backgroundColor: lightColors.surface,
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            bottomSheetTheme: const BottomSheetThemeData(
-              backgroundColor: Colors.white,
+            bottomSheetTheme: BottomSheetThemeData(
+              backgroundColor: lightColors.surface,
               surfaceTintColor: Colors.transparent,
-              modalBackgroundColor: Colors.white,
+              modalBackgroundColor: lightColors.surface,
             ),
             popupMenuTheme: PopupMenuThemeData(
-              color: Colors.white,
+              color: lightColors.surface,
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
-                side: BorderSide(color: Colors.grey[300]!),
+                side: BorderSide(color: lightColors.border),
               ),
             ),
             menuTheme: MenuThemeData(
               style: MenuStyle(
-                backgroundColor: WidgetStateProperty.all(Colors.white),
+                backgroundColor: WidgetStateProperty.all(lightColors.surface),
                 surfaceTintColor: WidgetStateProperty.all(Colors.transparent),
-                side: WidgetStateProperty.all(BorderSide(color: Colors.grey[300]!)),
+                side: WidgetStateProperty.all(
+                    BorderSide(color: lightColors.border)),
                 shape: WidgetStateProperty.all(
-                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
                 ),
               ),
             ),
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
-                backgroundColor: themeService.primaryColor,
+                backgroundColor: primary,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(
@@ -373,126 +561,172 @@ class MyApp extends StatelessWidget {
                 ),
               ),
             ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+                disabledForegroundColor: Colors.white.withValues(alpha: 0.65),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            chipTheme: ChipThemeData(
+              backgroundColor: lightColors.surface,
+              selectedColor: primary,
+              secondarySelectedColor: primary,
+              disabledColor: lightColors.surfaceSubtle,
+              labelStyle: TextStyle(color: lightColors.textPrimary),
+              secondaryLabelStyle: const TextStyle(color: Colors.white),
+              checkmarkColor: Colors.white,
+              side: BorderSide(color: lightColors.border),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            outlinedButtonTheme: OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: primary,
+                side: BorderSide(color: lightColors.borderStrong, width: 1.2),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+            textButtonTheme: TextButtonThemeData(
+              style: TextButton.styleFrom(foregroundColor: primary),
+            ),
             inputDecorationTheme: InputDecorationTheme(
               filled: true,
-              fillColor: Colors.white,
+              fillColor: lightColors.surface,
+              hintStyle: TextStyle(color: lightColors.textMuted),
+              labelStyle: TextStyle(color: lightColors.textSecondary),
+              prefixIconColor: lightColors.textMuted,
+              suffixIconColor: lightColors.textMuted,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.grey[300]!),
+                borderSide: BorderSide(color: lightColors.border),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: Colors.grey[300]!),
+                borderSide: BorderSide(color: lightColors.border),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: themeService.primaryColor, width: 2),
+                borderSide: BorderSide(color: primary, width: 2),
               ),
             ),
           ),
           darkTheme: ThemeData(
             useMaterial3: true,
             brightness: Brightness.dark,
-            scaffoldBackgroundColor: _darkScaffold,  // #202124
-            canvasColor: _darkScaffold,
-            primaryColor: _darkAccent,
-            textTheme: _googleDarkTextTheme(
-                ThemeData.dark(useMaterial3: true).textTheme),
-            primaryTextTheme: _googleDarkTextTheme(
-                ThemeData.dark(useMaterial3: true).primaryTextTheme),
-            iconTheme: const IconThemeData(color: _darkPrimaryText),
+            scaffoldBackgroundColor: darkColors.pageBackground,
+            canvasColor: darkColors.pageBackground,
+            primaryColor: primary,
+            extensions: [darkColors],
+            textTheme: _adminTextTheme(
+                ThemeData.dark(useMaterial3: true).textTheme, darkColors),
+            primaryTextTheme: _adminTextTheme(
+                ThemeData.dark(useMaterial3: true).primaryTextTheme,
+                darkColors),
+            iconTheme: IconThemeData(color: darkColors.textPrimary),
             colorScheme: ColorScheme.dark(
-              primary: _darkAccent,              // #8AB4F8 — Google readable blue for dark mode
-              onPrimary: _darkScaffold,
-              secondary: _darkAccent,
-              onSecondary: _darkScaffold,
-              surface: _darkSurface,             // #303134
-              onSurface: _darkPrimaryText,        // #E8EAED
-              error: const Color(0xFFEF5350),
-              onError: _darkPrimaryText,
-              outline: _darkOutline,              // #3C4043
-              outlineVariant: _darkOutline,
+              primary: primary,
+              onPrimary: darkColors.onPrimary,
+              secondary: primary,
+              onSecondary: darkColors.onPrimary,
+              surface: darkColors.surface,
+              onSurface: darkColors.textPrimary,
+              error: darkColors.danger,
+              onError: darkColors.textPrimary,
+              outline: darkColors.border,
+              outlineVariant: darkColors.border,
             ),
             cardTheme: CardThemeData(
-              color: const Color(0xFF303134),    // Clearly pops against #202124 scaffold
+              color: darkColors.surface,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: Color(0xFF5F6368), width: 0.5),
+                side: BorderSide(color: darkColors.borderStrong, width: 0.5),
               ),
             ),
             appBarTheme: AppBarTheme(
-              backgroundColor: _darkNavBar,       // #1A1A1A
-              foregroundColor: _darkPrimaryText,
+              backgroundColor: _darkNavBar,
+              foregroundColor: darkColors.textPrimary,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               centerTitle: true,
-              iconTheme: const IconThemeData(color: _darkPrimaryText),
-              titleTextStyle: const TextStyle(
-                color: _darkPrimaryText,
+              iconTheme: IconThemeData(color: darkColors.textPrimary),
+              actionsIconTheme: IconThemeData(color: primary),
+              toolbarTextStyle: TextStyle(color: darkColors.textPrimary),
+              titleTextStyle: TextStyle(
+                color: darkColors.textPrimary,
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
               ),
             ),
-            bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+            bottomNavigationBarTheme: BottomNavigationBarThemeData(
               backgroundColor: _darkNavBar,
-              selectedItemColor: _darkAccent,
-              unselectedItemColor: _darkSecondaryText,
+              selectedItemColor: primary,
+              unselectedItemColor: darkColors.textMuted,
               elevation: 10,
             ),
-
-            drawerTheme: const DrawerThemeData(
-              backgroundColor: _darkSurface,
+            drawerTheme: DrawerThemeData(
+              backgroundColor: darkColors.surface,
               surfaceTintColor: Colors.transparent,
             ),
             dialogTheme: DialogThemeData(
-              backgroundColor: _darkSurface,
+              backgroundColor: darkColors.surface,
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            bottomSheetTheme: const BottomSheetThemeData(
-              backgroundColor: _darkSurface,
+            bottomSheetTheme: BottomSheetThemeData(
+              backgroundColor: darkColors.surface,
               surfaceTintColor: Colors.transparent,
-              modalBackgroundColor: _darkSurface,
+              modalBackgroundColor: darkColors.surface,
             ),
             popupMenuTheme: PopupMenuThemeData(
-              color: _darkSurface,
+              color: darkColors.surface,
               surfaceTintColor: Colors.transparent,
-              textStyle: const TextStyle(color: _darkPrimaryText),
+              textStyle: TextStyle(color: darkColors.textPrimary),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
-                side: const BorderSide(color: _darkOutline),
+                side: BorderSide(color: darkColors.border),
               ),
             ),
             menuTheme: MenuThemeData(
               style: MenuStyle(
-                backgroundColor: WidgetStateProperty.all(_darkSurface),
+                backgroundColor: WidgetStateProperty.all(darkColors.surface),
                 surfaceTintColor: WidgetStateProperty.all(Colors.transparent),
                 side: WidgetStateProperty.all(
-                    const BorderSide(color: _darkOutline)),
+                    BorderSide(color: darkColors.border)),
                 shape: WidgetStateProperty.all(
                   RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8)),
                 ),
               ),
             ),
-            dividerTheme: const DividerThemeData(
-              color: Color(0xFF5F6368),               // Visible on #3C4043 cards
+            dividerTheme: DividerThemeData(
+              color: darkColors.borderStrong,
               thickness: 1,
             ),
             listTileTheme: ListTileThemeData(
-              iconColor: _darkPrimaryText,
-              textColor: _darkPrimaryText,
-              selectedColor: _darkPrimaryText,
-              selectedTileColor: _darkAccent.withValues(alpha: 0.15),
+              iconColor: darkColors.textPrimary,
+              textColor: darkColors.textPrimary,
+              selectedColor: darkColors.textPrimary,
+              selectedTileColor: primary.withValues(alpha: 0.15),
             ),
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
-                backgroundColor: _darkAccent,
-                foregroundColor: _darkScaffold,
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
                 padding:
                     const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                 elevation: 0,
@@ -502,11 +736,24 @@ class MyApp extends StatelessWidget {
                 ),
               ),
             ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+                disabledForegroundColor: Colors.white.withValues(alpha: 0.65),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+            ),
             outlinedButtonTheme: OutlinedButtonThemeData(
               style: OutlinedButton.styleFrom(
-                foregroundColor: _darkPrimaryText,
-                backgroundColor: _darkAccent.withValues(alpha: 0.08),
-                side: const BorderSide(color: _darkOutline, width: 1.2),
+                foregroundColor: darkColors.textPrimary,
+                backgroundColor: primary.withValues(alpha: 0.08),
+                side: BorderSide(color: darkColors.border, width: 1.2),
                 padding:
                     const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                 shape: RoundedRectangleBorder(
@@ -516,7 +763,7 @@ class MyApp extends StatelessWidget {
             ),
             textButtonTheme: TextButtonThemeData(
               style: TextButton.styleFrom(
-                foregroundColor: _darkAccent,
+                foregroundColor: primary,
                 padding:
                     const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
                 shape: RoundedRectangleBorder(
@@ -525,14 +772,14 @@ class MyApp extends StatelessWidget {
               ),
             ),
             chipTheme: ChipThemeData(
-              backgroundColor: _darkSurface,
-              selectedColor: _darkAccent,
-              secondarySelectedColor: _darkAccent,
-              disabledColor: _darkSurface,
-              labelStyle: const TextStyle(color: _darkPrimaryText),
-              secondaryLabelStyle: const TextStyle(color: _darkPrimaryText),
-              checkmarkColor: _darkScaffold,
-              side: const BorderSide(color: _darkOutline),
+              backgroundColor: darkColors.surface,
+              selectedColor: primary,
+              secondarySelectedColor: primary,
+              disabledColor: darkColors.surface,
+              labelStyle: TextStyle(color: darkColors.textPrimary),
+              secondaryLabelStyle: const TextStyle(color: Colors.white),
+              checkmarkColor: Colors.white,
+              side: BorderSide(color: darkColors.border),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
               ),
@@ -540,79 +787,78 @@ class MyApp extends StatelessWidget {
             switchTheme: SwitchThemeData(
               thumbColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return Colors.white;  // White thumb on blue track
+                  return darkColors.onPrimary;
                 }
-                return _darkSecondaryText;
+                return darkColors.textMuted;
               }),
               trackColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return _darkAccent;
+                  return primary;
                 }
-                return _darkSurface;
+                return darkColors.surface;
               }),
               trackOutlineColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return _darkAccent;
+                  return primary;
                 }
-                return _darkOutline;
+                return darkColors.border;
               }),
             ),
             checkboxTheme: CheckboxThemeData(
               fillColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return _darkAccent;
+                  return primary;
                 }
-                return _darkSurface;
+                return darkColors.surface;
               }),
-              checkColor: WidgetStateProperty.all(_darkScaffold),
-              side: const BorderSide(color: _darkOutline),
+              checkColor: WidgetStateProperty.all(darkColors.onPrimary),
+              side: BorderSide(color: darkColors.border),
             ),
             radioTheme: RadioThemeData(
               fillColor: WidgetStateProperty.resolveWith((states) {
                 if (states.contains(WidgetState.selected)) {
-                  return _darkAccent;
+                  return primary;
                 }
-                return _darkSecondaryText;
+                return darkColors.textMuted;
               }),
             ),
             tabBarTheme: TabBarThemeData(
-              labelColor: _darkPrimaryText,
-              unselectedLabelColor: _darkSecondaryText,
-              indicatorColor: _darkAccent,
-              dividerColor: const Color(0xFF5F6368),
+              labelColor: darkColors.textPrimary,
+              unselectedLabelColor: darkColors.textMuted,
+              indicatorColor: primary,
+              dividerColor: darkColors.borderStrong,
             ),
             textSelectionTheme: TextSelectionThemeData(
-              cursorColor: _darkPrimaryText,
-              selectionColor: _darkAccent.withValues(alpha: 0.25),
-              selectionHandleColor: _darkAccent,
+              cursorColor: darkColors.textPrimary,
+              selectionColor: primary.withValues(alpha: 0.25),
+              selectionHandleColor: primary,
             ),
             inputDecorationTheme: InputDecorationTheme(
               filled: true,
-              fillColor: _darkSurface,
-              hintStyle: const TextStyle(color: _darkSecondaryText),
-              labelStyle: const TextStyle(color: _darkSecondaryText),
-              prefixIconColor: _darkSecondaryText,
-              suffixIconColor: _darkSecondaryText,
+              fillColor: darkColors.surface,
+              hintStyle: TextStyle(color: darkColors.textMuted),
+              labelStyle: TextStyle(color: darkColors.textSecondary),
+              prefixIconColor: darkColors.textMuted,
+              suffixIconColor: darkColors.textMuted,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: _darkOutline),
+                borderSide: BorderSide(color: darkColors.border),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: _darkOutline),
+                borderSide: BorderSide(color: darkColors.border),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: _darkAccent, width: 2),
+                borderSide: BorderSide(color: primary, width: 2),
               ),
               errorBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: Color(0xFFEF5350)),
+                borderSide: BorderSide(color: darkColors.danger),
               ),
               focusedErrorBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide:
-                    const BorderSide(color: Color(0xFFEF5350), width: 2),
+                borderSide: BorderSide(color: darkColors.danger, width: 2),
               ),
             ),
           ),
@@ -638,6 +884,8 @@ class ScopeLoader extends StatefulWidget {
 class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   bool _showPermissionBanner = false;
   bool _isPermissionBannerDismissed = false;
+  bool _isLoadingScope = false;
+  bool _isEnablingNotifications = false;
 
   @override
   void initState() {
@@ -655,6 +903,17 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   }
 
   @override
+  void didUpdateWidget(covariant ScopeLoader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.uid != widget.user.uid ||
+        oldWidget.user.email != widget.user.email) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadScope();
+      });
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkPermissionsStatusOnly();
@@ -662,52 +921,130 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   }
 
   Future<void> _loadScope() async {
+    if (_isLoadingScope) return;
+    _isLoadingScope = true;
+    final loadingUser = widget.user;
     final scopeService = context.read<UserScopeService>();
     final notificationService = context.read<OrderNotificationService>();
+    final qrNotificationService =
+        context.read<QrServiceRequestNotificationService>();
+    final appNotificationService = context.read<AppNotificationService>();
     final statusService = context.read<RestaurantStatusService>();
     final authService = context.read<AuthService>();
 
-    final bool isSuccess = await scopeService.loadUserScope(
-      widget.user,
-      authService,
-    );
+    try {
+      final bool isSuccess = await scopeService.loadUserScope(
+        loadingUser,
+        authService,
+      );
 
-    if (isSuccess && mounted) {
-      if (scopeService.branchIds.isNotEmpty) {
-        String restaurantName = "Branch ${scopeService.branchIds.first}";
-        if (scopeService.userEmail.isNotEmpty) {
-          restaurantName =
-              "Restaurant (${scopeService.userEmail.split('@').first})";
-        }
-        statusService.initialize(
-          scopeService.branchIds.first,
-          restaurantName: restaurantName,
-        );
+      if (!isSuccess || !mounted || loadingUser.uid != widget.user.uid) {
+        return;
       }
 
-      notificationService.init(scopeService, navigatorKey);
-      await FcmService().init(scopeService.userIdentifier);
+      if (scopeService.branchIds.isNotEmpty) {
+        try {
+          String restaurantName = "Branch ${scopeService.branchIds.first}";
+          if (scopeService.userEmail.isNotEmpty) {
+            restaurantName =
+                "Restaurant (${scopeService.userEmail.split('@').first})";
+          }
+          statusService.initialize(
+            scopeService.branchIds.first,
+            restaurantName: restaurantName,
+          );
+        } catch (e) {
+          debugPrint('⚠️ Restaurant status initialization skipped: $e');
+        }
+      }
+
+      try {
+        notificationService.init(scopeService, navigatorKey);
+      } catch (e) {
+        debugPrint('⚠️ Order notification initialization skipped: $e');
+      }
+
+      try {
+        qrNotificationService.init(scopeService, navigatorKey);
+      } catch (e) {
+        debugPrint('⚠️ QR request notification initialization skipped: $e');
+      }
+
+      try {
+        appNotificationService.init(scopeService);
+        AppErrorDialog.notificationRecorder = (title, body) =>
+            appNotificationService.recordLocalError(title: title, body: body);
+      } catch (e) {
+        debugPrint('⚠️ App notification initialization skipped: $e');
+      }
+
+      try {
+        await FcmService().init(
+          scopeService.userIdentifier,
+          staffDocumentId: scopeService.staffDocumentId,
+        );
+      } catch (e) {
+        debugPrint('⚠️ FCM initialization skipped: $e');
+      }
 
       // ✅ CRITICAL FIX: Process any pending notification from cold start
       // This handles the case where user tapped notification while app was terminated
       if (FcmService.hasPendingNotification) {
-        debugPrint("📬 Processing pending cold-start notification...");
-        // Small delay to ensure UI is fully ready
-        await Future.delayed(const Duration(milliseconds: 500));
-        FcmService.processPendingNotification(
-          notificationService,
-          scopeService,
-        );
+        try {
+          debugPrint("📬 Processing pending cold-start notification...");
+          // Small delay to ensure UI is fully ready
+          await Future.delayed(const Duration(milliseconds: 500));
+          if (mounted) {
+            FcmService.processPendingNotification(
+              notificationService,
+              scopeService,
+            );
+          }
+        } catch (e) {
+          debugPrint('⚠️ Pending notification processing skipped: $e');
+        }
       }
 
       await _requestInitialPermissions();
 
       debugPrint('🎯 SYSTEM READY: FCM-Only Mode Active');
+    } finally {
+      _isLoadingScope = false;
     }
   }
 
   Future<void> _requestInitialPermissions() async {
-    PermissionStatus status = await Permission.notification.status;
+    if (kIsWeb) {
+      try {
+        final scopeService = context.read<UserScopeService>();
+        final settings = await FcmService().getNotificationSettings();
+        if (FcmService.isPermissionAllowed(settings)) {
+          await FcmService().requestPermissionAndRegister(
+            scopeService.userIdentifier,
+            staffDocumentId: scopeService.staffDocumentId,
+          );
+        }
+        if (mounted) {
+          setState(() {
+            _showPermissionBanner = !FcmService.isPermissionAllowed(settings);
+            if (FcmService.isPermissionAllowed(settings)) {
+              _isPermissionBannerDismissed = false;
+            }
+          });
+        }
+      } catch (e) {
+        debugPrint('⚠️ Web notification permission check skipped: $e');
+      }
+      return;
+    }
+
+    PermissionStatus status;
+    try {
+      status = await Permission.notification.status;
+    } catch (e) {
+      debugPrint('⚠️ Notification permission status unavailable: $e');
+      return;
+    }
 
     if (status.isGranted) {
       if (mounted) setState(() => _showPermissionBanner = false);
@@ -715,26 +1052,115 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     }
 
     if (!status.isPermanentlyDenied) {
-      status = await Permission.notification.request();
+      try {
+        status = await Permission.notification.request();
+      } catch (e) {
+        debugPrint('⚠️ Notification permission request skipped: $e');
+        return;
+      }
     }
 
     if (mounted) {
       setState(() {
         _showPermissionBanner = !status.isGranted;
-        if (status.isGranted)
+        if (status.isGranted) {
           _isPermissionBannerDismissed = false; // Reset on fix
+        }
       });
     }
   }
 
   Future<void> _checkPermissionsStatusOnly() async {
-    final status = await Permission.notification.status;
+    if (kIsWeb) {
+      try {
+        final settings = await FcmService().getNotificationSettings();
+        if (mounted) {
+          setState(() {
+            _showPermissionBanner = !FcmService.isPermissionAllowed(settings);
+            if (FcmService.isPermissionAllowed(settings)) {
+              _isPermissionBannerDismissed = false;
+            }
+          });
+        }
+      } catch (e) {
+        debugPrint('⚠️ Web notification permission status unavailable: $e');
+      }
+      return;
+    }
+
+    PermissionStatus status;
+    try {
+      status = await Permission.notification.status;
+    } catch (e) {
+      debugPrint('⚠️ Notification permission status unavailable: $e');
+      return;
+    }
     if (mounted) {
       setState(() {
         _showPermissionBanner = !status.isGranted;
-        if (status.isGranted)
+        if (status.isGranted) {
           _isPermissionBannerDismissed = false; // Reset on fix
+        }
       });
+    }
+  }
+
+  Future<void> _enableNotificationsFromBanner() async {
+    if (_isEnablingNotifications) return;
+    setState(() => _isEnablingNotifications = true);
+
+    try {
+      if (kIsWeb) {
+        final scopeService = context.read<UserScopeService>();
+        final settings = await FcmService().requestPermissionAndRegister(
+          scopeService.userIdentifier,
+          staffDocumentId: scopeService.staffDocumentId,
+        );
+
+        final allowed = FcmService.isPermissionAllowed(settings);
+        if (!mounted) return;
+        setState(() {
+          _showPermissionBanner = !allowed;
+          if (allowed) _isPermissionBannerDismissed = false;
+        });
+
+        if (allowed) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(
+              content: Text('Browser notifications enabled for this device.'),
+              backgroundColor: Colors.green,
+            ),
+          );
+        } else {
+          await AppErrorDialog.show(
+            context,
+            'Browser notifications are still blocked. Click the lock icon in the address bar, allow notifications for this site, then reload the app.',
+            title: 'Notifications Blocked',
+          );
+        }
+        return;
+      }
+
+      var status = await Permission.notification.request();
+      if (status.isPermanentlyDenied) {
+        await openAppSettings();
+        status = await Permission.notification.status;
+      }
+      if (!mounted) return;
+      setState(() {
+        _showPermissionBanner = !status.isGranted;
+        if (status.isGranted) _isPermissionBannerDismissed = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        await AppErrorDialog.show(
+          context,
+          e,
+          title: 'Notification Setup Failed',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isEnablingNotifications = false);
     }
   }
 
@@ -754,13 +1180,24 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
           ),
           const SizedBox(width: 8),
           TextButton(
-            onPressed: () => openAppSettings(),
+            onPressed: _isEnablingNotifications
+                ? null
+                : _enableNotificationsFromBanner,
             style: TextButton.styleFrom(
               backgroundColor: Colors.orange,
               foregroundColor: Colors.white,
               visualDensity: VisualDensity.compact,
             ),
-            child: const Text("Enable"),
+            child: _isEnablingNotifications
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text("Enable"),
           ),
           IconButton(
             onPressed: () {
@@ -783,14 +1220,89 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
     // ✅ FIX: Handle missing account cleanly without infinite logout loops
     if (scopeService.isAccountMissing) {
-      return const Scaffold(
-        body: AccessDeniedWidget(
-          permission: "Account Record Missing. Please contact Admin.",
+      final message = scopeService.errorMessage.isNotEmpty
+          ? scopeService.errorMessage
+          : 'Account Record Missing. Please contact Admin.';
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.account_circle_outlined,
+                      size: 72, color: Theme.of(context).colorScheme.error),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Staff Profile Needs Setup',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyLarge,
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: () => context.read<AuthService>().signOut(),
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Sign out'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       );
     }
 
     if (!scopeService.isLoaded) {
+      if (scopeService.errorMessage.isNotEmpty) {
+        final isHotRestartError =
+            scopeService.errorMessage.contains('INTERNAL ASSERTION FAILED') ||
+                scopeService.errorMessage.contains('Unexpected state');
+        return Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32.0),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                      isHotRestartError
+                          ? Icons.refresh_rounded
+                          : Icons.error_outline,
+                      color: Colors.red,
+                      size: 64),
+                  const SizedBox(height: 24),
+                  Text(
+                    isHotRestartError
+                        ? 'Hot Restart Detected'
+                        : 'Loading Error',
+                    style: const TextStyle(
+                        fontSize: 24, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    isHotRestartError
+                        ? 'The Firebase Web SDK has crashed due to a Flutter hot restart.\n\nPlease perform a FULL PAGE RELOAD (Cmd+R or F5) in your browser to fix this.'
+                        : scopeService.errorMessage,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.black87, fontSize: 16),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
       return const Scaffold(
         body: Center(
           child: Column(
@@ -819,15 +1331,18 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
 class UserScopeService with ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  static const Duration _scopeLookupTimeout = Duration(seconds: 12);
   StreamSubscription? _scopeSubscription;
   StreamSubscription? _branchSubscription;
   List<String> _explicitBranchIds = [];
+  String _staffDocumentId = '';
 
   String _role = 'unknown';
   List<String> _branchIds = [];
   Map<String, bool> _permissions = {};
   bool _isLoaded = false;
   bool _isAccountMissing = false;
+  String _errorMessage = '';
   String _userEmail = '';
   String _userIdentifier = '';
 
@@ -835,69 +1350,275 @@ class UserScopeService with ChangeNotifier {
   List<String> get branchIds => _branchIds;
   String get userEmail => _userEmail;
   String get userIdentifier => _userIdentifier;
+  String get staffDocumentId => _staffDocumentId;
   bool get isLoaded => _isLoaded;
   bool get isAccountMissing => _isAccountMissing;
+  String get errorMessage => _errorMessage;
   bool get isSuperAdmin => _isSuperAdminRole(_role);
   Map<String, bool> get permissions => _permissions;
 
   /// Normalized check for super_admin role
   bool _isSuperAdminRole(String? role) {
-    if (role == null) return false;
-    final r =
-        role.toLowerCase().trim().replaceAll(' ', '_').replaceAll('-', '_');
+    final r = _normalizeRole(role);
     return r == 'super_admin' || r == 'superadmin';
   }
 
   Future<bool> loadUserScope(User? user, AuthService authService) async {
     if (user == null) return false;
-    if (_isLoaded) return true;
+    final nextIdentifier = _authIdentifier(user);
+    if (_isLoaded && _userIdentifier == nextIdentifier) return true;
     await _scopeSubscription?.cancel();
     _scopeSubscription = null;
+    await _branchSubscription?.cancel();
+    _branchSubscription = null;
+
+    _isLoaded = false;
+    _isAccountMissing = false;
+    _errorMessage = '';
+    _role = 'unknown';
+    _branchIds = [];
+    _explicitBranchIds = [];
+    _permissions = {};
+    _staffDocumentId = '';
+    _userEmail = _normalizeEmail(user.email);
+    _userIdentifier = nextIdentifier;
+    notifyListeners();
 
     try {
-      _userEmail = user.email ?? '';
-      _userIdentifier = user.email ?? user.phoneNumber ?? '';
-      if (_userIdentifier.isEmpty)
+      // Prevent Web hot-restart assertion errors by delaying ALL Firestore ops
+      if (kIsWeb) {
+        await Future.delayed(const Duration(milliseconds: 1500));
+      }
+
+      if (_userIdentifier.isEmpty) {
         throw Exception('User identifier (email or phone) is null.');
+      }
 
-      final staffSnap = await _db
-          .collection(AppConstants.collectionStaff)
-          .doc(_userIdentifier)
-          .get();
+      final staffSnap = await _findStaffDocument(user);
 
-      if (!staffSnap.exists) {
-        _isAccountMissing = true;
-        notifyListeners();
+      if (staffSnap == null || !staffSnap.exists) {
+        _markAccountMissing(
+          'No staff profile was found for ${_userEmail.isNotEmpty ? _userEmail : _userIdentifier}. '
+          'Create the staff document using the login email as the document ID, or save the same email in the staff record.',
+        );
         return false;
       }
 
       final data = staffSnap.data();
       if (data?['isActive'] != true) {
-        _isAccountMissing = true;
-        notifyListeners();
+        _markAccountMissing(
+          'This staff account is inactive. Please activate the staff profile or contact the super administrator.',
+        );
         return false;
       }
 
+      _staffDocumentId = staffSnap.id;
       await _applyData(data, notify: false);
 
-      _scopeSubscription = _db
-          .collection(AppConstants.collectionStaff)
-          .doc(_userIdentifier)
-          .snapshots()
-          .listen(
-            (snapshot) => _handleScopeUpdate(snapshot, authService),
-            onError: (error) => _handleScopeError(error, authService),
-          );
+      if (!isSuperAdmin && _branchIds.isEmpty) {
+        _markAccountMissing(
+          'This staff account is active but has no branch assignment. Assign at least one branch and try again.',
+        );
+        return false;
+      }
+
+      try {
+        _scopeSubscription = staffSnap.reference.snapshots().listen(
+              (snapshot) => _handleScopeUpdate(snapshot, authService),
+              onError: (error) => _handleScopeError(error, authService),
+            );
+      } catch (e) {
+        debugPrint(
+            '⚠️ [UserScopeService] Ignored listener attachment error (likely hot restart): $e');
+      }
 
       _isLoaded = true;
       _isAccountMissing = false;
+      _errorMessage = '';
       notifyListeners();
       return true;
     } catch (e) {
       debugPrint('Error loading user scope: $e');
-      await clearScope();
+      await _scopeSubscription?.cancel();
+      _scopeSubscription = null;
+      await _branchSubscription?.cancel();
+      _branchSubscription = null;
+      _role = 'unknown';
+      _branchIds = [];
+      _explicitBranchIds = [];
+      _permissions = {};
+      _isLoaded = false;
+      _isAccountMissing = false;
+      _errorMessage = _friendlyScopeError(e);
+      notifyListeners();
       return false;
     }
+  }
+
+  String _authIdentifier(User user) {
+    final email = _normalizeEmail(user.email);
+    if (email.isNotEmpty) return email;
+    return (user.phoneNumber ?? user.uid).trim();
+  }
+
+  String _normalizeEmail(String? value) => (value ?? '').trim().toLowerCase();
+
+  Future<DocumentSnapshot<Map<String, dynamic>>?> _findStaffDocument(
+      User user) async {
+    final email = _normalizeEmail(user.email);
+    final rawEmail = (user.email ?? '').trim();
+    final uid = user.uid.trim();
+    final phone = (user.phoneNumber ?? '').trim();
+
+    final candidates = <_StaffDocCandidate>[];
+    final seen = <String>{};
+
+    void addCandidate(String collection, String id) {
+      final clean = id.trim();
+      if (clean.isEmpty) return;
+      final key = '$collection/$clean';
+      if (seen.add(key)) {
+        candidates.add(_StaffDocCandidate(collection, clean));
+      }
+    }
+
+    for (final collection in const [AppConstants.collectionStaff, 'Staff']) {
+      addCandidate(collection, email);
+      addCandidate(collection, rawEmail);
+      addCandidate(collection, uid);
+      addCandidate(collection, phone);
+    }
+
+    FirebaseException? permissionError;
+    for (final candidate in candidates) {
+      try {
+        final snap = await _db
+            .collection(candidate.collection)
+            .doc(candidate.id)
+            .get()
+            .timeout(_scopeLookupTimeout);
+        if (snap.exists) return snap;
+      } on FirebaseException catch (e) {
+        if (e.code == 'permission-denied') {
+          permissionError = e;
+          continue;
+        }
+        rethrow;
+      }
+    }
+
+    for (final collection in const [AppConstants.collectionStaff, 'Staff']) {
+      final byEmail = await _queryStaffByField(
+        collection: collection,
+        field: 'email',
+        value: email,
+        user: user,
+      );
+      if (byEmail != null) return byEmail;
+
+      if (rawEmail.isNotEmpty && rawEmail != email) {
+        final byRawEmail = await _queryStaffByField(
+          collection: collection,
+          field: 'email',
+          value: rawEmail,
+          user: user,
+        );
+        if (byRawEmail != null) return byRawEmail;
+      }
+
+      final byEmailLowercase = await _queryStaffByField(
+        collection: collection,
+        field: 'emailLowercase',
+        value: email,
+        user: user,
+      );
+      if (byEmailLowercase != null) return byEmailLowercase;
+
+      if (phone.isNotEmpty) {
+        final byPhone = await _queryStaffByField(
+          collection: collection,
+          field: 'phone',
+          value: phone,
+          user: user,
+        );
+        if (byPhone != null) return byPhone;
+      }
+    }
+
+    if (permissionError != null) {
+      throw permissionError;
+    }
+    return null;
+  }
+
+  Future<DocumentSnapshot<Map<String, dynamic>>?> _queryStaffByField({
+    required String collection,
+    required String field,
+    required String value,
+    required User user,
+  }) async {
+    if (value.trim().isEmpty) return null;
+    try {
+      final snap = await _db
+          .collection(collection)
+          .where(field, isEqualTo: value)
+          .limit(3)
+          .get()
+          .timeout(_scopeLookupTimeout);
+      if (snap.docs.isEmpty) return null;
+
+      final matches = snap.docs
+          .where((doc) => _staffDataMatchesAuth(doc.data(), user))
+          .toList();
+      final activeMatches =
+          matches.where((doc) => doc.data()['isActive'] == true).toList();
+      if (activeMatches.isNotEmpty) return activeMatches.first;
+      if (matches.isNotEmpty) return matches.first;
+      return null;
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied' || e.code == 'failed-precondition') {
+        debugPrint(
+            '⚠️ [UserScopeService] Staff fallback query blocked ($collection.$field): ${e.code}');
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  bool _staffDataMatchesAuth(Map<String, dynamic> data, User user) {
+    final authEmail = _normalizeEmail(user.email);
+    final authPhone = (user.phoneNumber ?? '').trim();
+    final uid = user.uid.trim();
+
+    final staffEmail = _normalizeEmail(data['email']?.toString());
+    final staffEmailLower = _normalizeEmail(data['emailLowercase']?.toString());
+    final staffPhone = (data['phone'] ?? '').toString().trim();
+    final staffUid = (data['uid'] ?? data['authUid'] ?? data['userId'] ?? '')
+        .toString()
+        .trim();
+
+    return (authEmail.isNotEmpty &&
+            (staffEmail == authEmail || staffEmailLower == authEmail)) ||
+        (authPhone.isNotEmpty && staffPhone == authPhone) ||
+        (uid.isNotEmpty && staffUid == uid);
+  }
+
+  void _markAccountMissing(String message) {
+    _isLoaded = false;
+    _isAccountMissing = true;
+    _errorMessage = message;
+    notifyListeners();
+  }
+
+  String _friendlyScopeError(Object error) {
+    final text = error.toString();
+    if (text.contains('TimeoutException')) {
+      return 'Credential verification timed out. Please check the internet connection and reload the app.';
+    }
+    if (text.contains('permission-denied')) {
+      return 'Your login succeeded, but Firestore rejected the staff profile lookup. Make sure the staff document ID or email matches the authenticated email.';
+    }
+    return text;
   }
 
   /// Internal method to apply data from staff document,
@@ -906,11 +1627,10 @@ class UserScopeService with ChangeNotifier {
       {bool notify = true}) async {
     if (data == null) return;
 
-    _role = data['role'] as String? ?? 'unknown';
-    _permissions = Map<String, bool>.from(data['permissions'] ?? {});
+    _role = _normalizeRole(data['role']?.toString());
+    _permissions = _normalizePermissions(data['permissions']);
 
-    _explicitBranchIds =
-        List<String>.from(data['branchIds'] ?? []).toSet().toList();
+    _explicitBranchIds = _normalizeStringList(data['branchIds']);
 
     if (_isSuperAdminRole(_role)) {
       _startBranchListener();
@@ -918,11 +1638,163 @@ class UserScopeService with ChangeNotifier {
       // Non-SuperAdmin: stop any branch listener, use explicit IDs only
       _branchSubscription?.cancel();
       _branchSubscription = null;
-      _branchIds = _explicitBranchIds;
+      _branchIds = await _resolveBranchIds(_explicitBranchIds);
     }
 
     if (notify) notifyListeners();
   }
+
+  String _normalizeRole(String? role) {
+    final normalized = (role ?? 'unknown')
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s\-]+'), '_');
+    switch (normalized) {
+      case 'superadmin':
+      case 'super_admin':
+        return 'super_admin';
+      case 'branchadmin':
+      case 'branch_admin':
+      case 'branch_manager':
+      case 'branchmanager':
+        return 'branch_admin';
+      case 'manager':
+      case 'server':
+      case 'driver':
+        return normalized;
+      default:
+        return normalized.isEmpty ? 'unknown' : normalized;
+    }
+  }
+
+  List<String> _normalizeStringList(dynamic raw) {
+    if (raw is! Iterable) return [];
+    return raw
+        .map((value) => value.toString().trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
+  Map<String, bool> _normalizePermissions(dynamic raw) {
+    final normalized = <String, bool>{};
+    if (raw is Map) {
+      raw.forEach((key, value) {
+        final permissionKey = key.toString().trim();
+        if (permissionKey.isEmpty) return;
+        if (value is bool) {
+          normalized[permissionKey] = value;
+        } else if (value is num) {
+          normalized[permissionKey] = value != 0;
+        } else if (value is String) {
+          final lowered = value.trim().toLowerCase();
+          normalized[permissionKey] =
+              lowered == 'true' || lowered == 'yes' || lowered == '1';
+        }
+      });
+    }
+
+    _permissionAliases.forEach((canonical, aliases) {
+      final hasAlias = aliases.any((alias) => normalized[alias] == true);
+      if (hasAlias && normalized[canonical] != true) {
+        normalized[canonical] = true;
+      }
+    });
+    return normalized;
+  }
+
+  static const Map<String, List<String>> _permissionAliases = {
+    Permissions.canViewDashboard: [
+      'dashboard',
+      'analytics',
+      Permissions.canViewAnalytics,
+      Permissions.canManageAnalytics,
+    ],
+    Permissions.canViewAnalytics: [
+      'analytics',
+      'reports',
+      Permissions.canViewDashboard,
+      Permissions.canManageAnalytics,
+    ],
+    Permissions.canManageAnalytics: [
+      'analytics',
+      'reports',
+      Permissions.canViewAnalytics,
+      Permissions.canViewDashboard,
+    ],
+    Permissions.canManagePOS: ['pos', 'cashier', 'sales'],
+    Permissions.canViewKitchenDisplay: [
+      'kds',
+      'kitchen',
+      'kitchenDisplay',
+    ],
+    Permissions.canManageOrders: ['orders', 'order'],
+    Permissions.canManageInventory: ['inventory', 'stock'],
+    Permissions.canManageIngredients: ['ingredients', 'recipes', 'inventory'],
+    Permissions.canManagePurchases: [
+      'purchases',
+      'purchase',
+      'procurement',
+      'suppliers',
+    ],
+    Permissions.canMakePurchaseOrder: [
+      'canMakePurchase',
+      'canCreatePurchaseOrder',
+      'purchaseOrder',
+    ],
+    Permissions.canManageAttendance: ['attendance', 'timeClock', 'clock'],
+    Permissions.canManagePayroll: ['payroll', 'salary'],
+    Permissions.canManageExpenses: ['expenses', 'expense', 'finance'],
+    Permissions.canManageRiders: ['riders', 'drivers', 'delivery'],
+    Permissions.canManageManualAssignment: [
+      'manualAssignment',
+      'assignment',
+      'riderAssignment',
+    ],
+    Permissions.canManageSettings: ['settings', 'setup'],
+    Permissions.canManageCoupons: ['coupons', 'offers', 'promotions'],
+    Permissions.canManageCentralKitchen: [
+      'centralKitchen',
+      'central_kitchen',
+      'ck',
+    ],
+    Permissions.canManageStaff: ['staff', 'hr', 'employees'],
+  };
+
+  Future<List<String>> _resolveBranchIds(List<String> rawIds) async {
+    final cleaned = rawIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    if (cleaned.isEmpty) return [];
+
+    try {
+      final branchSnap = await _db
+          .collection(AppConstants.collectionBranch)
+          .get()
+          .timeout(const Duration(seconds: 8));
+      final byId = <String, String>{};
+      final byName = <String, String>{};
+      for (final doc in branchSnap.docs) {
+        byId[_branchLookupKey(doc.id)] = doc.id;
+        final data = doc.data();
+        final name = data['name']?.toString() ?? '';
+        if (name.trim().isNotEmpty) byName[_branchLookupKey(name)] = doc.id;
+      }
+      return cleaned
+          .map((id) =>
+              byId[_branchLookupKey(id)] ?? byName[_branchLookupKey(id)] ?? id)
+          .toSet()
+          .toList();
+    } catch (e) {
+      debugPrint('⚠️ [UserScopeService] Branch alias resolution skipped: $e');
+      return cleaned;
+    }
+  }
+
+  String _branchLookupKey(String value) =>
+      value.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
 
   /// Starts (or restarts) a real-time listener on the Branch collection.
   /// Merges all branch doc IDs with the user's explicit branchIds whenever
@@ -954,28 +1826,34 @@ class UserScopeService with ChangeNotifier {
   void _handleScopeUpdate(
       DocumentSnapshot snapshot, AuthService authService) async {
     if (!snapshot.exists) {
-      _isAccountMissing = true;
+      _markAccountMissing(
+        'Your staff profile was removed while you were signed in. Please contact the super administrator.',
+      );
       _isLoaded = false;
-      notifyListeners();
       return;
     }
 
     final data = snapshot.data() as Map<String, dynamic>?;
     if (data?['isActive'] != true) {
-      _isAccountMissing = true;
+      _markAccountMissing(
+        'This staff account has been deactivated. Please contact the super administrator.',
+      );
       _isLoaded = false;
-      notifyListeners();
       return;
     }
 
-    _isAccountMissing = false;
-    await _applyData(data, notify: true);
     _isLoaded = true;
+    _isAccountMissing = false;
+    _errorMessage = '';
+    await _applyData(data, notify: false);
+    notifyListeners();
   }
 
   bool can(String permissionKey) {
     if (isSuperAdmin) return true;
-    return _permissions[permissionKey] ?? false;
+    if (_permissions[permissionKey] == true) return true;
+    return (_permissionAliases[permissionKey] ?? const [])
+        .any((alias) => _permissions[alias] == true);
   }
 
   void _handleScopeError(Object error, AuthService authService) {
@@ -991,10 +1869,19 @@ class UserScopeService with ChangeNotifier {
     _branchIds = [];
     _explicitBranchIds = [];
     _permissions = {};
+    _staffDocumentId = '';
     _isLoaded = false;
     _isAccountMissing = false;
+    _errorMessage = '';
     _userEmail = '';
     _userIdentifier = '';
     notifyListeners();
   }
+}
+
+class _StaffDocCandidate {
+  final String collection;
+  final String id;
+
+  const _StaffDocCandidate(this.collection, this.id);
 }

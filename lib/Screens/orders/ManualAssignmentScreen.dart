@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/BranchFilterService.dart'; // ✅ Added for filtering
 import '../../Widgets/CancellationDialog.dart'; // ✅ Added for CancellationReasonDialog
@@ -10,6 +11,7 @@ import '../../main.dart'; // Assuming UserScopeService is here
 import '../../constants.dart'; // For OrderNumberHelper
 import '../large/ManualAssignmentScreenLarge.dart';
 import '../../utils/currency_formatter.dart';
+import '../../services/aggregators/aggregator_service.dart';
 
 class ManualAssignmentScreen extends StatefulWidget {
   const ManualAssignmentScreen({super.key});
@@ -42,6 +44,10 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
 
       // Use pre-captured ScaffoldMessengerState (safe across async gaps)
       if (mounted) {
+        if (!result.isSuccess) {
+          showAppErrorDialog(context, Exception(result.message));
+          return;
+        }
         scaffoldMessenger.showSnackBar(
           SnackBar(
             content: Text(result.message),
@@ -97,11 +103,9 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       } catch (e) {
         if (mounted) {
           Navigator.pop(context); // Dismiss Loading
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Failed to cancel order: $e'),
-              backgroundColor: Colors.red,
-            ),
+          showAppErrorDialog(
+            context,
+            Exception('Failed to cancel order: $e'),
           );
         }
       }
@@ -129,19 +133,24 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
         .orderBy('timestamp', descending: true);
 
     // Filter by branch logic (BranchAdmin OR SuperAdmin with selection)
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
 
     // If SuperAdmin and 'All Branches' is selected (null) OR too many branches to filter in one query
-    if (userScope.isSuperAdmin && (branchFilter.selectedBranchId == null || filterBranchIds.length > 10)) {
+    if (userScope.isSuperAdmin &&
+        (branchFilter.selectedBranchId == null ||
+            filterBranchIds.length > 10)) {
       // Show all branches
     } else if (filterBranchIds.isNotEmpty) {
       if (filterBranchIds.length == 1) {
         query = query.where('branchIds', arrayContains: filterBranchIds.first);
       } else {
-        query = query.where('branchIds', arrayContainsAny: filterBranchIds.take(10).toList());
+        query = query.where('branchIds',
+            arrayContainsAny: filterBranchIds.take(10).toList());
       }
     } else if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: userScope.branchIds.take(10).toList());
+      query = query.where('branchIds',
+          arrayContainsAny: userScope.branchIds.take(10).toList());
     }
 
     // ✅ RESPONSIVE SWITCH
@@ -242,6 +251,9 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
 
           final docs = allDocs.where((doc) {
             final data = doc.data();
+            final aggregatorCharge =
+                AggregatorService.calculateOrderCharge(data);
+            if (aggregatorCharge.isThirdPartyRiderFlow) return false;
             final timestamp = data['timestamp'] as Timestamp?;
             if (timestamp == null) return false;
             return timestamp.toDate().isAfter(startOfDay) ||
@@ -450,7 +462,10 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                       _promptAssignRider(
                         context,
                         orderDoc.id,
-                        orderBranchId ?? (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : ''),
+                        orderBranchId ??
+                            (userScope.branchIds.isNotEmpty
+                                ? userScope.branchIds.first
+                                : ''),
                       );
                     },
                     style: ElevatedButton.styleFrom(
@@ -499,8 +514,6 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       ),
     );
   }
-
-
 }
 
 class RiderSelectionDialog extends StatelessWidget {
@@ -639,14 +652,20 @@ class RiderSelectionDialog extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
-                            color: (data['status'] == 'online' && (data['isAvailable'] ?? false)) ? Colors.green.withOpacity(0.1) : Colors.grey.withOpacity(0.1),
+                            color: (data['status'] == 'online' &&
+                                    (data['isAvailable'] ?? false))
+                                ? Colors.green.withOpacity(0.1)
+                                : Colors.grey.withOpacity(0.1),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
                             (data['status'] ?? 'offline').toUpperCase(),
                             style: TextStyle(
                               fontSize: 10,
-                              color: (data['status'] == 'online' && (data['isAvailable'] ?? false)) ? Colors.green : Colors.grey,
+                              color: (data['status'] == 'online' &&
+                                      (data['isAvailable'] ?? false))
+                                  ? Colors.green
+                                  : Colors.grey,
                               fontWeight: FontWeight.bold,
                             ),
                           ),

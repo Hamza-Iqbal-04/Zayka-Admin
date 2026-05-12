@@ -2,18 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:image_picker/image_picker.dart';
-import 'dart:typed_data'; // Required for Uint8List
-import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import '../../utils/responsive_helper.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/RestaurantStatusService.dart';
 import '../operations/RestaurantTimingScreen.dart';
 import '../large/BranchManagementScreenLarge.dart';
 import '../../utils/currency_formatter.dart';
+import '../../services/branch/branch_service.dart'; // ✅ Added
+import '../../services/upload/image_upload_service.dart';
 
 class MultiBranchSelector extends StatefulWidget {
   final List<String> selectedIds;
@@ -358,7 +358,10 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
           // Enhanced Branch List
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance.collection('Branch').orderBy('brand').snapshots(),
+              stream: FirebaseFirestore.instance
+                  .collection('Branch')
+                  .orderBy('brand')
+                  .snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return Center(
@@ -653,7 +656,8 @@ class _BranchCard extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder = isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
     return Container(
       decoration: BoxDecoration(
@@ -662,7 +666,9 @@ class _BranchCard extends StatelessWidget {
         border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.4) : Colors.black.withOpacity(0.06),
+            color: isDark
+                ? Colors.black.withOpacity(0.4)
+                : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -740,11 +746,13 @@ class _BranchCard extends StatelessWidget {
                         if (brand.isNotEmpty) ...[
                           const SizedBox(height: 4),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: Colors.orange.withOpacity(0.1),
                               borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: Colors.orange.withOpacity(0.3)),
+                              border: Border.all(
+                                  color: Colors.orange.withOpacity(0.3)),
                             ),
                             child: Text(
                               brand.toUpperCase(),
@@ -830,16 +838,19 @@ class _BranchCard extends StatelessWidget {
                   if (isCentralKitchen) ...[
                     const SizedBox(width: 8),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
                         color: const Color(0xFF8AB4F8).withOpacity(0.1),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3)),
+                        border: Border.all(
+                            color: const Color(0xFF8AB4F8).withOpacity(0.3)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.factory, size: 14, color: Color(0xFF8AB4F8)),
+                          const Icon(Icons.factory,
+                              size: 14, color: Color(0xFF8AB4F8)),
                           const SizedBox(width: 4),
                           const Text(
                             'CENTRAL KITCHEN',
@@ -1087,7 +1098,8 @@ class _BranchCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _buildDetailSection('Contact Information', [
-                  _buildDetailRow(Icons.branding_watermark_outlined, 'Brand', brand),
+                  _buildDetailRow(
+                      Icons.branding_watermark_outlined, 'Brand', brand),
                   _buildDetailRow(Icons.email_outlined, 'Email', email),
                   _buildDetailRow(Icons.phone_outlined, 'Phone', phone),
                 ]),
@@ -1140,7 +1152,9 @@ class _BranchCard extends StatelessWidget {
                     isCentralKitchen ? Icons.factory : Icons.store,
                     'Branch Type',
                     isCentralKitchen ? 'Central Kitchen' : 'Regular Branch',
-                    color: isCentralKitchen ? const Color(0xFF8AB4F8) : Colors.grey,
+                    color: isCentralKitchen
+                        ? const Color(0xFF8AB4F8)
+                        : Colors.grey,
                   ),
                 ]),
 
@@ -1329,6 +1343,8 @@ class _BranchDialogState extends State<BranchDialog> {
   bool _isCentralKitchen = false;
   bool _isLoading = false;
   bool _isUploading = false;
+  final Set<String> _deletingCarouselUrls = <String>{};
+  bool _mapControllerDisposed = false; // ✅ Guard against double-dispose
 
   late MapController mapController;
   GeoPoint? selectedGeoPoint;
@@ -1518,54 +1534,63 @@ class _BranchDialogState extends State<BranchDialog> {
     _streetArCtrl.dispose();
 
     searchController.dispose();
+    // ✅ Guard mapController dispose (it may throw if already disposed)
+    if (!_mapControllerDisposed) {
+      _mapControllerDisposed = true;
+      mapController.dispose();
+    }
     super.dispose();
   }
 
   Future<void> _saveBranch() async {
     if (!_formKey.currentState!.validate()) return;
 
-    setState(() {
-      _isLoading = true;
-    });
+    // ✅ Extra validation not covered by TextFormField validators
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      showAppErrorDialog(context, Exception('Branch name is required.'));
+      return;
+    }
+
+    final estimatedTime = int.tryParse(_estimatedTimeCtrl.text.trim());
+    if (estimatedTime == null || estimatedTime <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Estimated time must be a positive number.')));
+      return;
+    }
+
+    final deliveryFee = double.tryParse(_deliveryFeeCtrl.text) ?? 0;
+    if (deliveryFee < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Delivery fee cannot be negative.')));
+      return;
+    }
+
+    if (mounted) setState(() => _isLoading = true);
 
     try {
-      final name = _nameCtrl.text.trim();
-      final newDocId = name.replaceAll(RegExp(r'\s+'), '_');
       final isEdit = widget.docId != null;
-      final docRef = FirebaseFirestore.instance
-          .collection('Branch')
-          .doc(isEdit ? widget.docId : newDocId);
+      final newDocId = _branchDocIdFromName(name);
+      final branchCol = FirebaseFirestore.instance.collection('Branch');
 
-      if (isEdit && newDocId != widget.docId) {
-        final exists = await FirebaseFirestore.instance
-            .collection('Branch')
-            .doc(newDocId)
-            .get();
+      if (!isEdit) {
+        final exists = await branchCol.doc(newDocId).get();
         if (exists.exists) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Branch name already exists.')));
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('A branch with this name already exists.')));
           }
           return;
         }
-        await docRef.set(await FirebaseFirestore.instance
-            .collection('Branch')
-            .doc(widget.docId!)
-            .get()
-            .then((doc) => doc.data() ?? {}));
-        await FirebaseFirestore.instance
-            .collection('Branch')
-            .doc(widget.docId!)
-            .delete();
       }
 
-      await docRef.set({
+      final branchData = {
         'name': name,
         'email': _emailCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
-        'estimatedTime': int.tryParse(_estimatedTimeCtrl.text.trim()) ?? 20,
+        'estimatedTime': estimatedTime,
         'logoUrl': _logoUrlCtrl.text.trim(),
-        'deliveryFee': double.tryParse(_deliveryFeeCtrl.text) ?? 0,
+        'deliveryFee': deliveryFee,
         'freeDeliveryRange': double.tryParse(_freeDeliveryRangeCtrl.text) ?? 0,
         'noDeliveryRange': double.tryParse(_noDeliveryRangeCtrl.text) ?? 0,
         'brand': _brandCtrl.text.trim(),
@@ -1574,107 +1599,171 @@ class _BranchDialogState extends State<BranchDialog> {
         'address': {
           'city': _cityCtrl.text.trim(),
           'street': _streetCtrl.text.trim(),
-          'city_ar': _cityArCtrl.text.trim(), // <-- SAVING ARABIC CITY
-          'street_ar': _streetArCtrl.text.trim(), // <-- SAVING ARABIC STREET
+          'city_ar': _cityArCtrl.text.trim(),
+          'street_ar': _streetArCtrl.text.trim(),
           'geolocation': GeoPoint(double.tryParse(_latCtrl.text) ?? 0,
               double.tryParse(_lngCtrl.text) ?? 0),
         },
         'offer_carousel': _offerCarousel,
-        'Tables': {},
-      }, SetOptions(merge: true));
+      };
 
-      if (context.mounted) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'Branch "$name" ${isEdit ? 'updated' : 'added'} successfully!'),
-          backgroundColor: Colors.green,
-        ));
+      if (isEdit) {
+        // Branch IDs are immutable after creation because staff, orders, stock,
+        // reports, and QR sessions all reference the existing document id.
+        await branchCol
+            .doc(widget.docId!)
+            .set(branchData, SetOptions(merge: true));
+        if (mounted) {
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Branch "$name" updated successfully!'),
+            backgroundColor: Colors.green,
+          ));
+        }
+      } else {
+        // ✅ New branch: use BranchService with progress dialog
+        if (!mounted) return;
+        Navigator.pop(context); // Close the form dialog first
+        final createBranchData = {
+          ...branchData,
+          'Tables': {},
+        };
+
+        // Show progress dialog
+        if (mounted) {
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => _BranchCreationProgressDialog(
+              branchName: name,
+              branchData: createBranchData,
+            ),
+          );
+        }
       }
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Error: $e'),
-          backgroundColor: Colors.red,
-        ));
+      if (mounted) {
+        showAppErrorDialog(context, Exception(_friendlyError(e)));
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Converts Firestore/network errors to user-friendly messages.
+  String _friendlyError(Object e) {
+    final msg = e.toString().toLowerCase();
+    if (msg.contains('permission-denied')) {
+      return 'Permission denied. Contact your admin.';
+    }
+    if (msg.contains('unavailable') || msg.contains('network')) {
+      return 'Network error. Check your connection.';
+    }
+    if (msg.contains('already-exists')) {
+      return 'A branch with this name already exists.';
+    }
+    return 'Something went wrong. Please try again.';
+  }
+
+  String _branchDocIdFromName(String name) {
+    final sanitized = name
+        .trim()
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceAll(RegExp(r'[/#?\\]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
+    return sanitized.isEmpty
+        ? 'Branch_${DateTime.now().millisecondsSinceEpoch}'
+        : sanitized;
+  }
+
+  Future<void> pickAndUploadImage() async {
+    if (_isUploading) return;
+    if (mounted) {
+      setState(() {
+        _isUploading = true;
+      });
+    }
+
+    try {
+      final result = await ImageUploadService().pickCompressAndUploadImage(
+        context: context,
+        storageFolder: 'branch_offer_carousel',
+        filePrefix: widget.docId ?? _nameCtrl.text.trim(),
+        quality: 82,
+        maxWidth: 1600,
+        maxHeight: 900,
+        maxFileSizeBytes: 1200 * 1024,
+        uploadMessage: 'Compressing and uploading carousel image...',
+      );
+      if (result == null || !mounted) return;
+
+      setState(() {
+        _offerCarousel.add(result.downloadUrl);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Offer image added successfully.'),
+          backgroundColor: Colors.green));
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to upload image: $e'));
       }
     } finally {
       if (mounted) {
         setState(() {
-          _isLoading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> pickAndUploadImage() async {
-    setState(() {
-      _isUploading = true;
-    });
-
-    final picker = ImagePicker();
-
-    try {
-      final XFile? image = await picker.pickImage(source: ImageSource.gallery);
-      if (image == null) {
-        setState(() {
           _isUploading = false;
         });
-        return;
-      }
-
-      final Uint8List imageBytes = await image.readAsBytes();
-      final Uint8List webpBytes = await FlutterImageCompress.compressWithList(
-          imageBytes,
-          minHeight: 1080,
-          minWidth: 1080,
-          quality: 80,
-          format: CompressFormat.webp);
-      String fileName = 'promo_ ${DateTime.now().millisecondsSinceEpoch}.webp';
-
-      Reference storageRef =
-          FirebaseStorage.instance.ref().child('promotions/ $fileName');
-      UploadTask uploadTask = storageRef.putData(webpBytes);
-      TaskSnapshot taskSnapshot = await uploadTask;
-      String downloadUrl = await taskSnapshot.ref.getDownloadURL();
-
-      setState(() {
-        _offerCarousel.add(downloadUrl);
-        _isUploading = false;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Offer image added successfully as WebP!'),
-            backgroundColor: Colors.green));
-      }
-    } catch (e) {
-      setState(() {
-        _isUploading = false;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Failed to upload image: $e'),
-            backgroundColor: Colors.red));
       }
     }
   }
 
   Future<void> deleteImageFromStorage(String imageUrl) async {
+    if (_deletingCarouselUrls.contains(imageUrl)) return;
+    if (mounted) {
+      setState(() {
+        _deletingCarouselUrls.add(imageUrl);
+      });
+    }
+
+    var storageDeleted = false;
     try {
-      Reference storageRef = FirebaseStorage.instance.refFromURL(imageUrl);
+      final storageRef = FirebaseStorage.instance.refFromURL(imageUrl);
       await storageRef.delete();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Image successfully deleted from storage.'),
-            backgroundColor: Colors.orange));
-      }
+      storageDeleted = true;
     } on FirebaseException catch (e) {
+      if (_isIgnorableStorageDeleteError(e)) {
+        storageDeleted = true;
+        debugPrint('Carousel image already unavailable, removing URL: $e');
+      } else {
+        debugPrint('Carousel image storage delete failed: $e');
+      }
+    } catch (e) {
+      debugPrint('Carousel image delete skipped: $e');
+    } finally {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Failed to delete image: ${e.message}'),
-            backgroundColor: Colors.red));
+        setState(() {
+          _offerCarousel.remove(imageUrl);
+          _deletingCarouselUrls.remove(imageUrl);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(storageDeleted
+                ? 'Image removed from carousel.'
+                : 'Image removed from carousel. Storage cleanup was skipped.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
       }
     }
+  }
+
+  bool _isIgnorableStorageDeleteError(FirebaseException e) {
+    final code = e.code.toLowerCase();
+    final message = (e.message ?? '').toLowerCase();
+    return code == 'object-not-found' ||
+        code == 'not-found' ||
+        message.contains('404') ||
+        message.contains('does not exist');
   }
 
   @override
@@ -1765,7 +1854,9 @@ class _BranchDialogState extends State<BranchDialog> {
                               TextFormField(
                                 controller: _emailCtrl,
                                 decoration: InputDecoration(
-                                  labelText: 'Email',
+                                  labelText: 'Email *',
+                                  helperText:
+                                      'Used for branch notifications & contact',
                                   border: OutlineInputBorder(
                                       borderRadius:
                                           BorderRadius.circular(12.0)),
@@ -1773,6 +1864,17 @@ class _BranchDialogState extends State<BranchDialog> {
                                       color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.emailAddress,
+                                validator: (v) {
+                                  if (v == null || v.trim().isEmpty) {
+                                    return 'Branch email is required';
+                                  }
+                                  final emailRegex =
+                                      RegExp(r'^[\w.\-]+@[\w.\-]+\.\w{2,}$');
+                                  if (!emailRegex.hasMatch(v.trim())) {
+                                    return 'Enter a valid email address';
+                                  }
+                                  return null;
+                                },
                               ),
                               const SizedBox(height: 16),
                               TextFormField(
@@ -2158,23 +2260,45 @@ class _BranchDialogState extends State<BranchDialog> {
                                   spacing: 8,
                                   runSpacing: 8,
                                   children: _offerCarousel.map((url) {
+                                    final isDeleting =
+                                        _deletingCarouselUrls.contains(url);
                                     return Chip(
                                       avatar: CircleAvatar(
-                                          backgroundImage: NetworkImage(url),
-                                          backgroundColor:
-                                              Colors.grey.shade200),
+                                        backgroundColor: Colors.grey.shade200,
+                                        child: ClipOval(
+                                          child: Image.network(
+                                            url,
+                                            width: 28,
+                                            height: 28,
+                                            fit: BoxFit.cover,
+                                            errorBuilder:
+                                                (context, error, stackTrace) =>
+                                                    const Icon(
+                                              Icons.broken_image_outlined,
+                                              size: 16,
+                                              color: Colors.grey,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                       label: const Text('Image',
                                           overflow: TextOverflow.ellipsis),
-                                      deleteIcon:
-                                          const Icon(Icons.close, size: 18),
+                                      deleteIcon: isDeleting
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Color(0xFF8AB4F8),
+                                              ),
+                                            )
+                                          : const Icon(Icons.close, size: 18),
                                       onDeleted: () async {
+                                        if (isDeleting) return;
                                         await deleteImageFromStorage(url);
-                                        setState(() {
-                                          _offerCarousel.remove(url);
-                                        });
                                       },
-                                      backgroundColor:
-                                          const Color(0xFF8AB4F8).withOpacity(0.1),
+                                      backgroundColor: const Color(0xFF8AB4F8)
+                                          .withOpacity(0.1),
                                       deleteIconColor: const Color(0xFF8AB4F8),
                                     );
                                   }).toList(),
@@ -2226,8 +2350,10 @@ class _BranchDialogState extends State<BranchDialog> {
                                 value: _isCentralKitchen,
                                 onChanged: (value) =>
                                     setState(() => _isCentralKitchen = value),
-                                activeColor: Theme.of(context).colorScheme.primary,
-                                inactiveTrackColor: Colors.grey.withOpacity(0.3),
+                                activeColor:
+                                    Theme.of(context).colorScheme.primary,
+                                inactiveTrackColor:
+                                    Colors.grey.withOpacity(0.3),
                                 inactiveThumbColor: Colors.grey,
                                 secondary: Icon(
                                     _isCentralKitchen
@@ -2382,7 +2508,8 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
             },
             icon: const Icon(Icons.edit_calendar, size: 16),
             label: const Text('Update Timings'),
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF8AB4F8)),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF8AB4F8)),
           ),
         ],
       ),
@@ -2496,9 +2623,7 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
     } catch (e) {
       debugPrint('Error toggling branch status: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, e);
       }
     } finally {
       if (mounted) {
@@ -2563,7 +2688,8 @@ class _BranchCardLarge extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder = isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
     return Container(
       decoration: BoxDecoration(
@@ -2572,7 +2698,9 @@ class _BranchCardLarge extends StatelessWidget {
         border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.4) : Colors.black.withOpacity(0.06),
+            color: isDark
+                ? Colors.black.withOpacity(0.4)
+                : Colors.black.withOpacity(0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -2752,8 +2880,8 @@ class _BranchCardLarge extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFF8AB4F8),
                       visualDensity: VisualDensity.compact,
-                      side:
-                          BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.3)),
+                      side: BorderSide(
+                          color: const Color(0xFF8AB4F8).withOpacity(0.3)),
                     ),
                     child: const Text('View'),
                   ),
@@ -2807,6 +2935,201 @@ class _BranchCardLarge extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// BRANCH CREATION PROGRESS DIALOG
+// Shows live progress while BranchService creates the branch and inherits
+// all global data (ingredients, menu items, recipes).
+// ═══════════════════════════════════════════════════════════════════════════
+class _BranchCreationProgressDialog extends StatefulWidget {
+  final String branchName;
+  final Map<String, dynamic> branchData;
+
+  const _BranchCreationProgressDialog({
+    required this.branchName,
+    required this.branchData,
+  });
+
+  @override
+  State<_BranchCreationProgressDialog> createState() =>
+      _BranchCreationProgressDialogState();
+}
+
+class _BranchCreationProgressDialogState
+    extends State<_BranchCreationProgressDialog> {
+  String _phase = 'Creating branch…';
+  int _done = 0;
+  int _total = 0;
+  bool _finished = false;
+  bool _hasErrors = false;
+  String _summary = '';
+  final _branchService = BranchService();
+
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  Future<void> _run() async {
+    try {
+      final newBranchId = await _branchService.createBranch(
+        widget.branchData,
+        onProgress: (phase, done, total) {
+          if (mounted) {
+            setState(() {
+              _phase = phase;
+              _done = done;
+              _total = total;
+            });
+          }
+        },
+      );
+
+      // Re-fetch result summary from the last run (we don't expose it from createBranch directly)
+      if (mounted) {
+        setState(() {
+          _finished = true;
+          _summary = 'Branch "${widget.branchName}" created successfully!\n'
+              'Branch ID: $newBranchId';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _finished = true;
+          _hasErrors = true;
+          _summary = 'Branch creation failed:\n$e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return PopScope(
+      canPop: _finished,
+      child: AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+        contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        title: Row(children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: primary.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(Icons.business_outlined, color: primary, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              _finished
+                  ? (_hasErrors ? 'Partial Success' : 'Branch Created!')
+                  : 'Creating Branch…',
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ]),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!_finished) ...[
+              const SizedBox(height: 8),
+              Text(_phase,
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).textTheme.bodyLarge?.color)),
+              const SizedBox(height: 12),
+              if (_total > 0) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: _total > 0 ? _done / _total : null,
+                    minHeight: 8,
+                    backgroundColor: primary.withOpacity(0.1),
+                    color: primary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '$_done / $_total',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).textTheme.bodySmall?.color),
+                ),
+              ] else
+                LinearProgressIndicator(
+                  minHeight: 8,
+                  backgroundColor: primary.withOpacity(0.1),
+                  color: primary,
+                ),
+            ] else ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: _hasErrors
+                      ? Colors.orange.withOpacity(0.08)
+                      : Colors.green.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _hasErrors
+                        ? Colors.orange.withOpacity(0.3)
+                        : Colors.green.withOpacity(0.3),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      _hasErrors
+                          ? Icons.warning_amber_rounded
+                          : Icons.check_circle,
+                      color: _hasErrors ? Colors.orange : Colors.green,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _summary,
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          color: Theme.of(context).textTheme.bodyMedium?.color,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: _finished
+            ? [
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primary,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: const Text('Done',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ]
+            : null,
+      ),
     );
   }
 }

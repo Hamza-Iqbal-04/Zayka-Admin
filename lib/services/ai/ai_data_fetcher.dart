@@ -10,23 +10,26 @@ class AIDataFetcher {
   // These will be implemented fully during the respective phases
 
   // Phase 2: Order Summaries
-  Future<Map<String, dynamic>> fetchOrderSummary(
-      List<String> branchIds, {DateTime? date}) async {
+  Future<Map<String, dynamic>> fetchOrderSummary(List<String> branchIds,
+      {DateTime? date}) async {
     if (branchIds.isEmpty) return {'orders': 0, 'revenue': 0.0};
 
     // Calculate Business Day boundaries (6 AM to 6 AM Qatar Time)
     final targetDate = date ?? DateTime.now().subtract(const Duration(days: 1));
-    
+
     // Start at 6:00 AM of the target day
-    final startTime = DateTime(targetDate.year, targetDate.month, targetDate.day, 6, 0, 0);
+    final startTime =
+        DateTime(targetDate.year, targetDate.month, targetDate.day, 6, 0, 0);
     // End at 5:59 AM of the following day
-    final endTime = startTime.add(const Duration(hours: 23, minutes: 59, seconds: 59));
+    final endTime =
+        startTime.add(const Duration(hours: 23, minutes: 59, seconds: 59));
 
     Query query = _db.collection(AppConstants.collectionOrders);
 
     // Filter by timestamp only for maximum safety (bypasses branch field index issues)
     query = query
-        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
+        .where('timestamp',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
         .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(endTime));
 
     final snapshot = await query.get();
@@ -38,42 +41,41 @@ class AIDataFetcher {
 
     for (var doc in snapshot.docs) {
       final data = doc.data() as Map<String, dynamic>;
-      
+
       // 1. Success Check (Order must be successfully completed/paid)
       final rootStatus = (data['status'] ?? '').toString().toLowerCase();
-      final paymentStatus = (data['paymentStatus'] ?? '').toString().toLowerCase();
-      
+      final paymentStatus =
+          (data['paymentStatus'] ?? '').toString().toLowerCase();
+
       // EXCLUDE Cancelled and Refunded immediately
       if (rootStatus == 'cancelled' || rootStatus == 'refunded') continue;
 
       // ONLY count successful terminal states
-      final isBillable = rootStatus == 'delivered' || 
-                         rootStatus == 'completed' ||
-                         rootStatus == 'paid' ||
-                         rootStatus == 'collected' ||
-                         rootStatus == 'served' ||
-                         paymentStatus == 'paid';
-      
+      final isBillable = rootStatus == 'delivered' ||
+          rootStatus == 'completed' ||
+          rootStatus == 'paid' ||
+          rootStatus == 'collected' ||
+          rootStatus == 'served' ||
+          paymentStatus == 'paid';
+
       if (!isBillable) continue;
 
       // 2. Branch Match (Extreme Case-Insensitive Check)
       bool branchMatch = false;
-      final docBranchId = data['branchId']?.toString().toLowerCase();
-      final docBranchIds = data['branchIds'] is List 
-          ? (data['branchIds'] as List).map((e) => e.toString().toLowerCase()).toList() 
+      final docBranchIds = data['branchIds'] is List
+          ? (data['branchIds'] as List)
+              .map((e) => e.toString().toLowerCase())
+              .toList()
           : <String>[];
-      
-      final normalizedFilterIds = branchIds.map((e) => e.toLowerCase()).toList();
+
+      final normalizedFilterIds =
+          branchIds.map((e) => e.toLowerCase()).toList();
 
       if (normalizedFilterIds.isEmpty) {
-        branchMatch = true; 
+        branchMatch = true;
       } else {
-        if (docBranchIds.any((id) => normalizedFilterIds.contains(id))) {
-          branchMatch = true;
-        } else if (docBranchId != null && normalizedFilterIds.contains(docBranchId)) {
-          // Fallback for older orders with only singular branchId
-          branchMatch = true;
-        }
+        branchMatch =
+            docBranchIds.any((id) => normalizedFilterIds.contains(id));
       }
 
       if (!branchMatch) continue;
@@ -82,11 +84,13 @@ class AIDataFetcher {
       double orderRevenue = 0.0;
       if (data.containsKey('totalAmount')) {
         orderRevenue = (data['totalAmount'] as num).toDouble();
-      } else if (data['paymentDetails'] is Map && data['paymentDetails']['amount'] != null) {
+      } else if (data['paymentDetails'] is Map &&
+          data['paymentDetails']['amount'] != null) {
         orderRevenue = (data['paymentDetails']['amount'] as num).toDouble();
       } else if (data.containsKey('subtotal')) {
         orderRevenue = (data['subtotal'] as num).toDouble();
-      } else if (data['timestamps'] is Map && data['timestamps']['totalAmount'] != null) {
+      } else if (data['timestamps'] is Map &&
+          data['timestamps']['totalAmount'] != null) {
         orderRevenue = (data['timestamps']['totalAmount'] as num).toDouble();
       }
 
@@ -128,10 +132,13 @@ class AIDataFetcher {
   }
 
   // Phase 5: Expense Summaries
-  Future<Map<String, dynamic>> fetchExpenseSummary(List<String> branchIds, {DateTime? startDate, DateTime? endDate}) async {
-    if (branchIds.isEmpty) return {'totalExpenses': 0.0, 'expenseCount': 0, 'categoryBreakdown': {}};
+  Future<Map<String, dynamic>> fetchExpenseSummary(List<String> branchIds,
+      {DateTime? startDate, DateTime? endDate}) async {
+    if (branchIds.isEmpty)
+      return {'totalExpenses': 0.0, 'expenseCount': 0, 'categoryBreakdown': {}};
 
-    final targetStart = startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
+    final targetStart =
+        startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
     final targetEnd = endDate ?? DateTime.now();
 
     Query query = _db.collection(AppConstants.collectionExpenses);
@@ -150,16 +157,17 @@ class AIDataFetcher {
     for (var doc in snapshot.docs) {
       final data = doc.data() as Map<String, dynamic>;
       final payments = data['paymentHistory'] as List? ?? [];
-      
+
       for (var payment in payments) {
         if (payment is Map) {
           final ts = payment['paidAt'];
           if (ts is Timestamp) {
             final d = ts.toDate();
-            if (d.isAfter(targetStart) && d.isBefore(targetEnd.add(const Duration(days: 1)))) {
+            if (d.isAfter(targetStart) &&
+                d.isBefore(targetEnd.add(const Duration(days: 1)))) {
               final amount = (payment['amount'] as num?)?.toDouble() ?? 0.0;
               final cat = (data['category'] ?? 'other').toString();
-              
+
               totalExpenses += amount;
               expenseCount++;
               categoryBreakdown[cat] = (categoryBreakdown[cat] ?? 0) + amount;
@@ -173,7 +181,8 @@ class AIDataFetcher {
       'totalExpenses': totalExpenses,
       'expenseCount': expenseCount,
       'categoryBreakdown': categoryBreakdown,
-      'periodStr': '${targetStart.toString().substring(0,10)} to ${targetEnd.toString().substring(0,10)}'
+      'periodStr':
+          '${targetStart.toString().substring(0, 10)} to ${targetEnd.toString().substring(0, 10)}'
     };
   }
 
@@ -189,19 +198,21 @@ class AIDataFetcher {
     for (var doc in snapshot.docs) {
       if (!doc.exists) continue;
       final data = doc.data();
-      final ingredient = IngredientModel.fromFirestore(doc as DocumentSnapshot<Map<String, dynamic>>);
-      
+      final ingredient = IngredientModel.fromFirestore(
+          doc as DocumentSnapshot<Map<String, dynamic>>);
+
       if (!ingredient.isActive) continue;
 
       // Ensure we only process requested branches that are explicitly assigned to this ingredient
-      final validRequestedBranches = branchIds.where((bId) => ingredient.branchIds.contains(bId)).toList();
-      
+      final validRequestedBranches =
+          branchIds.where((bId) => ingredient.branchIds.contains(bId)).toList();
+
       if (validRequestedBranches.isEmpty) continue;
 
       // Determine low stock or out of stock based on valid branch scope
       final isOut = ingredient.isOutOfStockInAnyBranch(validRequestedBranches);
       final isLow = ingredient.isLowStockInAnyBranch(validRequestedBranches);
-      
+
       final bool triggersReorder = isOut || isLow;
 
       if (triggersReorder) {
@@ -216,10 +227,15 @@ class AIDataFetcher {
           'category': ingredient.category,
           'unit': ingredient.unit,
           'costPerUnit': ingredient.costPerUnit,
-          'currentStock': ingredient.getStockForBranches(validRequestedBranches),
-          'minStock': ingredient.getMinThresholdForBranches(validRequestedBranches),
-          'defaultSupplierId': ingredient.supplierIds.isNotEmpty ? ingredient.supplierIds.first : data['defaultSupplierId'],
-          'defaultSupplierName': data['defaultSupplierName'], // Preserved from legacy structure
+          'currentStock':
+              ingredient.getStockForBranches(validRequestedBranches),
+          'minStock':
+              ingredient.getMinThresholdForBranches(validRequestedBranches),
+          'defaultSupplierId': ingredient.supplierIds.isNotEmpty
+              ? ingredient.supplierIds.first
+              : data['defaultSupplierId'],
+          'defaultSupplierName':
+              data['defaultSupplierName'], // Preserved from legacy structure
           'branchStockBreakdown': perBranchStock,
         });
       }
@@ -232,15 +248,15 @@ class AIDataFetcher {
       {int days = 14}) async {
     if (branchIds.isEmpty) return {};
 
-    final startTime =
-        DateTime.now().subtract(Duration(days: days));
+    final startTime = DateTime.now().subtract(Duration(days: days));
 
     Query query = _db.collection(AppConstants.collectionStockMovements);
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         query = query.where('branchIds', arrayContains: branchIds.first);
       } else {
-        query = query.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
+        query = query.where('branchIds',
+            arrayContainsAny: branchIds.take(10).toList());
       }
     }
     query = query.where('createdAt', isGreaterThanOrEqualTo: startTime);
@@ -380,8 +396,6 @@ class AIDataFetcher {
         final ingredientBranchIds = <String>{
           ...List<String>.from(data['branchIds'] ?? const []),
           ...List<String>.from(data['branchids'] ?? const []),
-          if ((data['branchId'] as String?)?.isNotEmpty == true)
-            data['branchId'] as String,
           ...(data['branchStocks'] is Map
               ? (data['branchStocks'] as Map).keys.map((e) => e.toString())
               : const <String>[]),
@@ -391,7 +405,8 @@ class AIDataFetcher {
           continue;
         }
 
-        final branchStocks = data['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchStocks =
+            data['branchStocks'] as Map<String, dynamic>? ?? {};
         double totalStock = 0.0;
         for (final branchId in branchIds) {
           totalStock += (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
@@ -702,7 +717,8 @@ class AIDataFetcher {
         if (itemCategory == category) return true;
 
         // Contains match (both directions)
-        if (itemCategory.contains(category) || category.contains(itemCategory)) {
+        if (itemCategory.contains(category) ||
+            category.contains(itemCategory)) {
           return true;
         }
 

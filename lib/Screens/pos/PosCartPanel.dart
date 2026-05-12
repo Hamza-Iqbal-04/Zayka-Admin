@@ -6,7 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
+import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/CancellationDialog.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../Widgets/PrintingService.dart';
@@ -39,6 +42,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
   @override
   Widget build(BuildContext context) {
     final pos = context.watch<PosService>();
+    final colors = context.appColors;
 
     return Stack(
       children: [
@@ -76,11 +80,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
         if (widget.isSubmittingOrder || _isProcessingDeletion)
           Positioned.fill(
             child: Container(
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withValues(alpha: 0.7),
+              color: colors.surface.withValues(alpha: 0.74),
               child: Center(
                 child: CircularProgressIndicator(
                   color:
-                      widget.isSubmittingOrder ? const Color(0xFF8AB4F8) : Colors.red,
+                      widget.isSubmittingOrder ? colors.primary : colors.danger,
                 ),
               ),
             ),
@@ -90,17 +94,18 @@ class _PosCartPanelState extends State<PosCartPanel> {
   }
 
   Widget _buildOrderTypeSelector(BuildContext context, PosService pos) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Order Type',
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              color: Colors.grey,
+              color: colors.textMuted,
               letterSpacing: 0.5,
             ),
           ),
@@ -127,6 +132,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
   // ── Cart Header with item count and clear button ──
   Widget _buildCartHeader(BuildContext context, PosService pos) {
+    final colors = context.appColors;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -180,7 +186,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          color: Theme.of(context).scaffoldBackgroundColor,
+          color: colors.surfaceSubtle,
           child: Row(
             children: [
               Text(
@@ -188,22 +194,22 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: Colors.grey[700],
+                  color: colors.textSecondary,
                 ),
               ),
               const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+                  color: colors.primary.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
                   '${pos.itemCount} items',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF8AB4F8),
+                    color: colors.primary,
                   ),
                 ),
               ),
@@ -281,8 +287,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child:
-                Text('Clear All', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
+            child: Text('Clear All',
+                style: TextStyle(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white)),
           ),
         ],
       ),
@@ -353,7 +362,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
                                     ? 'Taking Order for ${pos.selectedTableName}${pos.guestCount != null && pos.guestCount! > 0 ? ' (${pos.guestCount} Guests)' : ''}'
                                     : 'Select Table',
                                 style: TextStyle(
-                                  fontSize: pos.selectedTableId != null ? 14 : 12,
+                                  fontSize:
+                                      pos.selectedTableId != null ? 14 : 12,
                                   fontWeight: FontWeight.bold,
                                   color: pos.selectedTableId != null
                                       ? Colors.red
@@ -379,8 +389,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   onTap: () => _showTableChangeDialog(context, pos),
                   borderRadius: BorderRadius.circular(8),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
                       color: Colors.blueGrey.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
@@ -458,16 +468,26 @@ class _PosCartPanelState extends State<PosCartPanel> {
             final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
             final orderStatus =
                 data['status']?.toString() ?? AppConstants.statusPending;
+            final hasPendingCancel =
+                PosService.hasPendingCancellationRequest(data);
             return Column(
-              children: items.asMap().entries.map((entry) {
-                return _OngoingOrderItemTile(
-                  item: entry.value,
-                  orderId: doc.id,
-                  itemIndex: entry.key,
-                  orderStatus: orderStatus,
-                  onLoadingChanged: _setLoading,
-                );
-              }).toList(),
+              children: [
+                if (hasPendingCancel)
+                  _buildCancellationRequestBanner(
+                    data: data,
+                    orderId: doc.id,
+                    pos: pos,
+                  ),
+                ...items.asMap().entries.map((entry) {
+                  return _OngoingOrderItemTile(
+                    item: entry.value,
+                    orderId: doc.id,
+                    itemIndex: entry.key,
+                    orderStatus: orderStatus,
+                    onLoadingChanged: _setLoading,
+                  );
+                }),
+              ],
             );
           }),
           const Divider(height: 24, indent: 16, endIndent: 16),
@@ -503,6 +523,85 @@ class _PosCartPanelState extends State<PosCartPanel> {
     );
   }
 
+  Widget _buildCancellationRequestBanner({
+    required Map<String, dynamic> data,
+    required String orderId,
+    required PosService pos,
+  }) {
+    final colors = context.appColors;
+    final userScope = context.watch<UserScopeService>();
+    final canApprove = PosService.canApproveCancellation(userScope);
+    final requestedBy = PosService.cancellationRequestBy(data);
+    final reason = PosService.cancellationRequestReason(data);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.orange.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.pending_actions_rounded,
+                  color: Colors.orange, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Cancellation pending manager approval'
+                  '${requestedBy.isNotEmpty ? ' by $requestedBy' : ''}'
+                  '${reason.isNotEmpty ? ' · $reason' : ''}',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (canApprove) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _reviewCancellationRequest(orderId, pos,
+                        approve: false),
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    label: const Text('Reject'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.danger,
+                      side: BorderSide(color: colors.danger),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () =>
+                        _reviewCancellationRequest(orderId, pos, approve: true),
+                    icon: const Icon(Icons.check_rounded, size: 16),
+                    label: const Text('Approve Cancel'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: colors.danger,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildCartItemsList(BuildContext context, PosService pos) {
     return ListView.separated(
       shrinkWrap: true,
@@ -530,6 +629,103 @@ class _PosCartPanelState extends State<PosCartPanel> {
     );
   }
 
+  List<String>? _orderBranchIds(Map<String, dynamic> data, PosService pos) {
+    final rawBranchIds = data['branchIds'];
+    if (rawBranchIds is Iterable) {
+      final ids = rawBranchIds
+          .map((id) => id?.toString().trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+      if (ids.isNotEmpty) return ids;
+    }
+    final singleBranch = (data['branchId'] ?? pos.activeBranchId)?.toString();
+    if (singleBranch != null && singleBranch.trim().isNotEmpty) {
+      return [singleBranch.trim()];
+    }
+    return null;
+  }
+
+  Future<void> _reviewCancellationRequest(
+    String orderId,
+    PosService pos, {
+    required bool approve,
+  }) async {
+    String? rejectionReason;
+    if (!approve) {
+      rejectionReason = await showDialog<String>(
+        context: context,
+        builder: (_) => CancellationReasonDialog(
+          title: 'Reject Cancellation Request?',
+          confirmText: 'Reject Request',
+          cancelText: 'Back',
+          reasons: const [
+            'Order can still be fulfilled',
+            'Customer changed mind',
+            'Order already handed over',
+            'Manager override',
+            'Other',
+          ],
+          themeColor: Colors.orange,
+        ),
+      );
+      if (rejectionReason == null || rejectionReason.trim().isEmpty) return;
+    }
+
+    if (!mounted) return;
+    _setLoading(true);
+    try {
+      final userScope = context.read<UserScopeService>();
+      Map<String, dynamic> orderData = {};
+      for (final doc in pos.ongoingOrders) {
+        if (doc.id == orderId) {
+          orderData = Map<String, dynamic>.from(doc.data() as Map);
+          break;
+        }
+      }
+
+      if (approve) {
+        await pos.approveCancellationRequest(
+          orderId: orderId,
+          userScope: userScope,
+          tableId: orderData['tableId']?.toString() ?? pos.selectedTableId,
+          branchIds: _orderBranchIds(orderData, pos),
+        );
+      } else {
+        await pos.rejectCancellationRequest(
+          orderId: orderId,
+          userScope: userScope,
+          reason: rejectionReason!.trim(),
+        );
+      }
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            approve
+                ? 'Cancellation approved and order cancelled.'
+                : 'Cancellation request rejected.',
+          ),
+          backgroundColor: approve ? Colors.green : Colors.orange,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            approve
+                ? 'Failed to approve cancellation: $e'
+                : 'Failed to reject cancellation: $e',
+          ),
+        );
+      }
+    } finally {
+      _setLoading(false);
+    }
+  }
+
   Widget _buildOrderSummary(PosService pos) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -551,8 +747,6 @@ class _PosCartPanelState extends State<PosCartPanel> {
               -pos.discountAmount,
               color: Colors.red,
             ),
-          if (!pos.isEmpty && pos.taxAmount > 0)
-            _buildSummaryRow('Tax', pos.taxAmount),
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -562,7 +756,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                  color: Theme.of(context)
+                      .textTheme
+                      .bodyLarge
+                      ?.color
+                      ?.withOpacity(0.87),
                 ),
               ),
               Text(
@@ -613,7 +811,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.02)
+            : Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
@@ -813,7 +1015,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
+            child: Text('Save',
+                style: TextStyle(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white)),
           ),
         ],
       ),
@@ -837,11 +1043,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
     if (!context.mounted) return;
     if (activeBranchId == null || activeBranchId.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Select a branch before choosing a Table.'),
-          backgroundColor: Colors.orange,
-        ),
+      showAppErrorDialog(
+        context,
+        Exception('Select a branch before choosing a Table.'),
       );
       return;
     }
@@ -920,11 +1124,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
             pos.loadTableContext(tableId, tableName,
                 branchIds: [resolvedBranchId]).catchError((e) {
               if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Could not load Table order: $e'),
-                  backgroundColor: Colors.red,
-                ),
+              showAppErrorDialog(
+                context,
+                Exception('Could not load Table order: $e'),
               );
             });
             if (dialogContext.mounted) Navigator.pop(dialogContext);
@@ -1000,8 +1202,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   color: Colors.blueGrey.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child:
-                    const Icon(Icons.swap_horiz, color: Colors.blueGrey),
+                child: const Icon(Icons.swap_horiz, color: Colors.blueGrey),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1012,8 +1213,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
                         style: TextStyle(
                             fontSize: 18, fontWeight: FontWeight.bold)),
                     Text('From $currentTableName',
-                        style: TextStyle(
-                            fontSize: 12, color: Colors.grey[600])),
+                        style:
+                            TextStyle(fontSize: 12, color: Colors.grey[600])),
                   ],
                 ),
               ),
@@ -1028,8 +1229,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   Divider(height: 1, color: Theme.of(context).dividerColor),
               itemBuilder: (ctx, i) {
                 final t = availableTables[i];
-                final tName =
-                    t.value['name']?.toString() ?? 'Table ${t.key}';
+                final tName = t.value['name']?.toString() ?? 'Table ${t.key}';
                 final seats = t.value['seats']?.toString();
                 return ListTile(
                   leading: Container(
@@ -1042,12 +1242,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
                         color: Colors.green, size: 20),
                   ),
                   title: Text(tName,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w600)),
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: seats != null
                       ? Text('$seats seats',
-                          style: TextStyle(
-                              fontSize: 12, color: Colors.grey[500]))
+                          style:
+                              TextStyle(fontSize: 12, color: Colors.grey[500]))
                       : null,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10)),
@@ -1060,8 +1259,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       context: context,
                       barrierDismissible: false,
                       builder: (_) => const Center(
-                        child: CircularProgressIndicator(
-                            color: Color(0xFF8AB4F8)),
+                        child:
+                            CircularProgressIndicator(color: Color(0xFF8AB4F8)),
                       ),
                     );
 
@@ -1069,12 +1268,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       // Fetch active orders for current table
                       final ordersSnap = await FirebaseFirestore.instance
                           .collection(AppConstants.collectionOrders)
-                          .where('branchIds',
-                              arrayContains: branchId)
-                          .where('tableId',
-                              isEqualTo: currentTableId)
-                          .where('Order_type',
-                              isEqualTo: 'dine_in')
+                          .where('branchIds', arrayContains: branchId)
+                          .where('tableId', isEqualTo: currentTableId)
+                          .where('Order_type', isEqualTo: 'dine_in')
                           .where('status', whereIn: [
                             AppConstants.statusPending,
                             AppConstants.statusPreparing,
@@ -1084,13 +1280,21 @@ class _PosCartPanelState extends State<PosCartPanel> {
                           .get()
                           .timeout(AppConstants.firestoreTimeout);
 
-                      if (ordersSnap.docs.isEmpty) {
+                      final activeOrders = ordersSnap.docs
+                          .where((doc) =>
+                              PosService.isActiveTableOccupyingOrderData(
+                                doc.data(),
+                                tableId: currentTableId,
+                                tableName: currentTableName,
+                              ))
+                          .toList(growable: false);
+
+                      if (activeOrders.isEmpty) {
                         if (context.mounted) {
                           Navigator.pop(context);
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text(
-                                  'No active orders to transfer.'),
+                              content: Text('No active orders to transfer.'),
                               backgroundColor: Colors.orange,
                             ),
                           );
@@ -1099,24 +1303,21 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       }
 
                       // Batch: update orders + floor plan statuses
-                      final batch =
-                          FirebaseFirestore.instance.batch();
-                      for (final doc in ordersSnap.docs) {
+                      final batch = FirebaseFirestore.instance.batch();
+                      for (final doc in activeOrders) {
                         batch.update(doc.reference, {
                           'tableId': t.key,
                           'tableName': tName,
                           'previousTableId': currentTableId,
                           'previousTableName': currentTableName,
-                          'tableTransferredAt':
-                              FieldValue.serverTimestamp(),
+                          'tableTransferredAt': FieldValue.serverTimestamp(),
                         });
                       }
 
                       // Update floor plan statuses
                       batch.update(branchSnap.reference, {
                         'Tables.${t.key}.status': 'occupied',
-                        'Tables.$currentTableId.status':
-                            'available',
+                        'Tables.$currentTableId.status': 'available',
                       });
 
                       await batch.commit();
@@ -1132,23 +1333,18 @@ class _PosCartPanelState extends State<PosCartPanel> {
                         Navigator.pop(context); // close loading
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text(
-                                'Transferred to $tName'),
+                            content: Text('Transferred to $tName'),
                             backgroundColor: Colors.green,
-                            duration:
-                                const Duration(seconds: 2),
+                            duration: const Duration(seconds: 2),
                           ),
                         );
                       }
                     } catch (e) {
                       if (context.mounted) {
                         Navigator.pop(context); // close loading
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content:
-                                Text('Transfer failed: $e'),
-                            backgroundColor: Colors.red,
-                          ),
+                        showAppErrorDialog(
+                          context,
+                          Exception('Transfer failed: $e'),
                         );
                       }
                     }
@@ -1160,8 +1356,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel',
-                  style: TextStyle(color: Colors.grey)),
+              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
             ),
           ],
         ),
@@ -1169,12 +1364,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
     } catch (e) {
       if (context.mounted) {
         Navigator.pop(context); // close loading
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        showAppErrorDialog(context, e);
       }
     }
   }
@@ -1211,72 +1401,71 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
   Future<void> _confirmCancelOngoingOrder(
       BuildContext context, PosService pos) async {
-    final confirmed = await showDialog<bool>(
+    final userScope = context.read<UserScopeService>();
+    final canCancelDirectly = PosService.canApproveCancellation(userScope);
+    final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cancel Order?'),
-        content: const Text(
-            'Are you sure you want to cancel this entire order? This will restore ingredient stock.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep Order')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('Yes, Cancel'),
-          ),
-        ],
+      builder: (_) => CancellationReasonDialog(
+        title: canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
+        confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
+        cancelText: 'Keep Order',
+        reasons: CancellationReasons.orderReasons,
+        themeColor: Colors.red,
       ),
     );
 
-    if (confirmed == true) {
-      if (!context.mounted) return;
-      // Local status check to avoid masked exception issues on Web
+    if (reason == null || reason.trim().isEmpty) return;
+    if (!context.mounted) return;
+
+    _setLoading(true);
+    try {
+      var cancelledCount = 0;
+      var requestedCount = 0;
+
       for (final doc in pos.ongoingOrders) {
-        final data = doc.data() as Map<String, dynamic>;
-        final status = data['status']?.toString() ?? '';
-        if (status == AppConstants.statusPrepared ||
-            status == AppConstants.statusServed) {
-          _showRestrictedActionDialog(
-            context,
-            "Cannot cancel because part of this order is already ${status.toUpperCase()}.",
-          );
-          return;
+        final data = Map<String, dynamic>.from(doc.data() as Map);
+        final result = await pos.requestOrCancelOrder(
+          orderId: doc.id,
+          userScope: userScope,
+          reason: reason.trim(),
+          tableId: data['tableId']?.toString() ?? pos.selectedTableId,
+          branchIds: _orderBranchIds(data, pos),
+          source: 'pos_cart',
+        );
+        if (result.isCancelled) {
+          cancelledCount++;
+        } else if (result.isRequested) {
+          requestedCount++;
         }
       }
 
-      _setLoading(true);
-      try {
-        final userScope = context.read<UserScopeService>();
-        // Cancel all ongoing orders associated with this table/session
-        for (final doc in pos.ongoingOrders) {
-          await pos.cancelOrder(
-            orderId: doc.id,
-            userScope: userScope,
-            tableId: pos.selectedTableId!,
-            branchIds: [pos.activeBranchId!],
-          );
-        }
+      if (cancelledCount > 0 && requestedCount == 0) {
         pos.clearCart();
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content: Text('Order cancelled successfully'),
-                backgroundColor: Colors.green),
-          );
-        }
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Failed to cancel order: $e'),
-                backgroundColor: Colors.red),
-          );
-        }
-      } finally {
-        _setLoading(false);
       }
+      if (context.mounted) {
+        final message = requestedCount > 0
+            ? 'Cancellation request sent for manager approval.'
+            : 'Order cancelled successfully.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: requestedCount > 0 ? Colors.orange : Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            canCancelDirectly
+                ? 'Failed to cancel order: $e'
+                : 'Failed to send cancellation request: $e',
+          ),
+        );
+      }
+    } finally {
+      _setLoading(false);
     }
   }
 
@@ -1312,7 +1501,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('OK', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
+            child: Text('OK',
+                style: TextStyle(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white)),
           ),
         ],
       ),
@@ -1334,20 +1527,19 @@ class _OrderTypeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final primary = colors.primary;
+
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: isSelected
-              ? const Color(0xFF8AB4F8)
-              : const Color(0xFF8AB4F8).withValues(alpha: 0.05),
+          color: isSelected ? primary : primary.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: isSelected
-                ? const Color(0xFF8AB4F8)
-                : const Color(0xFF8AB4F8).withValues(alpha: 0.15),
+            color: isSelected ? primary : primary.withValues(alpha: 0.22),
           ),
         ),
         child: Center(
@@ -1356,7 +1548,7 @@ class _OrderTypeChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
-              color: isSelected ? Colors.white : const Color(0xFF8AB4F8),
+              color: isSelected ? colors.onPrimary : primary,
             ),
           ),
         ),
@@ -1510,10 +1702,9 @@ class _OngoingOrderItemTile extends StatelessWidget {
         }
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Failed to remove item: $e'),
-                backgroundColor: Colors.red),
+          showAppErrorDialog(
+            context,
+            Exception('Failed to remove item: $e'),
           );
         }
       } finally {
@@ -1553,7 +1744,10 @@ class _CartItemTile extends StatelessWidget {
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         color: Colors.red,
-        child: Icon(Icons.delete_outline, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
+        child: Icon(Icons.delete_outline,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1700,7 +1894,8 @@ class _CartItemTile extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.edit_note, size: 14, color: Colors.grey[400]),
+                          Icon(Icons.edit_note,
+                              size: 14, color: Colors.grey[400]),
                           const SizedBox(width: 4),
                           Text(
                             'Add note',
@@ -1734,7 +1929,8 @@ class _CartItemTile extends StatelessWidget {
                       },
                       borderRadius: BorderRadius.circular(6),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: const Color(0xFF8AB4F8).withOpacity(0.08),
                           borderRadius: BorderRadius.circular(6),
@@ -1806,7 +2002,11 @@ class _CartItemTile extends StatelessWidget {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text('Save', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)),
+            child: Text('Save',
+                style: TextStyle(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white)),
           ),
         ],
       ),
@@ -1923,7 +2123,12 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                     for (final doc in ordersSnapshot.data!.docs) {
                       final data = doc.data();
                       final tid = data['tableId']?.toString();
-                      if (tid != null && tid.isNotEmpty) {
+                      if (tid != null &&
+                          tid.isNotEmpty &&
+                          PosService.isActiveTableOccupyingOrderData(
+                            data,
+                            tableId: tid,
+                          )) {
                         occupiedTableIds.add(tid);
                       }
                     }
@@ -2140,7 +2345,6 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
   }
 }
 
-
 // ── Individual Floor Plan Table Shape ───────────────────────────
 class _FloorPlanTable extends StatelessWidget {
   final String tableId;
@@ -2165,18 +2369,17 @@ class _FloorPlanTable extends StatelessWidget {
         seatsRaw != null ? int.tryParse(seatsRaw.toString()) : null;
     final shape = (tableData['shape'] ?? 'rectangle').toString().toLowerCase();
 
-    final tableStatus = (tableData['status'] ?? 'available').toString().toLowerCase();
+    final tableStatus =
+        (tableData['status'] ?? 'available').toString().toLowerCase();
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
     final bool isReserved = tableStatus == 'reserved';
-    final bool isDirty   = tableStatus == 'dirty';
-    final bool isOccupied = isOccupiedByOrder && !isReserved && !isDirty;
-    final bool isAvailable = !isOccupiedByOrder && !isReserved && !isDirty
-        && tableStatus != 'occupied';
-
-    DateTime? occupiedAt;
-    if (tableData['occupiedAt'] is Timestamp) {
-      occupiedAt = (tableData['occupiedAt'] as Timestamp).toDate();
-    }
+    final bool isDirty = tableStatus == 'dirty';
+    final bool isStaleOccupied =
+        tableStatus == 'occupied' && !isOccupiedByOrder;
+    final bool isAvailable = !isOccupiedByOrder &&
+        !isReserved &&
+        !isDirty &&
+        tableStatus != 'occupied';
 
     // Color coding
     Color borderColor;
@@ -2205,12 +2408,14 @@ class _FloorPlanTable extends StatelessWidget {
 
     return Tooltip(
       message: isDirty
-          ? 'Needs Bussing — tap to clean'
+          ? 'Needs Cleaning - tap to clean'
           : isAvailable
               ? 'Tap to select'
               : isReserved
                   ? 'Reserved'
-                  : 'Occupied',
+                  : isStaleOccupied
+                      ? 'Stuck occupied - tap to force clear'
+                      : 'Occupied',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -2226,14 +2431,17 @@ class _FloorPlanTable extends StatelessWidget {
                       const Text('Table Needs Cleaning'),
                     ],
                   ),
-                  content: Text('Table $tableName needs bussing.\n\nMark it as clean and make it available?'),
+                  content: Text(
+                      'Table $tableName needs cleaning.\n\nMark it as clean and make it available?'),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
                       child: const Text('No'),
                     ),
                     ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: Colors.brown, foregroundColor: Colors.white),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.brown,
+                          foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Yes, Mark Clean'),
                     ),
@@ -2244,7 +2452,8 @@ class _FloorPlanTable extends StatelessWidget {
                 final pos = context.read<PosService>();
                 final userScope = context.read<UserScopeService>();
                 final branchFilter = context.read<BranchFilterService>();
-                final effectiveBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+                final effectiveBranchIds =
+                    branchFilter.getFilterBranchIds(userScope.branchIds);
                 await pos.markTableClean(
                   branchIds: effectiveBranchIds,
                   tableId: tableId,
@@ -2290,6 +2499,44 @@ class _FloorPlanTable extends StatelessWidget {
               }
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
+            } else if (isStaleOccupied) {
+              final clear = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Clear Stuck Table?'),
+                  content: Text(
+                    'Table $tableName is marked occupied but has no unpaid active order. Clear the stuck status?',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Clear'),
+                    ),
+                  ],
+                ),
+              );
+              if (clear == true && context.mounted) {
+                final pos = context.read<PosService>();
+                final userScope = context.read<UserScopeService>();
+                final branchId = pos.activeBranchId;
+                if (branchId != null && branchId.isNotEmpty) {
+                  await pos.forceClearTable(
+                    branchId: branchId,
+                    tableId: tableId,
+                    tableName: tableName,
+                    userScope: userScope,
+                  );
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Table $tableName cleared.')),
+                    );
+                  }
+                }
+              }
             }
           },
           borderRadius: BorderRadius.circular(isRound ? 100 : 16),
@@ -2353,7 +2600,14 @@ class _FloorPlanTable extends StatelessWidget {
                               AppConstants.statusServed,
                             ]).get();
 
-                            existingOrders = snapshot.docs;
+                            existingOrders = snapshot.docs
+                                .where((doc) =>
+                                    PosService.isActiveTableOccupyingOrderData(
+                                      doc.data(),
+                                      tableId: tableId,
+                                      tableName: tableName,
+                                    ))
+                                .toList(growable: false);
                             for (final doc in existingOrders) {
                               final data = doc.data() as Map<String, dynamic>;
                               existingTableTotal +=
@@ -2493,9 +2747,18 @@ class _FloorPlanTable extends StatelessWidget {
                                 .limit(1)
                                 .get();
 
-                            if (snapshot.docs.isNotEmpty && context.mounted) {
+                            final activeDocs = snapshot.docs
+                                .where((doc) =>
+                                    PosService.isActiveTableOccupyingOrderData(
+                                      doc.data(),
+                                      tableId: tableId,
+                                      tableName: tableName,
+                                    ))
+                                .toList(growable: false);
+
+                            if (activeDocs.isNotEmpty && context.mounted) {
                               PrintingService.printReceipt(
-                                  context, snapshot.docs.first);
+                                  context, activeDocs.first);
                             } else if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
@@ -2505,8 +2768,9 @@ class _FloorPlanTable extends StatelessWidget {
                             }
                           } catch (e) {
                             if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Error printing: $e')),
+                              showAppErrorDialog(
+                                context,
+                                Exception('Error printing: $e'),
                               );
                             }
                           }

@@ -12,11 +12,12 @@ import '../../Widgets/expenses/ExpensePaymentDialog.dart';
 import '../../Widgets/expenses/ExpenseDetailSheet.dart';
 import '../../utils/responsive_helper.dart';
 import '../../services/expenses/expense_export_service.dart';
-import '../../services/core/dashboard_theme_service.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/global_search_service.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../theme/app_theme_tokens.dart';
 
 enum ExpenseSortOption {
   dateAddedDesc,
@@ -50,15 +51,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   Stream<List<ExpenseModel>>? _expensesStream;
   List<String> _currentBranchIds = [];
+  String? _lastBudgetBranchId;
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => context.read<ExpenseService>().fetchBudgets());
+    // Budget fetch is deferred to build() where we know the selected branch
   }
 
-  @override
   Future<void> _selectDateRange() async {
+    final colors = context.appColors;
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
@@ -67,11 +69,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(
-              primary: Color(0xFF4A148C),
-              onPrimary: Colors.white,
-              onSurface: Color(0xFF4A148C),
-            ),
+            colorScheme: Theme.of(context).colorScheme.copyWith(
+                  primary: colors.primary,
+                  onPrimary: colors.onPrimary,
+                  surface: colors.surface,
+                  onSurface: colors.textPrimary,
+                ),
           ),
           child: child!,
         );
@@ -132,30 +135,27 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final expenseService = context.watch<ExpenseService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final isDesktop = ResponsiveHelper.isDesktop(context);
-    final themeService = context.watch<DashboardThemeService>();
-    final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
+    final colors = context.appColors;
+    final isDark = theme.brightness == Brightness.dark;
     final actionService = context.watch<ScreenActionService>();
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
 
+    // ── Re-fetch budgets when selected branch changes ──
+    final selectedBudgetBranchId = branchFilter.selectedBranchId ??
+        (branchIds.length == 1 ? branchIds.first : '');
+    if (_lastBudgetBranchId != selectedBudgetBranchId) {
+      _lastBudgetBranchId = selectedBudgetBranchId;
+      Future.microtask(
+          () => expenseService.fetchBudgets(selectedBudgetBranchId));
+    }
+
     // ✅ Premium UI Setup
-    final Color scaffoldBg = Colors.transparent; // Let MainScreen show through
-    final Color cardBg =
-        isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
-    final List<BoxShadow> premiumShadow = [
-      BoxShadow(
-        color: isDark
-            ? Colors.black.withOpacity(0.25)
-            : Colors.black.withOpacity(0.06),
-        blurRadius: 32,
-        spreadRadius: -4,
-        offset: const Offset(0, 12),
-      )
-    ];
+    final Color scaffoldBg = colors.pageBackground;
+    final Color cardBg = colors.surface;
+    final Color glassBorder = colors.border;
+    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
 
     if (actionService.pendingAction == ScreenAction.newExpense) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -225,27 +225,31 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 !dt.isBefore(rangeStart) && !dt.isAfter(rangeEnd);
 
             for (final e in allExpenses) {
+              final proration = ExpenseService.prorationFactorForBranches(
+                  e.branchIds, branchIds);
               double amountToCount = 0;
               if (e.paymentHistory.isNotEmpty) {
                 for (var p in e.paymentHistory) {
                   if (inRange(p.paidAt)) {
-                    totalInRange += p.amount;
-                    amountToCount += p.amount;
+                    final amount = p.amount * proration;
+                    totalInRange += amount;
+                    amountToCount += amount;
                     if (e.isRecurring) {
-                      recurringInRange += p.amount;
+                      recurringInRange += amount;
                     } else {
-                      oneTimeInRange += p.amount;
+                      oneTimeInRange += amount;
                     }
                   }
                 }
               } else if (e.status != ExpenseStatus.cancelled &&
                   inRange(e.startDate)) {
-                amountToCount += e.amount;
-                totalInRange += e.amount;
+                final amount = e.amount * proration;
+                amountToCount += amount;
+                totalInRange += amount;
                 if (e.isRecurring) {
-                  recurringInRange += e.amount;
+                  recurringInRange += amount;
                 } else {
-                  oneTimeInRange += e.amount;
+                  oneTimeInRange += amount;
                 }
               }
 
@@ -272,13 +276,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 !dt.isBefore(prevStart) && !dt.isAfter(prevEnd);
 
             for (final e in allExpenses) {
+              final proration = ExpenseService.prorationFactorForBranches(
+                  e.branchIds, branchIds);
               if (e.paymentHistory.isNotEmpty) {
                 for (var p in e.paymentHistory) {
-                  if (inPrevRange(p.paidAt)) prevTotal += p.amount;
+                  if (inPrevRange(p.paidAt)) prevTotal += p.amount * proration;
                 }
               } else if (e.status != ExpenseStatus.cancelled &&
                   inPrevRange(e.startDate)) {
-                prevTotal += e.amount;
+                prevTotal += e.amount * proration;
               }
             }
 
@@ -293,7 +299,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
             // Apply UI Filters to list
             final filteredList = allExpenses.where((e) {
-              if (_selectedCategory != null && e.category != _selectedCategory) {
+              if (_selectedCategory != null &&
+                  e.category != _selectedCategory) {
                 return false;
               }
               if (_selectedFrequency != null &&
@@ -362,7 +369,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
             return RefreshIndicator(
               onRefresh: () async => setState(() {}),
-              color: const Color(0xFF4A148C),
+              color: colors.primary,
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
@@ -411,10 +418,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       padding: EdgeInsets.fromLTRB(
                           isDesktop ? 24 : 16, 8, isDesktop ? 24 : 16, 24),
                       child: LayoutBuilder(builder: (context, constraints) {
-                        final isMobile = constraints.maxWidth < 600;
-                        final cardWidth = isMobile
-                            ? constraints.maxWidth
-                            : (constraints.maxWidth - 48) / 4;
+                        final cardWidth = _responsiveTileWidth(
+                          constraints.maxWidth,
+                          minTileWidth: 260,
+                          maxColumns: 4,
+                          spacing: 16,
+                        );
                         return Wrap(
                           spacing: 16,
                           runSpacing: 16,
@@ -424,7 +433,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               value: CurrencyFormatter.format(totalInRange),
                               width: cardWidth,
                               icon: Icons.account_balance_wallet_outlined,
-                              color: Colors.blue,
+                              color: colors.info,
                               trendText: trendText,
                               trendIsUp: trendIsUp,
                               isDark: isDark,
@@ -437,7 +446,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               value: CurrencyFormatter.format(recurringInRange),
                               width: cardWidth,
                               icon: Icons.sync,
-                              color: const Color(0xFF4A148C),
+                              color: colors.primary,
                               isDark: isDark,
                               cardBg: cardBg,
                               glassBorder: glassBorder,
@@ -448,7 +457,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               value: CurrencyFormatter.format(oneTimeInRange),
                               width: cardWidth,
                               icon: Icons.payments_outlined,
-                              color: Colors.teal,
+                              color: colors.success,
                               isDark: isDark,
                               cardBg: cardBg,
                               glassBorder: glassBorder,
@@ -459,8 +468,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               value: '$dueSoonCount',
                               width: cardWidth,
                               icon: Icons.notification_important_outlined,
-                              color:
-                                  dueSoonCount > 0 ? Colors.red : Colors.green,
+                              color: dueSoonCount > 0
+                                  ? colors.danger
+                                  : colors.success,
                               isDark: isDark,
                               isAlert: dueSoonCount > 0,
                               cardBg: cardBg,
@@ -481,14 +491,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       child: LayoutBuilder(builder: (context, constraints) {
                         final budgets =
                             context.watch<ExpenseService>().categoryBudgets;
-                        final categoriesWithBudget = ExpenseCategory.values
+                        final categoriesToDisplay = ExpenseCategory.values
                             .where((c) =>
-                                budgets.containsKey(c.name) &&
-                                budgets[c.name]! > 0)
+                                (budgets.containsKey(c.name) &&
+                                    budgets[c.name]! > 0) ||
+                                (spentPerCategory.containsKey(c.name) &&
+                                    spentPerCategory[c.name]! > 0))
                             .toList();
 
                         if (spentPerCategory.isEmpty &&
-                            categoriesWithBudget.isEmpty) {
+                            categoriesToDisplay.isEmpty) {
                           return const SizedBox.shrink();
                         }
 
@@ -512,19 +524,28 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                   cardBg, glassBorder, premiumShadow),
                               const SizedBox(height: 32),
                             ],
-                            if (categoriesWithBudget.isNotEmpty) ...[
+                            if (categoriesToDisplay.isNotEmpty) ...[
                               Padding(
                                 padding:
                                     const EdgeInsets.only(left: 4, bottom: 16),
-                                child: Text('Category Budgets',
+                                child: Text('Budget Overview',
                                     style: TextStyle(
                                         fontSize: 18,
                                         fontWeight: FontWeight.bold,
                                         color:
                                             theme.textTheme.bodyLarge?.color)),
                               ),
+                              _buildTotalBudgetCard(
+                                budgets: budgets,
+                                spentPerCategory: spentPerCategory,
+                                isDark: isDark,
+                                cardBg: cardBg,
+                                glassBorder: glassBorder,
+                                premiumShadow: premiumShadow,
+                              ),
+                              const SizedBox(height: 16),
                               _buildBudgetGrid(
-                                  categoriesWithBudget,
+                                  categoriesToDisplay,
                                   budgets,
                                   spentPerCategory,
                                   constraints.maxWidth,
@@ -553,87 +574,122 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           boxShadow: premiumShadow,
                           border: Border.all(color: glassBorder),
                         ),
-                        child: Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            // Search
-                            SizedBox(
-                              width: isDesktop ? 240 : double.infinity,
-                              child: TextField(
-                                controller: _searchController,
-                                decoration: InputDecoration(
-                                  hintText: 'Search expenses...',
-                                  prefixIcon:
-                                      const Icon(Icons.search, size: 18),
-                                  isDense: true,
-                                  filled: true,
-                                  fillColor: isDark
-                                      ? Colors.white.withOpacity(0.05)
-                                      : const Color(
-                                          0xFFF9FAFB), // Clean contrast
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      vertical: 0, horizontal: 16),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(16),
-                                    borderSide: BorderSide.none,
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final narrow = constraints.maxWidth < 720;
+                            final controlWidth = narrow
+                                ? constraints.maxWidth
+                                : ((constraints.maxWidth - 36) / 4)
+                                    .clamp(180.0, 260.0)
+                                    .toDouble();
+                            return Wrap(
+                              spacing: 12,
+                              runSpacing: 12,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                // Search
+                                SizedBox(
+                                  width: narrow
+                                      ? constraints.maxWidth
+                                      : controlWidth + 40,
+                                  child: TextField(
+                                    controller: _searchController,
+                                    decoration: InputDecoration(
+                                      hintText: 'Search expenses...',
+                                      prefixIcon:
+                                          const Icon(Icons.search, size: 18),
+                                      isDense: true,
+                                      filled: true,
+                                      fillColor: colors.surfaceSubtle,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                              vertical: 0, horizontal: 16),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(16),
+                                        borderSide: BorderSide.none,
+                                      ),
+                                    ),
+                                    onChanged: (v) => setState(
+                                        () => _searchQuery = v.toLowerCase()),
                                   ),
                                 ),
-                                onChanged: (v) => setState(
-                                    () => _searchQuery = v.toLowerCase()),
-                              ),
-                            ),
 
-                            // Date Range
-                            _buildFilterChip(
-                              icon: Icons.date_range,
-                              label:
-                                  '${DateFormat('MMM dd').format(_dateRange.start)} - ${DateFormat('MMM dd').format(_dateRange.end)}',
-                              onPressed: _selectDateRange,
-                              isDark: isDark,
-                              theme: theme,
-                            ),
+                                // Date Range
+                                SizedBox(
+                                  width: narrow
+                                      ? constraints.maxWidth
+                                      : controlWidth,
+                                  child: _buildFilterChip(
+                                    icon: Icons.date_range,
+                                    label:
+                                        '${DateFormat('MMM dd').format(_dateRange.start)} - ${DateFormat('MMM dd').format(_dateRange.end)}',
+                                    onPressed: _selectDateRange,
+                                    isDark: isDark,
+                                    theme: theme,
+                                  ),
+                                ),
 
-                            // Category
-                            _buildModernDropdown<ExpenseCategory?>(
-                              value: _selectedCategory,
-                              hint: 'Category',
-                              items: [
-                                const DropdownMenuItem(
-                                    value: null, child: Text('All Categories')),
-                                ...ExpenseCategory.values.map((e) =>
-                                    DropdownMenuItem(
-                                        value: e,
-                                        child: Text(_capitalize(e.name)))),
+                                // Category
+                                SizedBox(
+                                  width: narrow
+                                      ? constraints.maxWidth
+                                      : controlWidth,
+                                  child: _buildModernDropdown<ExpenseCategory?>(
+                                    value: _selectedCategory,
+                                    hint: 'Category',
+                                    items: [
+                                      const DropdownMenuItem(
+                                          value: null,
+                                          child: Text('All Categories')),
+                                      ...ExpenseCategory.values.map((e) =>
+                                          DropdownMenuItem(
+                                              value: e,
+                                              child:
+                                                  Text(_capitalize(e.name)))),
+                                    ],
+                                    onChanged: (v) =>
+                                        setState(() => _selectedCategory = v),
+                                    isDark: isDark,
+                                    theme: theme,
+                                  ),
+                                ),
+
+                                // Status
+                                SizedBox(
+                                  width: narrow
+                                      ? constraints.maxWidth
+                                      : controlWidth,
+                                  child: _buildModernDropdown<ExpenseStatus?>(
+                                    value: _selectedStatus,
+                                    hint: 'Status',
+                                    items: [
+                                      const DropdownMenuItem(
+                                          value: null,
+                                          child: Text('All Statuses')),
+                                      ...ExpenseStatus.values.map((e) =>
+                                          DropdownMenuItem(
+                                              value: e,
+                                              child:
+                                                  Text(_capitalize(e.name)))),
+                                    ],
+                                    onChanged: (v) =>
+                                        setState(() => _selectedStatus = v),
+                                    isDark: isDark,
+                                    theme: theme,
+                                  ),
+                                ),
+
+                                // Sort
+                                SizedBox(
+                                  width: narrow
+                                      ? constraints.maxWidth
+                                      : controlWidth,
+                                  child:
+                                      _buildModernSortDropdown(isDark, theme),
+                                ),
                               ],
-                              onChanged: (v) =>
-                                  setState(() => _selectedCategory = v),
-                              isDark: isDark,
-                              theme: theme,
-                            ),
-
-                            // Status
-                            _buildModernDropdown<ExpenseStatus?>(
-                              value: _selectedStatus,
-                              hint: 'Status',
-                              items: [
-                                const DropdownMenuItem(
-                                    value: null, child: Text('All Statuses')),
-                                ...ExpenseStatus.values.map((e) =>
-                                    DropdownMenuItem(
-                                        value: e,
-                                        child: Text(_capitalize(e.name)))),
-                              ],
-                              onChanged: (v) =>
-                                  setState(() => _selectedStatus = v),
-                              isDark: isDark,
-                              theme: theme,
-                            ),
-
-                            // Sort
-                            _buildModernSortDropdown(isDark, theme),
-                          ],
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -691,9 +747,46 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
+  double _responsiveTileWidth(
+    double availableWidth, {
+    required double minTileWidth,
+    required int maxColumns,
+    required double spacing,
+  }) {
+    final safeWidth = availableWidth.isFinite && availableWidth > 0
+        ? availableWidth
+        : minTileWidth;
+    var columns = maxColumns;
+    while (columns > 1) {
+      final width = (safeWidth - (spacing * (columns - 1))) / columns;
+      if (width >= minTileWidth) return width;
+      columns--;
+    }
+    return safeWidth;
+  }
+
   void _showBudgetConfigDialog() {
+    final colors = context.appColors;
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final budgetBranchId = branchFilter.selectedBranchId ??
+        (branchIds.length == 1 ? branchIds.first : '');
+
+    if (budgetBranchId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select a single branch to configure budgets.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
     final service = context.read<ExpenseService>();
     final budgets = Map<String, double>.from(service.categoryBudgets);
+
+    bool isSaving = false;
 
     showDialog(
         context: context,
@@ -702,7 +795,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             return AlertDialog(
               title: const Text('Set Category Budgets'),
               content: SizedBox(
-                width: 400,
+                width: (MediaQuery.sizeOf(context).width - 48)
+                    .clamp(280.0, 420.0)
+                    .toDouble(),
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -715,7 +810,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         child: Row(
                           children: [
                             Icon(_getCatIcon(cat),
-                                size: 20, color: const Color(0xFF4A148C)),
+                                size: 20, color: colors.primary),
                             const SizedBox(width: 12),
                             Expanded(
                                 child: Text(
@@ -747,14 +842,36 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               ),
               actions: [
                 TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: isSaving ? null : () => Navigator.pop(context),
                     child: const Text('Cancel')),
                 ElevatedButton(
-                  onPressed: () async {
-                    await service.setBudgets(budgets);
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                  child: const Text('Save'),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          setState(() => isSaving = true);
+                          try {
+                            await service.setBudgets(budgets,
+                                budgetBranchScope: budgetBranchId);
+                            if (context.mounted) Navigator.pop(context);
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Failed to save budgets: $e'),
+                                  backgroundColor: colors.danger,
+                                ),
+                              );
+                              setState(() => isSaving = false);
+                            }
+                          }
+                        },
+                  child: isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Save'),
                 ),
               ],
             );
@@ -772,8 +889,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     required Color glassBorder,
     required List<BoxShadow> premiumShadow,
   }) {
-    final theme = Theme.of(context);
+    final colors = context.appColors;
     final pct = budget > 0 ? (spent / budget) : 0.0;
+    final safePct = pct.isNaN || pct.isInfinite ? 0.0 : pct;
     final isOver = spent > budget && budget > 0;
 
     // ✅ Premium Budget Card
@@ -784,7 +902,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-            color: isOver ? Colors.red.withOpacity(0.3) : glassBorder,
+            color: isOver ? colors.danger.withValues(alpha: 0.3) : glassBorder,
             width: 1),
         boxShadow: premiumShadow,
       ),
@@ -796,36 +914,30 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: (isDark
-                          ? const Color(0xFFB39DDB)
-                          : const Color(0xFF4A148C))
-                      .withOpacity(0.1),
+                  color: colors.primary.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Icon(_getCatIcon(category),
-                    size: 16,
-                    color: isDark
-                        ? const Color(0xFFB39DDB)
-                        : const Color(0xFF4A148C)),
+                    size: 16, color: colors.primary),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   '${category.name[0].toUpperCase()}${category.name.substring(1)}',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 14),
+                  style: TextStyle(
+                      color: colors.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (budget > 0)
-                Text('${(pct * 100).toStringAsFixed(0)}%',
+                Text('${(safePct * 100).toStringAsFixed(0)}%',
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
-                        color: isOver
-                            ? Colors.red
-                            : theme.textTheme.bodySmall?.color)),
+                        color: isOver ? colors.danger : colors.textSecondary)),
             ],
           ),
           const SizedBox(height: 16),
@@ -833,31 +945,37 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             ClipRRect(
               borderRadius: BorderRadius.circular(999),
               child: LinearProgressIndicator(
-                value: pct.clamp(0.0, 1.0),
-                backgroundColor:
-                    isDark ? Colors.white.withOpacity(0.05) : Colors.grey[200],
+                value: safePct.clamp(0.0, 1.0),
+                backgroundColor: colors.surfaceSubtle,
                 valueColor: AlwaysStoppedAnimation<Color>(
-                    isOver ? Colors.red : const Color(0xFF4A148C)),
+                    isOver ? colors.danger : colors.primary),
                 minHeight: 6,
               ),
             ),
             const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(CurrencyFormatter.format(spent),
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 14)),
+                    style: TextStyle(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14)),
                 Text('/ QAR ${budget.toStringAsFixed(0)}',
-                    style: TextStyle(color: theme.hintColor, fontSize: 12)),
+                    style: TextStyle(color: colors.textMuted, fontSize: 12)),
               ],
             ),
           ] else ...[
             Text(CurrencyFormatter.format(spent),
-                style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18)),
             Text('No budget set',
-                style: TextStyle(color: theme.hintColor, fontSize: 11)),
+                style: TextStyle(color: colors.textMuted, fontSize: 11)),
           ]
         ],
       ),
@@ -866,29 +984,155 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   Widget _buildExpenseCard(ExpenseModel expense, bool isDark, Color cardBg,
       Color glassBorder, List<BoxShadow> premiumShadow) {
+    final colors = context.appColors;
     bool isOverdue = false;
     bool isDueSoon = false;
     final now = DateTime.now();
 
-    if (expense.status == ExpenseStatus.active && expense.nextDueDate != null) {
-      if (expense.nextDueDate!
-          .isBefore(DateTime(now.year, now.month, now.day))) {
+    final DateTime checkDate = expense.nextDueDate ?? expense.startDate;
+    if (expense.status == ExpenseStatus.active) {
+      if (checkDate.isBefore(DateTime(now.year, now.month, now.day))) {
         isOverdue = true;
-      } else if (expense.nextDueDate!
-          .isBefore(now.add(const Duration(days: 3)))) {
+      } else if (checkDate.isBefore(now.add(const Duration(days: 3)))) {
         isDueSoon = true;
       }
     }
 
-    final theme = Theme.of(context);
-    Color statusColor = Colors.grey;
+    Color statusColor = colors.textMuted;
     if (isOverdue) {
-      statusColor = Colors.red;
-    } else if (isDueSoon)
-      statusColor = Colors.orange;
-    else if (expense.status == ExpenseStatus.completed)
-      statusColor = Colors.teal;
-    else if (expense.status == ExpenseStatus.active) statusColor = Colors.blue;
+      statusColor = colors.danger;
+    } else if (isDueSoon) {
+      statusColor = colors.warning;
+    } else if (expense.status == ExpenseStatus.completed) {
+      statusColor = colors.success;
+    } else if (expense.status == ExpenseStatus.active) {
+      statusColor = colors.info;
+    }
+
+    final statusBadge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: statusColor.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        isOverdue
+            ? 'OVERDUE'
+            : (isDueSoon ? 'DUE SOON' : expense.status.name.toUpperCase()),
+        style: TextStyle(
+            color: statusColor,
+            fontSize: 10,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 0.5),
+      ),
+    );
+
+    Widget leadingIcon() {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: statusColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Icon(_getCategoryIcon(expense.category),
+            color: statusColor, size: 24),
+      );
+    }
+
+    Widget mainInfo() {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            expense.title,
+            style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.bold,
+                fontSize: 16),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                _capitalize(expense.category.name),
+                style: TextStyle(
+                    color: colors.textMuted,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500),
+              ),
+              if (expense.vendorName != null && expense.vendorName!.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 260),
+                  child: Text(
+                    expense.vendorName!,
+                    style: TextStyle(color: colors.textMuted, fontSize: 13),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          statusBadge,
+        ],
+      );
+    }
+
+    Widget amountBlock({required bool alignEnd}) {
+      return Column(
+        crossAxisAlignment:
+            alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Text(
+            CurrencyFormatter.format(expense.amount),
+            style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w900,
+                fontSize: 20),
+          ),
+          const SizedBox(height: 6),
+          if (expense.status == ExpenseStatus.active)
+            Text(
+              'Due ${DateFormat('MMM dd').format(checkDate)}',
+              style: TextStyle(
+                color: isOverdue ? colors.danger : colors.textMuted,
+                fontSize: 13,
+                fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
+              ),
+            )
+          else if (expense.lastPaidDate != null)
+            Text(
+              'Paid ${DateFormat('MMM dd').format(expense.lastPaidDate!)}',
+              style: TextStyle(color: colors.textMuted, fontSize: 13),
+            ),
+          if (expense.status == ExpenseStatus.active) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 32,
+              child: ElevatedButton(
+                onPressed: () => _showPaymentDialog(expense),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  textStyle: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+                child: const Text('PAY'),
+              ),
+            ),
+          ],
+        ],
+      );
+    }
 
     // ✅ Premium List Card
     return Container(
@@ -897,7 +1141,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
           color: (isOverdue || isDueSoon)
-              ? statusColor.withOpacity(0.3)
+              ? statusColor.withValues(alpha: 0.3)
               : glassBorder,
           width: 1,
         ),
@@ -905,134 +1149,45 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       ),
       child: InkWell(
         onTap: () => _showDetailSheet(expense),
+        onLongPress: () => _showEditExpenseForm(expense),
         borderRadius: BorderRadius.circular(24),
-        child: Padding(
-          padding: const EdgeInsets.all(20.0),
-          child: Row(
-            children: [
-              // Left: Category Icon
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: statusColor.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(_getCategoryIcon(expense.category),
-                    color: statusColor, size: 24),
-              ),
-              const SizedBox(width: 16),
-
-              // Middle: Title & Meta
-              Expanded(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 640;
+            if (compact) {
+              return Padding(
+                padding: const EdgeInsets.all(16),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      expense.title,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 16),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 6),
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          _capitalize(expense.category.name),
-                          style: TextStyle(
-                              color: theme.hintColor,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500),
-                        ),
-                        if (expense.vendorName != null &&
-                            expense.vendorName!.isNotEmpty) ...[
-                          Text(' • ', style: TextStyle(color: theme.hintColor)),
-                          Expanded(
-                            child: Text(
-                              expense.vendorName!,
-                              style: TextStyle(
-                                  color: theme.hintColor, fontSize: 13),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ]
+                        leadingIcon(),
+                        const SizedBox(width: 12),
+                        Expanded(child: mainInfo()),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        isOverdue
-                            ? 'OVERDUE'
-                            : (isDueSoon
-                                ? 'DUE SOON'
-                                : expense.status.name.toUpperCase()),
-                        style: TextStyle(
-                            color: statusColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 0.5),
-                      ),
-                    ),
+                    const SizedBox(height: 16),
+                    amountBlock(alignEnd: false),
                   ],
                 ),
-              ),
+              );
+            }
 
-              // Right: Amount & Date
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+            return Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: Row(
                 children: [
-                  Text(
-                    CurrencyFormatter.format(expense.amount),
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w900, fontSize: 20),
-                  ),
-                  const SizedBox(height: 6),
-                  if (expense.nextDueDate != null &&
-                      expense.status == ExpenseStatus.active)
-                    Text(
-                      'Due ${DateFormat('MMM dd').format(expense.nextDueDate!)}',
-                      style: TextStyle(
-                        color: isOverdue ? Colors.red : theme.hintColor,
-                        fontSize: 13,
-                        fontWeight:
-                            isOverdue ? FontWeight.bold : FontWeight.normal,
-                      ),
-                    )
-                  else if (expense.lastPaidDate != null)
-                    Text(
-                      'Paid ${DateFormat('MMM dd').format(expense.lastPaidDate!)}',
-                      style: TextStyle(color: theme.hintColor, fontSize: 13),
-                    ),
-                  const SizedBox(height: 12),
-                  if (expense.status == ExpenseStatus.active)
-                    SizedBox(
-                      height: 32,
-                      child: ElevatedButton(
-                        onPressed: () => _showPaymentDialog(expense),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF4A148C),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          textStyle: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                        child: const Text('PAY'),
-                      ),
-                    ),
+                  leadingIcon(),
+                  const SizedBox(width: 16),
+                  Expanded(child: mainInfo()),
+                  const SizedBox(width: 16),
+                  amountBlock(alignEnd: true),
                 ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -1079,6 +1234,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     String? trendText,
     bool trendIsUp = true,
   }) {
+    final colors = context.appColors;
     return Container(
       width: width,
       padding: const EdgeInsets.all(24),
@@ -1086,9 +1242,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : color.withOpacity(0.15),
+          color: isAlert
+              ? colors.danger.withValues(alpha: 0.26)
+              : color.withValues(alpha: 0.18),
           width: 1,
         ),
         boxShadow: premiumShadow,
@@ -1105,14 +1261,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.5,
-                  color: isDark ? Colors.white70 : Colors.black54,
+                  color: colors.textMuted,
                 ),
               ),
               if (isAlert)
-                const Icon(Icons.error_outline, color: Colors.red, size: 20)
+                Icon(Icons.error_outline, color: colors.danger, size: 20)
               else
                 Icon(icon,
-                    color: color.withOpacity(isDark ? 0.8 : 0.6), size: 20),
+                    color: color.withValues(alpha: isDark ? 0.85 : 0.7),
+                    size: 20),
             ],
           ),
           const SizedBox(height: 16),
@@ -1121,8 +1278,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             style: TextStyle(
               fontSize: 32,
               fontWeight: FontWeight.w900,
-              color: isDark ? Colors.white : Colors.black87,
-              letterSpacing: -1.0,
+              color: colors.textPrimary,
+              letterSpacing: 0,
             ),
           ),
           if (trendText != null) ...[
@@ -1132,7 +1289,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 Icon(
                   trendIsUp ? Icons.trending_up : Icons.trending_down,
                   size: 14,
-                  color: trendIsUp ? Colors.redAccent : Colors.green,
+                  color: trendIsUp ? colors.danger : colors.success,
                 ),
                 const SizedBox(width: 6),
                 Text(
@@ -1140,7 +1297,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.bold,
-                    color: trendIsUp ? Colors.redAccent : Colors.green,
+                    color: trendIsUp ? colors.danger : colors.success,
                   ),
                 ),
               ],
@@ -1154,7 +1311,28 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   // ✅ Clean, full-width Premium Chart Card
   Widget _buildCategoryChart(Map<String, double> spentPerCategory, bool isDark,
       Color cardBg, Color glassBorder, List<BoxShadow> premiumShadow) {
-    if (spentPerCategory.isEmpty) return const SizedBox.shrink();
+    final colors = context.appColors;
+    if (spentPerCategory.isEmpty) {
+      return Container(
+        height: 200,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: glassBorder, width: 1),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.pie_chart_outline,
+                size: 48, color: colors.textMuted.withValues(alpha: 0.5)),
+            const SizedBox(height: 16),
+            Text('No expenses to chart in this period',
+                style: TextStyle(color: colors.textMuted)),
+          ],
+        ),
+      );
+    }
 
     final sortedEntries = spentPerCategory.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
@@ -1162,14 +1340,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ? 0.0
         : spentPerCategory.values.reduce((a, b) => a + b);
 
-    final colors = [
-      const Color(0xFF4A148C),
-      Colors.blue,
-      Colors.teal,
-      Colors.amber,
-      Colors.orange,
-      Colors.pink,
-      Colors.indigo,
+    final palette = [
+      context.appColors.primary,
+      context.appColors.info,
+      context.appColors.success,
+      context.appColors.warning,
+      context.appColors.danger,
+      const Color(0xFF8B5CF6),
+      const Color(0xFF14B8A6),
     ];
 
     final chartWidget = SizedBox(
@@ -1185,7 +1363,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 final idx = entry.key;
                 final data = entry.value;
                 return PieChartSectionData(
-                  color: colors[idx % colors.length],
+                  color: palette[idx % palette.length],
                   value: data.value,
                   radius: 35,
                   title: '',
@@ -1199,11 +1377,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               children: [
                 Text('Total Spent',
                     style: TextStyle(
-                        fontSize: 11, color: Theme.of(context).hintColor)),
+                        fontSize: 11, color: context.appColors.textMuted)),
                 Text(
                   'QAR ${(total / 1000).toStringAsFixed(1)}k',
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.w900),
+                  style: TextStyle(
+                      color: context.appColors.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900),
                 ),
               ],
             ),
@@ -1227,21 +1407,24 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 width: 10,
                 height: 10,
                 decoration: BoxDecoration(
-                    color: colors[idx % colors.length], shape: BoxShape.circle),
+                    color: palette[idx % palette.length],
+                    shape: BoxShape.circle),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   _capitalize(data.key),
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                      color: context.appColors.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600),
                 ),
               ),
               Text(
                 '${pct.toStringAsFixed(1)}%',
                 style: TextStyle(
                     fontSize: 13,
-                    color: Theme.of(context).hintColor,
+                    color: context.appColors.textMuted,
                     fontWeight: FontWeight.w500),
               ),
             ],
@@ -1277,6 +1460,114 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  // ✅ Total Budget Overview Card
+  Widget _buildTotalBudgetCard({
+    required Map<String, double> budgets,
+    required Map<String, double> spentPerCategory,
+    required bool isDark,
+    required Color cardBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+  }) {
+    final colors = context.appColors;
+    double totalBudget = 0;
+    double totalSpentForBudgets = 0;
+
+    for (final cat in ExpenseCategory.values) {
+      final b = budgets[cat.name] ?? 0.0;
+      if (b > 0) {
+        totalBudget += b;
+        totalSpentForBudgets += spentPerCategory[cat.name] ?? 0.0;
+      }
+    }
+
+    if (totalBudget == 0) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    final pct = totalBudget > 0 ? (totalSpentForBudgets / totalBudget) : 0.0;
+    final safePct = pct.isNaN || pct.isInfinite ? 0.0 : pct;
+    final isOver = totalSpentForBudgets > totalBudget;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+            color: isOver ? colors.danger.withValues(alpha: 0.3) : glassBorder,
+            width: 1),
+        boxShadow: premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.account_balance_wallet,
+                    size: 24, color: colors.primary),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Total Budget Utilization',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Across all budgeted categories',
+                      style: TextStyle(color: theme.hintColor, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              Text('${(safePct * 100).toStringAsFixed(1)}%',
+                  style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: isOver ? colors.danger : colors.textSecondary)),
+            ],
+          ),
+          const SizedBox(height: 24),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: safePct.clamp(0.0, 1.0),
+              backgroundColor: colors.surfaceSubtle,
+              valueColor: AlwaysStoppedAnimation<Color>(
+                  isOver ? colors.danger : colors.primary),
+              minHeight: 8,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(CurrencyFormatter.format(totalSpentForBudgets),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 16)),
+              Text('/ QAR ${totalBudget.toStringAsFixed(0)}',
+                  style: TextStyle(color: theme.hintColor, fontSize: 14)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   // ✅ Spread budgets nicely below chart
   Widget _buildBudgetGrid(
       List<ExpenseCategory> categories,
@@ -1291,15 +1582,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       spacing: 16,
       runSpacing: 16,
       children: categories.map((cat) {
-        // Adjust width math so it spans nicely (3 across on desktop)
-        final itemWidth = ResponsiveHelper.isMobile(context)
-            ? width
-            : (width - 64) / 3; // roughly 1/3 of the space
+        final itemWidth = _responsiveTileWidth(
+          width,
+          minTileWidth: 260,
+          maxColumns: 3,
+          spacing: 16,
+        );
         return _buildBudgetProgressCard(
           category: cat,
           spent: spent[cat.name] ?? 0.0,
           budget: budgets[cat.name] ?? 0.0,
-          width: itemWidth > 200 ? itemWidth : width,
+          width: itemWidth,
           isDark: isDark,
           cardBg: cardBg,
           glassBorder: glassBorder,
@@ -1316,27 +1609,27 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     required bool isDark,
     required ThemeData theme,
   }) {
+    final colors = context.appColors;
     return InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         decoration: BoxDecoration(
-          color:
-              isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF9FAFB),
+          color: colors.surfaceSubtle,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-              color: Colors
-                  .transparent), // Clean invisible border, relying on container color
+          border: Border.all(color: colors.border),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 16, color: const Color(0xFF4A148C)),
+            Icon(icon, size: 16, color: colors.primary),
             const SizedBox(width: 10),
             Text(label,
-                style:
-                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600)),
           ],
         ),
       ),
@@ -1351,66 +1644,76 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     required bool isDark,
     required ThemeData theme,
   }) {
+    final colors = context.appColors;
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color:
-            isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF9FAFB),
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
             color: value != null
-                ? Colors.black.withOpacity(0.4)
-                : Colors.transparent),
+                ? colors.primary.withValues(alpha: 0.45)
+                : colors.border),
       ),
       child: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: value,
-          hint: Text(hint, style: const TextStyle(fontSize: 14)),
-          items: items,
-          onChanged: onChanged,
-          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-          style: TextStyle(
-              fontSize: 14,
-              color: theme.textTheme.bodyLarge?.color,
-              fontWeight: FontWeight.w500),
-          icon: const Icon(Icons.keyboard_arrow_down, size: 18),
-        ),
+        child: Builder(builder: (context) {
+          final safeItems = SafeDropdown.uniqueItems<T>(items);
+          final safeValue = SafeDropdown.value<T>(value, safeItems);
+          return DropdownButton<T>(
+            value: safeValue,
+            hint: Text(hint, style: const TextStyle(fontSize: 14)),
+            items: safeItems,
+            onChanged: safeItems.isEmpty ? null : onChanged,
+            dropdownColor: colors.surface,
+            style: TextStyle(
+                fontSize: 14,
+                color: theme.textTheme.bodyLarge?.color,
+                fontWeight: FontWeight.w500),
+            icon: const Icon(Icons.keyboard_arrow_down, size: 18),
+          );
+        }),
       ),
     );
   }
 
   Widget _buildModernSortDropdown(bool isDark, ThemeData theme) {
+    final colors = context.appColors;
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: _sortOption != ExpenseSortOption.dateAddedDesc
-            ? Colors.black.withOpacity(0.1)
-            : (isDark
-                ? Colors.white.withOpacity(0.05)
-                : const Color(0xFFF9FAFB)),
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
             color: _sortOption != ExpenseSortOption.dateAddedDesc
-                ? Colors.black.withOpacity(0.4)
-                : Colors.transparent),
+                ? colors.primary.withValues(alpha: 0.45)
+                : colors.border),
       ),
       child: DropdownButtonHideUnderline(
-        child: DropdownButton<ExpenseSortOption>(
-          value: _sortOption,
-          items: ExpenseSortOption.values
-              .map((opt) =>
-                  DropdownMenuItem(value: opt, child: Text(_getSortLabel(opt))))
-              .toList(),
-          onChanged: (v) => setState(() => _sortOption = v!),
-          dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-          icon: const Icon(Icons.sort, size: 18, color: Color(0xFF4A148C)),
-          style: TextStyle(
-              fontSize: 14,
-              color: theme.textTheme.bodyLarge?.color,
-              fontWeight: FontWeight.w500),
-        ),
+        child: Builder(builder: (context) {
+          final safeItems = SafeDropdown.uniqueItems<ExpenseSortOption>(
+              ExpenseSortOption.values
+                  .map((opt) => DropdownMenuItem(
+                      value: opt, child: Text(_getSortLabel(opt))))
+                  .toList());
+          final safeValue =
+              SafeDropdown.value<ExpenseSortOption>(_sortOption, safeItems) ??
+                  SafeDropdown.fallbackValue(safeItems);
+          return DropdownButton<ExpenseSortOption>(
+            value: safeValue,
+            items: safeItems,
+            onChanged: safeItems.isEmpty
+                ? null
+                : (v) => setState(() => _sortOption = v!),
+            dropdownColor: colors.surface,
+            icon: Icon(Icons.sort, size: 18, color: colors.primary),
+            style: TextStyle(
+                fontSize: 14,
+                color: theme.textTheme.bodyLarge?.color,
+                fontWeight: FontWeight.w500),
+          );
+        }),
       ),
     );
   }
@@ -1433,21 +1736,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _buildEmptyState(ThemeData theme, bool isSearch) {
+    final colors = context.appColors;
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(isSearch ? Icons.search_off : Icons.receipt_long,
-              size: 80, color: theme.hintColor.withOpacity(0.2)),
+              size: 80, color: colors.textMuted.withValues(alpha: 0.22)),
           const SizedBox(height: 24),
           Text(
             isSearch ? 'No matches found' : 'No expenses recorded',
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           Text(
             'Try adjusting your filters or search terms.',
-            style: TextStyle(color: theme.hintColor),
+            style: TextStyle(color: colors.textMuted),
           ),
           const SizedBox(height: 24),
           TextButton(
@@ -1496,27 +1803,32 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _skeletonBox(double w, double h, bool isDark) {
+    final colors = context.appColors;
     return Container(
       width: w,
       height: h,
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[200],
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(24),
       ),
     );
   }
 
   Widget _buildErrorState(ThemeData theme, dynamic error) {
+    final colors = context.appColors;
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.error_outline, size: 64, color: Colors.redAccent),
+          Icon(Icons.error_outline, size: 64, color: colors.danger),
           const SizedBox(height: 16),
-          const Text('Oops! Something went wrong',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text('Oops! Something went wrong',
+              style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          Text('$error', style: TextStyle(color: theme.hintColor)),
+          Text('$error', style: TextStyle(color: colors.textMuted)),
           const SizedBox(height: 24),
           ElevatedButton(
               onPressed: () => setState(() {}), child: const Text('Try Again')),
@@ -1536,12 +1848,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     await ExpenseExportService.generatePdfReport(
       expenses: expenses,
       dateRangeStr: dateRangeStr,
+      rangeStart: range.start,
+      rangeEnd: range.end,
       branchName: branchName,
       branchIds: branchIds,
     );
   }
 
   Widget _buildHeaderTitle(bool isDark) {
+    final colors = context.appColors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1550,8 +1865,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           style: GoogleFonts.outfit(
             fontSize: 30,
             fontWeight: FontWeight.w900,
-            letterSpacing: -0.5,
-            color: isDark ? Colors.white : const Color(0xFF4A148C),
+            letterSpacing: 0,
+            color: colors.primary,
           ),
         ),
         const SizedBox(height: 4),
@@ -1560,7 +1875,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           style: TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.w500,
-            color: (isDark ? Colors.white : Colors.black).withOpacity(0.6),
+            color: colors.textMuted,
           ),
         ),
       ],
@@ -1574,41 +1889,36 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       List<String> branchIds,
       bool isDark,
       bool isDesktop) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    final colors = context.appColors;
+    return Wrap(
+      spacing: 12,
+      runSpacing: 10,
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (isDesktop)
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: OutlinedButton.icon(
-              onPressed: () => _exportToPdf(
-                  filteredList, dateRange, branchFilter, branchIds),
-              icon: const Icon(Icons.download, size: 18),
-              label: const Text('Export Report',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              style: OutlinedButton.styleFrom(
-                foregroundColor:
-                    isDark ? const Color(0xFFB39DDB) : const Color(0xFF4A148C),
-                side:
-                    BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.5)),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-              ),
+          OutlinedButton.icon(
+            onPressed: () =>
+                _exportToPdf(filteredList, dateRange, branchFilter, branchIds),
+            icon: const Icon(Icons.download, size: 18),
+            label: const Text('Export Report',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: colors.primary,
+              side: BorderSide(color: colors.primary.withValues(alpha: 0.45)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.only(right: 12),
-          child: TextButton.icon(
-            onPressed: _showBudgetConfigDialog,
-            icon: const Icon(Icons.settings_outlined, size: 18),
-            label: const Text('Budgets',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            style: TextButton.styleFrom(
-              foregroundColor: isDark ? Colors.white70 : Colors.grey[800],
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            ),
+        TextButton.icon(
+          onPressed: _showBudgetConfigDialog,
+          icon: const Icon(Icons.settings_outlined, size: 18),
+          label: const Text('Budgets',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          style: TextButton.styleFrom(
+            foregroundColor: colors.textSecondary,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           ),
         ),
         ElevatedButton.icon(
@@ -1616,8 +1926,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           icon: const Icon(Icons.add, size: 18),
           label: const Text('New Expense'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF4A148C),
-            foregroundColor: Colors.white,
+            backgroundColor: colors.primary,
+            foregroundColor: colors.onPrimary,
             elevation: 0,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
             shape:

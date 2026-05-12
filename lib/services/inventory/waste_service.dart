@@ -1,10 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
-import '../ingredients/ingredient_service.dart';
+import '../../Screens/core/ConnectionUtils.dart';
+import 'offline_inventory_queue.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final IngredientService _ingredientService = IngredientService();
 
   CollectionReference<Map<String, dynamic>> get _wasteCol =>
       _db.collection(AppConstants.collectionWasteEntries);
@@ -22,7 +22,7 @@ class WasteService {
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> q = _wasteCol;
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -73,11 +73,12 @@ class WasteService {
     return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
   }
 
-  Stream<List<Map<String, dynamic>>> streamIngredients(List<String> branchIds, {bool isSuperAdmin = false}) {
+  Stream<List<Map<String, dynamic>>> streamIngredients(List<String> branchIds,
+      {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> q =
         _ingredientsCol.where('isActive', isEqualTo: true);
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -96,10 +97,11 @@ class WasteService {
         );
   }
 
-  Stream<List<Map<String, dynamic>>> streamMenuItems(List<String> branchIds, {bool isSuperAdmin = false}) {
+  Stream<List<Map<String, dynamic>>> streamMenuItems(List<String> branchIds,
+      {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> q = _menuItemsCol;
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -133,6 +135,31 @@ class WasteService {
     String? notes,
     List<String> photoUrls = const [],
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      return OfflineInventoryQueue.queueOperation(
+        type: 'waste.add',
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Add waste entry for $itemName',
+        idempotencyKey:
+            'waste_add_${itemId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'branchIds': branchIds,
+          'itemType': itemType,
+          'itemId': itemId,
+          'itemName': itemName,
+          'unit': unit,
+          'quantity': quantity,
+          'reason': reason,
+          'reasonNote': reasonNote,
+          'estimatedLoss': estimatedLoss,
+          'wasteDate': wasteDate,
+          'recordedBy': recordedBy,
+          'notes': notes,
+          'photoUrls': photoUrls,
+        },
+      );
+    }
     final doc = _wasteCol.doc();
     final now = Timestamp.fromDate(DateTime.now());
 
@@ -144,21 +171,25 @@ class WasteService {
       if (itemType == 'ingredient') {
         final ingRef = _ingredientsCol.doc(itemId);
         final ingSnap = await tx.get(ingRef);
-        
+
         if (ingSnap.exists) {
           final ingData = ingSnap.data()!;
-          final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
-          final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-          final currentStock = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-          
+          final targetBranch =
+              branchIds.isNotEmpty ? branchIds.first : 'default';
+          final branchStocks =
+              ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+          final currentStock =
+              (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+
           final desiredStock = currentStock - quantity;
-          
+
           // Clamp to 0.0
           double newStock = desiredStock < 0 ? 0.0 : desiredStock;
           actualDeducted = currentStock - newStock;
 
           if (desiredStock < 0) {
-             warningMessage = 'Deduction clamped: requested $quantity but only $currentStock available';
+            warningMessage =
+                'Deduction clamped: requested $quantity but only $currentStock available';
           }
 
           tx.update(ingRef, {
@@ -167,7 +198,8 @@ class WasteService {
           });
 
           // Stock Movement Log
-          final movRef = _db.collection(AppConstants.collectionStockMovements).doc();
+          final movRef =
+              _db.collection(AppConstants.collectionStockMovements).doc();
           tx.set(movRef, {
             'branchIds': branchIds,
             'ingredientId': itemId,
@@ -182,7 +214,7 @@ class WasteService {
             'recordedBy': recordedBy,
             'createdAt': now,
           });
-          
+
           inventoryDeducted = true;
         }
       }
@@ -214,6 +246,15 @@ class WasteService {
   }
 
   Future<void> deleteWasteEntry(String wasteEntryId) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'waste.delete',
+        description: 'Delete waste entry $wasteEntryId',
+        idempotencyKey: 'waste_delete_$wasteEntryId',
+        payload: {'wasteEntryId': wasteEntryId},
+      );
+      return;
+    }
     await _db.runTransaction((tx) async {
       final ref = _wasteCol.doc(wasteEntryId);
       final snap = await tx.get(ref);
@@ -223,9 +264,9 @@ class WasteService {
       final deducted = data['inventoryDeducted'] == true;
       final itemId = (data['itemId'] ?? '').toString();
       final branchIdsRaw = data['branchIds'];
-    final branchId = branchIdsRaw is List
-        ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
-        : (branchIdsRaw ?? data['branchId'] ?? '').toString();
+      final branchId = branchIdsRaw is List
+          ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
+          : '';
       final qty = (data['quantity'] as num?)?.toDouble() ?? 0.0;
 
       tx.delete(ref);
@@ -238,9 +279,11 @@ class WasteService {
         final ingSnap = await tx.get(ingRef);
         if (ingSnap.exists) {
           final ing = ingSnap.data()!;
-          final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
+          final branchStocks =
+              ing['branchStocks'] as Map<String, dynamic>? ?? {};
           final targetBranch = branchId.isNotEmpty ? branchId : 'default';
-          final before = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+          final before =
+              (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
           final after = before + qty;
           tx.update(ingRef, {
             'branchStocks.$targetBranch': after,

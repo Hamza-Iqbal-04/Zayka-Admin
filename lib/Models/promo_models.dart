@@ -46,14 +46,12 @@ class ComboModel {
   });
 
   factory ComboModel.fromMap(Map<String, dynamic> map, String id) {
-    // Robust branch parsing
+    // Canonical branch parsing
     List<String> bIds = [];
     if (map['branchIds'] is List) {
       bIds = List<String>.from(map['branchIds'] as List);
     } else if (map['branchids'] is List) {
       bIds = List<String>.from(map['branchids'] as List);
-    } else if (map['branchId'] is String && (map['branchId'] as String).isNotEmpty) {
-      bIds = [map['branchId'] as String];
     }
 
     return ComboModel(
@@ -154,14 +152,12 @@ class PromoSaleModel {
   });
 
   factory PromoSaleModel.fromMap(Map<String, dynamic> map, String id) {
-    // Robust branch parsing
+    // Canonical branch parsing
     List<String> bIds = [];
     if (map['branchIds'] is List) {
       bIds = List<String>.from(map['branchIds'] as List);
     } else if (map['branchids'] is List) {
       bIds = List<String>.from(map['branchids'] as List);
-    } else if (map['branchId'] is String && (map['branchId'] as String).isNotEmpty) {
-      bIds = [map['branchId'] as String];
     }
 
     return PromoSaleModel(

@@ -1,16 +1,17 @@
 // lib/Screens/pos/itemized_split_bill_dialog.dart
 // Itemized Split Bill — Multi-step flow: Add People → Assign Items → Review & Pay.
-// Supports per-item assignment, quantity splitting, proportional tax/discount, and
+// Supports per-item assignment, quantity splitting, proportional discount, and
 // per-person payment collection with undo.
-
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 // ─────────────────────────── Data Models ───────────────────────────
 
@@ -40,8 +41,7 @@ class _ItemAssignment {
   bool isShared(int totalQty) => totalAssigned > totalQty;
 
   /// Number of distinct people assigned to this item.
-  int get assigneeCount =>
-      personQuantities.values.where((q) => q > 0).length;
+  int get assigneeCount => personQuantities.values.where((q) => q > 0).length;
 }
 
 /// Payment collected for a person.
@@ -74,17 +74,14 @@ class ItemizedSplitBillDialog extends StatefulWidget {
   /// All order items to split (from cart + existing orders).
   final List<Map<String, dynamic>> orderItems;
 
-  /// The total order amount (subtotal after discounts + tax).
+  /// The total order amount after discounts.
   final double totalAmount;
 
-  /// Subtotal before discount/tax.
+  /// Subtotal before discount.
   final double subtotal;
 
   /// Discount amount applied.
   final double discountAmount;
-
-  /// Tax amount applied.
-  final double taxAmount;
 
   /// Branch IDs for payment submission.
   final List<String> branchIds;
@@ -104,7 +101,6 @@ class ItemizedSplitBillDialog extends StatefulWidget {
     required this.totalAmount,
     this.subtotal = 0,
     this.discountAmount = 0,
-    this.taxAmount = 0,
     required this.branchIds,
     this.existingOrders = const [],
     required this.onPaymentComplete,
@@ -136,7 +132,37 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
   String _paymentMethod = 'cash';
   String _cashInput = '';
 
+  AppThemeColors get _colors => context.appColors;
 
+  Color get _primary => _colors.primary;
+  Color get _onPrimary => _colors.onPrimary;
+  Color get _pageBackground => _colors.pageBackground;
+  Color get _surface => _colors.surface;
+  Color get _surfaceRaised => _colors.surfaceRaised;
+  Color get _surfaceSubtle => _colors.surfaceSubtle;
+  Color get _border => _colors.border;
+  Color get _borderStrong => _colors.borderStrong;
+  Color get _textPrimary => _colors.textPrimary;
+  Color get _textSecondary => _colors.textSecondary;
+  Color get _textMuted => _colors.textMuted;
+  Color get _success => _colors.success;
+  Color get _warning => _colors.warning;
+  Color get _danger => _colors.danger;
+  Color get _info => _colors.info;
+
+  Color _tint(Color color, double alpha) => color.withValues(alpha: alpha);
+
+  BoxDecoration _cardDecoration({
+    Color? color,
+    Color? borderColor,
+    double radius = 16,
+  }) {
+    return BoxDecoration(
+      color: color ?? _surfaceRaised,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: borderColor ?? _border),
+    );
+  }
 
   @override
   void initState() {
@@ -193,12 +219,11 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       itemsTotal += _personItemCost(i, personId);
     }
 
-    // Proportional discount & tax
+    // Proportional discount
     if (widget.subtotal > 0 && itemsTotal > 0) {
       final proportion = itemsTotal / widget.subtotal;
       final discount = widget.discountAmount * proportion;
-      final tax = widget.taxAmount * proportion;
-      itemsTotal = itemsTotal - discount + tax;
+      itemsTotal = itemsTotal - discount;
     }
 
     return _round(itemsTotal);
@@ -243,9 +268,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return totals;
   }
 
-  double _paidTotal() =>
-      _round(_collectedPayments.values.fold(
-          0.0, (paid, p) => paid + p.payment.appliedAmount));
+  double _paidTotal() => _round(_collectedPayments.values
+      .fold(0.0, (paid, p) => paid + p.payment.appliedAmount));
 
   double _remainingTotal() =>
       _round((widget.totalAmount - _paidTotal()).clamp(0, double.infinity));
@@ -266,20 +290,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             : 1000,
         height: MediaQuery.of(context).size.height * 0.88,
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+          color: _surface,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF3C4043).withOpacity(0.15)
-                : Colors.black.withOpacity(0.06),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.15),
-              blurRadius: 40,
-              spreadRadius: 5,
-            ),
-          ],
+          border: Border.all(color: _border),
+          boxShadow: _colors.panelShadow(blur: 40, y: 18),
         ),
         child: Column(
           children: [
@@ -304,7 +318,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.fromLTRB(28, 20, 20, 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
+        color: _pageBackground,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Row(
@@ -312,13 +326,12 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF6C63FF), Color(0xFF845EF7)],
+              gradient: LinearGradient(
+                colors: [_primary, _info],
               ),
               borderRadius: BorderRadius.circular(14),
             ),
-            child:
-                Icon(Icons.call_split, color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 24),
+            child: Icon(Icons.call_split, color: _onPrimary, size: 24),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -330,19 +343,19 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w800,
-                    color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                    color: _textPrimary,
                   ),
                 ),
                 Text(
                   'Total: ${AppConstants.currencySymbol}${widget.totalAmount.toStringAsFixed(2)} • ${widget.orderItems.length} items',
-                  style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+                  style: TextStyle(fontSize: 13, color: _textSecondary),
                 ),
               ],
             ),
           ),
           IconButton(
             onPressed: _isProcessing ? null : () => Navigator.pop(context),
-            icon: Icon(Icons.close, color: Colors.grey[400]),
+            icon: Icon(Icons.close, color: _textMuted),
           ),
         ],
       ),
@@ -356,7 +369,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
+        color: _surface,
+        border: Border(bottom: BorderSide(color: _border)),
       ),
       child: Row(
         children: List.generate(steps.length, (i) {
@@ -376,22 +390,19 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       height: 28,
                       decoration: BoxDecoration(
                         color: isCompleted
-                            ? Colors.green
+                            ? _success
                             : isActive
-                                ? const Color(0xFF6C63FF)
-                                : Colors.grey[300],
+                                ? _primary
+                                : _surfaceSubtle,
                         shape: BoxShape.circle,
                       ),
                       child: Center(
                         child: isCompleted
-                            ? Icon(Icons.check,
-                                color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white, size: 16)
+                            ? Icon(Icons.check, color: _onPrimary, size: 16)
                             : Text(
                                 '${i + 1}',
                                 style: TextStyle(
-                                  color: isActive
-                                      ? Colors.white
-                                      : Colors.grey[600],
+                                  color: isActive ? _onPrimary : _textMuted,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
                                 ),
@@ -406,9 +417,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                           fontSize: 13,
                           fontWeight:
                               isActive ? FontWeight.bold : FontWeight.w500,
-                          color: isActive
-                              ? const Color(0xFF6C63FF)
-                              : Colors.grey[600],
+                          color: isActive ? _primary : _textSecondary,
                         ),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -420,9 +429,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                         child: Container(
                           height: 2,
                           width: 30,
-                          color: isCompleted
-                              ? Colors.green
-                              : Colors.grey[200],
+                          color: isCompleted ? _success : _border,
                         ),
                       ),
                     ],
@@ -483,14 +490,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
-                    color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                    color: _textPrimary,
                   ),
                 ),
                 const SizedBox(height: 8),
                 Text(
                   'Add at least 2 people to start splitting. You can name them or use quick-add.',
                   style: TextStyle(
-                      fontSize: 14, color: Colors.grey[600], height: 1.4),
+                      fontSize: 14, color: _textSecondary, height: 1.4),
                 ),
                 const SizedBox(height: 24),
 
@@ -500,23 +507,25 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                     Expanded(
                       child: TextField(
                         controller: _nameController,
+                        style: TextStyle(color: _textPrimary),
                         decoration: InputDecoration(
                           hintText: 'Enter person name...',
-                          prefixIcon: const Icon(Icons.person_add_outlined),
+                          hintStyle: TextStyle(color: _textMuted),
+                          prefixIcon: Icon(Icons.person_add_outlined,
+                              color: _textMuted),
                           filled: true,
-                          fillColor: Colors.grey[50],
+                          fillColor: _surfaceRaised,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: Colors.grey[300]!),
+                            borderSide: BorderSide(color: _border),
                           ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(color: Theme.of(context).dividerColor),
+                            borderSide: BorderSide(color: _border),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(14),
-                            borderSide: const BorderSide(
-                                color: Color(0xFF6C63FF), width: 2),
+                            borderSide: BorderSide(color: _primary, width: 2),
                           ),
                         ),
                         onSubmitted: (_) => _addPersonFromInput(),
@@ -528,8 +537,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       icon: const Icon(Icons.add, size: 20),
                       label: const Text('Add'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF6C63FF),
-                        foregroundColor: Colors.white,
+                        backgroundColor: _primary,
+                        foregroundColor: _onPrimary,
                         padding: const EdgeInsets.symmetric(
                             horizontal: 20, vertical: 16),
                         shape: RoundedRectangleBorder(
@@ -557,22 +566,20 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.08),
+                      color: _tint(_warning, 0.10),
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                          color: Colors.amber.withValues(alpha: 0.3)),
+                      border: Border.all(color: _tint(_warning, 0.30)),
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.info_outline,
-                            color: Colors.amber[800], size: 20),
+                        Icon(Icons.info_outline, color: _warning, size: 20),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             'Add at least 2 people to enable itemized splitting.',
                             style: TextStyle(
                               fontSize: 13,
-                              color: Colors.amber[900],
+                              color: _warning,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -590,11 +597,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             flex: 3,
             child: Container(
               padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: Theme.of(context).dividerColor),
-              ),
+              decoration: _cardDecoration(color: _pageBackground, radius: 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -605,7 +608,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
-                          color: Colors.grey[800],
+                          color: _textPrimary,
                         ),
                       ),
                       const Spacer(),
@@ -613,15 +616,15 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF6C63FF).withValues(alpha: 0.1),
+                          color: _tint(_primary, 0.12),
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           '${_people.length} added',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF6C63FF),
+                            color: _primary,
                           ),
                         ),
                       ),
@@ -633,16 +636,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                         ? Center(
                             child: Text(
                               'No people added yet',
-                              style: TextStyle(
-                                  color: Colors.grey[400], fontSize: 14),
+                              style: TextStyle(color: _textMuted, fontSize: 14),
                             ),
                           )
                         : ListView.separated(
                             itemCount: _people.length,
                             separatorBuilder: (_, __) =>
                                 const SizedBox(height: 8),
-                            itemBuilder: (_, i) =>
-                                _buildPersonChip(_people[i]),
+                            itemBuilder: (_, i) => _buildPersonChip(_people[i]),
                           ),
                   ),
                 ],
@@ -660,8 +661,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       icon: const Icon(Icons.person_add, size: 16),
       label: Text(name),
       style: OutlinedButton.styleFrom(
-        foregroundColor: const Color(0xFF6C63FF),
-        side: BorderSide(color: const Color(0xFF6C63FF).withValues(alpha: 0.3)),
+        foregroundColor: _primary,
+        side: BorderSide(color: _tint(_primary, 0.35)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       ),
@@ -681,25 +682,29 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           CircleAvatar(
             radius: 16,
             backgroundColor: person.color,
-              child: Text(
-                person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
-                style: TextStyle(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14),
+            child: Text(
+              person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
+              style: TextStyle(
+                color: _onPrimary,
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
               ),
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
               person.name,
-              style: const TextStyle(
-                  fontWeight: FontWeight.w600, fontSize: 14),
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+                color: _textPrimary,
+              ),
             ),
           ),
           IconButton(
             onPressed: () => _removePerson(person.id),
-            icon: Icon(Icons.close, size: 18, color: Colors.grey[400]),
+            icon: Icon(Icons.close, size: 18, color: _textMuted),
             constraints: const BoxConstraints(),
             padding: EdgeInsets.zero,
           ),
@@ -734,7 +739,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
-                          color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87),
+                          color: _textPrimary,
                         ),
                       ),
                       const Spacer(),
@@ -743,23 +748,22 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.red.withValues(alpha: 0.08),
+                            color: _tint(_danger, 0.10),
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                                color: Colors.red.withValues(alpha: 0.2)),
+                            border: Border.all(color: _tint(_danger, 0.24)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.warning_amber_rounded,
-                                  size: 14, color: Colors.red[700]),
+                                  size: 14, color: _danger),
                               const SizedBox(width: 6),
                               Text(
                                 '$_unassignedItemCount unassigned',
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.red[700],
+                                  color: _danger,
                                 ),
                               ),
                             ],
@@ -770,21 +774,21 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.green.withValues(alpha: 0.08),
+                            color: _tint(_success, 0.10),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.check_circle,
-                                  size: 14, color: Colors.green[700]),
+                                  size: 14, color: _success),
                               const SizedBox(width: 6),
                               Text(
                                 'All assigned',
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.green[700],
+                                  color: _success,
                                 ),
                               ),
                             ],
@@ -798,21 +802,19 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF6C63FF).withValues(alpha: 0.04),
+                      color: _tint(_primary, 0.08),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.touch_app,
-                            size: 16,
-                            color: const Color(0xFF6C63FF).withValues(alpha: 0.7)),
+                        Icon(Icons.touch_app, size: 16, color: _primary),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             'Tap a person chip to assign them to an item. For items with qty > 1, tap multiple times to assign more.',
                             style: TextStyle(
                               fontSize: 12,
-                              color: Colors.grey[600],
+                              color: _textSecondary,
                               height: 1.35,
                             ),
                           ),
@@ -836,28 +838,29 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           ),
 
           // Divider
-          Container(width: 1, color: Theme.of(context).dividerColor),
+          Container(width: 1, color: _border),
 
           // Right: People panel
           Expanded(
             flex: 45,
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
+              color: _pageBackground,
               padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'People',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
+                      color: _textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     'Running totals update as you assign items',
-                    style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                    style: TextStyle(fontSize: 12, color: _textMuted),
                   ),
                   const SizedBox(height: 16),
                   Expanded(
@@ -889,16 +892,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: isFullyAssigned
-            ? Colors.green.withValues(alpha: 0.04)
-            : Colors.white,
+        color: isFullyAssigned ? _tint(_success, 0.08) : _surfaceRaised,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isFullyAssigned
-              ? Colors.green.withValues(alpha: 0.2)
+              ? _tint(_success, 0.25)
               : remaining == totalQty
-                  ? Colors.red.withValues(alpha: 0.2) // Unassigned
-                  : Colors.amber.withValues(alpha: 0.3), // Partially assigned
+                  ? _tint(_danger, 0.25) // Unassigned
+                  : _tint(_warning, 0.35), // Partially assigned
           width: 1.5,
         ),
       ),
@@ -913,9 +914,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 width: 30,
                 height: 30,
                 decoration: BoxDecoration(
-                  color: isFullyAssigned
-                      ? Colors.green.withValues(alpha: 0.15)
-                      : Colors.grey[100],
+                  color:
+                      isFullyAssigned ? _tint(_success, 0.16) : _surfaceSubtle,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Center(
@@ -924,8 +924,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
-                      color:
-                          isFullyAssigned ? Colors.green[700] : Colors.grey[700],
+                      color: isFullyAssigned ? _success : _textSecondary,
                     ),
                   ),
                 ),
@@ -937,29 +936,29 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                   children: [
                     Text(
                       name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
+                        color: _textPrimary,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       '${AppConstants.currencySymbol}${price.toStringAsFixed(2)} each',
-                      style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                      style: TextStyle(fontSize: 12, color: _textMuted),
                     ),
                   ],
                 ),
               ),
               // Assignment status
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: isFullyAssigned
                       ? _assignments[index].isShared(totalQty)
-                          ? Colors.blue.withValues(alpha: 0.1)
-                          : Colors.green.withValues(alpha: 0.1)
-                      : Colors.orange.withValues(alpha: 0.1),
+                          ? _tint(_info, 0.12)
+                          : _tint(_success, 0.12)
+                      : _tint(_warning, 0.12),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -970,10 +969,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: _assignments[index].isShared(totalQty)
-                        ? Colors.blue[700]
+                        ? _info
                         : isFullyAssigned
-                            ? Colors.green[700]
-                            : Colors.orange[700],
+                            ? _success
+                            : _warning,
                   ),
                 ),
               ),
@@ -988,30 +987,28 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             runSpacing: 6,
             children: [
               // Existing assignments
-              ..._assignments[index].personQuantities.entries
+              ..._assignments[index]
+                  .personQuantities
+                  .entries
                   .where((e) => e.value > 0)
                   .map((entry) {
-                final person =
-                    _people.firstWhere((p) => p.id == entry.key,
-                        orElse: () => _SplitPerson(
-                            id: '', name: '?', color: Colors.grey));
+                final person = _people.firstWhere((p) => p.id == entry.key,
+                    orElse: () =>
+                        _SplitPerson(id: '', name: '?', color: Colors.grey));
                 return _buildAssignedPersonChip(
                     person, entry.value, totalQty, index);
               }),
 
               // Add person buttons — always visible so new people can
               // share even after all units are assigned (Issue #1).
-              ..._people
-                  .where((p) {
-                    final pQty =
-                        _assignments[index].personQuantities[p.id] ?? 0;
-                    // Not yet assigned — can join share
-                    if (pQty == 0) return true;
-                    // Has units but item not fully assigned — can take more
-                    if (!isFullyAssigned && pQty < totalQty) return true;
-                    return false;
-                  })
-                  .map((person) => _buildAddPersonToItemChip(person, index)),
+              ..._people.where((p) {
+                final pQty = _assignments[index].personQuantities[p.id] ?? 0;
+                // Not yet assigned — can join share
+                if (pQty == 0) return true;
+                // Has units but item not fully assigned — can take more
+                if (!isFullyAssigned && pQty < totalQty) return true;
+                return false;
+              }).map((person) => _buildAddPersonToItemChip(person, index)),
             ],
           ),
         ],
@@ -1039,9 +1036,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             child: Text(
               person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
               style: TextStyle(
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 9),
+                  color: _onPrimary, fontWeight: FontWeight.bold, fontSize: 9),
             ),
           ),
           const SizedBox(width: 6),
@@ -1080,15 +1075,15 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           if (_assignments[itemIndex].totalAssigned < totalQty)
             InkWell(
               onTap: () => _incrementAssignment(itemIndex, person.id),
-              child: Icon(Icons.add_circle_outline,
-                  size: 16, color: person.color),
+              child:
+                  Icon(Icons.add_circle_outline, size: 16, color: person.color),
             ),
           const SizedBox(width: 4),
           // Remove
           InkWell(
             onTap: () => _decrementAssignment(itemIndex, person.id),
-            child: Icon(Icons.remove_circle_outline,
-                size: 16, color: Colors.grey[500]),
+            child:
+                Icon(Icons.remove_circle_outline, size: 16, color: _textMuted),
           ),
         ],
       ),
@@ -1102,9 +1097,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
+          color: _surfaceSubtle,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Theme.of(context).dividerColor),
+          border: Border.all(color: _border),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1112,7 +1107,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             CircleAvatar(
               radius: 10,
               backgroundColor: person.color.withValues(alpha: 0.3),
-              child: Icon(Icons.add, size: 12, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
+              child: Icon(Icons.add, size: 12, color: _textPrimary),
             ),
             const SizedBox(width: 6),
             Text(
@@ -1120,7 +1115,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
-                color: Colors.grey[600],
+                color: _textSecondary,
               ),
             ),
           ],
@@ -1149,16 +1144,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+        color: _surfaceRaised,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: person.color.withValues(alpha: 0.2)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        boxShadow: _colors.panelShadow(blur: 10, y: 3),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1169,11 +1158,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 radius: 16,
                 backgroundColor: person.color,
                 child: Text(
-                  person.name.isNotEmpty
-                      ? person.name[0].toUpperCase()
-                      : '?',
+                  person.name.isNotEmpty ? person.name[0].toUpperCase() : '?',
                   style: TextStyle(
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                      color: _onPrimary,
                       fontWeight: FontWeight.bold,
                       fontSize: 14),
                 ),
@@ -1182,9 +1169,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               Expanded(
                 child: Text(
                   person.name,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 15,
+                    color: _textPrimary,
                   ),
                 ),
               ),
@@ -1204,7 +1192,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               assignedItems.join(' • '),
               style: TextStyle(
                 fontSize: 11,
-                color: Colors.grey[500],
+                color: _textMuted,
                 height: 1.3,
               ),
               maxLines: 2,
@@ -1216,7 +1204,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               'No items assigned yet',
               style: TextStyle(
                 fontSize: 11,
-                color: Colors.orange[600],
+                color: _warning,
                 fontStyle: FontStyle.italic,
               ),
             ),
@@ -1244,24 +1232,24 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Individual Breakdowns',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
+                      color: _textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     'Review each person\'s items and collect payments',
-                    style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                    style: TextStyle(fontSize: 12, color: _textMuted),
                   ),
                   const SizedBox(height: 16),
                   Expanded(
                     child: ListView.separated(
                       itemCount: _people.length,
-                      separatorBuilder: (_, __) =>
-                          const SizedBox(height: 12),
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (_, i) =>
                           _buildPersonBreakdownCard(_people[i], i),
                     ),
@@ -1270,49 +1258,47 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               ),
             ),
           ),
-          Container(width: 1, color: Theme.of(context).dividerColor),
+          Container(width: 1, color: _border),
           // Right: Payment collection
           Expanded(
             flex: 45,
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
+              color: _pageBackground,
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                  // Progress card
-                  _buildPaymentProgressCard(),
-                  const SizedBox(height: 20),
+                    // Progress card
+                    _buildPaymentProgressCard(),
+                    const SizedBox(height: 20),
 
-                  // If all collected show summary
-                  if (_allPaymentsCollected)
-                    _buildAllCollectedCard()
-                  else ...[
-                    // Payment method selector
-                    const Text(
-                      'Payment Method',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                    // If all collected show summary
+                    if (_allPaymentsCollected)
+                      _buildAllCollectedCard()
+                    else ...[
+                      // Payment method selector
+                      const Text(
+                        'Payment Method',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        _buildPayMethodBtn('cash', Icons.money, 'Cash'),
-                        const SizedBox(width: 10),
-                        _buildPayMethodBtn(
-                            'card', Icons.credit_card, 'Card'),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    // Cash numpad
-                    if (_paymentMethod == 'cash')
-                      _buildMiniNumpad(),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          _buildPayMethodBtn('cash', Icons.money, 'Cash'),
+                          const SizedBox(width: 10),
+                          _buildPayMethodBtn('card', Icons.credit_card, 'Card'),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      // Cash numpad
+                      if (_paymentMethod == 'cash') _buildMiniNumpad(),
+                    ],
                   ],
-                ],
-              ),
+                ),
               ),
             ),
           ),
@@ -1327,8 +1313,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF6C63FF), Color(0xFF845EF7)],
+        gradient: LinearGradient(
+          colors: [_primary, _info],
         ),
         borderRadius: BorderRadius.circular(18),
       ),
@@ -1338,12 +1324,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             'Collected',
             '${AppConstants.currencySymbol}${_paidTotal().toStringAsFixed(2)}',
           ),
-          Container(width: 1, height: 36, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.24)),
+          Container(
+              width: 1, height: 36, color: _onPrimary.withValues(alpha: 0.24)),
           _buildProgressMetric(
             'Remaining',
             '${AppConstants.currencySymbol}${_remainingTotal().toStringAsFixed(2)}',
           ),
-          Container(width: 1, height: 36, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.24)),
+          Container(
+              width: 1, height: 36, color: _onPrimary.withValues(alpha: 0.24)),
           _buildProgressMetric(
             'Paid',
             '$paidCount / ${_people.length}',
@@ -1361,17 +1349,17 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             label,
             style: TextStyle(
               fontSize: 11,
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withOpacity(0.6),
+              color: _onPrimary.withValues(alpha: 0.70),
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
           Text(
             value,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
-              color: Colors.white,
+              color: _onPrimary,
             ),
           ),
         ],
@@ -1386,9 +1374,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         child: Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-            color: Colors.green.withValues(alpha: 0.08),
+            color: _tint(_success, 0.10),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.green.withValues(alpha: 0.2)),
+            border: Border.all(color: _tint(_success, 0.25)),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1396,11 +1384,10 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Colors.green.withValues(alpha: 0.15),
+                  color: _tint(_success, 0.16),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(Icons.check_circle,
-                    size: 48, color: Colors.green[700]),
+                child: Icon(Icons.check_circle, size: 48, color: _success),
               ),
               const SizedBox(height: 16),
               Text(
@@ -1408,7 +1395,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: Colors.green[800],
+                  color: _success,
                 ),
               ),
               const SizedBox(height: 8),
@@ -1416,7 +1403,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 'Click "Complete Split Bill" to finalize.',
                 style: TextStyle(
                   fontSize: 14,
-                  color: Colors.green[600],
+                  color: _textSecondary,
                 ),
               ),
             ],
@@ -1436,13 +1423,11 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isPaid
-            ? Colors.green.withValues(alpha: 0.04)
-            : Colors.white,
+        color: isPaid ? _tint(_success, 0.08) : _surfaceRaised,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isPaid
-              ? Colors.green.withValues(alpha: 0.25)
+              ? _tint(_success, 0.30)
               : person.color.withValues(alpha: 0.2),
         ),
       ),
@@ -1454,14 +1439,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             children: [
               CircleAvatar(
                 radius: 16,
-                backgroundColor: isPaid ? Colors.green : person.color,
+                backgroundColor: isPaid ? _success : person.color,
                 child: isPaid
-                    ? Icon(Icons.check, color: Colors.white, size: 16)
+                    ? Icon(Icons.check, color: _onPrimary, size: 16)
                     : Text(
                         '${index + 1}',
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontWeight: FontWeight.bold,
-                            color: Colors.white,
+                            color: _onPrimary,
                             fontSize: 12),
                       ),
               ),
@@ -1472,16 +1457,16 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                   children: [
                     Text(
                       person.name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 15,
+                        color: _textPrimary,
                       ),
                     ),
                     if (isPaid)
                       Text(
                         'Paid via ${payment?.method.toUpperCase() ?? ''}',
-                        style: TextStyle(
-                            fontSize: 11, color: Colors.green[700]),
+                        style: TextStyle(fontSize: 11, color: _success),
                       ),
                   ],
                 ),
@@ -1491,14 +1476,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: isPaid ? Colors.green[700] : Colors.black87,
+                  color: isPaid ? _success : _textPrimary,
                 ),
               ),
               if (isPaid) ...[
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: () => _undoPayment(person.id),
-                  icon: Icon(Icons.undo, size: 18, color: Colors.orange[700]),
+                  icon: Icon(Icons.undo, size: 18, color: _warning),
                   tooltip: 'Undo payment',
                   constraints: const BoxConstraints(),
                   padding: const EdgeInsets.all(4),
@@ -1506,22 +1491,20 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
               ] else ...[
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: total > 0
-                      ? () => _collectPaymentForPerson(person)
-                      : null,
+                  onPressed:
+                      total > 0 ? () => _collectPaymentForPerson(person) : null,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: person.color,
-                    foregroundColor: Colors.white,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                    foregroundColor: _onPrimary,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 24, vertical: 12),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10)),
                     elevation: 0,
                   ),
                   child: const Text(
                     'Collect',
-                    style:
-                        TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                   ),
                 ),
               ],
@@ -1548,7 +1531,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       isShared
                           ? '$itemName (shared ÷${_assignments[i].assigneeCount})'
                           : '${qty}x  $itemName',
-                      style: TextStyle(fontSize: 12, color: Colors.grey[700]),
+                      style: TextStyle(fontSize: 12, color: _textSecondary),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -1557,25 +1540,23 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: Colors.grey[600],
+                      color: _textSecondary,
                     ),
                   ),
                 ],
               ),
             );
           }),
-          // Proportional tax/discount
-          if (widget.discountAmount > 0 || widget.taxAmount > 0) ...[
+          // Proportional discount
+          if (widget.discountAmount > 0) ...[
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Divider(color: Theme.of(context).dividerColor),
+              child: Divider(color: _border),
             ),
             if (widget.discountAmount > 0) ...[
               _buildProportionalRow(
-                  person.id, 'Discount', widget.discountAmount, isNegative: true),
-            ],
-            if (widget.taxAmount > 0) ...[
-              _buildProportionalRow(person.id, 'Tax', widget.taxAmount),
+                  person.id, 'Discount', widget.discountAmount,
+                  isNegative: true),
             ],
           ],
         ],
@@ -1583,7 +1564,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     );
   }
 
-  Widget _buildProportionalRow(String personId, String label, double totalAmount,
+  Widget _buildProportionalRow(
+      String personId, String label, double totalAmount,
       {bool isNegative = false}) {
     double itemsTotal = 0;
     for (int i = 0; i < widget.orderItems.length; i++) {
@@ -1602,7 +1584,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             label,
             style: TextStyle(
               fontSize: 11,
-              color: isNegative ? Colors.red[400] : Colors.grey[500],
+              color: isNegative ? _danger : _textMuted,
               fontStyle: FontStyle.italic,
             ),
           ),
@@ -1612,7 +1594,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w600,
-              color: isNegative ? Colors.red[400] : Colors.grey[500],
+              color: isNegative ? _danger : _textMuted,
             ),
           ),
         ],
@@ -1633,35 +1615,24 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
-            color: isSelected
-                ? const Color(0xFF6C63FF).withValues(alpha: 0.1)
-                : Colors.white,
+            color: isSelected ? _tint(_primary, 0.12) : _surfaceRaised,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: isSelected
-                  ? const Color(0xFF6C63FF)
-                  : Colors.grey.withValues(alpha: 0.2),
+              color: isSelected ? _primary : _border,
               width: isSelected ? 2 : 1,
             ),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon,
-                  size: 18,
-                  color: isSelected
-                      ? const Color(0xFF6C63FF)
-                      : Colors.grey[600]),
+              Icon(icon, size: 18, color: isSelected ? _primary : _textMuted),
               const SizedBox(width: 8),
               Text(
                 label,
                 style: TextStyle(
                   fontSize: 13,
-                  fontWeight:
-                      isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected
-                      ? const Color(0xFF6C63FF)
-                      : Colors.grey[700],
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                  color: isSelected ? _primary : _textSecondary,
                 ),
               ),
             ],
@@ -1680,7 +1651,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: Colors.grey[700],
+            color: _textSecondary,
           ),
         ),
         const SizedBox(height: 8),
@@ -1688,16 +1659,17 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+            color: _surfaceRaised,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Theme.of(context).dividerColor),
+            border: Border.all(color: _border),
           ),
           child: Text(
             _cashInput.isEmpty ? '0.00' : _cashInput,
             textAlign: TextAlign.right,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 24,
               fontWeight: FontWeight.bold,
+              color: _textPrimary,
               fontFamily: 'monospace',
             ),
           ),
@@ -1710,10 +1682,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
           mainAxisSpacing: 8,
           childAspectRatio: 2.0,
           physics: const NeverScrollableScrollPhysics(),
-          children:
-              ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫']
-                  .map((k) => _buildNumKey(k))
-                  .toList(),
+          children: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫']
+              .map((k) => _buildNumKey(k))
+              .toList(),
         ),
       ],
     );
@@ -1725,19 +1696,20 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       borderRadius: BorderRadius.circular(10),
       child: Container(
         decoration: BoxDecoration(
-          color:
-              key == '⌫' ? Colors.red.withValues(alpha: 0.06) : Colors.grey[100],
+          color: key == '⌫' ? _tint(_danger, 0.10) : _surfaceSubtle,
           borderRadius: BorderRadius.circular(10),
+          border:
+              Border.all(color: key == '⌫' ? _tint(_danger, 0.24) : _border),
         ),
         child: Center(
           child: key == '⌫'
-              ? Icon(Icons.backspace_outlined,
-                  size: 18, color: Colors.red[400])
+              ? Icon(Icons.backspace_outlined, size: 18, color: _danger)
               : Text(
                   key,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
+                    color: _textPrimary,
                   ),
                 ),
         ),
@@ -1751,22 +1723,22 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-        border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
-        borderRadius:
-            const BorderRadius.vertical(bottom: Radius.circular(24)),
+        color: _surface,
+        border: Border(top: BorderSide(color: _border)),
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
       ),
       child: Row(
         children: [
           // Back button
           if (_currentStep > 0)
             OutlinedButton.icon(
-              onPressed: _isProcessing ? null : () => _goToStep(_currentStep - 1),
+              onPressed:
+                  _isProcessing ? null : () => _goToStep(_currentStep - 1),
               icon: const Icon(Icons.arrow_back, size: 18),
               label: const Text('Back'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.grey[700],
-                side: BorderSide(color: Colors.grey[300]!),
+                foregroundColor: _textSecondary,
+                side: BorderSide(color: _borderStrong),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                 shape: RoundedRectangleBorder(
@@ -1785,7 +1757,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white),
+                          strokeWidth: 2, color: _onPrimary),
                     )
                   : Icon(
                       _currentStep == 2
@@ -1801,15 +1773,14 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                         : _currentStep == 1
                             ? 'Review & Pay →'
                             : 'Complete Split Bill',
-                style: const TextStyle(
-                    fontSize: 15, fontWeight: FontWeight.bold),
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: _currentStep == 2
-                    ? Colors.green[600]
-                    : const Color(0xFF6C63FF),
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: Colors.grey[300],
+                backgroundColor: _currentStep == 2 ? _success : _primary,
+                foregroundColor: _onPrimary,
+                disabledBackgroundColor: _surfaceSubtle,
+                disabledForegroundColor: _textMuted,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                 shape: RoundedRectangleBorder(
@@ -1840,7 +1811,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       _showSnack('Maximum 12 people allowed');
       return;
     }
-    final id = 'person_${DateTime.now().millisecondsSinceEpoch}_${_people.length}';
+    final id =
+        'person_${DateTime.now().millisecondsSinceEpoch}_${_people.length}';
     final color = _personColors[_people.length % _personColors.length];
     setState(() {
       _people.add(_SplitPerson(id: id, name: name, color: color));
@@ -2037,8 +2009,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         for (int i = 0; i < widget.orderItems.length; i++) {
           final qty = _assignments[i].personQuantities[person.id] ?? 0;
           if (qty == 0) continue;
-          final itemName =
-              widget.orderItems[i]['name']?.toString() ?? 'Item';
+          final itemName = widget.orderItems[i]['name']?.toString() ?? 'Item';
           final cost = _round(_personItemCost(i, person.id));
           final totalQty =
               (widget.orderItems[i]['quantity'] as num?)?.toInt() ?? 1;
@@ -2079,19 +2050,19 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
       final messenger = ScaffoldMessenger.of(context);
 
       Navigator.pop(context);
-      
+
       messenger.showSnackBar(
         SnackBar(
           content: Row(
             children: [
-              Icon(Icons.check_circle, color: Colors.white, size: 20),
+              Icon(Icons.check_circle, color: _onPrimary, size: 20),
               const SizedBox(width: 8),
               Text(
                 'Split bill of ${AppConstants.currencySymbol}${widget.totalAmount.toStringAsFixed(2)} completed (${_people.length} people)',
               ),
             ],
           ),
-          backgroundColor: Colors.green[600],
+          backgroundColor: _success,
           duration: const Duration(seconds: 3),
         ),
       );
@@ -2110,7 +2081,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Split bill failed: $errorMessage'),
-            backgroundColor: Colors.red,
+            backgroundColor: _danger,
           ),
         );
       }
@@ -2121,12 +2092,6 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
 
   void _showSnack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    showAppErrorDialog(context, Exception(message));
   }
 }

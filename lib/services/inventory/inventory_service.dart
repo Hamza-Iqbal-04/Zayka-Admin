@@ -3,8 +3,10 @@ import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import '../ingredients/ingredient_service.dart';
 import '../ingredients/ingredient_usage_history_service.dart';
+import 'offline_inventory_queue.dart';
 
 import '../pos/bulk_order_service.dart';
 import 'package:rxdart/rxdart.dart';
@@ -12,7 +14,8 @@ import 'package:rxdart/rxdart.dart';
 class InventoryService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final IngredientService _ingredientService = IngredientService();
-  final IngredientUsageHistoryService _usageHistoryService = IngredientUsageHistoryService();
+  final IngredientUsageHistoryService _usageHistoryService =
+      IngredientUsageHistoryService();
   final BulkOrderService _bulkOrderService = BulkOrderService();
 
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
@@ -24,11 +27,13 @@ class InventoryService {
   CollectionReference<Map<String, dynamic>> get _recipesCol =>
       _db.collection(AppConstants.collectionRecipes);
 
-  Stream<List<IngredientModel>> streamIngredients(List<String> branchIds, {bool isSuperAdmin = false}) {
+  Stream<List<IngredientModel>> streamIngredients(List<String> branchIds,
+      {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    
-    Query<Map<String, dynamic>> q = _ingredientsCol.where('isActive', isEqualTo: true);
-    
+
+    Query<Map<String, dynamic>> q =
+        _ingredientsCol.where('isActive', isEqualTo: true);
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -38,25 +43,30 @@ class InventoryService {
     }
 
     final ingredientsStream = q.snapshots().map((snap) {
-      final list = snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-      
+      final list =
+          snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+
       // Client-side filtering for large branch lists
       List<IngredientModel> filtered = list;
       if (branchIds.length > 10) {
-        filtered = list.where((i) => i.branchIds.any((bid) => branchIds.contains(bid))).toList();
+        filtered = list
+            .where((i) => i.branchIds.any((bid) => branchIds.contains(bid)))
+            .toList();
       }
-      
-      filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+      filtered
+          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
       return filtered;
     });
 
-    final targetBranchIds = branchIds.where((id) => id.trim().isNotEmpty).toList();
+    final targetBranchIds =
+        branchIds.where((id) => id.trim().isNotEmpty).toList();
     if (targetBranchIds.isEmpty) return ingredientsStream;
 
     // Merge real-time ingredient reservations from Branch docs
-    final reservationStreams = targetBranchIds.map((bid) => 
-      _bulkOrderService.streamIngredientReservationMap(bid)
-    ).toList();
+    final reservationStreams = targetBranchIds
+        .map((bid) => _bulkOrderService.streamIngredientReservationMap(bid))
+        .toList();
 
     return Rx.combineLatest2(
       ingredientsStream,
@@ -71,7 +81,8 @@ class InventoryService {
         }
         return combined;
       }),
-      (List<IngredientModel> ingredients, Map<String, Map<String, double>> resMap) {
+      (List<IngredientModel> ingredients,
+          Map<String, Map<String, double>> resMap) {
         return ingredients.map((ing) {
           final ingRes = resMap[ing.id];
           if (ingRes == null) return ing;
@@ -86,11 +97,12 @@ class InventoryService {
     );
   }
 
-  Stream<List<RecipeModel>> streamRecipes(List<String> branchIds, {bool isSuperAdmin = false}) {
+  Stream<List<RecipeModel>> streamRecipes(List<String> branchIds,
+      {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> q =
         _recipesCol.where('isActive', isEqualTo: true);
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -110,20 +122,24 @@ class InventoryService {
     bool isSuperAdmin = false,
   }) async {
     if (branchIds.isEmpty && !isSuperAdmin) return [];
-    
+
     Query<Map<String, dynamic>> q = includeInactive
         ? _ingredientsCol
         : _ingredientsCol.where('isActive', isEqualTo: true);
-    
+
     if (branchIds.length > 10 || (isSuperAdmin && branchIds.isEmpty)) {
       final snap = await q.get();
-      final list = snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-      
-      final filtered = branchIds.isEmpty 
-          ? list 
-          : list.where((i) => i.branchIds.any((bid) => branchIds.contains(bid))).toList();
-          
-      filtered.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      final list =
+          snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+
+      final filtered = branchIds.isEmpty
+          ? list
+          : list
+              .where((i) => i.branchIds.any((bid) => branchIds.contains(bid)))
+              .toList();
+
+      filtered
+          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
       return filtered;
     }
 
@@ -136,7 +152,8 @@ class InventoryService {
     }
 
     final snap = await q.get();
-    final list = snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+    final list =
+        snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
     list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return list;
   }
@@ -150,7 +167,7 @@ class InventoryService {
   }) async {
     if (branchIds.isEmpty && !isSuperAdmin) return [];
     Query<Map<String, dynamic>> q = _movementsCol;
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -192,7 +209,7 @@ class InventoryService {
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> q = _movementsCol;
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -223,10 +240,11 @@ class InventoryService {
     String ingredientId, {
     bool isSuperAdmin = false,
   }) {
-    if (branchIds.isEmpty && !isSuperAdmin || ingredientId.isEmpty) return const Stream.empty();
+    if (branchIds.isEmpty && !isSuperAdmin || ingredientId.isEmpty)
+      return const Stream.empty();
     Query<Map<String, dynamic>> q =
         _movementsCol.where('ingredientId', isEqualTo: ingredientId);
-    
+
     if (branchIds.isNotEmpty) {
       if (branchIds.length == 1) {
         q = q.where('branchIds', arrayContains: branchIds.first);
@@ -259,7 +277,26 @@ class InventoryService {
     required String reason,
     required String recordedBy,
     String? note,
-  }) {
+  }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'inventory.manual_adjust_stock',
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Manual inventory adjustment for $ingredientId',
+        idempotencyKey:
+            'manual_adjust_${ingredientId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'ingredientId': ingredientId,
+          'branchIds': branchIds,
+          'delta': delta,
+          'reason': reason,
+          'recordedBy': recordedBy,
+          'note': note,
+        },
+      );
+      return delta;
+    }
     final mergedReason = (note?.trim().isNotEmpty ?? false)
         ? '$reason | ${note!.trim()}'
         : reason;
@@ -274,20 +311,72 @@ class InventoryService {
   }
 
   Future<String> applyStocktake({
+    String? stocktakeIdOverride,
     required List<String> branchIds,
     required String recordedBy,
     required Map<String, double> actualCounts, // ingredientId -> count
     Map<String, String>? reasons,
     Map<String, String>? notes,
   }) async {
-    final String targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
-    final String stocktakeId = _db.collection(AppConstants.collectionStocktakes).doc().id;
+    final String targetBranch =
+        branchIds.isNotEmpty ? branchIds.first : 'default';
+    final String stocktakeId = stocktakeIdOverride ??
+        _db.collection(AppConstants.collectionStocktakes).doc().id;
+
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      final now = Timestamp.fromDate(DateTime.now());
+      await _db
+          .collection(AppConstants.collectionStocktakes)
+          .doc(stocktakeId)
+          .set({
+        'branchIds': branchIds,
+        'recordedBy': recordedBy,
+        'status': 'queued_offline',
+        'items': actualCounts.entries
+            .map((entry) => {
+                  'ingredientId': entry.key,
+                  'ingredientName': entry.key,
+                  'systemStock': null,
+                  'actualCount': entry.value,
+                  'variance': null,
+                  'varianceValue': null,
+                  'reason': reasons?[entry.key],
+                  'note': notes?[entry.key],
+                })
+            .toList(),
+        'actualCounts': actualCounts,
+        'reasons': reasons ?? const <String, String>{},
+        'notes': notes ?? const <String, String>{},
+        'createdAt': now,
+        'updatedAt': now,
+        'totalVarianceValue': 0.0,
+        'needsApproval': false,
+        'offlineQueued': true,
+        'offlineSyncStatus': 'pending_upload',
+      });
+      await OfflineInventoryQueue.queueOperation(
+        type: 'inventory.apply_stocktake',
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Stocktake queued for $targetBranch',
+        idempotencyKey: 'stocktake_$stocktakeId',
+        payload: {
+          'stocktakeId': stocktakeId,
+          'branchIds': branchIds,
+          'recordedBy': recordedBy,
+          'actualCounts': actualCounts,
+          'reasons': reasons ?? const <String, String>{},
+          'notes': notes ?? const <String, String>{},
+        },
+      );
+      return stocktakeId;
+    }
 
     await _db.runTransaction((transaction) async {
       // 1. Collect all DocumentSnapshots FIRST (Reads)
       final List<DocumentSnapshot<Map<String, dynamic>>> snapshots = [];
       final List<String> validIds = [];
-      
+
       for (final ingredientId in actualCounts.keys) {
         final snap = await transaction.get(_ingredientsCol.doc(ingredientId));
         if (snap.exists) {
@@ -310,12 +399,13 @@ class InventoryService {
         final actual = actualCounts[ingredientId]!;
         final ingData = snap.data()!;
 
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-        final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+        final branchStocks = ingData['branchStocks'] as Map? ?? {};
+        final current = _safeDouble(branchStocks[targetBranch]);
         final delta = actual - current;
-        final costPerUnit = (ingData['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+        final costPerUnit = _safeDouble(ingData['costPerUnit']);
         final varianceValue = (delta * costPerUnit).abs();
-        final variancePct = current > 0 ? (delta / current).abs() : (actual > 0 ? 1.0 : 0.0);
+        final variancePct =
+            current > 0 ? (delta / current).abs() : (actual > 0 ? 1.0 : 0.0);
 
         if (variancePct > 0.05 || varianceValue > 50.0) {
           needsApproval = true;
@@ -367,7 +457,8 @@ class InventoryService {
       // 3. Perform all WRITES at the end
       if (!needsApproval) {
         for (final update in updates) {
-          transaction.update(update['ref'] as DocumentReference, update['data'] as Map<String, dynamic>);
+          transaction.update(update['ref'] as DocumentReference,
+              update['data'] as Map<String, dynamic>);
         }
 
         for (final mov in movements) {
@@ -379,15 +470,19 @@ class InventoryService {
         }
       }
 
-      final stRef = _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
+      final stRef =
+          _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
       transaction.set(stRef, {
         'branchIds': branchIds,
         'recordedBy': recordedBy,
         'status': needsApproval ? 'pending_approval' : 'completed',
         'items': itemsList,
         'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
         'totalVarianceValue': totalVarianceValue,
         'needsApproval': needsApproval,
+        'offlineQueued': false,
+        'offlineSyncStatus': 'synced',
       });
     });
 
@@ -396,7 +491,21 @@ class InventoryService {
 
   /// Approves a pending stocktake and applies the inventory changes.
   Future<void> approveStocktake(String stocktakeId, String approvedBy) async {
-    final stRef = _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'inventory.approve_stocktake',
+        createdBy: approvedBy,
+        description: 'Approve stocktake $stocktakeId',
+        idempotencyKey: 'approve_stocktake_$stocktakeId',
+        payload: {
+          'stocktakeId': stocktakeId,
+          'approvedBy': approvedBy,
+        },
+      );
+      return;
+    }
+    final stRef =
+        _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
 
     await _db.runTransaction((transaction) async {
       final stSnap = await transaction.get(stRef);
@@ -407,13 +516,15 @@ class InventoryService {
       final data = stSnap.data()!;
       final List<dynamic> items = data['items'] as List? ?? [];
       final List<String> branchIds = List<String>.from(data['branchIds'] ?? []);
-      final String targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+      final String targetBranch =
+          branchIds.isNotEmpty ? branchIds.first : 'default';
 
       for (final item in items) {
-        final ingredientId = item['ingredientId'] as String;
-        final delta = (item['variance'] as num?)?.toDouble() ?? 0.0;
-        final actual = (item['actualCount'] as num?)?.toDouble() ?? 0.0;
-        final current = (item['systemStock'] as num?)?.toDouble() ?? 0.0;
+        final ingredientId = item['ingredientId']?.toString() ?? '';
+        if (ingredientId.isEmpty) continue;
+        final delta = _safeDouble(item['variance'], allowNegative: true);
+        final actual = _safeDouble(item['actualCount']);
+        final current = _safeDouble(item['systemStock']);
 
         if (delta != 0) {
           final ingRef = _ingredientsCol.doc(ingredientId);
@@ -448,8 +559,26 @@ class InventoryService {
   }
 
   /// Rejects a pending stocktake without applying changes.
-  Future<void> rejectStocktake(String stocktakeId, String rejectedBy, String reason) async {
-    await _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId).update({
+  Future<void> rejectStocktake(
+      String stocktakeId, String rejectedBy, String reason) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'inventory.reject_stocktake',
+        createdBy: rejectedBy,
+        description: 'Reject stocktake $stocktakeId',
+        idempotencyKey: 'reject_stocktake_$stocktakeId',
+        payload: {
+          'stocktakeId': stocktakeId,
+          'rejectedBy': rejectedBy,
+          'reason': reason,
+        },
+      );
+      return;
+    }
+    await _db
+        .collection(AppConstants.collectionStocktakes)
+        .doc(stocktakeId)
+        .update({
       'status': 'rejected',
       'rejectedBy': rejectedBy,
       'rejectionReason': reason,
@@ -469,6 +598,21 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'inventory.deduct_order',
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Order inventory deduction $orderId',
+        idempotencyKey: 'deduct_order_$orderId',
+        payload: {
+          'orderId': orderId,
+          'branchIds': branchIds,
+          'recordedBy': recordedBy,
+        },
+      );
+      return;
+    }
     try {
       await _db.runTransaction<void>((transaction) async {
         await performDeductionInTransaction(
@@ -493,7 +637,7 @@ class InventoryService {
   }) async {
     final orderRef = _db.collection(AppConstants.collectionOrders).doc(orderId);
     final orderSnap = await transaction.get(orderRef);
-    
+
     if (!orderSnap.exists) return;
     final orderData = orderSnap.data()!;
 
@@ -502,12 +646,14 @@ class InventoryService {
 
     final rawData = orderData['items'] ?? orderData['orderItems'] ?? [];
     final rawItems = List<dynamic>.from(rawData is Iterable ? rawData : []);
-    
+
     if (rawItems.isNotEmpty) {
       await deductItemsInTransaction(
         transaction: transaction,
-        items: rawItems.map((e) => Map<String, dynamic>.from(e as Map)).toList(),
-        branchIds: branchIds.isNotEmpty ? branchIds : List<String>.from(orderData['branchIds'] ?? []),
+        items: _mapList(rawItems),
+        branchIds: branchIds.isNotEmpty
+            ? branchIds
+            : List<String>.from(orderData['branchIds'] ?? []),
         orderId: orderId,
         recordedBy: recordedBy,
       );
@@ -547,11 +693,27 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'inventory.restore_order',
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Order inventory restoration $orderId',
+        idempotencyKey: 'restore_order_$orderId',
+        payload: {
+          'orderId': orderId,
+          'branchIds': branchIds,
+          'recordedBy': recordedBy,
+        },
+      );
+      return;
+    }
     try {
       await _db.runTransaction<void>((transaction) async {
-        final orderRef = _db.collection(AppConstants.collectionOrders).doc(orderId);
+        final orderRef =
+            _db.collection(AppConstants.collectionOrders).doc(orderId);
         final orderSnap = await transaction.get(orderRef);
-        
+
         if (!orderSnap.exists) return;
         final orderData = orderSnap.data()!;
 
@@ -561,12 +723,16 @@ class InventoryService {
 
         final rawData = orderData['items'] ?? orderData['orderItems'] ?? [];
         final rawItems = List<dynamic>.from(rawData is Iterable ? rawData : []);
-        
+
         if (rawItems.isNotEmpty) {
           await restoreItemsInTransaction(
             transaction: transaction,
-            items: rawItems.map((e) => Map<String, dynamic>.from(e as Map)).toList(),
-            branchIds: branchIds.isNotEmpty ? branchIds : (orderData['branchIds'] is List ? List<String>.from(orderData['branchIds']) : []),
+            items: _mapList(rawItems),
+            branchIds: branchIds.isNotEmpty
+                ? branchIds
+                : (orderData['branchIds'] is List
+                    ? List<String>.from(orderData['branchIds'])
+                    : []),
             orderId: orderId,
             recordedBy: recordedBy,
             reason: 'Order cancellation restoration',
@@ -614,7 +780,8 @@ class InventoryService {
     required String batchKey,
     required int direction,
   }) async {
-    final normalizedBatchKey = batchKey.trim().isEmpty ? 'main' : batchKey.trim();
+    final normalizedBatchKey =
+        batchKey.trim().isEmpty ? 'main' : batchKey.trim();
     final operationRef = _db
         .collection(AppConstants.collectionOrders)
         .doc(orderId)
@@ -631,11 +798,14 @@ class InventoryService {
 
     for (int itemIndex = 0; itemIndex < items.length; itemIndex++) {
       final item = items[itemIndex];
-      final menuItemId = (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '').toString();
-      final int itemQuantity = (item['quantity'] as num?)?.toInt() ?? 1;
+      final menuItemId =
+          (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
+              .toString();
+      final int itemQuantity = _safeInt(item['quantity'], fallback: 1);
       if (menuItemId.isEmpty || itemQuantity <= 0) continue;
 
-      final menuRef = _db.collection(AppConstants.collectionMenuItems).doc(menuItemId);
+      final menuRef =
+          _db.collection(AppConstants.collectionMenuItems).doc(menuItemId);
       final menuSnap = await transaction.get(menuRef);
       if (!menuSnap.exists) continue;
 
@@ -644,7 +814,8 @@ class InventoryService {
       DocumentSnapshot<Map<String, dynamic>>? recipeSnap;
 
       if (recipeId.isNotEmpty) {
-        final recipeRef = _db.collection(AppConstants.collectionRecipes).doc(recipeId);
+        final recipeRef =
+            _db.collection(AppConstants.collectionRecipes).doc(recipeId);
         recipeSnap = await transaction.get(recipeRef);
       }
 
@@ -654,16 +825,15 @@ class InventoryService {
 
       final recipeData = recipeSnap.data()!;
       final recipeIngredientsRaw = recipeData['ingredients'] ?? [];
-      final recipeIngredients = List<dynamic>.from(recipeIngredientsRaw is Iterable ? recipeIngredientsRaw : [])
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .toList();
+      final recipeIngredients = _mapList(List<dynamic>.from(
+          recipeIngredientsRaw is Iterable ? recipeIngredientsRaw : []));
       if (recipeIngredients.isEmpty) continue;
 
       for (final ri in recipeIngredients) {
         final ingredientId = (ri['ingredientId'] ?? '').toString();
         if (ingredientId.isEmpty) continue;
 
-        final double recipeQty = (ri['quantity'] as num?)?.toDouble() ?? 0.0;
+        final double recipeQty = _safeDouble(ri['quantity']);
         final String recipeUnit = (ri['unit'] ?? '').toString();
 
         final ingRef = _ingredientsCol.doc(ingredientId);
@@ -672,17 +842,17 @@ class InventoryService {
 
         final ingData = ingSnap.data()!;
         final String ingUnit = (ingData['unit'] ?? '').toString();
-        
+
         final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-        
+        final branchStocks = ingData['branchStocks'] as Map? ?? {};
+
         final double before = runningBalances[ingredientId] ??
-            (branchStocks[targetBranch] as num?)?.toDouble() ??
-            0.0;
+            _safeDouble(branchStocks[targetBranch]);
 
         double adjustedQty = recipeQty * itemQuantity;
         if (recipeUnit != ingUnit) {
-          final converted = IngredientService.convertUnit(adjustedQty, recipeUnit, ingUnit);
+          final converted =
+              IngredientService.convertUnit(adjustedQty, recipeUnit, ingUnit);
           if (converted == null) continue;
           adjustedQty = converted;
         }
@@ -690,7 +860,9 @@ class InventoryService {
 
         final signedQty = adjustedQty * direction;
         final rawAfter = before + signedQty;
-        final double after = direction < 0 ? rawAfter.clamp(0.0, double.infinity) : rawAfter;
+        final double after = direction < 0
+            ? rawAfter.clamp(0.0, double.infinity).toDouble()
+            : rawAfter;
         final bool clamped = direction < 0 && rawAfter < 0;
 
         runningBalances[ingredientId] = after;
@@ -722,7 +894,8 @@ class InventoryService {
           });
 
           // Write ingredient usage history for traceability per menu item
-          final menuItemName = (menuData?['name'] ?? menuData?['itemName'] ?? '').toString();
+          final menuItemName =
+              (menuData?['name'] ?? menuData?['itemName'] ?? '').toString();
           _usageHistoryService.writeInTransaction(
             transaction: transaction,
             ingredientId: ingredientId,
@@ -755,4 +928,31 @@ class InventoryService {
       'reason': reason,
     });
   }
+}
+
+List<Map<String, dynamic>> _mapList(Iterable<dynamic> values) {
+  return values
+      .whereType<Map>()
+      .map((value) => Map<String, dynamic>.from(value))
+      .toList();
+}
+
+double _safeDouble(dynamic value, {bool allowNegative = false}) {
+  double parsed;
+  if (value is num) {
+    parsed = value.toDouble();
+  } else if (value is String) {
+    parsed = double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+  } else {
+    parsed = 0.0;
+  }
+  if (!parsed.isFinite) return 0.0;
+  if (!allowNegative && parsed < 0) return 0.0;
+  return parsed;
+}
+
+int _safeInt(dynamic value, {int fallback = 0}) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim()) ?? fallback;
+  return fallback;
 }

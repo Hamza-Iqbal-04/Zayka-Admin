@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../Models/inventory/supplier.dart';
+import '../../../Widgets/AppErrorDialog.dart';
 import '../../../services/inventory/purchase_order_service.dart';
+import '../../../theme/app_theme_tokens.dart';
 import 'package:provider/provider.dart';
 import 'supplier_purchase_orders_list.dart';
 
@@ -54,16 +56,18 @@ class _SupplierCardState extends State<SupplierCard> {
   }
 
   void _showError(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: Colors.red),
-    );
+    if (!mounted) return;
+    showAppErrorDialog(context, Exception(msg));
   }
 
   Future<void> _toggleStatus() async {
     setState(() => _isTogglingStatus = true);
     try {
-      final poService = Provider.of<PurchaseOrderService>(context, listen: false);
-      await poService.saveSupplier(widget.supplier.copyWith(isActive: !widget.supplier.isActive));
+      final poService =
+          Provider.of<PurchaseOrderService>(context, listen: false);
+      await poService.saveSupplier(
+        widget.supplier.copyWith(isActive: !widget.supplier.isActive),
+      );
     } catch (e) {
       _showError('Failed to update status: $e');
     } finally {
@@ -75,10 +79,11 @@ class _SupplierCardState extends State<SupplierCard> {
   Widget build(BuildContext context) {
     final s = widget.supplier;
     final theme = Theme.of(context);
-
+    final colors = context.appColors;
+    final primary = colors.primary;
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final cardBg = colors.surface;
+    final glassBorder = colors.border;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
@@ -86,14 +91,14 @@ class _SupplierCardState extends State<SupplierCard> {
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: _isExpanded ? const Color(0xFF8AB4F8).withOpacity(0.5) : glassBorder,
+          color: _isExpanded ? primary.withValues(alpha: 0.5) : glassBorder,
           width: _isExpanded ? 1.5 : 1.0,
         ),
         boxShadow: [
           BoxShadow(
             color: _isExpanded
-                ? const Color(0xFF4A148C).withOpacity(isDark ? 0.2 : 0.1)
-                : (isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.05)),
+                ? primary.withValues(alpha: isDark ? 0.22 : 0.12)
+                : colors.shadow,
             blurRadius: _isExpanded ? 32 : 20,
             spreadRadius: -4,
             offset: const Offset(0, 8),
@@ -108,7 +113,7 @@ class _SupplierCardState extends State<SupplierCard> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _buildAvatar(s, theme),
+                _buildAvatar(s),
                 const SizedBox(width: 16),
                 Expanded(
                   child: Column(
@@ -116,46 +121,56 @@ class _SupplierCardState extends State<SupplierCard> {
                     children: [
                       Text(
                         s.companyName,
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: theme.textTheme.bodyLarge?.color),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                          color: colors.textPrimary,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 4),
-                      _buildStatusBadge(s.isActive, theme),
+                      _buildStatusBadge(s.isActive),
                     ],
                   ),
                 ),
-                _buildActionMenu(s, theme),
+                _buildActionMenu(s),
               ],
             ),
           ),
-          
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Column(
               children: [
-                _buildInfoRow(Icons.person_outline, s.contactPerson.isEmpty ? 'No contact person' : s.contactPerson, theme),
+                _buildInfoRow(
+                  Icons.person_outline,
+                  s.contactPerson.isEmpty
+                      ? 'No contact person'
+                      : s.contactPerson,
+                ),
                 const SizedBox(height: 10),
                 _buildInfoRow(
                   Icons.phone_outlined,
                   s.phone.isEmpty ? 'No phone' : s.phone,
-                  theme,
-                  onTap: s.phone.isEmpty ? null : () => _launchUri(Uri.parse('tel:${s.phone}'), 'Cannot start call'),
+                  onTap: s.phone.isEmpty
+                      ? null
+                      : () => _launchUri(
+                          Uri.parse('tel:${s.phone}'), 'Cannot start call'),
                 ),
                 const SizedBox(height: 10),
                 _buildInfoRow(
                   Icons.email_outlined,
                   s.email.isEmpty ? 'No email' : s.email,
-                  theme,
-                  onTap: s.email.isEmpty ? null : () => _launchUri(Uri.parse('mailto:${s.email}'), 'Cannot open email'),
+                  onTap: s.email.isEmpty
+                      ? null
+                      : () => _launchUri(
+                          Uri.parse('mailto:${s.email}'), 'Cannot open email'),
                 ),
               ],
             ),
           ),
-
           const SizedBox(height: 20),
-          _buildMetricsSection(s, theme),
-
+          _buildMetricsSection(s),
           if (!_isExpanded)
             Padding(
               padding: const EdgeInsets.all(20),
@@ -167,24 +182,29 @@ class _SupplierCardState extends State<SupplierCard> {
                   label: const Text('View Purchase History'),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    foregroundColor: const Color(0xFF4A148C),
-                    side: BorderSide(color: theme.dividerColor),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    foregroundColor: primary,
+                    side: BorderSide(color: colors.border),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
               ),
             ),
-
           if (_isExpanded) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Divider(height: 32, color: theme.dividerColor),
+              child: Divider(height: 32, color: colors.border),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Text(
                 'Recent Purchase Orders',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: theme.textTheme.bodyLarge?.color),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  color: colors.textPrimary,
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -192,7 +212,7 @@ class _SupplierCardState extends State<SupplierCard> {
               margin: const EdgeInsets.symmetric(horizontal: 20),
               constraints: const BoxConstraints(maxHeight: 300),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF202124).withOpacity(0.6) : const Color(0xFFF9FAFB),
+                color: colors.surfaceSubtle,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: glassBorder),
               ),
@@ -207,7 +227,7 @@ class _SupplierCardState extends State<SupplierCard> {
                 onPressed: () => setState(() => _isExpanded = false),
                 icon: const Icon(Icons.keyboard_arrow_up, size: 18),
                 label: const Text('Close History'),
-                style: TextButton.styleFrom(foregroundColor: theme.textTheme.bodyMedium?.color?.withOpacity(0.6)),
+                style: TextButton.styleFrom(foregroundColor: colors.textMuted),
               ),
             ),
             const SizedBox(height: 8),
@@ -217,36 +237,52 @@ class _SupplierCardState extends State<SupplierCard> {
     );
   }
 
-  Widget _buildAvatar(Supplier s, ThemeData theme) {
+  Widget _buildAvatar(Supplier s) {
+    final colors = context.appColors;
+    final primary = colors.primary;
     return Container(
       width: 56,
       height: 56,
       decoration: BoxDecoration(
         gradient: LinearGradient(
-          colors: [const Color(0xFF4A148C).withOpacity(0.8), const Color(0xFF4A148C)],
+          colors: [
+            primary.withValues(alpha: 0.72),
+            primary,
+          ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(14),
         boxShadow: [
-          BoxShadow(color: Colors.black.withOpacity(0.4), blurRadius: 8, offset: const Offset(0, 4)),
+          BoxShadow(
+            color: colors.shadow,
+            blurRadius: 8,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
       child: Center(
         child: Text(
           s.initials,
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 20),
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+            fontSize: 20,
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildStatusBadge(bool isActive, ThemeData theme) {
+  Widget _buildStatusBadge(bool isActive) {
+    final colors = context.appColors;
+    final statusColor = isActive ? colors.success : colors.textMuted;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: isActive ? Colors.green.withOpacity(0.1) : theme.dividerColor.withOpacity(0.1),
+        color: statusColor.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: statusColor.withValues(alpha: 0.18)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -256,14 +292,14 @@ class _SupplierCardState extends State<SupplierCard> {
             height: 6,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: isActive ? Colors.green : Colors.grey,
+              color: statusColor,
             ),
           ),
           const SizedBox(width: 6),
           Text(
             isActive ? 'Active' : 'Inactive',
             style: TextStyle(
-              color: isActive ? Colors.green : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+              color: statusColor,
               fontSize: 10,
               fontWeight: FontWeight.bold,
             ),
@@ -273,7 +309,8 @@ class _SupplierCardState extends State<SupplierCard> {
     );
   }
 
-  Widget _buildInfoRow(IconData icon, String text, ThemeData theme, {VoidCallback? onTap}) {
+  Widget _buildInfoRow(IconData icon, String text, {VoidCallback? onTap}) {
+    final colors = context.appColors;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
@@ -281,57 +318,69 @@ class _SupplierCardState extends State<SupplierCard> {
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           children: [
-            Icon(icon, size: 18, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+            Icon(icon, size: 18, color: colors.textMuted),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
                 text,
                 style: TextStyle(
                   fontSize: 13,
-                  color: onTap != null ? const Color(0xFF4A148C) : theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
-                  fontWeight: onTap != null ? FontWeight.w500 : FontWeight.normal,
+                  color: onTap != null ? colors.primary : colors.textSecondary,
+                  fontWeight:
+                      onTap != null ? FontWeight.w500 : FontWeight.normal,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
             if (onTap != null)
-              Icon(Icons.open_in_new, size: 14, color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+              Icon(Icons.open_in_new,
+                  size: 14, color: colors.primary.withValues(alpha: 0.6)),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildMetricsSection(Supplier s, ThemeData theme) {
-    final isDark = theme.brightness == Brightness.dark;
+  Widget _buildMetricsSection(Supplier s) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       margin: const EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF202124).withOpacity(0.5) : const Color(0xFFF9FAFB),
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
-        ),
+        border: Border.all(color: colors.border),
       ),
       child: Row(
         children: [
           Expanded(
-            child: _buildMetricItem('Categories', s.supplierCategories.isEmpty ? '-' : s.supplierCategories.take(2).join(', '), theme),
+            child: _buildMetricItem(
+              'Categories',
+              s.supplierCategories.isEmpty
+                  ? '-'
+                  : s.supplierCategories.take(2).join(', '),
+            ),
           ),
-          Container(width: 1, height: 24, color: theme.dividerColor),
+          Container(width: 1, height: 24, color: colors.border),
           Expanded(
-            child: _buildMetricItem('Terms', s.paymentTerms, theme),
+            child: _buildMetricItem('Terms', s.paymentTerms),
           ),
-          Container(width: 1, height: 24, color: theme.dividerColor),
+          Container(width: 1, height: 24, color: colors.border),
           Expanded(
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.star, color: Colors.amber, size: 16),
+                Icon(Icons.star, color: colors.warning, size: 16),
                 const SizedBox(width: 4),
-                Text(s.rating.toString(), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: theme.textTheme.bodyLarge?.color)),
+                Text(
+                  s.rating.toString(),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: colors.textPrimary,
+                  ),
+                ),
               ],
             ),
           ),
@@ -340,26 +389,57 @@ class _SupplierCardState extends State<SupplierCard> {
     );
   }
 
-  Widget _buildMetricItem(String label, String value, ThemeData theme) {
+  Widget _buildMetricItem(String label, String value) {
+    final colors = context.appColors;
     return Column(
       children: [
-        Text(label.toUpperCase(), style: TextStyle(fontSize: 10, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4), fontWeight: FontWeight.bold)),
+        Text(
+          label.toUpperCase(),
+          style: TextStyle(
+            fontSize: 10,
+            color: colors.textMuted,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         const SizedBox(height: 4),
-        Text(value, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color), maxLines: 1, overflow: TextOverflow.ellipsis),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: colors.textPrimary,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ],
     );
   }
 
-  Widget _buildActionMenu(Supplier s, ThemeData theme) {
+  Widget _buildActionMenu(Supplier s) {
+    final colors = context.appColors;
     return PopupMenuButton<String>(
-      icon: Icon(Icons.more_vert, color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
+      enabled: !_isTogglingStatus,
+      icon: _isTogglingStatus
+          ? SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: colors.primary,
+              ),
+            )
+          : Icon(Icons.more_vert, color: colors.textMuted),
       onSelected: (val) {
         if (val == 'edit') widget.onEdit();
         if (val == 'status') _toggleStatus();
       },
       itemBuilder: (ctx) => [
         const PopupMenuItem(value: 'edit', child: Text('Edit Profile')),
-        PopupMenuItem(value: 'status', child: Text(s.isActive ? 'Deactivate' : 'Activate')),
+        PopupMenuItem(
+          value: 'status',
+          child: Text(s.isActive ? 'Deactivate' : 'Activate'),
+        ),
       ],
     );
   }

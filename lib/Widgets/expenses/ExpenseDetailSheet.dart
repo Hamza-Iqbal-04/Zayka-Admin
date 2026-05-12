@@ -4,12 +4,13 @@ import '../../Models/expense_model.dart';
 import '../../utils/responsive_helper.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../services/core/dashboard_theme_service.dart';
 import '../../services/expenses/expense_service.dart';
 
 class ExpenseDetailSheet extends StatefulWidget {
   final ExpenseModel expense;
-  
+
   const ExpenseDetailSheet({super.key, required this.expense});
 
   @override
@@ -19,7 +20,8 @@ class ExpenseDetailSheet extends StatefulWidget {
 class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
   bool _isDeleting = false;
 
-  String _capitalize(String value) => value.isNotEmpty ? '${value[0].toUpperCase()}${value.substring(1)}' : '';
+  String _capitalize(String value) =>
+      value.isNotEmpty ? '${value[0].toUpperCase()}${value.substring(1)}' : '';
 
   Future<void> _confirmDelete(BuildContext context) async {
     final isDark = context.read<DashboardThemeService>().isDarkMode;
@@ -52,7 +54,8 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
               ),
               child: Row(
                 children: [
-                  Icon(Icons.info_outline, size: 16, color: Colors.red.shade400),
+                  Icon(Icons.info_outline,
+                      size: 16, color: Colors.red.shade400),
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
@@ -101,16 +104,15 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
             ),
             backgroundColor: Colors.red.shade700,
             behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
         );
       }
     } catch (e) {
       if (mounted) {
         setState(() => _isDeleting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error deleting: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Error deleting: $e'));
       }
     }
   }
@@ -122,248 +124,371 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
-    
+
     return PopScope(
-      canPop: !_isDeleting,
-      child: Drawer(
-      width: isDesktop ? 600 : MediaQuery.of(context).size.width,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
-      child: SafeArea(
-        child: Column(
-          children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50, 
-                      borderRadius: BorderRadius.circular(12)
-                    ),
-                    child: const Icon(Icons.receipt_long, color: Color(0xFF8AB4F8), size: 28),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(expense.title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFF8AB4F8)), maxLines: 2, overflow: TextOverflow.ellipsis),
-                        const SizedBox(height: 4),
-                        Text('Created by ${expense.createdByName} on ${DateFormat('MMM dd, yyyy').format(expense.createdAt)}', style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 13)),
-                      ],
-                    ),
-                  ),
-                  IconButton(icon: const Icon(Icons.close), onPressed: _isDeleting ? null : () => Navigator.pop(context)),
-                ],
-              ),
-            ),
-            Divider(height: 1, color: theme.dividerColor),
-
-            // Content
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  // Meta Grid
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: isDark ? Colors.white.withOpacity(0.02) : Colors.grey.shade50,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(child: _buildMetaItem(context, 'Amount', 'QAR ${expense.amount.toStringAsFixed(2)}', isBold: true)),
-                            Expanded(child: _buildMetaItem(context, 'Category', _capitalize(expense.category.name))),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(child: _buildMetaItem(context, 'Frequency', _capitalize(expense.frequency.name))),
-                            Expanded(child: _buildMetaItem(context, 'Status', _capitalize(expense.status.name))),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(child: _buildMetaItem(context, 'Start Date', DateFormat('MMM dd, yyyy').format(expense.startDate))),
-                            Expanded(child: _buildMetaItem(context, 'Next Due', expense.nextDueDate != null ? DateFormat('MMM dd, yyyy').format(expense.nextDueDate!) : 'N/A')),
-                          ],
-                        ),
-                        if (expense.vendorName != null || expense.vendorContact != null) ...[
-                          const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              if (expense.vendorName != null)
-                                Expanded(child: _buildMetaItem(context, 'Vendor', expense.vendorName!)),
-                              if (expense.vendorContact != null)
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('Contact', style: TextStyle(fontSize: 12, color: theme.hintColor, fontWeight: FontWeight.w500)),
-                                      const SizedBox(height: 4),
-                                      InkWell(
-                                        onTap: () => launchUrl(Uri.parse('tel:${expense.vendorContact}')),
-                                        borderRadius: BorderRadius.circular(6),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.phone_outlined, size: 14, color: Colors.deepPurple.shade400),
-                                            const SizedBox(width: 5),
-                                            Text(
-                                              expense.vendorContact!,
-                                              style: TextStyle(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.w600,
-                                                color: Colors.deepPurple.shade400,
-                                                decoration: TextDecoration.underline,
-                                                decorationColor: Colors.deepPurple.shade400,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ]
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  if (expense.description != null && expense.description!.isNotEmpty) ...[
-                    const Text('Description', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                    const SizedBox(height: 8),
-                    Text(expense.description!, style: TextStyle(color: theme.textTheme.bodyLarge?.color?.withOpacity(0.8), height: 1.5)),
-                    const SizedBox(height: 24),
-                  ],
-
-                  if (expense.attachments.isNotEmpty) ...[
-                    const Text('Attachments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: expense.attachments.map((a) => _buildAttachmentChip(context, a)).toList(),
-                    ),
-                    const SizedBox(height: 24),
-                  ],
-
-                  // Payment History
-                  Row(
+        canPop: !_isDeleting,
+        child: Drawer(
+          width: isDesktop ? 600 : MediaQuery.of(context).size.width,
+          backgroundColor: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF303134)
+              : Colors.white,
+          shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
+          child: SafeArea(
+            child: Column(
+              children: [
+                // Header
+                Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: Row(
                     children: [
-                      const Text('Payment History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                      const Spacer(),
-                      Text('${expense.paymentHistory.length} payments', style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 13)),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF8AB4F8).withOpacity(0.1)
+                                : Colors.deepPurple.shade50,
+                            borderRadius: BorderRadius.circular(12)),
+                        child: const Icon(Icons.receipt_long,
+                            color: Color(0xFF8AB4F8), size: 28),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(expense.title,
+                                style: const TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF8AB4F8)),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis),
+                            const SizedBox(height: 4),
+                            Text(
+                                'Created by ${expense.createdByName} on ${DateFormat('MMM dd, yyyy').format(expense.createdAt)}',
+                                style: TextStyle(
+                                    color: theme.textTheme.bodyMedium?.color
+                                        ?.withOpacity(0.6),
+                                    fontSize: 13)),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: _isDeleting
+                              ? null
+                              : () => Navigator.pop(context)),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  
-                  if (expense.paymentHistory.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: isDark ? Colors.white.withOpacity(0.02) : Colors.grey.shade50,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: theme.dividerColor, style: BorderStyle.solid),
-                      ),
-                      child: Text('No payments recorded yet.', style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4))),
-                    )
-                  else
-                    ...expense.paymentHistory.reversed.map((p) => Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: theme.dividerColor),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.check_circle, color: Colors.green.shade400, size: 20),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+                Divider(height: 1, color: theme.dividerColor),
+
+                // Content
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(24),
+                    children: [
+                      // Meta Grid
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.white.withOpacity(0.02)
+                              : Colors.grey.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: theme.dividerColor),
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
                               children: [
-                                Text('${DateFormat('MMM dd, yyyy').format(p.paidAt)} • QAR ${p.amount.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 4),
-                                Text('Paid by ${p.paidByName}', style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 12)),
-                                if (p.notes != null && p.notes!.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Text(p.notes!, style: TextStyle(color: theme.textTheme.bodyLarge?.color?.withOpacity(0.9), fontSize: 13)),
-                                ],
-                                if (p.attachments.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 4,
-                                    runSpacing: 4,
-                                    children: p.attachments.map((a) => _buildAttachmentChip(context, a, isSmall: true)).toList(),
-                                  ),
-                                ]
+                                Expanded(
+                                    child: _buildMetaItem(context, 'Amount',
+                                        'QAR ${expense.amount.toStringAsFixed(2)}',
+                                        isBold: true)),
+                                Expanded(
+                                    child: _buildMetaItem(context, 'Category',
+                                        _capitalize(expense.category.name))),
                               ],
                             ),
-                          ),
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                    child: _buildMetaItem(context, 'Frequency',
+                                        _capitalize(expense.frequency.name))),
+                                Expanded(
+                                    child: _buildMetaItem(context, 'Status',
+                                        _capitalize(expense.status.name))),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                    child: _buildMetaItem(
+                                        context,
+                                        'Start Date',
+                                        DateFormat('MMM dd, yyyy')
+                                            .format(expense.startDate))),
+                                Expanded(
+                                    child: _buildMetaItem(
+                                        context,
+                                        'Next Due',
+                                        expense.nextDueDate != null
+                                            ? DateFormat('MMM dd, yyyy')
+                                                .format(expense.nextDueDate!)
+                                            : 'N/A')),
+                              ],
+                            ),
+                            if (expense.vendorName != null ||
+                                expense.vendorContact != null) ...[
+                              const SizedBox(height: 16),
+                              Row(
+                                children: [
+                                  if (expense.vendorName != null)
+                                    Expanded(
+                                        child: _buildMetaItem(context, 'Vendor',
+                                            expense.vendorName!)),
+                                  if (expense.vendorContact != null)
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text('Contact',
+                                              style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: theme.hintColor,
+                                                  fontWeight: FontWeight.w500)),
+                                          const SizedBox(height: 4),
+                                          InkWell(
+                                            onTap: () => launchUrl(Uri.parse(
+                                                'tel:${expense.vendorContact}')),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.phone_outlined,
+                                                    size: 14,
+                                                    color: Colors
+                                                        .deepPurple.shade400),
+                                                const SizedBox(width: 5),
+                                                Text(
+                                                  expense.vendorContact!,
+                                                  style: TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Colors
+                                                        .deepPurple.shade400,
+                                                    decoration: TextDecoration
+                                                        .underline,
+                                                    decorationColor: Colors
+                                                        .deepPurple.shade400,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ]
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+
+                      if (expense.description != null &&
+                          expense.description!.isNotEmpty) ...[
+                        const Text('Description',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 8),
+                        Text(expense.description!,
+                            style: TextStyle(
+                                color: theme.textTheme.bodyLarge?.color
+                                    ?.withOpacity(0.8),
+                                height: 1.5)),
+                        const SizedBox(height: 24),
+                      ],
+
+                      if (expense.attachments.isNotEmpty) ...[
+                        const Text('Attachments',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: expense.attachments
+                              .map((a) => _buildAttachmentChip(context, a))
+                              .toList(),
+                        ),
+                        const SizedBox(height: 24),
+                      ],
+
+                      // Payment History
+                      Row(
+                        children: [
+                          const Text('Payment History',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 16)),
+                          const Spacer(),
+                          Text('${expense.paymentHistory.length} payments',
+                              style: TextStyle(
+                                  color: theme.textTheme.bodyMedium?.color
+                                      ?.withOpacity(0.6),
+                                  fontSize: 13)),
                         ],
                       ),
-                    )),
-                ],
-              ),
-            ),
+                      const SizedBox(height: 16),
 
-            // Footer Actions
-            Divider(height: 1, color: theme.dividerColor),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              child: Row(
-                children: [
-                  // Delete Button
-                  OutlinedButton.icon(
-                    onPressed: _isDeleting ? null : () => _confirmDelete(context),
-                    icon: _isDeleting
-                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.red))
-                        : const Icon(Icons.delete_outline, size: 18),
-                    label: Text(_isDeleting ? 'Deleting...' : 'Delete'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.red,
-                      side: BorderSide(color: Colors.red.withOpacity(0.5)),
-                    ),
+                      if (expense.paymentHistory.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(24),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? Colors.white.withOpacity(0.02)
+                                : Colors.grey.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: theme.dividerColor,
+                                style: BorderStyle.solid),
+                          ),
+                          child: Text('No payments recorded yet.',
+                              style: TextStyle(
+                                  color: theme.textTheme.bodyMedium?.color
+                                      ?.withOpacity(0.4))),
+                        )
+                      else
+                        ...expense.paymentHistory.reversed.map((p) => Container(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).brightness ==
+                                        Brightness.dark
+                                    ? const Color(0xFF303134)
+                                    : Colors.white,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: theme.dividerColor),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(Icons.check_circle,
+                                      color: Colors.green.shade400, size: 20),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                            '${DateFormat('MMM dd, yyyy').format(p.paidAt)} • QAR ${p.amount.toStringAsFixed(2)}',
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.bold)),
+                                        const SizedBox(height: 4),
+                                        Text('Paid by ${p.paidByName}',
+                                            style: TextStyle(
+                                                color: theme
+                                                    .textTheme.bodyMedium?.color
+                                                    ?.withOpacity(0.6),
+                                                fontSize: 12)),
+                                        if (p.notes != null &&
+                                            p.notes!.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          Text(p.notes!,
+                                              style: TextStyle(
+                                                  color: theme.textTheme
+                                                      .bodyLarge?.color
+                                                      ?.withOpacity(0.9),
+                                                  fontSize: 13)),
+                                        ],
+                                        if (p.attachments.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          Wrap(
+                                            spacing: 4,
+                                            runSpacing: 4,
+                                            children: p.attachments
+                                                .map((a) =>
+                                                    _buildAttachmentChip(
+                                                        context, a,
+                                                        isSmall: true))
+                                                .toList(),
+                                          ),
+                                        ]
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )),
+                    ],
                   ),
-                ],
-              ),
+                ),
+
+                // Footer Actions
+                Divider(height: 1, color: theme.dividerColor),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  child: Row(
+                    children: [
+                      // Delete Button
+                      OutlinedButton.icon(
+                        onPressed:
+                            _isDeleting ? null : () => _confirmDelete(context),
+                        icon: _isDeleting
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.red))
+                            : const Icon(Icons.delete_outline, size: 18),
+                        label: Text(_isDeleting ? 'Deleting...' : 'Delete'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red,
+                          side: BorderSide(color: Colors.red.withOpacity(0.5)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
-    ));
+          ),
+        ));
   }
 
-  Widget _buildMetaItem(BuildContext context, String label, String value, {bool isBold = false}) {
+  Widget _buildMetaItem(BuildContext context, String label, String value,
+      {bool isBold = false}) {
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 12, fontWeight: FontWeight.w500)),
+        Text(label,
+            style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+                fontSize: 12,
+                fontWeight: FontWeight.w500)),
         const SizedBox(height: 4),
-        Text(value, style: TextStyle(fontWeight: isBold ? FontWeight.bold : FontWeight.w500, fontSize: 14)),
+        Text(value,
+            style: TextStyle(
+                fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+                fontSize: 14)),
       ],
     );
   }
 
-  Widget _buildAttachmentChip(BuildContext context, Map<String, dynamic> attachment, {bool isSmall = false}) {
+  Widget _buildAttachmentChip(
+      BuildContext context, Map<String, dynamic> attachment,
+      {bool isSmall = false}) {
     final isDark = context.watch<DashboardThemeService>().isDarkMode;
     final name = attachment['name'] ?? 'File';
     final url = attachment['url'] ?? '';
@@ -373,17 +498,27 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     return InkWell(
       onTap: url.isNotEmpty ? () => launchUrl(Uri.parse(url)) : null,
       child: Container(
-        padding: EdgeInsets.symmetric(horizontal: isSmall ? 8 : 12, vertical: isSmall ? 4 : 8),
+        padding: EdgeInsets.symmetric(
+            horizontal: isSmall ? 8 : 12, vertical: isSmall ? 4 : 8),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
+          color: isDark
+              ? const Color(0xFF8AB4F8).withOpacity(0.1)
+              : Colors.deepPurple.shade50,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.2) : Colors.deepPurple.shade100),
+          border: Border.all(
+              color: isDark
+                  ? const Color(0xFF8AB4F8).withOpacity(0.2)
+                  : Colors.deepPurple.shade100),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              isImage ? Icons.image : (ext == 'pdf' ? Icons.picture_as_pdf : Icons.insert_drive_file),
+              isImage
+                  ? Icons.image
+                  : (ext == 'pdf'
+                      ? Icons.picture_as_pdf
+                      : Icons.insert_drive_file),
               size: isSmall ? 14 : 18,
               color: const Color(0xFF8AB4F8),
             ),
@@ -392,7 +527,9 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
               name,
               style: TextStyle(
                 fontSize: isSmall ? 11 : 13,
-                color: isDark ? Colors.deepPurple[200] : Colors.deepPurple.shade700,
+                color: isDark
+                    ? Colors.deepPurple[200]
+                    : Colors.deepPurple.shade700,
                 fontWeight: FontWeight.w500,
               ),
               maxLines: 1,
@@ -404,4 +541,3 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     );
   }
 }
-

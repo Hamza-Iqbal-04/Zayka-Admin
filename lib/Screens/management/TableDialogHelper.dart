@@ -3,6 +3,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/SafeDropdown.dart';
+import 'table_data_utils.dart';
 
 class TableDialogHelper {
   static void showTableDialog(
@@ -12,24 +15,21 @@ class TableDialogHelper {
     String? existingTableId,
     Map<String, dynamic>? existingTableData,
   }) {
-    final nameController = TextEditingController(text: existingTableData?['name']?.toString() ?? '');
-    final zoneController = TextEditingController(text: (existingTableData?['zone'] ?? existingTableData?['floor'] ?? 'Main').toString());
-    final seatsController = TextEditingController(text: (existingTableData?['seats'] ?? '4').toString());
-    
-    // Normalize shape for dropdown
-    String selectedShape = (existingTableData?['shape'] ?? 'rectangle').toString().toLowerCase();
-    
-    // Modern Normalization Logic
-    if (selectedShape == 'square') {
-      selectedShape = 'square';
-    } else if (selectedShape == 'round' || selectedShape == 'circle') selectedShape = 'circle';
-    else if (selectedShape == 'sofa' || selectedShape == 'booth') selectedShape = 'booth';
-    else if (selectedShape == 'corner_sofa' || selectedShape == 'corner_booth') selectedShape = 'corner_sofa';
-    else if (selectedShape == 'oval') selectedShape = 'oval';
-    else if (selectedShape == 'bar_stool' || selectedShape == 'stool') selectedShape = 'bar_stool';
-    else selectedShape = 'rectangle';
+    final nameController = TextEditingController(
+        text: !isEdit || existingTableData == null
+            ? ''
+            : TableDataUtils.name(existingTableId ?? '', existingTableData));
+    final zoneController = TextEditingController(
+        text: TableDataUtils.zone(existingTableData ?? const {}));
+    final seatsController = TextEditingController(
+        text: TableDataUtils.seats(existingTableData ?? const {}).toString());
 
-    String status = existingTableData?['status']?.toString() ?? 'available';
+    // Normalize shape for dropdown
+    String selectedShape =
+        TableDataUtils.normalizeShape(existingTableData?['shape']);
+
+    String status =
+        TableDataUtils.normalizeStatus(existingTableData?['status']);
     bool isSavingLocal = false;
 
     showDialog(
@@ -39,30 +39,41 @@ class TableDialogHelper {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             final bool isNameValid = nameController.text.trim().isNotEmpty;
+            final parsedSeats = TableDataUtils.parseSeats(seatsController.text);
+            final bool isSeatValid = parsedSeats != null;
 
             return AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24)),
               titlePadding: EdgeInsets.zero,
               title: Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
                   color: const Color(0xFF8AB4F8),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
                   gradient: LinearGradient(
-                    colors: [const Color(0xFF8AB4F8), const Color(0xFF8AB4F8).withValues(alpha: 0.8)],
+                    colors: [
+                      const Color(0xFF8AB4F8),
+                      const Color(0xFF8AB4F8).withValues(alpha: 0.8)
+                    ],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
                 ),
                 child: Row(
                   children: [
-                    Icon(isEdit ? Icons.edit_note_rounded : Icons.add_circle_outline_rounded, 
-                      color: Colors.white, size: 28),
+                    Icon(
+                        isEdit
+                            ? Icons.edit_note_rounded
+                            : Icons.add_circle_outline_rounded,
+                        color: Colors.white,
+                        size: 28),
                     const SizedBox(width: 12),
                     Text(
                       isEdit ? 'Update Table Profile' : 'Register New Table',
                       style: GoogleFonts.outfit(
-                        color: Colors.white, 
+                        color: Colors.white,
                         fontWeight: FontWeight.bold,
                         fontSize: 20,
                       ),
@@ -78,7 +89,8 @@ class TableDialogHelper {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const SizedBox(height: 16),
-                      _buildSectionHeader('Standard Details', Icons.info_outline, context),
+                      _buildSectionHeader(
+                          'Standard Details', Icons.info_outline, context),
                       _buildModernInput(
                         label: 'Table Alias / Label',
                         controller: nameController,
@@ -112,38 +124,96 @@ class TableDialogHelper {
                           ),
                         ],
                       ),
+                      if (!isSeatValid) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Capacity must be between ${TableDataUtils.minSeats} and ${TableDataUtils.maxSeats}.',
+                          style: GoogleFonts.inter(
+                            color: Theme.of(context).colorScheme.error,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 24),
-                      _buildSectionHeader('Geometric Profile', Icons.architecture_rounded, context),
+                      _buildSectionHeader('Geometric Profile',
+                          Icons.architecture_rounded, context),
                       _buildModernDropdown(
                         label: 'Furniture Shape',
                         value: selectedShape,
                         icon: Icons.category_outlined,
                         items: [
-                          {'value': 'rectangle', 'label': 'Standard Rectangle', 'icon': Icons.rectangle_outlined},
-                          {'value': 'square', 'label': 'Square Table', 'icon': Icons.crop_square_rounded},
-                          {'value': 'circle', 'label': 'Circular / Round', 'icon': Icons.circle_outlined},
-                          {'value': 'oval', 'label': 'Oval / Capsule', 'icon': Icons.vignette_outlined},
-                          {'value': 'corner_sofa', 'label': 'Corner Sofa / Lounge', 'icon': Icons.weekend_outlined},
-                          {'value': 'booth', 'label': 'Booth / Sofa', 'icon': Icons.event_seat_outlined},
-                          {'value': 'bar_stool', 'label': 'High Bar Stool', 'icon': Icons.chair_alt_rounded},
+                          {
+                            'value': 'rectangle',
+                            'label': 'Standard Rectangle',
+                            'icon': Icons.rectangle_outlined
+                          },
+                          {
+                            'value': 'square',
+                            'label': 'Square Table',
+                            'icon': Icons.crop_square_rounded
+                          },
+                          {
+                            'value': 'circle',
+                            'label': 'Circular / Round',
+                            'icon': Icons.circle_outlined
+                          },
+                          {
+                            'value': 'oval',
+                            'label': 'Oval / Capsule',
+                            'icon': Icons.vignette_outlined
+                          },
+                          {
+                            'value': 'corner_sofa',
+                            'label': 'Corner Sofa / Lounge',
+                            'icon': Icons.weekend_outlined
+                          },
+                          {
+                            'value': 'booth',
+                            'label': 'Booth / Sofa',
+                            'icon': Icons.event_seat_outlined
+                          },
+                          {
+                            'value': 'bar_stool',
+                            'label': 'High Bar Stool',
+                            'icon': Icons.chair_alt_rounded
+                          },
                         ],
                         onChanged: (val) {
-                          if (val != null) setDialogState(() => selectedShape = val);
+                          if (val != null)
+                            setDialogState(() => selectedShape = val);
                         },
                         context: context,
                       ),
                       if (isEdit) ...[
                         const SizedBox(height: 24),
-                        _buildSectionHeader('Operational Status', Icons.settings_outlined, context),
+                        _buildSectionHeader('Operational Status',
+                            Icons.settings_outlined, context),
                         _buildModernDropdown(
                           label: 'Current Status',
                           value: status,
                           icon: Icons.sync_rounded,
                           items: [
-                            {'value': 'available', 'label': 'Available', 'icon': Icons.check_circle_outline},
-                            {'value': 'reserved', 'label': 'Reserved', 'icon': Icons.bookmark_outline},
-                            {'value': 'occupied', 'label': 'Occupied', 'icon': Icons.person_outline},
-                            {'value': 'dirty', 'label': 'Needs Bussing', 'icon': Icons.cleaning_services_outlined},
+                            {
+                              'value': 'available',
+                              'label': 'Available',
+                              'icon': Icons.check_circle_outline
+                            },
+                            {
+                              'value': 'reserved',
+                              'label': 'Reserved',
+                              'icon': Icons.bookmark_outline
+                            },
+                            {
+                              'value': 'occupied',
+                              'label': 'Occupied',
+                              'icon': Icons.person_outline
+                            },
+                            {
+                              'value': 'dirty',
+                              'label': 'Needs Cleaning',
+                              'icon': Icons.cleaning_services_outlined
+                            },
                           ],
                           onChanged: (val) {
                             if (val != null) setDialogState(() => status = val);
@@ -159,66 +229,161 @@ class TableDialogHelper {
               actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               actions: [
                 TextButton(
-                  onPressed: isSavingLocal ? null : () => Navigator.pop(dialogContext),
-                  child: Text('Cancel', style: GoogleFonts.inter(color: Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.6), fontWeight: FontWeight.w600)),
+                  onPressed:
+                      isSavingLocal ? null : () => Navigator.pop(dialogContext),
+                  child: Text('Cancel',
+                      style: GoogleFonts.inter(
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.color
+                              ?.withOpacity(0.6),
+                          fontWeight: FontWeight.w600)),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 24, vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                     elevation: 0,
                   ),
-                  onPressed: (!isNameValid || isSavingLocal) 
-                  ? null 
-                  : () async {
-                    setDialogState(() => isSavingLocal = true);
-                    final name = nameController.text.trim();
-                    final zone = zoneController.text.trim();
-                    final seats = int.tryParse(seatsController.text) ?? 4;
+                  onPressed: (!isNameValid || !isSeatValid || isSavingLocal)
+                      ? null
+                      : () async {
+                          setDialogState(() => isSavingLocal = true);
+                          final name = nameController.text.trim();
+                          final zone = zoneController.text.trim().isEmpty
+                              ? 'Main'
+                              : zoneController.text.trim();
+                          final seats = parsedSeats;
 
-                    final tableMap = {
-                      'name': name,
-                      'zone': zone,
-                      'seats': seats,
-                      'shape': selectedShape,
-                      'status': status,
-                      'branchIds': [branchId],
-                      'updatedAt': FieldValue.serverTimestamp(),
-                      if (!isEdit) 'createdAt': FieldValue.serverTimestamp(),
-                    };
+                          try {
+                            final branchRef = FirebaseFirestore.instance
+                                .collection('Branch')
+                                .doc(branchId);
+                            final targetId = isEdit
+                                ? existingTableId
+                                : 'T${DateTime.now().millisecondsSinceEpoch}';
 
-                    try {
-                      final branchRef = FirebaseFirestore.instance.collection('Branch').doc(branchId);
-                      final targetId = isEdit ? existingTableId : 'T${DateTime.now().millisecondsSinceEpoch}';
+                            if (targetId == null || targetId.trim().isEmpty) {
+                              throw Exception('Table ID is missing.');
+                            }
 
-                      if (targetId != null) {
-                        await branchRef.update({'Tables.$targetId': tableMap});
-                      }
+                            await FirebaseFirestore.instance
+                                .runTransaction((transaction) async {
+                              final branchSnap =
+                                  await transaction.get(branchRef);
+                              if (!branchSnap.exists) {
+                                throw Exception('Branch not found.');
+                              }
 
-                      if (context.mounted) {
-                        Navigator.pop(dialogContext);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(isEdit ? 'Table parameters updated' : 'New table registered successfully'),
-                            backgroundColor: Colors.green,
-                            behavior: SnackBarBehavior.floating,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                        );
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-                        setDialogState(() => isSavingLocal = false);
-                      }
-                    }
-                  },
-                  child: isSavingLocal 
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                    : Text(isEdit ? 'Save Changes' : 'Register Table', style: GoogleFonts.inter(fontWeight: FontWeight.bold)),
+                              final branchData = branchSnap.data() ?? {};
+                              final tables =
+                                  TableDataUtils.tablesFromBranch(branchData);
+                              final cleanTargetId = targetId.trim();
+                              final existing = TableDataUtils.tableMap(
+                                  tables[cleanTargetId]);
+
+                              if (isEdit && existing.isEmpty) {
+                                throw Exception(
+                                    'This table no longer exists. Refresh and try again.');
+                              }
+
+                              final normalizedName = name.toLowerCase();
+                              final duplicateName = tables.entries.any((entry) {
+                                if (entry.key == cleanTargetId) return false;
+                                final otherData =
+                                    TableDataUtils.tableMap(entry.value);
+                                return TableDataUtils.name(entry.key, otherData)
+                                        .trim()
+                                        .toLowerCase() ==
+                                    normalizedName;
+                              });
+                              if (duplicateName) {
+                                throw Exception(
+                                    'Another table already uses this name in this branch.');
+                              }
+
+                              final normalizedStatus =
+                                  TableDataUtils.normalizeStatus(status);
+                              if (TableDataUtils.hasActiveOrderReference(
+                                      existing) &&
+                                  normalizedStatus != 'occupied') {
+                                throw Exception(
+                                    'This table has an active order. Complete, cancel, or move the order before changing its status.');
+                              }
+
+                              final tableMap =
+                                  Map<String, dynamic>.from(existing)
+                                    ..addAll({
+                                      'name': name,
+                                      'zone': zone,
+                                      'floor': zone,
+                                      'seats': seats,
+                                      'capacity': seats,
+                                      'shape': TableDataUtils.normalizeShape(
+                                          selectedShape),
+                                      'status': normalizedStatus,
+                                      'branchIds': [branchId],
+                                      'updatedAt': FieldValue.serverTimestamp(),
+                                      if (!isEdit)
+                                        'createdAt':
+                                            FieldValue.serverTimestamp(),
+                                      if (!isEdit) 'qrSessionActive': false,
+                                    });
+
+                              final nextTables =
+                                  Map<String, dynamic>.from(tables)
+                                    ..[cleanTargetId] = tableMap;
+                              final updates = <String, dynamic>{
+                                'Tables': nextTables,
+                              };
+                              final legacyLowercaseTables =
+                                  branchData['tables'];
+                              if (legacyLowercaseTables is Map) {
+                                final cleanedLegacy = legacyLowercaseTables.map(
+                                    (key, value) =>
+                                        MapEntry(key.toString(), value));
+                                cleanedLegacy.remove(cleanTargetId);
+                                updates['tables'] = cleanedLegacy;
+                              }
+                              transaction.update(branchRef, updates);
+                            });
+
+                            if (context.mounted) {
+                              Navigator.pop(dialogContext);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(isEdit
+                                      ? 'Table parameters updated'
+                                      : 'New table registered successfully'),
+                                  backgroundColor: Colors.green,
+                                  behavior: SnackBarBehavior.floating,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10)),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              showAppErrorDialog(context, e);
+                              setDialogState(() => isSavingLocal = false);
+                            }
+                          }
+                        },
+                  child: isSavingLocal
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                              color: Colors.white, strokeWidth: 2))
+                      : Text(isEdit ? 'Save Changes' : 'Register Table',
+                          style:
+                              GoogleFonts.inter(fontWeight: FontWeight.bold)),
                 ),
               ],
             );
@@ -233,7 +398,8 @@ class TableDialogHelper {
     });
   }
 
-  static Widget _buildSectionHeader(String title, IconData icon, BuildContext context) {
+  static Widget _buildSectionHeader(
+      String title, IconData icon, BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
@@ -269,23 +435,39 @@ class TableDialogHelper {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color?.withOpacity(0.7))),
+        Text(label,
+            style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: theme.textTheme.bodySmall?.color?.withOpacity(0.7))),
         const SizedBox(height: 8),
         TextField(
           controller: controller,
           onChanged: onChanged,
           keyboardType: keyboardType,
-          style: GoogleFonts.inter(fontSize: 14, color: theme.textTheme.bodyLarge?.color),
+          style: GoogleFonts.inter(
+              fontSize: 14, color: theme.textTheme.bodyLarge?.color),
           decoration: InputDecoration(
             hintText: hint,
-            hintStyle: TextStyle(color: theme.textTheme.bodySmall?.color?.withOpacity(0.5)),
+            hintStyle: TextStyle(
+                color: theme.textTheme.bodySmall?.color?.withOpacity(0.5)),
             prefixIcon: Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
             filled: true,
-            fillColor: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey[50],
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: theme.dividerColor)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: theme.dividerColor)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2)),
+            fillColor: theme.brightness == Brightness.dark
+                ? Colors.white.withOpacity(0.02)
+                : Colors.grey[50],
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: theme.dividerColor)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: theme.dividerColor)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide:
+                    const BorderSide(color: Color(0xFF8AB4F8), width: 2)),
           ),
         ),
       ],
@@ -304,36 +486,58 @@ class TableDialogHelper {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color?.withOpacity(0.7))),
+        Text(label,
+            style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: theme.textTheme.bodySmall?.color?.withOpacity(0.7))),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: theme.brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.grey[50],
+            color: theme.brightness == Brightness.dark
+                ? Colors.white.withOpacity(0.02)
+                : Colors.grey[50],
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: theme.dividerColor),
           ),
           child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: value,
-              isExpanded: true,
-              dropdownColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-              icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF8AB4F8)),
-              style: GoogleFonts.inter(fontSize: 14, color: theme.textTheme.bodyLarge?.color),
-              items: items.map((item) {
-                return DropdownMenuItem<String>(
-                  value: item['value'],
-                  child: Row(
-                    children: [
-                      Icon(item['icon'], size: 18, color: theme.textTheme.bodySmall?.color?.withOpacity(0.6)),
-                      const SizedBox(width: 12),
-                      Text(item['label'], style: TextStyle(color: theme.textTheme.bodyLarge?.color)),
-                    ],
-                  ),
-                );
-              }).toList(),
-              onChanged: onChanged,
-            ),
+            child: Builder(builder: (context) {
+              final safeItems = SafeDropdown.uniqueItems<String>(
+                items.map((item) {
+                  return DropdownMenuItem<String>(
+                    value: item['value'],
+                    child: Row(
+                      children: [
+                        Icon(item['icon'],
+                            size: 18,
+                            color: theme.textTheme.bodySmall?.color
+                                ?.withOpacity(0.6)),
+                        const SizedBox(width: 12),
+                        Text(item['label'],
+                            style: TextStyle(
+                                color: theme.textTheme.bodyLarge?.color)),
+                      ],
+                    ),
+                  );
+                }),
+              );
+              final safeValue = SafeDropdown.value<String>(value, safeItems) ??
+                  SafeDropdown.fallbackValue(safeItems);
+              return DropdownButton<String>(
+                value: safeValue,
+                isExpanded: true,
+                dropdownColor: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded,
+                    color: Color(0xFF8AB4F8)),
+                style: GoogleFonts.inter(
+                    fontSize: 14, color: theme.textTheme.bodyLarge?.color),
+                items: safeItems,
+                onChanged: safeItems.isEmpty ? null : onChanged,
+              );
+            }),
           ),
         ),
       ],

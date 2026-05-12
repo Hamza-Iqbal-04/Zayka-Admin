@@ -31,18 +31,21 @@ class ComboMealsScreen extends StatelessWidget {
       query = query.where('branchIds', arrayContainsAny: effectiveBranchIds);
     }
 
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
-        title: const Text(
+        iconTheme: IconThemeData(color: colorScheme.primary),
+        title: Text(
           'Manage Combo Deals',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
+            color: colorScheme.primary,
             fontSize: 24,
           ),
         ),
@@ -53,10 +56,10 @@ class ComboMealsScreen extends StatelessWidget {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+                  color: colorScheme.primary.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
+                child: Icon(Icons.add, color: colorScheme.primary),
               ),
               onPressed: () {
                 Navigator.push(
@@ -85,21 +88,21 @@ class ComboMealsScreen extends StatelessWidget {
                   Icon(
                     Icons.fastfood_outlined,
                     size: 80,
-                    color: Colors.grey[400],
+                    color: theme.hintColor,
                   ),
                   const SizedBox(height: 16),
                   Text(
                     'No combo meals found',
                     style: TextStyle(
                       fontSize: 18,
-                      color: Colors.grey[600],
+                      color: theme.textTheme.bodyLarge?.color,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Create your first combo deal to boost sales',
-                    style: TextStyle(fontSize: 14, color: Colors.grey[500]),
+                    style: TextStyle(fontSize: 14, color: theme.hintColor),
                   ),
                 ],
               ),
@@ -152,12 +155,19 @@ class _ComboCard extends StatelessWidget {
       doc.data() as Map<String, dynamic>,
       doc.id,
     );
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textColor = theme.textTheme.bodyLarge?.color ?? colorScheme.onSurface;
+    final mutedColor =
+        theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.72) ??
+            theme.hintColor;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colorScheme.surface,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: theme.dividerColor),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
@@ -232,10 +242,10 @@ class _ComboCard extends StatelessWidget {
             // Title & Items count
             Text(
               combo.name,
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 18,
-                color: Colors.black87,
+                color: textColor,
               ),
             ),
             if (combo.nameAr != null && combo.nameAr!.isNotEmpty) ...[
@@ -246,18 +256,18 @@ class _ComboCard extends StatelessWidget {
                 style: TextStyle(
                   fontWeight: FontWeight.w500,
                   fontSize: 15,
-                  color: Colors.black54,
+                  color: mutedColor,
                 ),
               ),
             ],
             const SizedBox(height: 4),
             Text(
               '${combo.itemIds.length} items included',
-              style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+              style: TextStyle(fontSize: 13, color: mutedColor),
             ),
 
             const SizedBox(height: 12),
-            const Divider(height: 1),
+            Divider(height: 1, color: theme.dividerColor),
             const SizedBox(height: 12),
 
             // Pricing
@@ -270,16 +280,16 @@ class _ComboCard extends StatelessWidget {
                       'Combo Price',
                       style: TextStyle(
                         fontSize: 12,
-                        color: Colors.deepPurple[300],
+                        color: colorScheme.primary.withValues(alpha: 0.76),
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     Text(
                       CurrencyFormatter.format(combo.comboPrice),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 20,
-                        color: Color(0xFF8AB4F8),
+                        color: colorScheme.primary,
                       ),
                     ),
                   ],
@@ -290,14 +300,14 @@ class _ComboCard extends StatelessWidget {
                   children: [
                     Text(
                       'Original Value',
-                      style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                      style: TextStyle(fontSize: 12, color: mutedColor),
                     ),
                     Text(
                       CurrencyFormatter.format(combo.originalTotalPrice),
                       style: TextStyle(
                         fontWeight: FontWeight.w600,
                         fontSize: 16,
-                        color: Colors.grey[600],
+                        color: mutedColor,
                         decoration: TextDecoration.lineThrough,
                       ),
                     ),
@@ -620,7 +630,9 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
   }
 
   Future<void> _selectDateTime(BuildContext context, bool isStart) async {
-    final DateTime initialDate = (isStart ? _startDate : _endDate) ?? DateTime.now();
+    final DateTime initialDate =
+        (isStart ? _startDate : _endDate) ?? DateTime.now();
+    final theme = Theme.of(context);
     final DateTime? pickedDate = await showDatePicker(
       context: context,
       initialDate: initialDate,
@@ -628,11 +640,12 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
       lastDate: DateTime(2030),
       builder: (context, child) {
         return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(
-              primary: Color(0xFF8AB4F8),
-              onPrimary: Colors.white,
-              onSurface: Colors.black,
+          data: theme.copyWith(
+            colorScheme: theme.colorScheme.copyWith(
+              primary: theme.colorScheme.primary,
+              onPrimary: theme.colorScheme.onPrimary,
+              surface: theme.colorScheme.surface,
+              onSurface: theme.textTheme.bodyLarge?.color,
             ),
           ),
           child: child!,
@@ -641,16 +654,18 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
     );
 
     if (pickedDate != null) {
+      if (!mounted) return;
       final TimeOfDay? pickedTime = await showTimePicker(
         context: context,
         initialTime: TimeOfDay.fromDateTime(initialDate),
         builder: (context, child) {
           return Theme(
-            data: Theme.of(context).copyWith(
-              colorScheme: const ColorScheme.light(
-                primary: Color(0xFF8AB4F8),
-                onPrimary: Colors.white,
-                onSurface: Colors.black,
+            data: theme.copyWith(
+              colorScheme: theme.colorScheme.copyWith(
+                primary: theme.colorScheme.primary,
+                onPrimary: theme.colorScheme.onPrimary,
+                surface: theme.colorScheme.surface,
+                onSurface: theme.textTheme.bodyLarge?.color,
               ),
             ),
             child: child!,
@@ -659,6 +674,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
       );
 
       if (pickedTime != null) {
+        if (!mounted) return;
         setState(() {
           final newDateTime = DateTime(
             pickedDate.year,
@@ -677,10 +693,12 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
     }
   }
 
-  Widget _buildDateTimePickerField(String label, DateTime? value, bool isStart) {
+  Widget _buildDateTimePickerField(
+      String label, DateTime? value, bool isStart) {
     final val = value ?? DateTime.now();
     final String formattedDate =
         '${val.day}/${val.month}/${val.year} ${val.hour.toString().padLeft(2, '0')}:${val.minute.toString().padLeft(2, '0')}';
+    final theme = Theme.of(context);
 
     return InkWell(
       onTap: () => _selectDateTime(context, isStart),
@@ -688,9 +706,9 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.grey[300]!),
+          border: Border.all(color: theme.dividerColor),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -698,7 +716,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
             Text(
               label,
               style: TextStyle(
-                color: Colors.grey[600],
+                color: theme.hintColor,
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
               ),
@@ -709,15 +727,18 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                 Icon(
                   isStart ? Icons.calendar_today : Icons.event,
                   size: 16,
-                  color: const Color(0xFF8AB4F8),
+                  color: theme.colorScheme.primary,
                 ),
                 const SizedBox(width: 8),
                 Text(
                   value != null ? formattedDate : 'Select Date & Time',
                   style: TextStyle(
                     fontSize: 14,
-                    fontWeight: value != null ? FontWeight.w500 : FontWeight.normal,
-                    color: value != null ? Colors.black87 : Colors.grey[400],
+                    fontWeight:
+                        value != null ? FontWeight.w500 : FontWeight.normal,
+                    color: value != null
+                        ? theme.textTheme.bodyLarge?.color
+                        : theme.hintColor,
                   ),
                 ),
               ],
@@ -735,13 +756,15 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
+        final theme = Theme.of(context);
         return StatefulBuilder(
           builder: (context, setModalState) {
             return Container(
               height: MediaQuery.of(context).size.height * 0.8,
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(20)),
               ),
               child: Column(
                 children: [
@@ -750,11 +773,12 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
+                        Text(
                           'Select Items',
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
+                            color: theme.textTheme.bodyLarge?.color,
                           ),
                         ),
                         IconButton(
@@ -764,7 +788,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                       ],
                     ),
                   ),
-                  const Divider(),
+                  Divider(color: theme.dividerColor),
                   Expanded(
                     child: ListView.builder(
                       itemCount: _menuItemsCache.length,
@@ -779,7 +803,10 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
 
                         return CheckboxListTile(
                           title: Text(name),
-                          subtitle: Text('QAR $price'),
+                          subtitle: Text(
+                            'QAR $price',
+                            style: TextStyle(color: theme.hintColor),
+                          ),
                           value: isSelected,
                           onChanged: (bool? val) {
                             setModalState(() {
@@ -814,18 +841,19 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
   }
 
   Widget _sectionHeader(String title, IconData icon) {
+    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16, top: 8),
       child: Row(
         children: [
-          Icon(icon, size: 20, color: const Color(0xFF8AB4F8)),
+          Icon(icon, size: 20, color: theme.colorScheme.primary),
           const SizedBox(width: 8),
           Text(
             title,
             style: GoogleFonts.outfit(
               fontSize: 18,
               fontWeight: FontWeight.bold,
-              color: Colors.black87,
+              color: theme.textTheme.bodyLarge?.color,
             ),
           ),
         ],
@@ -843,30 +871,35 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
     TextDirection? textDirection,
     String? Function(String?)? validator,
   }) {
+    final theme = Theme.of(context);
     return TextFormField(
       controller: controller,
       maxLines: maxLines,
       keyboardType: keyboardType,
       textDirection: textDirection,
-      style: GoogleFonts.inter(fontSize: 14),
+      style: GoogleFonts.inter(
+        fontSize: 14,
+        color: theme.textTheme.bodyLarge?.color,
+      ),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
         prefixIcon: icon != null ? Icon(icon, size: 20) : null,
         filled: true,
-        fillColor: Colors.white,
-        labelStyle: GoogleFonts.inter(fontSize: 14, color: Colors.grey[600]),
+        fillColor: theme.colorScheme.surface,
+        labelStyle: GoogleFonts.inter(fontSize: 14, color: theme.hintColor),
+        hintStyle: GoogleFonts.inter(fontSize: 14, color: theme.hintColor),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey[300]!),
+          borderSide: BorderSide(color: theme.dividerColor),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey[200]!),
+          borderSide: BorderSide(color: theme.dividerColor),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2),
+          borderSide: BorderSide(color: theme.colorScheme.primary, width: 2),
         ),
       ),
       validator: validator,
@@ -875,20 +908,22 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
         title: Text(
           widget.docId == null ? 'Create Combo' : 'Edit Combo',
           style: GoogleFonts.outfit(
-            color: Colors.black87,
+            color: theme.textTheme.bodyLarge?.color,
             fontWeight: FontWeight.bold,
           ),
         ),
-        iconTheme: const IconThemeData(color: Colors.black87),
+        iconTheme: IconThemeData(color: theme.textTheme.bodyLarge?.color),
         actions: [
           if (_isLoading)
             const Padding(
@@ -984,8 +1019,8 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                       else
                         Container(
                           decoration: BoxDecoration(
-                            color: Colors.white,
-                            border: Border.all(color: Colors.grey[200]!),
+                            color: colorScheme.surface,
+                            border: Border.all(color: theme.dividerColor),
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Column(
@@ -993,8 +1028,12 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                               final item = _menuItemsCache[id];
                               if (item == null) {
                                 return ListTile(
-                                  leading: const Icon(Icons.error, color: Colors.red),
-                                  title: Text('Deleted Item', style: GoogleFonts.inter(color: Colors.red, fontWeight: FontWeight.w500)),
+                                  leading: const Icon(Icons.error,
+                                      color: Colors.red),
+                                  title: Text('Deleted Item',
+                                      style: GoogleFonts.inter(
+                                          color: Colors.red,
+                                          fontWeight: FontWeight.w500)),
                                   trailing: IconButton(
                                     icon: const Icon(Icons.close),
                                     onPressed: () {
@@ -1010,13 +1049,31 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                                 leading: ClipRRect(
                                   borderRadius: BorderRadius.circular(6),
                                   child: item['imageUrl'] != null
-                                      ? Image.network(item['imageUrl'], width: 40, height: 40, fit: BoxFit.cover)
-                                      : Container(width: 40, height: 40, color: Colors.grey[100], child: const Icon(Icons.fastfood, size: 20)),
+                                      ? Image.network(item['imageUrl'],
+                                          width: 40,
+                                          height: 40,
+                                          fit: BoxFit.cover)
+                                      : Container(
+                                          width: 40,
+                                          height: 40,
+                                          color: colorScheme
+                                              .surfaceContainerHighest,
+                                          child: const Icon(Icons.fastfood,
+                                              size: 20),
+                                        ),
                                 ),
-                                title: Text(item['name'], style: GoogleFonts.inter(fontWeight: FontWeight.w500, fontSize: 14)),
-                                subtitle: Text('QAR ${item['price']}', style: GoogleFonts.inter(fontSize: 12)),
+                                title: Text(item['name'],
+                                    style: GoogleFonts.inter(
+                                        fontWeight: FontWeight.w500,
+                                        fontSize: 14,
+                                        color:
+                                            theme.textTheme.bodyLarge?.color)),
+                                subtitle: Text('QAR ${item['price']}',
+                                    style: GoogleFonts.inter(
+                                        fontSize: 12, color: theme.hintColor)),
                                 trailing: IconButton(
-                                  icon: const Icon(Icons.remove_circle_outline, color: Colors.redAccent, size: 20),
+                                  icon: const Icon(Icons.remove_circle_outline,
+                                      color: Colors.redAccent, size: 20),
                                   onPressed: () {
                                     setState(() {
                                       _selectedItemIds.remove(id);
@@ -1046,7 +1103,8 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                           child: Center(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 800),
-                              child: Form(key: _formKey, child: buildMainContent()),
+                              child: Form(
+                                  key: _formKey, child: buildMainContent()),
                             ),
                           ),
                         ),
@@ -1055,9 +1113,15 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
                         width: 380,
                         height: double.infinity,
                         decoration: BoxDecoration(
-                          color: Colors.white,
-                          border: Border(left: BorderSide(color: Colors.grey.shade200)),
-                          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(-4, 0))],
+                          color: colorScheme.surface,
+                          border: Border(
+                              left: BorderSide(color: theme.dividerColor)),
+                          boxShadow: [
+                            BoxShadow(
+                                color: Colors.black.withOpacity(0.02),
+                                blurRadius: 10,
+                                offset: const Offset(-4, 0))
+                          ],
                         ),
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.all(24),
@@ -1083,32 +1147,42 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
   }
 
   Widget _buildSettingsAndActions() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // Status Card
         Card(
           elevation: 0,
-          color: Colors.white,
+          color: colorScheme.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.grey[200]!),
+            side: BorderSide(color: theme.dividerColor),
           ),
           child: SwitchListTile(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Text('Combo Active', style: GoogleFonts.inter(fontWeight: FontWeight.bold)),
-            subtitle: Text('Visible to customers', style: GoogleFonts.inter(fontSize: 12)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text('Combo Active',
+                style: GoogleFonts.inter(
+                    fontWeight: FontWeight.bold,
+                    color: theme.textTheme.bodyLarge?.color)),
+            subtitle: Text('Visible to customers',
+                style: GoogleFonts.inter(fontSize: 12, color: theme.hintColor)),
             value: _isActive,
             onChanged: (v) => setState(() => _isActive = v),
             secondary: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: _isActive ? Colors.green.withValues(alpha: 0.1) : Colors.red.withValues(alpha: 0.1),
+                color: _isActive
+                    ? Colors.green.withValues(alpha: 0.1)
+                    : Colors.red.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Icon(_isActive ? Icons.check_circle : Icons.cancel, color: _isActive ? Colors.green : Colors.red, size: 20),
+              child: Icon(_isActive ? Icons.check_circle : Icons.cancel,
+                  color: _isActive ? Colors.green : Colors.red, size: 20),
             ),
-            activeColor: Theme.of(context).colorScheme.primary,
+            activeColor: colorScheme.primary,
           ),
         ),
         const SizedBox(height: 24),
@@ -1117,14 +1191,22 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Applicable Branches', style: GoogleFonts.outfit(fontSize: 14, fontWeight: FontWeight.bold)),
+            Text('Applicable Branches',
+                style: GoogleFonts.outfit(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: theme.textTheme.bodyLarge?.color)),
             TextButton(
               onPressed: () async {
                 final branches = await showDialog<List<String>>(
                   context: context,
-                  builder: (context) => BranchSelectorDialog(initialSelectedBranchIds: _selectedBranchIds, isMultiSelect: true),
+                  builder: (context) => BranchSelectorDialog(
+                      initialSelectedBranchIds: _selectedBranchIds,
+                      isMultiSelect: true),
                 );
-                if (branches != null) setState(() => _selectedBranchIds = branches);
+                if (branches != null) {
+                  setState(() => _selectedBranchIds = branches);
+                }
               },
               child: const Text('Select'),
             ),
@@ -1133,28 +1215,51 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
         if (_selectedBranchIds.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text('Selection Required *', style: GoogleFonts.inter(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold)),
+            child: Text('Selection Required *',
+                style: GoogleFonts.inter(
+                    color: Colors.red,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold)),
           )
         else
           Wrap(
             spacing: 8,
             runSpacing: 4,
-            children: _selectedBranchIds.map((id) => Chip(
-              label: Text(id, style: TextStyle(fontSize: 10)),
-              onDeleted: () => setState(() => _selectedBranchIds.remove(id)),
-            )).toList(),
+            children: _selectedBranchIds
+                .map((id) => Chip(
+                      backgroundColor: colorScheme.surface,
+                      side: BorderSide(color: theme.dividerColor),
+                      label: Text(id,
+                          style: TextStyle(
+                              fontSize: 10,
+                              color: theme.textTheme.bodyMedium?.color)),
+                      onDeleted: () =>
+                          setState(() => _selectedBranchIds.remove(id)),
+                    ))
+                .toList(),
           ),
         const SizedBox(height: 24),
 
         _sectionHeader('Pricing', Icons.payments_outlined),
         Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: Colors.grey[50], borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey[200]!)),
+          decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.dividerColor)),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Original Total', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 12, fontWeight: FontWeight.w600)),
-              Text(CurrencyFormatter.format(_calculatedOriginalPrice), style: GoogleFonts.outfit(fontSize: 16, fontWeight: FontWeight.bold)),
+              Text('Original Total',
+                  style: GoogleFonts.inter(
+                      color: theme.hintColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
+              Text(CurrencyFormatter.format(_calculatedOriginalPrice),
+                  style: GoogleFonts.outfit(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: theme.textTheme.bodyLarge?.color)),
             ],
           ),
         ),
@@ -1179,14 +1284,20 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
         _sectionHeader('Time Limits', Icons.schedule),
         Card(
           elevation: 0,
-          color: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: Colors.grey[200]!)),
+          color: colorScheme.surface,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.dividerColor)),
           child: Column(
             children: [
               SwitchListTile(
-                title: Text('Limited Time', style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13)),
+                title: Text('Limited Time',
+                    style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        color: theme.textTheme.bodyLarge?.color)),
                 value: _isLimitedTime,
-                activeColor: Theme.of(context).colorScheme.primary,
+                activeColor: colorScheme.primary,
                 onChanged: (v) => setState(() => _isLimitedTime = v),
               ),
               if (_isLimitedTime)
@@ -1213,9 +1324,17 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
               backgroundColor: const Color(0xFF8AB4F8),
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
-            child: _isLoading ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Text('Save Combo Meal', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: _isLoading
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                        color: Colors.white, strokeWidth: 2))
+                : const Text('Save Combo Meal',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ),
       ],

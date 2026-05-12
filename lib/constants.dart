@@ -9,7 +9,10 @@ class AppConstants {
   static const String collectionMenuItems = 'menu_items';
   static const String collectionMenuCategories = 'menu_categories';
   static const String collectionCoupons = 'coupons';
+  static const String collectionMarketingCampaigns = 'marketing_campaigns';
   static const String collectionTimingTemplates = 'timingTemplates';
+  static const String collectionAggregators = 'aggregators';
+  static const String collectionAppNotifications = 'app_notifications';
 
   // --- New Collections (System 1-4) ---
   static const String collectionIngredients = 'ingredients';
@@ -18,9 +21,10 @@ class AppConstants {
   static const String collectionPurchaseOrders = 'purchase_orders';
   static const String collectionWasteEntries = 'waste_entries';
   static const String collectionStockMovements = 'stock_movements';
-  static const String collectionIngredientUsageHistory = 'ingredient_usage_history';
+  static const String collectionIngredientUsageHistory =
+      'ingredient_usage_history';
   static const String collectionStocktakes = 'stocktakes';
-  
+
   // --- Expense Management ---
   static const String collectionExpenses = 'expenses';
   static const String collectionExpenseSummaries = 'expense_summaries';
@@ -103,8 +107,6 @@ class AppConstants {
   static bool isTerminalStatus(String? status) {
     final normalized = normalizeStatus(status);
     return terminalStatuses.contains(normalized) ||
-        normalized.toLowerCase() == 'pickedup' ||
-        normalized == statusPickedUp ||
         normalized == statusPaid ||
         normalized == statusCollected;
   }
@@ -440,4 +442,3 @@ class OrderNumberHelper {
         dailyOrderNumber.toString().trim().isEmpty;
   }
 }
-

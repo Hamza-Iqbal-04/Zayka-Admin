@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/timings/TimingKpiRow.dart';
 import '../../Widgets/timings/KitchenLoadCard.dart';
 import '../../Widgets/timings/HolidayClosuresCard.dart';
@@ -15,6 +17,7 @@ import '../../Models/timing_template.dart';
 import '../../services/templates/timing_template_service.dart';
 import '../operations/TimingTemplatesManagement.dart';
 import '../../constants.dart';
+import '../../Widgets/SafeDropdown.dart';
 
 class RestaurantTimingScreenLarge extends StatefulWidget {
   final String branchId;
@@ -30,6 +33,7 @@ class _RestaurantTimingScreenLargeState
     extends State<RestaurantTimingScreenLarge> {
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isTogglingRushMode = false;
   late String _currentBranchId;
   Map<String, dynamic> _branchData = {};
   StreamSubscription<DocumentSnapshot>? _subscription;
@@ -156,8 +160,9 @@ class _RestaurantTimingScreenLargeState
     } catch (e) {
       if (mounted) {
         Navigator.pop(context); // Close loading dialog
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to apply template: $e')),
+        showAppErrorDialog(
+          context,
+          Exception('Failed to apply template: $e'),
         );
       }
     }
@@ -168,6 +173,11 @@ class _RestaurantTimingScreenLargeState
     Color backgroundColor = Colors.black87,
   }) {
     if (!mounted) {
+      return;
+    }
+
+    if (backgroundColor != Colors.green) {
+      showAppErrorDialog(context, Exception(message));
       return;
     }
 
@@ -339,7 +349,7 @@ class _RestaurantTimingScreenLargeState
         : <String, dynamic>{
             'name': '',
             'date': Timestamp.fromDate(
-              DateTime.now().add(const Duration(days: 7)),
+              TimeUtils.nowQatar().add(const Duration(days: 7)),
             ),
             'type': 'Fully Closed',
           };
@@ -366,9 +376,14 @@ class _RestaurantTimingScreenLargeState
       ...result,
       'name': normalizedName,
     };
-    final normalizedDate = normalizedHoliday['date'] is Timestamp
-        ? (normalizedHoliday['date'] as Timestamp).toDate()
-        : normalizedHoliday['date'] as DateTime;
+    final normalizedDate = _safeDate(normalizedHoliday['date']);
+    if (normalizedDate == null) {
+      _showSnackBar(
+        'Holiday date is invalid.',
+        backgroundColor: Colors.red,
+      );
+      return;
+    }
 
     final hasDuplicate = holidays.asMap().entries.any((entry) {
       if (index != null && entry.key == index) {
@@ -376,9 +391,8 @@ class _RestaurantTimingScreenLargeState
       }
 
       final existing = entry.value;
-      final existingDate = existing['date'] is Timestamp
-          ? (existing['date'] as Timestamp).toDate()
-          : existing['date'] as DateTime;
+      final existingDate = _safeDate(existing['date']);
+      if (existingDate == null) return false;
 
       return existingDate.year == normalizedDate.year &&
           existingDate.month == normalizedDate.month &&
@@ -668,6 +682,7 @@ class _RestaurantTimingScreenLargeState
                         rushModeOverride:
                             _branchData['rushModeEnabled'] ?? false,
                         onRushModeChanged: (v) => _toggleRushMode(v),
+                        isTogglingRushMode: _isTogglingRushMode,
                         throttleRules: List<Map<String, dynamic>>.from(
                             _branchData['throttleRules'] ?? []),
                         onAddRule: () => _showThrottleRuleDialog(),
@@ -973,13 +988,21 @@ class _RestaurantTimingScreenLargeState
     return status;
   }
 
+  DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
+    if (value is DateTime) return TimeUtils.getRestaurantTime(value);
+    if (value is String) {
+      final parsed = DateTime.tryParse(value);
+      return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+    }
+    return null;
+  }
+
   List<Map<String, dynamic>> _prepareHolidayData() {
     final raw = _branchData['holidayClosures'] as List? ?? [];
     return raw.map((h) {
       final map = Map<String, dynamic>.from(h);
-      if (map['date'] is Timestamp) {
-        map['date'] = (map['date'] as Timestamp).toDate();
-      }
+      map['date'] = _safeDate(map['date']) ?? TimeUtils.nowQatar();
       return map;
     }).toList();
   }
@@ -1076,8 +1099,25 @@ class _RestaurantTimingScreenLargeState
   }
 
   Future<void> _toggleRushMode(bool value) async {
-    // Optimistic UI update
+    // Guard: prevent double-tap
+    if (_isTogglingRushMode) return;
+
+    // Guard: ensure branch is selected
+    if (_currentBranchId.isEmpty) {
+      _showSnackBar('Please select a branch first.',
+          backgroundColor: Colors.orange);
+      return;
+    }
+
+    // Guard: ensure branch data is loaded
+    if (_branchData.isEmpty) {
+      _showSnackBar('Branch data not loaded yet.',
+          backgroundColor: Colors.orange);
+      return;
+    }
+
     setState(() {
+      _isTogglingRushMode = true;
       _branchData['rushModeEnabled'] = value;
     });
     try {
@@ -1088,8 +1128,14 @@ class _RestaurantTimingScreenLargeState
         setState(() {
           _branchData['rushModeEnabled'] = !value;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to toggle rush mode: $e')));
+        showAppErrorDialog(
+          context,
+          Exception('Failed to toggle rush mode: $e'),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isTogglingRushMode = false);
       }
     }
   }
@@ -1152,6 +1198,22 @@ class _RestaurantTimingScreenLargeState
       Color glassBorder,
       bool isDark,
       Color primary) {
+    final branchIds = userScope.branchIds.toSet().toList();
+    final safeCurrentBranchId = branchIds.contains(_currentBranchId)
+        ? _currentBranchId
+        : (branchIds.isNotEmpty ? branchIds.first : null);
+    if (safeCurrentBranchId != null &&
+        safeCurrentBranchId != _currentBranchId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || safeCurrentBranchId == _currentBranchId) return;
+        setState(() {
+          _currentBranchId = safeCurrentBranchId;
+          _isLoading = true;
+        });
+        _startSubscription();
+      });
+    }
+
     return Container(
       height: 40,
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1162,7 +1224,7 @@ class _RestaurantTimingScreenLargeState
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
-          value: _currentBranchId,
+          value: safeCurrentBranchId,
           icon: Icon(Icons.keyboard_arrow_down, color: primary),
           style: TextStyle(
               color: primary, fontWeight: FontWeight.bold, fontSize: 13),
@@ -1175,7 +1237,7 @@ class _RestaurantTimingScreenLargeState
               _startSubscription();
             }
           },
-          items: userScope.branchIds.map<DropdownMenuItem<String>>((String id) {
+          items: branchIds.map<DropdownMenuItem<String>>((String id) {
             return DropdownMenuItem<String>(
               value: id,
               child: Text(
@@ -1432,9 +1494,12 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   void initState() {
     super.initState();
     _name = widget.initialData['name'] ?? '';
-    _date = widget.initialData['date'] is DateTime
-        ? widget.initialData['date']
-        : (widget.initialData['date'] as Timestamp).toDate();
+    final rawDate = widget.initialData['date'];
+    _date = rawDate is DateTime
+        ? TimeUtils.getRestaurantTime(rawDate)
+        : rawDate is Timestamp
+            ? TimeUtils.getRestaurantTime(rawDate.toDate())
+            : TimeUtils.nowQatar();
     _type = widget.initialData['type'] ?? 'Fully Closed';
     final initialSlots = List<Map<String, dynamic>>.from(
         widget.initialData['slots'] ?? const []);
@@ -1671,8 +1736,8 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
             final picked = await showDatePicker(
               context: context,
               initialDate: value,
-              firstDate: DateTime.now(),
-              lastDate: DateTime.now().add(const Duration(days: 365)),
+              firstDate: TimeUtils.nowQatar(),
+              lastDate: TimeUtils.nowQatar().add(const Duration(days: 365)),
               builder: (context, child) {
                 return Theme(
                   data: Theme.of(context).copyWith(
@@ -1718,6 +1783,16 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
   Widget _buildDropdown(String label, String value, List<String> options,
       ValueChanged<String?> onChanged, Color innerBoxBg, Color glassBorder) {
     final theme = Theme.of(context);
+    final safeItems = SafeDropdown.uniqueItems<String>(
+      options.map((o) => DropdownMenuItem(
+          value: o,
+          child: Text(o,
+              style: TextStyle(
+                  color: theme.textTheme.bodyLarge?.color,
+                  fontWeight: FontWeight.bold)))),
+    );
+    final safeValue = SafeDropdown.value<String>(value, safeItems) ??
+        SafeDropdown.fallbackValue(safeItems);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1735,18 +1810,11 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
               border: Border.all(color: glassBorder)),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
-              value: value,
+              value: safeValue,
               isExpanded: true,
               dropdownColor: theme.cardColor,
-              items: options
-                  .map((o) => DropdownMenuItem(
-                      value: o,
-                      child: Text(o,
-                          style: TextStyle(
-                              color: theme.textTheme.bodyLarge?.color,
-                              fontWeight: FontWeight.bold))))
-                  .toList(),
-              onChanged: onChanged,
+              items: safeItems,
+              onChanged: safeItems.isEmpty ? null : onChanged,
             ),
           ),
         ),

@@ -13,7 +13,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   static const Duration _closingWarningThreshold = Duration(minutes: 30);
   static const Duration _closingPopupThreshold = Duration(minutes: 2);
 
-  bool _isActive = true;  // Lifecycle tracking
+  bool _isActive = true; // Lifecycle tracking
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   StreamSubscription<DocumentSnapshot>? _branchSubscription;
@@ -89,6 +89,24 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     super.dispose();
   }
 
+  void resetForLogout() {
+    WidgetsBinding.instance.removeObserver(this);
+    _branchSubscription?.cancel();
+    _branchSubscription = null;
+    _timer?.cancel();
+    _timer = null;
+    _restaurantId = null;
+    _restaurantName = null;
+    _workingHours = {};
+    _timezone = 'UTC';
+    _isManualOpen = false;
+    _isScheduleOpen = false;
+    _isLoading = false;
+    _timeUntilClose = null;
+    _lastPopupShownTime = null;
+    notifyListeners();
+  }
+
   void _startListeningToRestaurantStatus() {
     if (_restaurantId == null) return;
     _isLoading = true;
@@ -151,7 +169,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         _timeUntilClose = null;
         notifyListeners();
       }
-
     } catch (e) {
       debugPrint("⚠️ Schedule Error: $e");
       if (!_isScheduleOpen) {
@@ -172,8 +189,11 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
 
       final List slots = dayData['slots'] ?? [];
       for (var slot in slots) {
-        final times = _parseSlotTimes(now, checkDate, slot['open'], slot['close']);
-        if (times != null && now.isAfter(times['open']!) && now.isBefore(times['close']!)) {
+        final times =
+            _parseSlotTimes(now, checkDate, slot['open'], slot['close']);
+        if (times != null &&
+            now.isAfter(times['open']!) &&
+            now.isBefore(times['close']!)) {
           closingTime = times['close'];
           break;
         }
@@ -201,7 +221,9 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       }
 
       // Trigger Popup (Show if within popup threshold)
-      if (difference <= _closingPopupThreshold && difference.inSeconds > 0 && _lastPopupShownTime != closingTime) {
+      if (difference <= _closingPopupThreshold &&
+          difference.inSeconds > 0 &&
+          _lastPopupShownTime != closingTime) {
         _lastPopupShownTime = closingTime;
         _closingPopupController.add(true);
       }
@@ -217,23 +239,30 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     if (slots.isEmpty) return false;
 
     for (var slot in slots) {
-      final times = _parseSlotTimes(now, checkDate, slot['open'], slot['close']);
-      if (times != null && now.isAfter(times['open']!) && now.isBefore(times['close']!)) {
+      final times =
+          _parseSlotTimes(now, checkDate, slot['open'], slot['close']);
+      if (times != null &&
+          now.isAfter(times['open']!) &&
+          now.isBefore(times['close']!)) {
         return true;
       }
     }
     return false;
   }
 
-  Map<String, tz.TZDateTime>? _parseSlotTimes(tz.TZDateTime now, tz.TZDateTime refDate, String openStr, String closeStr) {
+  Map<String, tz.TZDateTime>? _parseSlotTimes(tz.TZDateTime now,
+      tz.TZDateTime refDate, String openStr, String closeStr) {
     try {
       final openParts = openStr.split(':').map(int.parse).toList();
-      final openTime = tz.TZDateTime(now.location, refDate.year, refDate.month, refDate.day, openParts[0], openParts[1]);
+      final openTime = tz.TZDateTime(now.location, refDate.year, refDate.month,
+          refDate.day, openParts[0], openParts[1]);
 
       final closeParts = closeStr.split(':').map(int.parse).toList();
-      var closeTime = tz.TZDateTime(now.location, refDate.year, refDate.month, refDate.day, closeParts[0], closeParts[1]);
+      var closeTime = tz.TZDateTime(now.location, refDate.year, refDate.month,
+          refDate.day, closeParts[0], closeParts[1]);
 
-      if (closeTime.isBefore(openTime) || closeTime.isAtSameMomentAs(openTime)) {
+      if (closeTime.isBefore(openTime) ||
+          closeTime.isAtSameMomentAs(openTime)) {
         closeTime = closeTime.add(const Duration(days: 1));
       }
       return {'open': openTime, 'close': closeTime};
@@ -243,7 +272,15 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   String _getDayName(int weekday) {
-    const days = {1: 'monday', 2: 'tuesday', 3: 'wednesday', 4: 'thursday', 5: 'friday', 6: 'saturday', 7: 'sunday'};
+    const days = {
+      1: 'monday',
+      2: 'tuesday',
+      3: 'wednesday',
+      4: 'thursday',
+      5: 'friday',
+      6: 'saturday',
+      7: 'sunday'
+    };
     return days[weekday] ?? 'monday';
   }
 
@@ -265,7 +302,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       // - If schedule says OPEN and user is closing → set manuallyClosed
       // - If schedule says CLOSED and user is opening → set manuallyOpened
       // - If schedule says CLOSED and user is closing → no flags needed (following schedule)
-      
+
       Map<String, dynamic> updateData = {
         'isOpen': newStatus,
         'lastStatusUpdate': FieldValue.serverTimestamp(),
@@ -295,10 +332,13 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         }
       }
 
-      await _db.collection(AppConstants.collectionBranch).doc(_restaurantId!).set(
-        updateData, 
-        SetOptions(merge: true),
-      );
+      await _db
+          .collection(AppConstants.collectionBranch)
+          .doc(_restaurantId!)
+          .set(
+            updateData,
+            SetOptions(merge: true),
+          );
 
       _isManualOpen = newStatus;
     } catch (e) {
@@ -316,7 +356,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   /// - 'isScheduleOpen': bool - whether the branch is within schedule hours
   /// - 'isManuallyOverridden': bool - whether the status is manually overridden
   /// - 'currentIsOpen': bool - the current isOpen status
-  static Future<Map<String, dynamic>> checkBranchScheduleStatus(String branchId) async {
+  static Future<Map<String, dynamic>> checkBranchScheduleStatus(
+      String branchId) async {
     try {
       final doc = await FirebaseFirestore.instance
           .collection(AppConstants.collectionBranch)
@@ -335,7 +376,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       final data = doc.data()!;
       final currentIsOpen = data['isOpen'] ?? false;
       final timezone = data['timezone'] ?? 'UTC';
-      final workingHours = Map<String, dynamic>.from(data['workingHours'] ?? {});
+      final workingHours =
+          Map<String, dynamic>.from(data['workingHours'] ?? {});
 
       // If no working hours configured, consider schedule as "always open"
       if (workingHours.isEmpty) {
@@ -351,8 +393,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       final location = tz.getLocation(timezone);
       final now = tz.TZDateTime.now(location);
 
-      bool isScheduleOpen = _checkDayScheduleStatic(now, 0, workingHours) || 
-                            _checkDayScheduleStatic(now, -1, workingHours);
+      bool isScheduleOpen = _checkDayScheduleStatic(now, 0, workingHours) ||
+          _checkDayScheduleStatic(now, -1, workingHours);
 
       // Determine if manually overridden
       bool isManuallyOverridden = false;
@@ -379,14 +421,23 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   /// Static version of schedule check for a specific day
-  static bool _checkDayScheduleStatic(tz.TZDateTime now, int dayOffset, Map<String, dynamic> workingHours) {
+  static bool _checkDayScheduleStatic(
+      tz.TZDateTime now, int dayOffset, Map<String, dynamic> workingHours) {
     final checkDate = now.add(Duration(days: dayOffset));
-    const days = {1: 'monday', 2: 'tuesday', 3: 'wednesday', 4: 'thursday', 5: 'friday', 6: 'saturday', 7: 'sunday'};
+    const days = {
+      1: 'monday',
+      2: 'tuesday',
+      3: 'wednesday',
+      4: 'thursday',
+      5: 'friday',
+      6: 'saturday',
+      7: 'sunday'
+    };
     final dayName = days[checkDate.weekday] ?? 'monday';
-    
+
     final dayData = workingHours[dayName];
     if (dayData == null || dayData['isOpen'] != true) return false;
-    
+
     final List slots = dayData['slots'] ?? [];
     if (slots.isEmpty) return false;
 
@@ -399,11 +450,14 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         final openParts = openStr.split(':').map(int.parse).toList();
         final closeParts = closeStr.split(':').map(int.parse).toList();
 
-        final openTime = tz.TZDateTime(now.location, checkDate.year, checkDate.month, checkDate.day, openParts[0], openParts[1]);
-        var closeTime = tz.TZDateTime(now.location, checkDate.year, checkDate.month, checkDate.day, closeParts[0], closeParts[1]);
+        final openTime = tz.TZDateTime(now.location, checkDate.year,
+            checkDate.month, checkDate.day, openParts[0], openParts[1]);
+        var closeTime = tz.TZDateTime(now.location, checkDate.year,
+            checkDate.month, checkDate.day, closeParts[0], closeParts[1]);
 
         // Handle overnight shifts (e.g., 22:00 - 02:00)
-        if (closeTime.isBefore(openTime) || closeTime.isAtSameMomentAs(openTime)) {
+        if (closeTime.isBefore(openTime) ||
+            closeTime.isAtSameMomentAs(openTime)) {
           closeTime = closeTime.add(const Duration(days: 1));
         }
 
@@ -418,7 +472,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   /// Static helper to build the correct update data for toggling branch status
-  static Map<String, dynamic> buildStatusUpdateData(bool newStatus, bool isScheduleOpen) {
+  static Map<String, dynamic> buildStatusUpdateData(
+      bool newStatus, bool isScheduleOpen) {
     Map<String, dynamic> updateData = {
       'isOpen': newStatus,
       'lastStatusUpdate': FieldValue.serverTimestamp(),

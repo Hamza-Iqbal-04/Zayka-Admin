@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../services/core/dashboard_theme_service.dart';
+import '../../theme/app_theme_tokens.dart';
 // UserScopeService
 
 class ThemeSettingsScreen extends StatefulWidget {
@@ -83,22 +85,17 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
   }
 
   void _showError(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: Colors.red),
-    );
+    if (!mounted) return;
+    showAppErrorDialog(context, Exception(message));
   }
 
   @override
   Widget build(BuildContext context) {
     final themeService = context.watch<DashboardThemeService>();
     final primaryColor = themeService.primaryColor;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    final Color innerBoxBg =
-        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
-    final Color glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
+    final colors = context.appColors;
+    final Color innerBoxBg = colors.surfaceSubtle;
+    final Color glassBorder = colors.border;
 
     // ✅ SizedBox.expand forces the view to take full height, preventing AnimatedSwitcher from centering it vertically!
     return SizedBox.expand(
@@ -117,7 +114,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                     .textTheme
                     .bodyMedium
                     ?.color
-                    ?.withOpacity(0.7),
+                    ?.withValues(alpha: 0.7),
                 height: 1.5,
               ),
             ),
@@ -158,12 +155,11 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                               decoration: BoxDecoration(
                                 color: primaryColor,
                                 shape: BoxShape.circle,
-                                border: Border.all(
-                                    color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                                    width: 4),
+                                border:
+                                    Border.all(color: colors.surface, width: 4),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: primaryColor.withOpacity(0.4),
+                                    color: primaryColor.withValues(alpha: 0.4),
                                     blurRadius: 16,
                                     offset: const Offset(0, 6),
                                   )
@@ -235,7 +231,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                                   hintText: 'e.g. 4A148C',
                                   prefixText: '# ',
                                   filled: true,
-                                  fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+                                  fillColor: colors.surface,
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(color: glassBorder),
@@ -316,22 +312,21 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
                       color: color,
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: isSelected
-                            ? Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white
-                            : glassBorder,
+                        color: isSelected ? colors.surface : glassBorder,
                         width: isSelected ? 4 : 1,
                       ),
                       boxShadow: [
                         if (isSelected)
                           BoxShadow(
-                            color: color.withOpacity(0.5),
+                            color: color.withValues(alpha: 0.5),
                             blurRadius: 12,
                             spreadRadius: 2,
                           ),
                       ],
                     ),
                     child: isSelected
-                        ? const Icon(Icons.check, color: Colors.white, size: 24)
+                        ? Icon(Icons.check,
+                            color: AppThemeColors.readableOn(color), size: 24)
                         : null,
                   ),
                 );
@@ -349,7 +344,7 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: activeColor.withOpacity(0.1),
+            color: activeColor.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Icon(Icons.palette, color: activeColor, size: 22),

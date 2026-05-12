@@ -5,6 +5,7 @@ import '../../services/ai/ai_insights_service.dart';
 import '../../Models/ai_models.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
+import '../../theme/app_theme_tokens.dart';
 
 class TrendingSuggestionsPanel extends StatefulWidget {
   const TrendingSuggestionsPanel({super.key});
@@ -36,6 +37,7 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
   Widget build(BuildContext context) {
     return Consumer<AIInsightsService>(
       builder: (context, aiService, child) {
+        final colors = context.appColors;
         if (aiService.isTrendingLoading) {
           return Center(
             child: Column(
@@ -48,7 +50,7 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
                   style: GoogleFonts.outfit(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade200 : Colors.deepPurple.shade900,
+                    color: colors.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -56,7 +58,7 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
                   'Analysing Qatar regional data & inventory fit',
                   style: GoogleFonts.outfit(
                     fontSize: 14,
-                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                    color: colors.textMuted,
                   ),
                 ),
               ],
@@ -114,7 +116,8 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
   }
 
   String _messageForError(String error) {
-    if (error.contains('busy')) return 'Service is currently busy. Please try again.';
+    if (error.contains('busy'))
+      return 'Service is currently busy. Please try again.';
     return error;
   }
 }
@@ -125,24 +128,20 @@ class _CacheBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     // Calculate days remaining roughly or just fixed message
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(20, 12, 20, 8),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark 
-            ? const Color(0xFF8AB4F8).withOpacity(0.1) 
-            : Colors.deepPurple.shade50.withOpacity(0.5),
+        color: colors.primary.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).brightness == Brightness.dark 
-            ? const Color(0xFF8AB4F8).withOpacity(0.2) 
-            : Colors.deepPurple.shade100),
+        border: Border.all(color: colors.primary.withValues(alpha: 0.22)),
       ),
       child: Row(
         children: [
-          Icon(Icons.info_outline_rounded, 
-               size: 18, color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade300 : Colors.deepPurple.shade700),
+          Icon(Icons.info_outline_rounded, size: 18, color: colors.primary),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
@@ -150,7 +149,7 @@ class _CacheBanner extends StatelessWidget {
               style: GoogleFonts.outfit(
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
-                color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade100 : Colors.deepPurple.shade900,
+                color: colors.textPrimary,
               ),
             ),
           ),
@@ -167,18 +166,18 @@ class _CacheBanner extends StatelessWidget {
 class _LoadingAnimation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
     return Container(
       width: 80,
       height: 80,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.05) : Colors.deepPurple.shade50,
+        color: colors.primary.withValues(alpha: 0.10),
         shape: BoxShape.circle,
       ),
       child: CircularProgressIndicator(
         strokeWidth: 3,
-        valueColor: AlwaysStoppedAnimation(isDark ? Colors.deepPurple.shade300 : Colors.deepPurple),
+        valueColor: AlwaysStoppedAnimation(colors.primary),
       ),
     );
   }
@@ -192,33 +191,28 @@ class _ErrorState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return Center(
       child: Container(
         margin: const EdgeInsets.all(24),
         padding: const EdgeInsets.all(32),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(24),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.05),
-              blurRadius: 20,
-              offset: const Offset(0, 10),
-            )
-          ],
+          border: Border.all(color: colors.border),
+          boxShadow: colors.panelShadow(blur: 20, y: 10),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.error_outline_rounded,
-                size: 64, color: Colors.red.shade300),
+            Icon(Icons.error_outline_rounded, size: 64, color: colors.danger),
             const SizedBox(height: 20),
             Text(
               'Something went wrong',
               style: GoogleFonts.outfit(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
-                color: Theme.of(context).textTheme.bodyLarge?.color,
+                color: colors.textPrimary,
               ),
             ),
             const SizedBox(height: 8),
@@ -227,15 +221,15 @@ class _ErrorState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: GoogleFonts.outfit(
                 fontSize: 14,
-                color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                color: colors.textMuted,
               ),
             ),
             const SizedBox(height: 24),
             ElevatedButton(
               onPressed: onRetry,
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF8AB4F8),
-                foregroundColor: Colors.white,
+                backgroundColor: colors.primary,
+                foregroundColor: colors.onPrimary,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
                 shape: RoundedRectangleBorder(
@@ -258,29 +252,33 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.auto_awesome_rounded, size: 64, color: isDark ? const Color(0xFF8AB4F8).withOpacity(0.2) : Colors.deepPurple.shade100),
+          Icon(Icons.auto_awesome_rounded,
+              size: 64, color: colors.primary.withValues(alpha: 0.28)),
           const SizedBox(height: 20),
           Text(
             'No Trends Found',
             style: GoogleFonts.outfit(
-                fontSize: 20, fontWeight: FontWeight.bold, color: Theme.of(context).textTheme.bodyLarge?.color),
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: colors.textPrimary,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
             'Check back later for fresh trending ideas.',
-            style: GoogleFonts.outfit(fontSize: 14, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5)),
+            style: GoogleFonts.outfit(fontSize: 14, color: colors.textMuted),
           ),
           const SizedBox(height: 24),
           TextButton.icon(
             onPressed: onRefresh,
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('Refresh'),
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFF8AB4F8)),
+            style: TextButton.styleFrom(foregroundColor: colors.primary),
           ),
         ],
       ),
@@ -304,30 +302,21 @@ class _TrendingCard extends StatelessWidget {
     final available = s.availableIngredients.length;
     final total = s.recipeIngredients.length;
     final missing = s.missingIngredients.length;
+    final colors = context.appColors;
 
     // Availability ramp
     final Color fitColor = available == total
-        ? const Color(0xFF10B981) // Emerald
+        ? colors.success
         : available == 0
-            ? const Color(0xFFEF4444) // Red
-            : const Color(0xFFF59E0B); // Amber
+            ? colors.danger
+            : colors.warning;
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
     return Container(
       decoration: BoxDecoration(
-        color: cardBg,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-            blurRadius: 32,
-            spreadRadius: -4,
-            offset: const Offset(0, 12),
-          ),
-        ],
-        border: Border.all(color: glassBorder),
+        boxShadow: colors.panelShadow(blur: 32, y: 12),
+        border: Border.all(color: colors.border),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),
@@ -340,8 +329,8 @@ class _TrendingCard extends StatelessWidget {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
-                    Theme.of(context).primaryColor,
-                    Theme.of(context).primaryColor.withOpacity(0.5),
+                    colors.primary,
+                    colors.primary.withValues(alpha: 0.55),
                   ],
                 ),
               ),
@@ -359,11 +348,11 @@ class _TrendingCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.1) : Colors.deepPurple.shade50,
+                          color: colors.primary.withValues(alpha: 0.10),
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: Icon(Icons.trending_up_rounded,
-                            color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade300 : Colors.deepPurple.shade700, size: 24),
+                            color: colors.primary, size: 24),
                       ),
                       const SizedBox(width: 16),
                       Expanded(
@@ -375,7 +364,7 @@ class _TrendingCard extends StatelessWidget {
                               style: GoogleFonts.outfit(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,
-                                color: Theme.of(context).textTheme.bodyLarge?.color,
+                                color: colors.textPrimary,
                                 letterSpacing: -0.3,
                               ),
                             ),
@@ -385,7 +374,7 @@ class _TrendingCard extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.outfit(
                                 fontSize: 13,
-                                color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6),
+                                color: colors.textMuted,
                                 fontWeight: FontWeight.normal,
                               ),
                             ),
@@ -405,14 +394,14 @@ class _TrendingCard extends StatelessWidget {
                         icon: Icons.auto_graph_rounded,
                         label: 'Trend Insight',
                         value: s.whyTrending,
-                        color: Colors.blue.shade600,
+                        color: colors.info,
                       ),
                       const SizedBox(height: 12),
                       _ModernInfoTile(
                         icon: Icons.campaign_rounded,
                         label: 'Campaign Strategy',
                         value: s.marketingAngle,
-                        color: Colors.orange.shade600,
+                        color: colors.warning,
                       ),
                     ],
                   ),
@@ -438,12 +427,9 @@ class _TrendingCard extends StatelessWidget {
                       ElevatedButton(
                         onPressed: () => _showRecipeDialog(context, s),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Theme.of(context).brightness == Brightness.dark 
-                              ? const Color(0xFF8AB4F8).withOpacity(0.1) 
-                              : Colors.deepPurple.shade50,
-                          foregroundColor: Theme.of(context).brightness == Brightness.dark 
-                              ? Colors.deepPurple.shade200 
-                              : Colors.deepPurple.shade700,
+                          backgroundColor:
+                              colors.primary.withValues(alpha: 0.10),
+                          foregroundColor: colors.primary,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(
                               horizontal: 16, vertical: 12),
@@ -475,7 +461,7 @@ class _TrendingCard extends StatelessWidget {
       context: context,
       barrierDismissible: true,
       barrierLabel: '',
-      barrierColor: Colors.black54,
+      barrierColor: Colors.black.withValues(alpha: 0.54),
       transitionDuration: const Duration(milliseconds: 300),
       pageBuilder: (ctx, anim1, anim2) => _RecipeDialog(suggestion: s),
       transitionBuilder: (ctx, anim1, anim2, child) {
@@ -512,12 +498,13 @@ class _ModernInfoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.04),
+        color: color.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: color.withOpacity(0.1)),
+        border: Border.all(color: color.withValues(alpha: 0.16)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -546,7 +533,7 @@ class _ModernInfoTile extends StatelessWidget {
               fontSize: 13,
               height: 1.3,
               fontWeight: FontWeight.w500,
-              color: Theme.of(context).textTheme.bodyMedium?.color,
+              color: colors.textSecondary,
             ),
           ),
         ],
@@ -573,6 +560,7 @@ class _InventoryFitBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     double progress = total > 0 ? available / total : 0;
+    final colors = context.appColors;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -585,7 +573,7 @@ class _InventoryFitBar extends StatelessWidget {
               style: GoogleFonts.outfit(
                 fontSize: 14,
                 fontWeight: FontWeight.bold,
-                color: Theme.of(context).textTheme.bodyLarge?.color,
+                color: colors.textPrimary,
               ),
             ),
             Text(
@@ -605,7 +593,7 @@ class _InventoryFitBar extends StatelessWidget {
               height: 8,
               width: double.infinity,
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey.shade100,
+                color: colors.surfaceSubtle,
                 borderRadius: BorderRadius.circular(4),
               ),
             ),
@@ -618,7 +606,7 @@ class _InventoryFitBar extends StatelessWidget {
                   borderRadius: BorderRadius.circular(4),
                   boxShadow: [
                     BoxShadow(
-                      color: color.withOpacity(0.3),
+                      color: color.withValues(alpha: 0.30),
                       blurRadius: 4,
                       offset: const Offset(0, 2),
                     ),
@@ -635,7 +623,7 @@ class _InventoryFitBar extends StatelessWidget {
               _TinyFitBadge(
                 icon: Icons.warning_amber_rounded,
                 text: '$missing missing',
-                color: Colors.red.shade600,
+                color: colors.danger,
               ),
               const SizedBox(width: 8),
             ],
@@ -643,13 +631,13 @@ class _InventoryFitBar extends StatelessWidget {
               _TinyFitBadge(
                 icon: Icons.sync_rounded,
                 text: 'Substitutes found',
-                color: Colors.orange.shade700,
+                color: colors.warning,
               ),
             if (missing == 0 && total > 0)
               _TinyFitBadge(
                 icon: Icons.check_circle_rounded,
                 text: 'Ready to cook',
-                color: Colors.green.shade600,
+                color: colors.success,
               ),
           ],
         ),
@@ -663,7 +651,8 @@ class _TinyFitBadge extends StatelessWidget {
   final String text;
   final Color color;
 
-  const _TinyFitBadge({required this.icon, required this.text, required this.color});
+  const _TinyFitBadge(
+      {required this.icon, required this.text, required this.color});
 
   @override
   Widget build(BuildContext context) {
@@ -692,25 +681,25 @@ class _HalalBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!confirmed) return const SizedBox.shrink();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: isDark ? Colors.green.withOpacity(0.1) : const Color(0xFFECFDF5), // Emerald 50
+        color: colors.success.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: isDark ? Colors.green.withOpacity(0.2) : const Color(0xFF10B981).withOpacity(0.2)),
+        border: Border.all(color: colors.success.withValues(alpha: 0.22)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.verified_rounded, color: isDark ? Colors.green.shade400 : const Color(0xFF059669), size: 14),
+          Icon(Icons.verified_rounded, color: colors.success, size: 14),
           const SizedBox(width: 4),
           Text(
             'HALAL',
             style: GoogleFonts.outfit(
               fontSize: 12,
               fontWeight: FontWeight.w900,
-              color: isDark ? Colors.green.shade300 : const Color(0xFF047857),
+              color: colors.success,
             ),
           ),
         ],
@@ -725,25 +714,26 @@ class _DifficultyChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey.shade50,
+        color: colors.surfaceSubtle,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        border: Border.all(color: colors.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(Icons.auto_awesome_motion_rounded,
-              size: 14, color: Colors.grey.shade600),
+              size: 14, color: colors.textMuted),
           const SizedBox(width: 6),
           Text(
             difficulty.toUpperCase(),
             style: GoogleFonts.outfit(
               fontSize: 12,
               fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.8),
+              color: colors.textSecondary,
             ),
           ),
         ],
@@ -783,6 +773,7 @@ class _RecipeDialogState extends State<_RecipeDialog>
   @override
   Widget build(BuildContext context) {
     final s = widget.suggestion;
+    final colors = context.appColors;
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
@@ -790,15 +781,10 @@ class _RecipeDialogState extends State<_RecipeDialog>
         width: 650,
         height: 700,
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF121212) : Colors.white,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(32),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.2),
-              blurRadius: 30,
-              spreadRadius: -5,
-            )
-          ],
+          border: Border.all(color: colors.border),
+          boxShadow: colors.panelShadow(blur: 30, y: 12),
         ),
         child: Column(
           children: [
@@ -806,7 +792,7 @@ class _RecipeDialogState extends State<_RecipeDialog>
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.15) : Colors.deepPurple.shade50,
+                color: colors.primary.withValues(alpha: 0.12),
                 borderRadius:
                     const BorderRadius.vertical(top: Radius.circular(32)),
               ),
@@ -816,11 +802,11 @@ class _RecipeDialogState extends State<_RecipeDialog>
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: Theme.of(context).brightness == Brightness.dark ? Colors.white10 : Colors.white,
+                      color: colors.surfaceRaised,
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Icon(Icons.restaurant_menu_rounded,
-                        color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade200 : Colors.deepPurple),
+                        color: colors.primary),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
@@ -832,14 +818,14 @@ class _RecipeDialogState extends State<_RecipeDialog>
                           style: GoogleFonts.outfit(
                             fontSize: 28,
                             fontWeight: FontWeight.w800,
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
+                            color: colors.textPrimary,
                           ),
                         ),
                         Text(
                           'Trend Analysis & Inventory Matching',
                           style: GoogleFonts.outfit(
                             fontSize: 15,
-                            color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade200 : Colors.deepPurple.shade700,
+                            color: colors.primary,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -859,10 +845,11 @@ class _RecipeDialogState extends State<_RecipeDialog>
                 isScrollable: true,
                 tabAlignment: TabAlignment.start,
                 labelStyle: GoogleFonts.outfit(fontWeight: FontWeight.bold),
-                unselectedLabelStyle: GoogleFonts.outfit(fontWeight: FontWeight.w500),
-                labelColor: const Color(0xFF8AB4F8),
-                unselectedLabelColor: Colors.grey.shade500,
-                indicatorColor: const Color(0xFF8AB4F8),
+                unselectedLabelStyle:
+                    GoogleFonts.outfit(fontWeight: FontWeight.w500),
+                labelColor: colors.primary,
+                unselectedLabelColor: colors.textMuted,
+                indicatorColor: colors.primary,
                 indicatorWeight: 3,
                 dividerColor: Colors.transparent,
                 labelPadding: const EdgeInsets.symmetric(horizontal: 20),
@@ -897,19 +884,19 @@ class _RecipeDialogState extends State<_RecipeDialog>
                                   'Matched: ${e.matchedInventoryName}\nStock: ${e.stock.toStringAsFixed(1)} ${e.unit}',
                               badge: e.matchType,
                               badgeColor: e.matchType == 'exact'
-                                  ? Colors.green
-                                  : Colors.orange,
+                                  ? colors.success
+                                  : colors.warning,
                             ))
                         .toList(),
                     emptyText: 'No items currently in stock.',
-                    accentColor: Colors.green,
+                    accentColor: colors.success,
                   ),
                   _IngListSection(
                     items: s.missingIngredients
                         .map((e) => _IngData(name: e.name, meta: e.measurement))
                         .toList(),
                     emptyText: 'All ingredients are available!',
-                    accentColor: Colors.red,
+                    accentColor: colors.danger,
                   ),
                   _IngListSection(
                     items: s.substituteIngredients
@@ -918,11 +905,11 @@ class _RecipeDialogState extends State<_RecipeDialog>
                               meta:
                                   'For: ${e.missingIngredient}\nReason: ${e.reason}\nStock: ${e.stock} ${e.unit}',
                               badge: e.category,
-                              badgeColor: Colors.blue,
+                              badgeColor: colors.info,
                             ))
                         .toList(),
                     emptyText: 'No substitutes found.',
-                    accentColor: Colors.orange,
+                    accentColor: colors.warning,
                   ),
                   _RecipeStepsSection(steps: s.recipeSteps),
                 ],
@@ -934,19 +921,19 @@ class _RecipeDialogState extends State<_RecipeDialog>
               padding: const EdgeInsets.all(24),
               child: Row(
                 children: [
-                  const Icon(Icons.info_outline_rounded,
-                      size: 16, color: Colors.grey),
+                  Icon(Icons.info_outline_rounded,
+                      size: 16, color: colors.textMuted),
                   const SizedBox(width: 8),
                   Text(
                     'Inventory data is branch-specific',
                     style: GoogleFonts.outfit(
-                        fontSize: 12, color: Colors.grey.shade500),
+                        fontSize: 12, color: colors.textMuted),
                   ),
                   const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.pop(context),
                     style: TextButton.styleFrom(
-                      foregroundColor: Colors.grey.shade700,
+                      foregroundColor: colors.textSecondary,
                       padding: const EdgeInsets.symmetric(horizontal: 24),
                     ),
                     child: const Text('Back to Trends'),
@@ -967,21 +954,18 @@ class _CloseButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return GestureDetector(
       onTap: onTap,
       child: Container(
         width: 32,
         height: 32,
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? Colors.white12 : Colors.white,
+          color: colors.surfaceRaised,
           shape: BoxShape.circle,
-          boxShadow: Theme.of(context).brightness == Brightness.dark ? [] : [
-            BoxShadow(
-                color: Colors.black.withOpacity(0.05),
-                blurRadius: 10)
-          ],
+          boxShadow: colors.panelShadow(blur: 10, y: 4),
         ),
-        child: Icon(Icons.close_rounded, size: 18, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7)),
+        child: Icon(Icons.close_rounded, size: 18, color: colors.textSecondary),
       ),
     );
   }
@@ -997,7 +981,8 @@ class _IngData {
   final String? badge;
   final Color? badgeColor;
 
-  _IngData({required this.name, required this.meta, this.badge, this.badgeColor});
+  _IngData(
+      {required this.name, required this.meta, this.badge, this.badgeColor});
 }
 
 class _IngListSection extends StatelessWidget {
@@ -1013,15 +998,16 @@ class _IngListSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     if (items.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(Icons.inventory_rounded,
-                size: 48, color: Colors.grey.shade200),
+                size: 48, color: colors.textMuted.withValues(alpha: 0.35)),
             const SizedBox(height: 16),
-            Text(emptyText, style: GoogleFonts.outfit(color: Colors.grey)),
+            Text(emptyText, style: GoogleFonts.outfit(color: colors.textMuted)),
           ],
         ),
       );
@@ -1036,9 +1022,9 @@ class _IngListSection extends StatelessWidget {
         return Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.03) : Colors.grey.shade50,
+            color: colors.surfaceSubtle,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Theme.of(context).dividerColor),
+            border: Border.all(color: colors.border),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1048,7 +1034,7 @@ class _IngListSection extends StatelessWidget {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: accentColor ?? const Color(0xFF8AB4F8),
+                  color: accentColor ?? colors.primary,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -1064,6 +1050,7 @@ class _IngListSection extends StatelessWidget {
                           style: GoogleFonts.outfit(
                             fontWeight: FontWeight.bold,
                             fontSize: 18,
+                            color: colors.textPrimary,
                           ),
                         ),
                         if (item.badge != null) ...[
@@ -1078,7 +1065,7 @@ class _IngListSection extends StatelessWidget {
                       item.meta,
                       style: GoogleFonts.outfit(
                         fontSize: 15,
-                        color: Colors.grey.shade600,
+                        color: colors.textMuted,
                         height: 1.4,
                       ),
                     ),
@@ -1099,6 +1086,7 @@ class _RecipeStepsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     return ListView.builder(
       padding: const EdgeInsets.all(24),
       itemCount: steps.length,
@@ -1112,14 +1100,14 @@ class _RecipeStepsSection extends StatelessWidget {
                 width: 32,
                 height: 32,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF8AB4F8).withOpacity(0.2) : Colors.deepPurple.shade50,
+                  color: colors.primary.withValues(alpha: 0.12),
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
                 child: Text(
                   '${i + 1}',
                   style: GoogleFonts.outfit(
-                    color: Theme.of(context).brightness == Brightness.dark ? Colors.deepPurple.shade200 : Colors.deepPurple,
+                    color: colors.primary,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -1128,14 +1116,14 @@ class _RecipeStepsSection extends StatelessWidget {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      steps[i],
-                      style: GoogleFonts.outfit(
-                        fontSize: 18,
-                        height: 1.5,
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
-                      ),
+                  child: Text(
+                    steps[i],
+                    style: GoogleFonts.outfit(
+                      fontSize: 18,
+                      height: 1.5,
+                      color: colors.textPrimary,
                     ),
+                  ),
                 ),
               ),
             ],
@@ -1156,9 +1144,9 @@ class _TinyLabel extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withOpacity(0.2)),
+        border: Border.all(color: color.withValues(alpha: 0.20)),
       ),
       child: Text(
         text.toUpperCase(),

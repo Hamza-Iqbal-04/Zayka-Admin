@@ -1,29 +1,37 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../services/core/internet_probe.dart';
+
+class OfflineOperationException implements Exception {
+  final String message;
+  final String? action;
+
+  const OfflineOperationException(this.message, {this.action});
+
+  @override
+  String toString() => message;
+}
 
 /// Utility class to check for actual internet access
 class ConnectionUtils {
   static final Connectivity _connectivity = Connectivity();
 
   /// Checks if there is actual internet access by pinging a reliable server.
-  /// Note: On web platform, dart:io is not supported, so we always return true.
   static Future<bool> hasInternetConnection() async {
-    // ✅ Skip InternetAddress.lookup on web - dart:io is not supported on web
-    if (kIsWeb) {
-      return true; // On web, assume connected (network errors will be handled by Firebase)
-    }
-
     try {
-      // Lookup google.com to verify DNS and internet access
-      final result = await InternetAddress.lookup('google.com')
+      final connectivity = await _connectivity
+          .checkConnectivity()
           .timeout(const Duration(seconds: 5));
-      return result.isNotEmpty && result[0].rawAddress.isNotEmpty;
-    } on SocketException catch (_) {
-      return false;
-    } on TimeoutException catch (_) {
+      if (connectivity.isEmpty ||
+          connectivity.every((result) => result == ConnectivityResult.none)) {
+        return false;
+      }
+      return hasInternetProbe();
+    } on TimeoutException {
       return false;
     } catch (e) {
       debugPrint('Connection check error: $e');
@@ -31,10 +39,40 @@ class ConnectionUtils {
     }
   }
 
+  static Future<void> requireOnline({String? action}) async {
+    final online = await hasInternetConnection();
+    if (!online) {
+      final detail = action == null || action.trim().isEmpty
+          ? 'This action needs internet.'
+          : 'Cannot $action while offline.';
+      throw OfflineOperationException(
+        '$detail Please reconnect and try again.',
+        action: action,
+      );
+    }
+  }
+
+  static bool isOfflineError(Object error) {
+    if (error is OfflineOperationException) return true;
+    final text = error.toString().toLowerCase();
+    return text.contains('offline') ||
+        text.contains('network') ||
+        text.contains('unavailable') ||
+        text.contains('deadline-exceeded') ||
+        text.contains('timeout');
+  }
+
   /// Monitors the connectivity state (Wifi/Mobile) and verifies internet access.
   static Stream<bool> get connectionStream async* {
     // Check initial state
     yield await hasInternetConnection();
+
+    // connectivity_plus 7.x reports a List<ConnectivityResult>, but on web/hot
+    // restart some browser adapters can still emit the older single-result
+    // shape. The package stream casts before our listener can handle it, which
+    // causes an unhandled TypeError. Web already has the periodic checkNow()
+    // probe in ConnectivityService, so skip this fragile browser stream there.
+    if (kIsWeb) return;
 
     // Listen to network interface changes
     await for (final _ in _connectivity.onConnectivityChanged) {
@@ -42,6 +80,71 @@ class ConnectionUtils {
       await Future.delayed(const Duration(seconds: 2));
       yield await hasInternetConnection();
     }
+  }
+}
+
+class ConnectivityService extends ChangeNotifier {
+  bool _isOnline = true;
+  bool _isChecking = false;
+  bool _started = false;
+  int _offlineProbeFailures = 0;
+  DateTime? _lastChangedAt;
+  Timer? _timer;
+  StreamSubscription<bool>? _subscription;
+
+  bool get isOnline => _isOnline;
+  bool get isOffline => !_isOnline;
+  bool get isChecking => _isChecking;
+  DateTime? get lastChangedAt => _lastChangedAt;
+
+  Future<void> startMonitoring() async {
+    if (_started) return;
+    _started = true;
+    await checkNow();
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) => checkNow());
+    _subscription = ConnectionUtils.connectionStream.distinct().listen(
+          _applyProbeResult,
+          onError: (_) => _applyProbeResult(false),
+        );
+  }
+
+  Future<bool> checkNow() async {
+    if (_isChecking) return _isOnline;
+    _isChecking = true;
+    notifyListeners();
+    final online = await ConnectionUtils.hasInternetConnection();
+    _isChecking = false;
+    _applyProbeResult(online);
+    return online;
+  }
+
+  void _applyProbeResult(bool online) {
+    if (online) {
+      _offlineProbeFailures = 0;
+      _setOnline(true);
+      return;
+    }
+
+    _offlineProbeFailures += 1;
+    if (_isOnline && _offlineProbeFailures < 2) {
+      notifyListeners();
+      return;
+    }
+    _setOnline(false);
+  }
+
+  void _setOnline(bool value) {
+    if (_isOnline == value && !_isChecking) return;
+    _isOnline = value;
+    _lastChangedAt = DateTime.now();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _subscription?.cancel();
+    super.dispose();
   }
 }
 
@@ -57,88 +160,84 @@ class OfflineBanner extends StatefulWidget {
 }
 
 class _OfflineBannerState extends State<OfflineBanner> {
-  bool _isOnline = true;
-  Timer? _timer;
-  StreamSubscription? _subscription;
-
   @override
   void initState() {
     super.initState();
-    _startMonitoring();
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _subscription?.cancel();
-    super.dispose();
-  }
-
-  void _startMonitoring() {
-    // 1. Initial check
-    _checkConnection();
-
-    // 2. Periodic check (every 30 seconds) to detect "connected but no internet" scenarios
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) {
-      _checkConnection();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<ConnectivityService>().startMonitoring();
     });
-
-    // 3. Listen to network changes (Wifi <-> Mobile <-> None)
-    _subscription = Connectivity().onConnectivityChanged.listen((_) async {
-      // Debounce slightly to allow network to settle
-      await Future.delayed(const Duration(seconds: 2));
-      if (mounted) _checkConnection();
-    });
-  }
-
-  Future<void> _checkConnection() async {
-    final isOnline = await ConnectionUtils.hasInternetConnection();
-    if (mounted && isOnline != _isOnline) {
-      setState(() {
-        _isOnline = isOnline;
-      });
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Expanded(child: widget.child),
-        // Animate the offline banner in/out
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          height: _isOnline ? 0 : 40,
-          color: Colors.red,
-          child: _isOnline
-              ? null
-              : Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.wifi_off, color: Colors.white, size: 16),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'No Internet Connection',
-                      style: TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(width: 16),
-                    SizedBox(
-                      height: 24,
-                      child: TextButton(
-                        onPressed: _checkConnection,
-                        style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          foregroundColor: Colors.white,
+    return Consumer<ConnectivityService>(
+      builder: (context, connectivity, _) {
+        return Column(
+          children: [
+            Expanded(child: widget.child),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 260),
+              height: connectivity.isOnline ? 0 : 44,
+              width: double.infinity,
+              color: Colors.red.shade700,
+              child: connectivity.isOnline
+                  ? null
+                  : SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.wifi_off_rounded,
+                                color: Colors.white, size: 17),
+                            const SizedBox(width: 8),
+                            const Flexible(
+                              child: Text(
+                                'Offline mode: showing cached data. Payments, orders, stock and payroll changes are blocked until reconnect.',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            SizedBox(
+                              height: 28,
+                              child: TextButton(
+                                onPressed: connectivity.isChecking
+                                    ? null
+                                    : connectivity.checkNow,
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10),
+                                  foregroundColor: Colors.white,
+                                  disabledForegroundColor:
+                                      Colors.white.withValues(alpha: 0.6),
+                                  side: const BorderSide(color: Colors.white),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                ),
+                                child: Text(
+                                  connectivity.isChecking
+                                      ? 'CHECKING'
+                                      : 'RETRY',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            )
+                          ],
                         ),
-                        child:
-                            const Text('RETRY', style: TextStyle(fontSize: 12)),
                       ),
-                    )
-                  ],
-                ),
-        ),
-      ],
+                    ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

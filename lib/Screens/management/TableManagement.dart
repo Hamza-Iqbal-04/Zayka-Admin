@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
+import '../../Widgets/AppErrorDialog.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/BranchFilterService.dart';
 import '../../utils/responsive_helper.dart';
 import 'TableDialogHelper.dart';
+import 'table_data_utils.dart';
 
 class TableManagementScreen extends StatefulWidget {
   static final globalKey = GlobalKey<_TableManagementScreenState>();
@@ -217,10 +219,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                     final branchDoc = branches[index];
                     final branchData = branchDoc.data() as Map<String, dynamic>;
                     final name = branchData['name'] ?? 'Unnamed Branch';
-                    final Map<String, dynamic> tables =
-                        Map<String, dynamic>.from(
-                            branchData['Tables'] as Map<String, dynamic>? ??
-                                {});
+                    final tables = TableDataUtils.tablesFromBranch(branchData);
 
                     return _BranchTableAccordion(
                       branchId: branchDoc.id,
@@ -263,8 +262,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
 
     final branchData = activeBranch.data() as Map<String, dynamic>;
     final branchName = branchData['name'] ?? 'Unnamed Branch';
-    final Map<String, dynamic> tables =
-        Map<String, dynamic>.from(branchData['Tables'] as Map? ?? {});
+    final tables = TableDataUtils.tablesFromBranch(branchData);
 
     return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // ── Sidebar: Branch List ──
@@ -396,8 +394,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                               return _TableCardLarge(
                                 branchId: activeBranch.id,
                                 tableId: entry.key,
-                                tableData:
-                                    Map<String, dynamic>.from(entry.value),
+                                tableData: TableDataUtils.tableMap(entry.value),
                                 allTables: tables,
                                 innerBoxBg: innerBoxBg,
                                 glassBorder: glassBorder,
@@ -419,7 +416,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
       Color appTextVariant) {
     final data = doc.data() as Map<String, dynamic>;
     final name = data['name'] ?? 'Unnamed';
-    final tables = Map<String, dynamic>.from(data['Tables'] as Map? ?? {});
+    final tables = TableDataUtils.tablesFromBranch(data);
 
     return InkWell(
         onTap: () => setState(() => _selectedViewBranchId =
@@ -658,7 +655,7 @@ class _BranchTableAccordion extends StatelessWidget {
                     return _TableListItem(
                       branchId: branchId,
                       tableId: entry.key,
-                      tableData: Map<String, dynamic>.from(entry.value),
+                      tableData: TableDataUtils.tableMap(entry.value),
                       allTables: tables,
                       innerBoxBg: innerBoxBg,
                       glassBorder: glassBorder,
@@ -698,10 +695,10 @@ class _TableListItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = tableData['name']?.toString() ?? 'Table $tableId';
-    final seats = tableData['seats'] ?? 0;
-    final status = (tableData['status'] ?? 'available').toString();
-    final shape = (tableData['shape'] ?? 'rectangle').toString();
+    final name = TableDataUtils.name(tableId, tableData);
+    final seats = TableDataUtils.seats(tableData);
+    final status = TableDataUtils.normalizeStatus(tableData['status']);
+    final shape = TableDataUtils.normalizeShape(tableData['shape']);
 
     final visual = _getTableVisualProperties(status, shape);
 
@@ -743,7 +740,7 @@ class _TableListItem extends StatelessWidget {
                     spacing: 12,
                     runSpacing: 4,
                     children: [
-                      Text('$seats seats',
+                      Text(TableDataUtils.seatLabel(seats),
                           style: GoogleFonts.inter(
                               color: appTextVariant,
                               fontSize: 12,
@@ -822,11 +819,11 @@ class _TableCardLarge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = tableData['name']?.toString() ?? 'Table $tableId';
-    final seats = tableData['seats'] ?? 0;
-    final status = (tableData['status'] ?? 'available').toString();
-    final shape = (tableData['shape'] ?? 'rectangle').toString().toLowerCase();
-    final zone = (tableData['zone'] ?? tableData['floor'] ?? '').toString();
+    final name = TableDataUtils.name(tableId, tableData);
+    final seats = TableDataUtils.seats(tableData);
+    final status = TableDataUtils.normalizeStatus(tableData['status']);
+    final shape = TableDataUtils.normalizeShape(tableData['shape']);
+    final zone = TableDataUtils.zone(tableData);
 
     final visual = _getTableVisualProperties(status, shape);
     final isRound = shape == 'circle' || shape == 'round';
@@ -902,7 +899,7 @@ class _TableCardLarge extends StatelessWidget {
                             size: 14, color: Theme.of(context).hintColor),
                         const SizedBox(width: 4),
                         Text(
-                          '$seats Seats',
+                          TableDataUtils.seatLabel(seats),
                           style: GoogleFonts.inter(
                               fontSize: 12,
                               color: Theme.of(context).hintColor,
@@ -972,6 +969,23 @@ Future<void> _confirmDeleteTable(BuildContext context, String branchId,
     String tableId, Map<String, dynamic> allTables) async {
   final isDark = Theme.of(context).brightness == Brightness.dark;
   final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+  final tableData = TableDataUtils.tableMap(allTables[tableId]);
+  final tableName = TableDataUtils.name(tableId, tableData);
+  final status = TableDataUtils.normalizeStatus(tableData['status']);
+
+  if (status == 'occupied' ||
+      status == 'reserved' ||
+      TableDataUtils.hasActiveOrderReference(tableData)) {
+    final blocker =
+        status == 'reserved' ? 'an active reservation' : 'an active order';
+    await showAppErrorDialog(
+      context,
+      Exception(
+          '$tableName has $blocker. Complete, cancel, or move it before deleting this table.'),
+      title: 'Table In Use',
+    );
+    return;
+  }
 
   final confirm = await showDialog<bool>(
     context: context,
@@ -986,8 +1000,8 @@ Future<void> _confirmDeleteTable(BuildContext context, String branchId,
               style: TextStyle(fontWeight: FontWeight.w900)),
         ],
       ),
-      content: const Text(
-          'Are you sure you want to delete this table? This action cannot be undone.'),
+      content: Text(
+          'Delete $tableName? This action cannot be undone. Historical orders will keep the table name, but the table will be removed from this branch layout.'),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
@@ -1013,18 +1027,38 @@ Future<void> _confirmDeleteTable(BuildContext context, String branchId,
   );
 
   if (confirm == true) {
-    final updatedTables = Map<String, dynamic>.from(allTables);
-    updatedTables.remove(tableId);
-    await FirebaseFirestore.instance
-        .collection('Branch')
-        .doc(branchId)
-        .update({'Tables': updatedTables});
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Table deleted successfully'),
-            backgroundColor: Colors.green),
-      );
+    try {
+      final branchRef =
+          FirebaseFirestore.instance.collection('Branch').doc(branchId);
+      await FirebaseFirestore.instance.runTransaction((transaction) async {
+        final snap = await transaction.get(branchRef);
+        if (!snap.exists) throw Exception('Branch not found.');
+        final branchData = snap.data() ?? {};
+        final updatedTables = TableDataUtils.tablesFromBranch(branchData)
+          ..remove(tableId);
+
+        final updates = <String, dynamic>{'Tables': updatedTables};
+        final legacyLowercaseTables = branchData['tables'];
+        if (legacyLowercaseTables is Map) {
+          final cleanedLegacy = legacyLowercaseTables
+              .map((key, value) => MapEntry(key.toString(), value));
+          cleanedLegacy.remove(tableId);
+          updates['tables'] = cleanedLegacy;
+        }
+        transaction.update(branchRef, updates);
+      });
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Table deleted successfully'),
+              backgroundColor: Colors.green),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        await showAppErrorDialog(context, e, title: 'Could Not Delete Table');
+      }
     }
   }
 }

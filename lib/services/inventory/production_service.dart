@@ -2,6 +2,8 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import '../../Screens/core/ConnectionUtils.dart';
+import 'offline_inventory_queue.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// PRODUCTION SERVICE
@@ -32,42 +34,71 @@ class ProductionService {
   Future<String> createBatch({
     required String branchId,
     required String branchName,
-    required List<Map<String, dynamic>> inputs,  // raw materials
+    required List<Map<String, dynamic>> inputs, // raw materials
     required List<Map<String, dynamic>> outputs, // finished goods
     required String createdBy,
     required DateTime productionDate,
     double expectedYield = 0.0,
     String? notes,
   }) async {
-    if (inputs.isEmpty) throw Exception('Production batch must have at least one input');
-    if (outputs.isEmpty) throw Exception('Production batch must have at least one output');
+    if (inputs.isEmpty)
+      throw Exception('Production batch must have at least one input');
+    if (outputs.isEmpty)
+      throw Exception('Production batch must have at least one output');
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      return OfflineInventoryQueue.queueOperation(
+        type: 'production.create_batch',
+        branchIds: [branchId],
+        createdBy: createdBy,
+        description: 'Create production batch',
+        idempotencyKey:
+            'production_create_${branchId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'branchIds': [branchId],
+          'branchName': branchName,
+          'inputs': inputs,
+          'outputs': outputs,
+          'createdBy': createdBy,
+          'productionDate': productionDate,
+          'expectedYield': expectedYield,
+          'notes': notes,
+        },
+      );
+    }
 
     final batchNumber = await _generateBatchNumber(branchId);
 
     final doc = _batchesCol.doc();
     await doc.set({
       'batchNumber': batchNumber,
-      'branchId': branchId,
+      'branchIds': [branchId],
       'branchName': branchName,
       'status': AppConstants.productionStatusPlanned,
       'productionDate': Timestamp.fromDate(productionDate),
-      'inputs': inputs.map((i) => {
-        'ingredientId': i['ingredientId'] ?? '',
-        'ingredientName': i['ingredientName'] ?? '',
-        'plannedQuantity': (i['plannedQuantity'] as num?)?.toDouble() ?? 0,
-        'actualQuantity': 0.0,
-        'unit': i['unit'] ?? 'pieces',
-        'costPerUnit': (i['costPerUnit'] as num?)?.toDouble() ?? 0,
-      }).toList(),
-      'outputs': outputs.map((o) => {
-        'itemType': o['itemType'] ?? 'ingredient', // 'ingredient' or 'dish'
-        'itemId': o['itemId'] ?? '',
-        'itemName': o['itemName'] ?? '',
-        'expectedQuantity': (o['expectedQuantity'] as num?)?.toDouble() ?? 0,
-        'actualQuantity': 0.0,
-        'unit': o['unit'] ?? 'pieces',
-        'valuePerUnit': (o['valuePerUnit'] as num?)?.toDouble() ?? 0,
-      }).toList(),
+      'inputs': inputs
+          .map((i) => {
+                'ingredientId': i['ingredientId'] ?? '',
+                'ingredientName': i['ingredientName'] ?? '',
+                'plannedQuantity':
+                    (i['plannedQuantity'] as num?)?.toDouble() ?? 0,
+                'actualQuantity': 0.0,
+                'unit': i['unit'] ?? 'pieces',
+                'costPerUnit': (i['costPerUnit'] as num?)?.toDouble() ?? 0,
+              })
+          .toList(),
+      'outputs': outputs
+          .map((o) => {
+                'itemType':
+                    o['itemType'] ?? 'ingredient', // 'ingredient' or 'dish'
+                'itemId': o['itemId'] ?? '',
+                'itemName': o['itemName'] ?? '',
+                'expectedQuantity':
+                    (o['expectedQuantity'] as num?)?.toDouble() ?? 0,
+                'actualQuantity': 0.0,
+                'unit': o['unit'] ?? 'pieces',
+                'valuePerUnit': (o['valuePerUnit'] as num?)?.toDouble() ?? 0,
+              })
+          .toList(),
       'expectedYield': expectedYield,
       'actualYield': 0.0,
       'notes': notes ?? '',
@@ -87,6 +118,19 @@ class ProductionService {
     required String batchId,
     required String startedBy,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'production.start',
+        createdBy: startedBy,
+        description: 'Start production batch $batchId',
+        idempotencyKey: 'production_start_$batchId',
+        payload: {
+          'batchId': batchId,
+          'startedBy': startedBy,
+        },
+      );
+      return;
+    }
     await _batchesCol.doc(batchId).update({
       'status': AppConstants.productionStatusInProgress,
       'startedBy': startedBy,
@@ -99,10 +143,28 @@ class ProductionService {
   Future<void> completeProduction({
     required String batchId,
     required String completedBy,
-    required List<Map<String, dynamic>> actualInputs,  // actual quantities used
-    required List<Map<String, dynamic>> actualOutputs, // actual quantities produced
+    required List<Map<String, dynamic>> actualInputs, // actual quantities used
+    required List<Map<String, dynamic>>
+        actualOutputs, // actual quantities produced
     double actualYield = 0.0,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'production.complete',
+        createdBy: completedBy,
+        description: 'Complete production batch $batchId',
+        idempotencyKey:
+            'production_complete_${batchId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'batchId': batchId,
+          'completedBy': completedBy,
+          'actualInputs': actualInputs,
+          'actualOutputs': actualOutputs,
+          'actualYield': actualYield,
+        },
+      );
+      return;
+    }
     await _db.runTransaction<void>((transaction) async {
       final batchRef = _batchesCol.doc(batchId);
       final batchSnap = await transaction.get(batchRef);
@@ -113,19 +175,28 @@ class ProductionService {
 
       if (status != AppConstants.productionStatusInProgress &&
           status != AppConstants.productionStatusPlanned) {
-        throw Exception('Batch must be planned or in-progress to complete. Current: $status');
+        throw Exception(
+            'Batch must be planned or in-progress to complete. Current: $status');
       }
 
-      final branchId = batchData['branchId'] as String;
+      final branchIds = batchData['branchIds'] is List
+          ? List<String>.from(batchData['branchIds'])
+          : <String>[];
+      if (branchIds.isEmpty) {
+        throw Exception('Production batch is missing branchIds');
+      }
+      final branchId = branchIds.first;
       final batchNumber = batchData['batchNumber'] as String? ?? '';
 
       // ── READ all ingredient docs first (Firestore transaction rule) ──
-      final ingredientSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
 
       for (final input in actualInputs) {
         final ingId = (input['ingredientId'] ?? '').toString();
         if (ingId.isNotEmpty && !ingredientSnaps.containsKey(ingId)) {
-          ingredientSnaps[ingId] = await transaction.get(_ingredientsCol.doc(ingId));
+          ingredientSnaps[ingId] =
+              await transaction.get(_ingredientsCol.doc(ingId));
         }
       }
 
@@ -134,7 +205,8 @@ class ProductionService {
         if (itemType == 'ingredient') {
           final ingId = (output['itemId'] ?? '').toString();
           if (ingId.isNotEmpty && !ingredientSnaps.containsKey(ingId)) {
-            ingredientSnaps[ingId] = await transaction.get(_ingredientsCol.doc(ingId));
+            ingredientSnaps[ingId] =
+                await transaction.get(_ingredientsCol.doc(ingId));
           }
         }
       }
@@ -150,7 +222,8 @@ class ProductionService {
         if (ingSnap == null || !ingSnap.exists) continue;
 
         final ingData = ingSnap.data()!;
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
         final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0;
         final newStock = max(0.0, currentStock - qty);
 
@@ -179,7 +252,8 @@ class ProductionService {
       // ── CREDIT finished goods (outputs) ──
       for (final output in actualOutputs) {
         final itemType = (output['itemType'] ?? 'ingredient').toString();
-        if (itemType != 'ingredient') continue; // Only ingredient outputs adjust stock
+        if (itemType != 'ingredient')
+          continue; // Only ingredient outputs adjust stock
 
         final ingId = (output['itemId'] ?? '').toString();
         if (ingId.isEmpty) continue;
@@ -190,7 +264,8 @@ class ProductionService {
         if (ingSnap == null || !ingSnap.exists) continue;
 
         final ingData = ingSnap.data()!;
-        final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+        final branchStocks =
+            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
         final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0;
         final newStock = currentStock + qty;
 
@@ -236,6 +311,20 @@ class ProductionService {
     required String cancelledBy,
     String? reason,
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'production.cancel',
+        createdBy: cancelledBy,
+        description: 'Cancel production batch $batchId',
+        idempotencyKey: 'production_cancel_$batchId',
+        payload: {
+          'batchId': batchId,
+          'cancelledBy': cancelledBy,
+          'reason': reason,
+        },
+      );
+      return;
+    }
     final batchRef = _batchesCol.doc(batchId);
     final snap = await batchRef.get();
     if (!snap.exists) throw Exception('Batch not found');
@@ -261,7 +350,7 @@ class ProductionService {
     String? statusFilter,
   }) {
     Query<Map<String, dynamic>> q =
-        _batchesCol.where('branchId', isEqualTo: branchId);
+        _batchesCol.where('branchIds', arrayContains: branchId);
 
     if (statusFilter != null && statusFilter.isNotEmpty) {
       q = q.where('status', isEqualTo: statusFilter);
@@ -300,15 +389,23 @@ class ProductionService {
   /// Get production yield statistics for a branch.
   Future<Map<String, dynamic>> getYieldStats(String branchId) async {
     final snap = await _batchesCol
-        .where('branchId', isEqualTo: branchId)
+        .where('branchIds', arrayContains: branchId)
         .where('status', isEqualTo: AppConstants.productionStatusCompleted)
         .get();
 
     if (snap.docs.isEmpty) {
-      return {'totalBatches': 0, 'avgYieldVariance': 0.0, 'totalInputCost': 0.0, 'totalOutputValue': 0.0};
+      return {
+        'totalBatches': 0,
+        'avgYieldVariance': 0.0,
+        'totalInputCost': 0.0,
+        'totalOutputValue': 0.0
+      };
     }
 
-    double totalExpected = 0, totalActual = 0, totalInputCost = 0, totalOutputValue = 0;
+    double totalExpected = 0,
+        totalActual = 0,
+        totalInputCost = 0,
+        totalOutputValue = 0;
 
     for (final doc in snap.docs) {
       final data = doc.data();
@@ -316,19 +413,27 @@ class ProductionService {
       totalActual += (data['actualYield'] as num?)?.toDouble() ?? 0;
 
       final inputs = List<Map<String, dynamic>>.from(
-        (data['inputs'] as List?)?.map((e) => Map<String, dynamic>.from(e as Map)) ?? [],
+        (data['inputs'] as List?)
+                ?.map((e) => Map<String, dynamic>.from(e as Map)) ??
+            [],
       );
       final outputs = List<Map<String, dynamic>>.from(
-        (data['outputs'] as List?)?.map((e) => Map<String, dynamic>.from(e as Map)) ?? [],
+        (data['outputs'] as List?)
+                ?.map((e) => Map<String, dynamic>.from(e as Map)) ??
+            [],
       );
 
       for (final i in inputs) {
-        final qty = (i['actualQuantity'] as num?)?.toDouble() ?? (i['plannedQuantity'] as num?)?.toDouble() ?? 0;
+        final qty = (i['actualQuantity'] as num?)?.toDouble() ??
+            (i['plannedQuantity'] as num?)?.toDouble() ??
+            0;
         final cost = (i['costPerUnit'] as num?)?.toDouble() ?? 0;
         totalInputCost += qty * cost;
       }
       for (final o in outputs) {
-        final qty = (o['actualQuantity'] as num?)?.toDouble() ?? (o['expectedQuantity'] as num?)?.toDouble() ?? 0;
+        final qty = (o['actualQuantity'] as num?)?.toDouble() ??
+            (o['expectedQuantity'] as num?)?.toDouble() ??
+            0;
         final value = (o['valuePerUnit'] as num?)?.toDouble() ?? 0;
         totalOutputValue += qty * value;
       }
@@ -351,9 +456,8 @@ class ProductionService {
   Future<String> _generateBatchNumber(String branchId) async {
     final now = DateTime.now();
     final prefix = 'PB-${now.year}-${now.month.toString().padLeft(2, '0')}';
-    final snap = await _batchesCol
-        .where('branchId', isEqualTo: branchId)
-        .get();
+    final snap =
+        await _batchesCol.where('branchIds', arrayContains: branchId).get();
     return '$prefix-${(snap.docs.length + 1).toString().padLeft(3, '0')}';
   }
 }

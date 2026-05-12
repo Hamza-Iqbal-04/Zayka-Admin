@@ -89,8 +89,8 @@ class BulkOrderLineItem {
         menuItemName: m['menuItemName']?.toString() ?? '',
         categoryName: m['categoryName']?.toString() ?? '',
         recipeId: m['recipeId']?.toString(),
-        quantity: (m['quantity'] as num?)?.toInt() ?? 1,
-        unitPrice: (m['unitPrice'] as num?)?.toDouble() ?? 0.0,
+        quantity: _safeInt(m['quantity'], fallback: 1).clamp(1, 99999),
+        unitPrice: _safeDouble(m['unitPrice']),
         notes: m['notes']?.toString(),
       );
 }
@@ -100,12 +100,13 @@ class BulkOrderLineItem {
 class BulkIngredientReservation {
   final String ingredientId;
   final String ingredientName;
-  final double totalQty;       // in the ingredient's own unit
+  final double totalQty; // in the ingredient's own unit
   final String unit;
-  final bool isPerishable;     // whether this ingredient is perishable
-  final bool isDeferred;       // deferred = not locked in branch yet (perishable + far event)
+  final bool isPerishable; // whether this ingredient is perishable
+  final bool
+      isDeferred; // deferred = not locked in branch yet (perishable + far event)
   final DateTime? procureByDate; // when to buy perishable ingredient
-  final int? shelfLifeDays;    // shelf life from ingredient record
+  final int? shelfLifeDays; // shelf life from ingredient record
 
   const BulkIngredientReservation({
     required this.ingredientId,
@@ -134,14 +135,12 @@ class BulkIngredientReservation {
       BulkIngredientReservation(
         ingredientId: m['ingredientId']?.toString() ?? '',
         ingredientName: m['ingredientName']?.toString() ?? '',
-        totalQty: (m['totalQty'] as num?)?.toDouble() ?? 0.0,
+        totalQty: _safeDouble(m['totalQty']),
         unit: m['unit']?.toString() ?? '',
-        isPerishable: m['isPerishable'] as bool? ?? false,
-        isDeferred: m['isDeferred'] as bool? ?? false,
-        procureByDate: m['procureByDate'] is Timestamp
-            ? (m['procureByDate'] as Timestamp).toDate()
-            : null,
-        shelfLifeDays: (m['shelfLifeDays'] as num?)?.toInt(),
+        isPerishable: _safeBool(m['isPerishable']),
+        isDeferred: _safeBool(m['isDeferred']),
+        procureByDate: _safeDate(m['procureByDate']),
+        shelfLifeDays: _safeNullableInt(m['shelfLifeDays']),
       );
 
   /// Whether procurement is due now or overdue.
@@ -175,9 +174,9 @@ class BulkProcurementItem {
   final String unit;
   final DateTime procureByDate;
   final int shelfLifeDays;
-  final bool isProcured;           // staff marks this done
-  final DateTime? procuredAt;      // when staff marked it procured
-  final String? procuredBy;        // who procured it
+  final bool isProcured; // staff marks this done
+  final DateTime? procuredAt; // when staff marked it procured
+  final String? procuredBy; // who procured it
 
   const BulkProcurementItem({
     required this.ingredientId,
@@ -207,30 +206,26 @@ class BulkProcurementItem {
       BulkProcurementItem(
         ingredientId: m['ingredientId']?.toString() ?? '',
         ingredientName: m['ingredientName']?.toString() ?? '',
-        totalQty: (m['totalQty'] as num?)?.toDouble() ?? 0.0,
+        totalQty: _safeDouble(m['totalQty']),
         unit: m['unit']?.toString() ?? '',
-        procureByDate: m['procureByDate'] is Timestamp
-            ? (m['procureByDate'] as Timestamp).toDate()
-            : DateTime.now(),
-        shelfLifeDays: (m['shelfLifeDays'] as num?)?.toInt() ?? 0,
-        isProcured: m['isProcured'] as bool? ?? false,
-        procuredAt: m['procuredAt'] is Timestamp
-            ? (m['procuredAt'] as Timestamp).toDate()
-            : null,
+        procureByDate: _safeDate(m['procureByDate']) ?? DateTime.now(),
+        shelfLifeDays: _safeInt(m['shelfLifeDays']),
+        isProcured: _safeBool(m['isProcured']),
+        procuredAt: _safeDate(m['procuredAt']),
         procuredBy: m['procuredBy']?.toString(),
       );
 
   /// Whether this procurement is overdue.
-  bool get isOverdue =>
-      !isProcured && DateTime.now().isAfter(procureByDate);
+  bool get isOverdue => !isProcured && DateTime.now().isAfter(procureByDate);
 
   /// Whether this procurement is due within 1 day.
   bool get isDueSoon =>
       !isProcured &&
       procureByDate
-          .difference(DateTime(
-              DateTime.now().year, DateTime.now().month, DateTime.now().day))
-          .inDays <= 1;
+              .difference(DateTime(DateTime.now().year, DateTime.now().month,
+                  DateTime.now().day))
+              .inDays <=
+          1;
 }
 
 // ─── Bulk Order ────────────────────────────────────────────────────────────────
@@ -292,18 +287,20 @@ class BulkOrder {
   bool get hasProcurementSchedule => procurementSchedule.isNotEmpty;
   bool get hasOverdueProcurement => procurementSchedule.any((p) => p.isOverdue);
   bool get hasDueSoonProcurement => procurementSchedule.any((p) => p.isDueSoon);
-  int get pendingProcurementCount => procurementSchedule.where((p) => !p.isProcured).length;
+  int get pendingProcurementCount =>
+      procurementSchedule.where((p) => !p.isProcured).length;
+
   /// All immediate (non-deferred) reservations.
   List<BulkIngredientReservation> get immediateReservations =>
       ingredientReservations.where((r) => !r.isDeferred).toList();
+
   /// All deferred (perishable, far-event) reservations.
   List<BulkIngredientReservation> get deferredReservations =>
       ingredientReservations.where((r) => r.isDeferred).toList();
   double get remainingBalance => totalAmount - advanceDeposit;
 
   static DateTime _parseTs(dynamic v) {
-    if (v is Timestamp) return v.toDate();
-    return DateTime.now();
+    return _safeDate(v) ?? DateTime.now();
   }
 
   factory BulkOrder.fromFirestore(DocumentSnapshot doc) {
@@ -312,8 +309,8 @@ class BulkOrder {
     final rawItems = m['lineItems'];
     final lineItems = rawItems is List
         ? rawItems
-            .map((e) => BulkOrderLineItem.fromMap(
-                Map<String, dynamic>.from(e as Map)))
+            .whereType<Map>()
+            .map((e) => BulkOrderLineItem.fromMap(Map<String, dynamic>.from(e)))
             .toList()
         : <BulkOrderLineItem>[];
 
@@ -321,7 +318,7 @@ class BulkOrder {
     final reservations = rawRes is List
         ? rawRes
             .map((e) => BulkIngredientReservation.fromMap(
-                Map<String, dynamic>.from(e as Map)))
+                e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{}))
             .toList()
         : <BulkIngredientReservation>[];
 
@@ -329,17 +326,19 @@ class BulkOrder {
     final procurement = rawProc is List
         ? rawProc
             .map((e) => BulkProcurementItem.fromMap(
-                Map<String, dynamic>.from(e as Map)))
+                e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{}))
             .toList()
         : <BulkProcurementItem>[];
 
     return BulkOrder(
       id: doc.id,
-      branchId: m['branchId']?.toString() ?? '',
+      branchId: m['branchIds'] is List && (m['branchIds'] as List).isNotEmpty
+          ? (m['branchIds'] as List).first.toString()
+          : '',
       eventName: m['eventName']?.toString() ?? 'Event',
       customerName: m['customerName']?.toString() ?? 'Guest',
       customerPhone: m['customerPhone']?.toString(),
-      partySize: (m['partySize'] as num?)?.toInt() ?? 1,
+      partySize: _safeInt(m['partySize'], fallback: 1).clamp(1, 99999),
       eventDate: _parseTs(m['eventDate']),
       tableId: m['tableId']?.toString(),
       tableName: m['tableName']?.toString(),
@@ -348,25 +347,19 @@ class BulkOrder {
       lineItems: lineItems,
       ingredientReservations: reservations,
       procurementSchedule: procurement,
-      totalAmount: (m['totalAmount'] as num?)?.toDouble() ?? 0.0,
-      advanceDeposit: (m['advanceDeposit'] as num?)?.toDouble() ?? 0.0,
+      totalAmount: _safeDouble(m['totalAmount']),
+      advanceDeposit: _safeDouble(m['advanceDeposit']),
       createdBy: m['createdBy']?.toString() ?? 'Staff',
       createdAt: _parseTs(m['createdAt']),
-      confirmedAt: m['confirmedAt'] is Timestamp
-          ? (m['confirmedAt'] as Timestamp).toDate()
-          : null,
-      cancelledAt: m['cancelledAt'] is Timestamp
-          ? (m['cancelledAt'] as Timestamp).toDate()
-          : null,
-      fulfilledAt: m['fulfilledAt'] is Timestamp
-          ? (m['fulfilledAt'] as Timestamp).toDate()
-          : null,
+      confirmedAt: _safeDate(m['confirmedAt']),
+      cancelledAt: _safeDate(m['cancelledAt']),
+      fulfilledAt: _safeDate(m['fulfilledAt']),
       fulfilledOrderId: m['fulfilledOrderId']?.toString(),
     );
   }
 
   Map<String, dynamic> toMap() => {
-        'branchId': branchId,
+        'branchIds': branchId.isEmpty ? <String>[] : [branchId],
         'eventName': eventName,
         'customerName': customerName,
         if (customerPhone != null && customerPhone!.isNotEmpty)
@@ -391,13 +384,28 @@ class BulkOrder {
   /// Human-readable event date (e.g. "Apr 25, 2026 · 7:30 PM")
   String get eventDateDisplay {
     const months = [
-      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final h = eventDate.hour;
     final m = eventDate.minute.toString().padLeft(2, '0');
     final period = h < 12 ? 'AM' : 'PM';
-    final dh = h == 0 ? 12 : h > 12 ? h - 12 : h;
+    final dh = h == 0
+        ? 12
+        : h > 12
+            ? h - 12
+            : h;
     return '${months[eventDate.month]} ${eventDate.day}, ${eventDate.year} · $dh:$m $period';
   }
 
@@ -408,4 +416,46 @@ class BulkOrder {
         .inDays;
     return d;
   }
+}
+
+double _safeDouble(dynamic value) {
+  if (value is num) {
+    return value.toDouble().clamp(0.0, double.infinity).toDouble();
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) {
+      return parsed.clamp(0.0, double.infinity).toDouble();
+    }
+  }
+  return 0.0;
+}
+
+int _safeInt(dynamic value, {int fallback = 0}) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim()) ?? fallback;
+  return fallback;
+}
+
+int? _safeNullableInt(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
+}
+
+bool _safeBool(dynamic value) {
+  if (value is bool) return value;
+  if (value is String) {
+    final normalized = value.trim().toLowerCase();
+    return normalized == 'true' || normalized == 'yes' || normalized == '1';
+  }
+  if (value is num) return value != 0;
+  return false;
+}
+
+DateTime? _safeDate(dynamic value) {
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String) return DateTime.tryParse(value);
+  return null;
 }

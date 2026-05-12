@@ -181,7 +181,8 @@ Rules:
 
       if (aiResponse == "THROTTLED") {
         isThrottled = true;
-        if (briefingText == null) briefingError = "Service is throttled. Please try again later.";
+        if (briefingText == null)
+          briefingError = "Service is throttled. Please try again later.";
       } else if (aiResponse.isNotEmpty) {
         briefingText = aiResponse;
         await cacheService.setBriefing(
@@ -189,7 +190,8 @@ Rules:
         _parseAndApplyUnifiedResponse(aiResponse);
         briefingError = null;
       } else {
-        if (briefingText == null) briefingError = "Failed to load briefing insights.";
+        if (briefingText == null)
+          briefingError = "Failed to load briefing insights.";
       }
     } catch (e) {
       briefingError = e.toString();
@@ -217,10 +219,8 @@ Rules:
           List<AnomalyAlert> parsedAlerts = [];
           for (var line in lines) {
             final content = line.replaceFirst('-', '').trim();
-            final segments = content
-                .split('|')
-                .map((s) => _cleanAiField(s.trim()))
-                .toList();
+            final segments =
+                content.split('|').map((s) => _cleanAiField(s.trim())).toList();
             if (segments.length >= 4) {
               parsedAlerts.add(AnomalyAlert(
                 type: segments[0].toLowerCase(),
@@ -261,27 +261,31 @@ Rules:
     if (branchIds.isEmpty) return [];
 
     // 1. In-memory check (fastest)
-    if (_isSameDay(reorderLastUpdated) && !_forceRefreshReorder && reorderPredictions.isNotEmpty) {
+    if (_isSameDay(reorderLastUpdated) &&
+        !_forceRefreshReorder &&
+        reorderPredictions.isNotEmpty) {
       return reorderPredictions;
     }
-    
+
     final cacheKey = branchIds.join(',');
 
     // 2. Persistent Cache check (survives restart)
     if (!_forceRefreshReorder) {
-      final cachedEntry = await cacheService.getCacheWithExpiry(cacheService.getReorderKey(cacheKey));
+      final cachedEntry = await cacheService
+          .getCacheWithExpiry(cacheService.getReorderKey(cacheKey));
       if (cachedEntry != null && cachedEntry['data'] is List) {
         final List<dynamic> data = cachedEntry['data'];
         reorderPredictions = data
             .map((e) => ReorderPrediction.fromJson(e as Map<String, dynamic>))
             .toList();
-        reorderLastUpdated = (cachedEntry['expiry'] as DateTime).subtract(AICacheService.reorderTtl);
+        reorderLastUpdated = (cachedEntry['expiry'] as DateTime)
+            .subtract(AICacheService.reorderTtl);
         isReorderLoading = false;
         Future.microtask(() => notifyListeners());
         return reorderPredictions;
       }
     }
-    
+
     _forceRefreshReorder = false; // Reset flag after use
 
     isReorderLoading = true;
@@ -305,13 +309,19 @@ Rules:
       final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
 
       final promptBuf = StringBuffer();
-      promptBuf.writeln('You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
-      promptBuf.writeln('For each item below, calculate the reorder quantity using this logic:');
-      promptBuf.writeln('  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2× minStock.');
-      promptBuf.writeln('  - If daily usage is unknown: order 3× minStock (safety buffer).');
+      promptBuf.writeln(
+          'You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
+      promptBuf.writeln(
+          'For each item below, calculate the reorder quantity using this logic:');
+      promptBuf.writeln(
+          '  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2× minStock.');
+      promptBuf.writeln(
+          '  - If daily usage is unknown: order 3× minStock (safety buffer).');
       promptBuf.writeln('  - Always round up to a sensible whole number.');
-      promptBuf.writeln('  - Consider cost per unit — avoid over-ordering expensive items.');
-      promptBuf.writeln('Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
+      promptBuf.writeln(
+          '  - Consider cost per unit — avoid over-ordering expensive items.');
+      promptBuf.writeln(
+          'Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
 
       for (var item in lowStock) {
         final id = item['ingredientId'];
@@ -326,9 +336,9 @@ Rules:
             '- $id | ${item['name']} | ${current.toStringAsFixed(1)} | ${minStock.toStringAsFixed(1)} | $usageStr | $daysLeft | ${item['unit']} | QAR ${costPerUnit.toStringAsFixed(2)}');
       }
 
+      promptBuf.writeln('\nOutput format (one line per item, no extra text):');
       promptBuf.writeln(
-          '\nOutput format (one line per item, no extra text):');
-      promptBuf.writeln('- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
+          '- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
 
       final responseText = await geminiService.callGemini(promptBuf.toString(),
           priority: GeminiPriority.medium);
@@ -351,26 +361,30 @@ Rules:
           final rate = rates[item['name']] ?? 0.0;
           final rawBreakdown = item['branchStockBreakdown'];
           final Map<String, double> breakdown = rawBreakdown is Map
-              ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+              ? rawBreakdown
+                  .map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
               : {};
           final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
           final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
 
-          final suggestedQty = _smartFallbackQty(current, rate, minStock, costPerUnit);
+          final suggestedQty =
+              _smartFallbackQty(current, rate, minStock, costPerUnit);
 
           parsed.add(ReorderPrediction(
             ingredientId: id,
             ingredientName: item['name']?.toString() ?? 'Unknown',
             ingredientUnit: item['unit']?.toString() ?? 'pcs',
             costPerUnit: costPerUnit,
-            supplierName: item['defaultSupplierName']?.toString() ?? 'No Supplier',
+            supplierName:
+                item['defaultSupplierName']?.toString() ?? 'No Supplier',
             supplierId: item['defaultSupplierId']?.toString() ?? '',
             currentStock: current,
             avgDailyConsumption: rate,
             suggestedOrderQty: suggestedQty,
             daysUntilStockout: _calculateStockout(current, rate),
             urgency: current <= 0 ? 'critical' : 'urgent',
-            aiRecommendation: _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
+            aiRecommendation: _buildFallbackReason(current, rate, minStock,
+                costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
             branchStockBreakdown: breakdown,
           ));
         }
@@ -420,28 +434,34 @@ Rules:
           if (lowStockItem.isNotEmpty) {
             final rawBreakdown = lowStockItem['branchStockBreakdown'];
             final Map<String, double> breakdown = rawBreakdown is Map
-                ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+                ? rawBreakdown.map(
+                    (k, v) => MapEntry(k.toString(), (v as num).toDouble()))
                 : {};
 
-            final current = (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
+            final current =
+                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
             final rate = rates[lowStockItem['name']] ?? 0.0;
-            final minStock = (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
-            final costPerUnit = (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+            final minStock =
+                (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
+            final costPerUnit =
+                (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
 
-            final aiQty = double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
+            final aiQty =
+                double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
+                    0.0;
             final suggestedQty = aiQty > 0
                 ? aiQty
                 : _smartFallbackQty(current, rate, minStock, costPerUnit);
             final aiReason = seg[3].isNotEmpty
                 ? seg[3]
-                : _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, lowStockItem['unit']?.toString() ?? '');
+                : _buildFallbackReason(current, rate, minStock, costPerUnit,
+                    suggestedQty, lowStockItem['unit']?.toString() ?? '');
 
             parsed.add(ReorderPrediction(
               ingredientId: id,
               ingredientName: lowStockItem['name'] ?? 'Unknown',
               ingredientUnit: lowStockItem['unit'] ?? 'pcs',
               costPerUnit: costPerUnit,
-
               supplierName: lowStockItem['defaultSupplierName']?.toString() ??
                   'No Supplier',
               supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
@@ -463,11 +483,14 @@ Rules:
   }
 
   /// Smart fallback quantity: rate-based → minStock-based → cost-based → 5.
-  double _smartFallbackQty(double current, double rate, double minStock, [double costPerUnit = 0.0]) {
+  double _smartFallbackQty(double current, double rate, double minStock,
+      [double costPerUnit = 0.0]) {
     if (rate > 0) {
       // Cover 14 days of usage, minus what's already in stock, plus 2× minStock buffer
       final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
-      return needed > 0 ? needed.ceilToDouble() : math.max(rate * 7, 1).ceilToDouble();
+      return needed > 0
+          ? needed.ceilToDouble()
+          : math.max(rate * 7, 1).ceilToDouble();
     } else if (minStock > 0) {
       // No usage history — order 3× the configured minimum threshold
       return (minStock * 3).ceilToDouble();
@@ -666,7 +689,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       } else if (intent == 'revenue_analysis') {
         DateTime? targetDate;
         final dateStr = classification['target_date']?.toString();
-        
+
         if (dateStr == 'yesterday') {
           targetDate = DateTime.now().subtract(const Duration(days: 1));
         } else if (dateStr == 'today') {
@@ -679,7 +702,8 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
           }
         }
 
-        final stats = await dataFetcher.fetchOrderSummary(branchIds, date: targetDate);
+        final stats =
+            await dataFetcher.fetchOrderSummary(branchIds, date: targetDate);
         relevantData = {
           'revenue': stats['revenue'],
           'orders': stats['orders'],
@@ -935,8 +959,10 @@ Good response examples:
           .toList();
 
       if (valid.isEmpty) {
-        trendingError = 'No valid trending suggestions found. Please try again.';
-        if (kDebugMode) print('Trending: no valid suggestions after validation');
+        trendingError =
+            'No valid trending suggestions found. Please try again.';
+        if (kDebugMode)
+          print('Trending: no valid suggestions after validation');
         return trendingSuggestions;
       }
 
@@ -945,10 +971,8 @@ Good response examples:
       trendingError = null;
       trendingCacheExpiry = DateTime.now().add(AICacheService.trendingTtl);
       _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
-      await cacheService.setCache(
-          cacheKey,
-          valid.map((e) => e.toJson()).toList(),
-          AICacheService.trendingTtl);
+      await cacheService.setCache(cacheKey,
+          valid.map((e) => e.toJson()).toList(), AICacheService.trendingTtl);
 
       return valid;
     } catch (e) {
@@ -1007,7 +1031,8 @@ Return ONLY a single JSON object with no text outside it:
                     ),
                     'ingredients': Schema(
                       SchemaType.array,
-                      description: 'List of ingredients required for this dish.',
+                      description:
+                          'List of ingredients required for this dish.',
                       items: Schema(
                         SchemaType.object,
                         properties: {
@@ -1017,7 +1042,8 @@ Return ONLY a single JSON object with no text outside it:
                           ),
                           'measurement': Schema(
                             SchemaType.string,
-                            description: 'Measurement (e.g., "500g", "2 pieces").',
+                            description:
+                                'Measurement (e.g., "500g", "2 pieces").',
                           ),
                         },
                         requiredProperties: ['name', 'measurement'],
@@ -1060,7 +1086,8 @@ Return ONLY a single JSON object with no text outside it:
               ),
               'category': Schema(
                 SchemaType.string,
-                description: 'The category (e.g., "meat", "dairy") to narrow the search.',
+                description:
+                    'The category (e.g., "meat", "dairy") to narrow the search.',
                 nullable: true,
               ),
             },
@@ -1205,9 +1232,9 @@ Return ONLY a single JSON object with no text outside it:
   ) {
     final ingredient = parameters['ingredient']?.toString() ?? '';
     final category = parameters['category']?.toString();
-    final candidates =
-        _findSubstituteCandidates(ingredient, inventory, branchIds,
-            category: category);
+    final candidates = _findSubstituteCandidates(
+        ingredient, inventory, branchIds,
+        category: category);
     return {'candidates': candidates};
   }
 
@@ -1231,8 +1258,6 @@ Return ONLY a single JSON object with no text outside it:
         final bIds = <String>{
           ...List<String>.from(data['branchIds'] ?? []),
           ...List<String>.from(data['branchids'] ?? []),
-          if ((data['branchId'] as String?)?.isNotEmpty == true)
-            data['branchId'] as String,
           if (data['branchStocks'] is Map)
             ...(data['branchStocks'] as Map).keys.map((e) => e.toString()),
         }.toList();
@@ -1243,18 +1268,16 @@ Return ONLY a single JSON object with no text outside it:
         // Parse branchStocks
         final rawStocks = data['branchStocks'];
         final branchStocks = rawStocks is Map
-            ? rawStocks.map(
-                (k, v) =>
-                    MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
+            ? rawStocks.map((k, v) =>
+                MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
             : <String, double>{};
 
         // Parse branchMinThresholds (support both field name variants)
         final rawThresholds =
             data['branchMinThresholds'] ?? data['branchStockThresholds'];
         final branchMinThresholds = rawThresholds is Map
-            ? rawThresholds.map(
-                (k, v) =>
-                    MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
+            ? rawThresholds.map((k, v) =>
+                MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
             : <String, double>{};
 
         final name = (data['name'] ?? '').toString();
@@ -1331,8 +1354,7 @@ Return ONLY a single JSON object with no text outside it:
       v1[0] = i + 1;
       for (int j = 0; j < n; j++) {
         final cost = a[i] == b[j] ? 0 : 1;
-        v1[j + 1] =
-            math.min(math.min(v1[j] + 1, v0[j + 1] + 1), v0[j] + cost);
+        v1[j + 1] = math.min(math.min(v1[j] + 1, v0[j + 1] + 1), v0[j] + cost);
       }
       for (int j = 0; j <= n; j++) {
         v0[j] = v1[j];
@@ -1413,8 +1435,8 @@ Return ONLY a single JSON object with no text outside it:
       scored.add({'ingredient': inv, 'score': score + categoryBonus});
     }
 
-    scored.sort(
-        (a, b) => (b['score'] as double).compareTo(a['score'] as double));
+    scored
+        .sort((a, b) => (b['score'] as double).compareTo(a['score'] as double));
 
     return scored.take(5).map((e) {
       final inv = e['ingredient'] as _NormalizedIngredient;

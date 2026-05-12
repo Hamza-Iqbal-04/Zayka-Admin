@@ -5,6 +5,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:flutter/material.dart';
+import '../../Widgets/TimeUtils.dart';
 
 class AnalyticsPdfService {
   /// Generates and previews/downloads an industry-grade PDF report.
@@ -32,7 +33,6 @@ class AnalyticsPdfService {
     List<dynamic>? topWastedItems,
     // New: raw orders for day-by-day breakdown & full detail table
     List<Map<String, dynamic>>? rawOrders,
-    double totalTax = 0,
     double totalDiscount = 0,
     String branchLabel = 'All Branches',
   }) async {
@@ -153,7 +153,7 @@ class AnalyticsPdfService {
           alignment: pw.Alignment.centerRight,
           margin: const pw.EdgeInsets.only(top: 8),
           child: pw.Text(
-            'Page ${ctx.pageNumber}/${ctx.pagesCount} · Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(DateTime.now())}',
+            'Page ${ctx.pageNumber}/${ctx.pagesCount} · Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())}',
             style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey),
           ),
         ),
@@ -162,21 +162,18 @@ class AnalyticsPdfService {
 
           // ── KPI Row 1: Core Sales ─────────────────────────────────────
           w.add(_kpiRow([
-            _kpiCard(
-                'Total Orders', totalOrders.toString(), PdfColors.blue700),
-            _kpiCard('Gross Revenue',
-                'QAR ${totalRevenue.toStringAsFixed(2)}', PdfColors.green700),
+            _kpiCard('Total Orders', totalOrders.toString(), PdfColors.blue700),
+            _kpiCard('Gross Revenue', 'QAR ${totalRevenue.toStringAsFixed(2)}',
+                PdfColors.green700),
             _kpiCard('Avg Order Value',
                 'QAR ${avgOrderValue.toStringAsFixed(2)}', PdfColors.orange700),
-            _kpiCard('Net Revenue',
-                'QAR ${netRevenue.toStringAsFixed(2)}', PdfColors.teal700),
+            _kpiCard('Net Revenue', 'QAR ${netRevenue.toStringAsFixed(2)}',
+                PdfColors.teal700),
           ]));
           w.add(pw.SizedBox(height: 8));
 
-          // ── KPI Row 2: Tax / Discount / Problems ──────────────────────
+          // ── KPI Row 2: Discount / Problems ────────────────────────────
           w.add(_kpiRow([
-            _kpiCard('Total Tax',
-                'QAR ${totalTax.toStringAsFixed(2)}', PdfColors.indigo),
             _kpiCard('Total Discounts',
                 'QAR ${totalDiscount.toStringAsFixed(2)}', PdfColors.purple),
             _kpiCard('Cancelled', cancelledCount.toString(), PdfColors.red),
@@ -198,13 +195,9 @@ class AnalyticsPdfService {
                 '$peakHourCount orders',
                 PdfColors.deepPurple),
             _kpiCard('Low Stock', lowStockCount.toString(), PdfColors.orange),
-            _kpiCard(
-                'Waste Cost',
-                'QAR ${totalWasteCost.toStringAsFixed(2)}',
+            _kpiCard('Waste Cost', 'QAR ${totalWasteCost.toStringAsFixed(2)}',
                 PdfColors.red900),
-            _kpiCard(
-                'PO Purchases',
-                'QAR ${totalPurchases.toStringAsFixed(2)}',
+            _kpiCard('PO Purchases', 'QAR ${totalPurchases.toStringAsFixed(2)}',
                 PdfColors.indigo800),
           ]));
           w.add(pw.SizedBox(height: 20));
@@ -224,8 +217,7 @@ class AnalyticsPdfService {
               cellPadding: const pw.EdgeInsets.all(6),
               cellStyle: const pw.TextStyle(fontSize: 9),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: ['Date', 'Orders', 'Revenue (QAR)', '% of Total'],
               data: dKeys.map((day) {
                 final rev = revenueByDay[day]!;
@@ -274,8 +266,7 @@ class AnalyticsPdfService {
                   const pw.BoxDecoration(color: PdfColors.deepPurple),
               cellPadding: const pw.EdgeInsets.all(6),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: ['Order Type', 'Count', '% of Total'],
               data: orderTypeDistribution.entries.map((e) {
                 final pct =
@@ -292,8 +283,7 @@ class AnalyticsPdfService {
             w.add(pw.SizedBox(height: 4));
             w.add(pw.Text(
               'Original price vs actual revenue (after discounts)',
-              style: const pw.TextStyle(
-                  fontSize: 8, color: PdfColors.grey600),
+              style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
             ));
             w.add(pw.SizedBox(height: 8));
             w.add(pw.TableHelper.fromTextArray(
@@ -306,8 +296,7 @@ class AnalyticsPdfService {
               cellPadding: const pw.EdgeInsets.all(5),
               cellStyle: const pw.TextStyle(fontSize: 8),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: [
                 '#',
                 'Item Name',
@@ -318,8 +307,7 @@ class AnalyticsPdfService {
               ],
               data: topItems.asMap().entries.map((e) {
                 final item = e.value;
-                final orig =
-                    (item['originalRevenue'] as num?)?.toDouble() ?? 0;
+                final orig = (item['originalRevenue'] as num?)?.toDouble() ?? 0;
                 final actual = (item['revenue'] as num?)?.toDouble() ?? 0;
                 final savings = (item['savings'] as num?)?.toDouble() ?? 0;
                 final hasDis = item['hasDiscount'] == true;
@@ -334,9 +322,7 @@ class AnalyticsPdfService {
               }).toList(),
             ));
             final totalSavings = topItems.fold<double>(
-                0,
-                (s, i) =>
-                    s + ((i['savings'] as num?)?.toDouble() ?? 0));
+                0, (s, i) => s + ((i['savings'] as num?)?.toDouble() ?? 0));
             w.add(pw.Container(
               margin: const pw.EdgeInsets.only(top: 4),
               padding: const pw.EdgeInsets.all(6),
@@ -377,8 +363,7 @@ class AnalyticsPdfService {
               cellPadding: const pw.EdgeInsets.all(4),
               cellStyle: const pw.TextStyle(fontSize: 7),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: [
                 '#',
                 'Date/Time',
@@ -386,7 +371,6 @@ class AnalyticsPdfService {
                 'Type',
                 'Source',
                 'Items',
-                'Tax',
                 'Disc.',
                 'Total (QAR)',
                 'Payment',
@@ -399,17 +383,19 @@ class AnalyticsPdfService {
                   dt = (o['timestamp'] as dynamic).toDate() as DateTime;
                 } catch (_) {}
                 final total = (o['totalAmount'] as num?)?.toDouble() ?? 0.0;
-                final tax = (o['tax'] as num?)?.toDouble() ??
-                    (o['taxAmount'] as num?)?.toDouble() ?? 0.0;
                 final disc = (o['discountAmount'] as num?)?.toDouble() ??
-                    (o['discount'] as num?)?.toDouble() ?? 0.0;
+                    (o['discount'] as num?)?.toDouble() ??
+                    0.0;
                 final items = (o['items'] as List?)?.length ?? 0;
                 final pay = o['paymentMethod']?.toString() ??
-                    o['payment_method']?.toString() ?? '-';
+                    o['payment_method']?.toString() ??
+                    '-';
                 final src = o['Order_source']?.toString() ??
-                    o['order_source']?.toString() ?? '-';
+                    o['order_source']?.toString() ??
+                    '-';
                 final type = o['Order_type']?.toString() ??
-                    o['order_type']?.toString() ?? '-';
+                    o['order_type']?.toString() ??
+                    '-';
                 return [
                   '${e.key + 1}',
                   dt != null ? timeFmt.format(dt) : '-',
@@ -417,7 +403,6 @@ class AnalyticsPdfService {
                   type,
                   src.toUpperCase(),
                   items.toString(),
-                  tax.toStringAsFixed(2),
                   disc.toStringAsFixed(2),
                   total.toStringAsFixed(2),
                   pay,
@@ -439,8 +424,7 @@ class AnalyticsPdfService {
                   const pw.BoxDecoration(color: PdfColors.deepPurple),
               cellPadding: const pw.EdgeInsets.all(7),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: ['Rank', 'Rider Name', 'Deliveries'],
               data: topRiders.asMap().entries.map((e) {
                 final r = e.value;
@@ -465,8 +449,7 @@ class AnalyticsPdfService {
                   const pw.BoxDecoration(color: PdfColors.deepPurple),
               cellPadding: const pw.EdgeInsets.all(7),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: ['Rank', 'Customer', 'Orders', 'Total Spend (QAR)'],
               data: topCustomers.asMap().entries.map((e) {
                 final c = e.value;
@@ -492,8 +475,7 @@ class AnalyticsPdfService {
                   const pw.BoxDecoration(color: PdfColors.deepPurple),
               cellPadding: const pw.EdgeInsets.all(7),
               cellAlignment: pw.Alignment.center,
-              oddRowDecoration:
-                  const pw.BoxDecoration(color: PdfColors.grey50),
+              oddRowDecoration: const pw.BoxDecoration(color: PdfColors.grey50),
               headers: ['#', 'Item Name', 'Qty', 'Est. Loss (QAR)'],
               data: topWastedItems.asMap().entries.map((e) {
                 final item = e.value as Map<String, dynamic>;
@@ -515,7 +497,7 @@ class AnalyticsPdfService {
     await Printing.layoutPdf(
       onLayout: (PdfPageFormat fmt) async => pdf.save(),
       name:
-          '${reportTitle.replaceAll(' ', '_')}_${DateFormat('yyyyMMdd').format(DateTime.now())}.pdf',
+          '${reportTitle.replaceAll(' ', '_')}_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.pdf',
     );
   }
 
@@ -538,23 +520,19 @@ class AnalyticsPdfService {
         children: [
           pw.Text(value,
               style: pw.TextStyle(
-                  fontSize: 13,
-                  fontWeight: pw.FontWeight.bold,
-                  color: color)),
+                  fontSize: 13, fontWeight: pw.FontWeight.bold, color: color)),
           pw.SizedBox(height: 3),
           pw.Text(title,
-              style:
-                  const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
+              style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
         ],
       );
 
   static pw.Widget _sectionTitle(String title) => pw.Container(
-        padding:
-            const pw.EdgeInsets.symmetric(vertical: 7, horizontal: 10),
+        padding: const pw.EdgeInsets.symmetric(vertical: 7, horizontal: 10),
         decoration: const pw.BoxDecoration(
           color: PdfColors.deepPurple50,
-          border:
-              pw.Border(left: pw.BorderSide(color: PdfColors.deepPurple, width: 4)),
+          border: pw.Border(
+              left: pw.BorderSide(color: PdfColors.deepPurple, width: 4)),
         ),
         child: pw.Text(
           title,
@@ -582,10 +560,9 @@ class AnalyticsPdfService {
         return type
             .replaceAll('_', ' ')
             .split(' ')
-            .map((word) =>
-                word.isNotEmpty
-                    ? '${word[0].toUpperCase()}${word.substring(1)}'
-                    : '')
+            .map((word) => word.isNotEmpty
+                ? '${word[0].toUpperCase()}${word.substring(1)}'
+                : '')
             .join(' ');
     }
   }

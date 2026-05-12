@@ -13,9 +13,39 @@ import 'package:file_saver/file_saver.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../services/analytics/profit_loss_service.dart';
+import '../../services/analytics/financial_statement_service.dart';
+import '../../services/aggregators/aggregator_service.dart';
+import '../../services/expenses/expense_service.dart';
 import '../../services/inventory/central_kitchen_service.dart';
+import '../../Models/IngredientModel.dart';
+import '../../Models/expense_model.dart';
 
 class ExportReportService {
+  static const Set<String> _validFormats = {'pdf', 'excel'};
+  static const Set<String> _validSections = {
+    'sales_summary',
+    'order_details',
+    'revenue_by_source',
+    'aggregator_summary',
+    'aggregator_commission',
+    'aggregator_sales_history',
+    'revenue_by_branch',
+    'item_wise_sales',
+    'profit_margin',
+    'inventory_stock',
+    'staff_summary',
+    'promotions_performance',
+    'customer_summary',
+    'expense_summary',
+    'supplier_summary',
+    'payroll_summary',
+    'ck_transfers',
+    'cash_flow',
+    'balance_sheet',
+  };
+
   static Future<void> generateReport({
     required BuildContext context,
     required DateTimeRange dateRange,
@@ -24,68 +54,234 @@ class ExportReportService {
     required List<String> branchIds,
     required BranchFilterService branchFilter,
     required UserScopeService userScope,
+    String orderTypeFilter = 'All',
+    String statusFilter = 'All',
   }) async {
+    final safeFormat = format.trim().toLowerCase();
+    if (!_validFormats.contains(safeFormat)) {
+      throw ArgumentError('Unsupported export format: $format');
+    }
+
+    final normalizedSections =
+        selectedSections.where(_validSections.contains).toSet();
+    if (normalizedSections.isEmpty) {
+      throw ArgumentError('Select at least one valid report section.');
+    }
+
+    final safeRange = _normalizeReportRange(dateRange);
+    if (safeRange.end.isBefore(safeRange.start)) {
+      throw ArgumentError('Report end date cannot be before start date.');
+    }
+    if (_calendarDaysInclusive(safeRange) > 366) {
+      throw ArgumentError('Report date range cannot exceed 366 days.');
+    }
+
+    final effectiveBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    if (!userScope.isSuperAdmin && effectiveBranchIds.isEmpty) {
+      throw StateError('No branch is available for this report.');
+    }
+    final selectedBranch = branchFilter.selectedBranchId;
+    if (selectedBranch != null &&
+        !userScope.isSuperAdmin &&
+        !userScope.branchIds.contains(selectedBranch)) {
+      throw StateError('Selected branch is outside your branch access.');
+    }
+
     // Fetch orders (needed for most sections)
-    final orders = await _fetchOrders(dateRange, branchIds, userScope);
-    final stats = _computeStats(orders);
+    final orders = await _fetchOrders(
+      safeRange,
+      effectiveBranchIds,
+      userScope,
+      orderTypeFilter: orderTypeFilter,
+      statusFilter: statusFilter,
+    );
+    final aggregatorConfigs = await AggregatorService().getConfigsOnce();
+    final stats = _computeStats(
+      orders,
+      effectiveBranchIds,
+      aggregatorConfigs: aggregatorConfigs,
+    );
 
     // Fetch additional data based on selected sections
     List<Map<String, dynamic>> marginData = [];
     List<Map<String, dynamic>> inventoryData = [];
     List<Map<String, dynamic>> staffData = [];
-    Map<String, dynamic> promoData = {};
     List<Map<String, dynamic>> expenseData = [];
+    List<Map<String, dynamic>> supplierData = [];
+    List<Map<String, dynamic>> payrollData = [];
+    List<Map<String, dynamic>> customerData = [];
+    Map<String, dynamic> promoData = {};
+    ProfitLossSnapshot? pnlSnapshot;
+    FinancialStatementSnapshot? financialSnapshot;
 
-    if (selectedSections.contains('profit_margin')) {
-      marginData = await _fetchMenuItemsWithMargin(branchIds);
+    if (normalizedSections.contains('profit_margin')) {
+      marginData = await _fetchMenuItemsWithMargin(effectiveBranchIds);
     }
-    if (selectedSections.contains('inventory_stock')) {
-      inventoryData = await _fetchInventoryData(branchIds);
+    if (normalizedSections.contains('inventory_stock')) {
+      inventoryData = await _fetchInventoryData(effectiveBranchIds);
     }
-    if (selectedSections.contains('staff_summary')) {
-      staffData = await _fetchStaffData(branchIds);
+    if (normalizedSections.contains('staff_summary')) {
+      staffData = await _fetchStaffData(effectiveBranchIds);
     }
-    if (selectedSections.contains('promotions_performance')) {
-      promoData = await _fetchPromotionsData(branchIds);
+    List<Map<String, dynamic>> leaveData = [];
+    if (normalizedSections.contains('payroll_summary')) {
+      payrollData = await _fetchPayrollData(safeRange, effectiveBranchIds);
+      leaveData = await _fetchLeaveData(safeRange, effectiveBranchIds);
     }
-    if (selectedSections.contains('expense_summary')) {
-      expenseData = await _fetchExpenseData(dateRange, branchIds);
+    if (normalizedSections.contains('promotions_performance')) {
+      promoData = await _fetchPromotionsData(effectiveBranchIds);
+    }
+    if (normalizedSections.contains('customer_summary')) {
+      customerData = _buildCustomerReportRows(orders);
+    }
+    if (normalizedSections.contains('expense_summary')) {
+      expenseData = await _fetchExpenseData(safeRange, effectiveBranchIds);
+    }
+    if (normalizedSections.contains('supplier_summary')) {
+      supplierData =
+          await _fetchSupplierPurchaseData(safeRange, effectiveBranchIds);
+    }
+    // Fetch formal financial statements for income statement, cash flow, and
+    // balance sheet. This keeps export and analytics on the same numbers.
+    if (normalizedSections.contains('cash_flow') ||
+        normalizedSections.contains('balance_sheet')) {
+      financialSnapshot =
+          await FinancialStatementService().getStatementSnapshot(
+        effectiveBranchIds,
+        safeRange.start,
+        safeRange.end,
+      );
+      pnlSnapshot = financialSnapshot.incomeStatement;
     }
     List<Map<String, dynamic>> transferData = [];
-    if (selectedSections.contains('ck_transfers')) {
-      transferData = await _fetchTransferData(dateRange, branchIds, userScope);
+    if (normalizedSections.contains('ck_transfers')) {
+      transferData =
+          await _fetchTransferData(safeRange, effectiveBranchIds, userScope);
     }
 
-    if (format == 'pdf') {
-      await _generatePdf(context, orders, dateRange, selectedSections, branchFilter, branchIds, stats, marginData, inventoryData, staffData, promoData, expenseData, transferData);
+    if (safeFormat == 'pdf') {
+      await _generatePdf(
+          orders,
+          safeRange,
+          normalizedSections,
+          branchFilter,
+          effectiveBranchIds,
+          stats,
+          marginData,
+          inventoryData,
+          staffData,
+          payrollData,
+          leaveData,
+          promoData,
+          customerData,
+          expenseData,
+          supplierData,
+          transferData,
+          pnlSnapshot,
+          financialSnapshot,
+          aggregatorConfigs);
     } else {
-      await _generateExcel(orders, dateRange, selectedSections, branchFilter, branchIds, stats, marginData, inventoryData, staffData, promoData, expenseData, transferData);
+      await _generateExcel(
+          orders,
+          safeRange,
+          normalizedSections,
+          branchFilter,
+          effectiveBranchIds,
+          stats,
+          marginData,
+          inventoryData,
+          staffData,
+          payrollData,
+          leaveData,
+          promoData,
+          customerData,
+          expenseData,
+          supplierData,
+          transferData,
+          pnlSnapshot,
+          financialSnapshot,
+          aggregatorConfigs);
     }
   }
+
+  static DateTime _startOfDay(DateTime date) =>
+      DateTime(date.year, date.month, date.day);
+
+  static DateTime _endExclusive(DateTimeRange range) =>
+      _startOfDay(range.end).add(const Duration(days: 1));
+
+  static DateTimeRange _normalizeReportRange(DateTimeRange range) {
+    final start = _startOfDay(range.start);
+    final end = _endExclusive(range).subtract(const Duration(microseconds: 1));
+    return DateTimeRange(start: start, end: end);
+  }
+
+  static int _calendarDaysInclusive(DateTimeRange range) =>
+      _startOfDay(range.end).difference(_startOfDay(range.start)).inDays + 1;
+
+  static String _dateStr(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
   // ─── Data Fetching ──────────────────────────────────────────
   static Future<List<Map<String, dynamic>>> _fetchOrders(
     DateTimeRange dateRange,
     List<String> branchIds,
-    UserScopeService userScope,
-  ) async {
-    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+    UserScopeService userScope, {
+    String orderTypeFilter = 'All',
+    String statusFilter = 'All',
+  }) async {
+    final safeRange = _normalizeReportRange(dateRange);
+    final endExclusive = _endExclusive(safeRange);
+    Query<Map<String, dynamic>> baseQuery = FirebaseFirestore.instance
         .collection(AppConstants.collectionOrders)
-        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(dateRange.start))
-        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(
-            dateRange.end.add(const Duration(days: 1)).subtract(const Duration(seconds: 1))))
+        .where('timestamp',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(safeRange.start))
+        .where('timestamp', isLessThan: Timestamp.fromDate(endExclusive))
         .orderBy('timestamp', descending: true);
 
-    if (branchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: branchIds);
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+    if (!userScope.isSuperAdmin && normalizedBranchIds.isEmpty) {
+      return [];
+    }
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+    if (normalizedBranchIds.isEmpty) {
+      final snapshot = await baseQuery.get();
+      for (final doc in snapshot.docs) {
+        docsById[doc.id] = doc;
+      }
+    } else {
+      for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+        final chunk = normalizedBranchIds.sublist(
+          i,
+          (i + 10).clamp(0, normalizedBranchIds.length),
+        );
+        final snapshot =
+            await baseQuery.where('branchIds', arrayContainsAny: chunk).get();
+        for (final doc in snapshot.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
     }
 
-    final snapshot = await query.limit(2000).get();
-    return snapshot.docs.map((d) {
-      final data = d.data();
-      data['docId'] = d.id;
-      return data;
-    }).toList();
+    final docs = docsById.values.toList()
+      ..sort((a, b) {
+        final at =
+            (a.data()['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final bt =
+            (b.data()['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0);
+        return bt.compareTo(at);
+      });
+
+    return docs
+        .map((d) {
+          final data = d.data();
+          data['docId'] = d.id;
+          return data;
+        })
+        .where((data) => _matchesOrderTypeFilter(data, orderTypeFilter))
+        .where((data) => _matchesStatusFilter(data, statusFilter))
+        .toList();
   }
 
   static Future<List<Map<String, dynamic>>> _fetchTransferData(
@@ -94,31 +290,49 @@ class ExportReportService {
     UserScopeService userScope,
   ) async {
     try {
+      final safeRange = _normalizeReportRange(dateRange);
+      final endExclusive = _endExclusive(safeRange);
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
       final ckService = CentralKitchenService();
       final data = await ckService.getAnalyticsData(
-        branchIds,
-        start: dateRange.start,
-        end: dateRange.end.add(const Duration(days: 1)),
+        normalizedBranchIds,
+        start: safeRange.start,
+        end: endExclusive,
         isSuperAdmin: userScope.isSuperAdmin,
       );
 
       // Fetch raw transfer docs for the detail table
-      Query<Map<String, dynamic>> q = FirebaseFirestore.instance
+      final transferDocsById =
+          <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      final transferBase = FirebaseFirestore.instance
           .collection(AppConstants.collectionStockTransfers);
-      if (branchIds.isNotEmpty && !userScope.isSuperAdmin) {
-        q = branchIds.length == 1
-            ? q.where('branchIds', arrayContains: branchIds.first)
-            : q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
+      if (normalizedBranchIds.isEmpty) {
+        final snap = await transferBase.get();
+        for (final doc in snap.docs) {
+          transferDocsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+          final chunk = normalizedBranchIds.sublist(
+              i, (i + 10).clamp(0, normalizedBranchIds.length));
+          final snap = await transferBase
+              .where('branchIds', arrayContainsAny: chunk)
+              .get();
+          for (final doc in snap.docs) {
+            transferDocsById[doc.id] = doc;
+          }
+        }
       }
-      final snap = await q.get();
-      final transfers = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      final transfers = transferDocsById.values
+          .map((d) => {'id': d.id, ...d.data()})
+          .toList();
 
       // Filter by date
       final filtered = transfers.where((t) {
         final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
         if (createdAt == null) return false;
-        return !createdAt.isBefore(dateRange.start) &&
-            !createdAt.isAfter(dateRange.end.add(const Duration(days: 1)));
+        return !createdAt.isBefore(safeRange.start) &&
+            createdAt.isBefore(endExclusive);
       }).toList()
         ..sort((a, b) {
           final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
@@ -138,138 +352,715 @@ class ExportReportService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchExpenseData(DateTimeRange dateRange, List<String> branchIds) async {
+  /// ✅ FIX: Use inclusive start date (>= not >)
+  static Future<List<Map<String, dynamic>>> _fetchExpenseData(
+      DateTimeRange dateRange, List<String> branchIds) async {
     try {
-      final snap = await FirebaseFirestore.instance.collection(AppConstants.collectionExpenses).get();
-      final List<Map<String, dynamic>> result = [];
+      final safeRange = _normalizeReportRange(dateRange);
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      if (normalizedBranchIds.isNotEmpty) {
+        return ExpenseService().getExpensePaymentRowsByDateRange(
+          normalizedBranchIds,
+          safeRange.start,
+          safeRange.end,
+          excludeSalaryCategory: true,
+        );
+      }
 
-      for (var doc in snap.docs) {
-        final data = doc.data();
-        
-        // Branch filtering in memory (handles branchIds, branchids, branchId)
-        bool branchMatch = branchIds.isEmpty;
-        if (!branchMatch) {
-          List<String> docBranches = [];
-          if (data['branchIds'] is List) {
-            docBranches = List<String>.from(data['branchIds']);
-          } else if (data['branchids'] is List) {
-            docBranches = List<String>.from(data['branchids']);
-          } else if (data['branchId'] is String && (data['branchId'] as String).isNotEmpty) {
-            docBranches = [data['branchId'] as String];
+      final snapshot = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionExpenses)
+          .get();
+      final rows = <Map<String, dynamic>>[];
+      for (final doc in snapshot.docs) {
+        final expense = ExpenseModel.fromFirestore(doc);
+        if (expense.category == ExpenseCategory.salaries) continue;
+        for (final payment in expense.paymentHistory) {
+          if (payment.paidAt.isBefore(safeRange.start) ||
+              payment.paidAt.isAfter(safeRange.end)) {
+            continue;
           }
-          branchMatch = docBranches.any((id) => branchIds.contains(id));
-        }
-
-        if (!branchMatch) continue;
-
-        final payments = data['paymentHistory'] as List? ?? [];
-        
-        for (var p in payments) {
-          if (p is Map<String, dynamic>) {
-            final ts = p['paidAt'] as Timestamp?;
-            if (ts != null) {
-              final paidAt = ts.toDate();
-              if (paidAt.isAfter(dateRange.start) && paidAt.isBefore(dateRange.end.add(const Duration(days: 1)))) {
-                result.add({
-                  'title': data['title'] ?? 'Unknown',
-                  'category': data['category'] ?? '-',
-                  'amount': (p['amount'] as num?)?.toDouble() ?? 0.0,
-                  'date': paidAt,
-                  'vendor': data['vendorName'] ?? '-',
-                });
-              }
-            }
-          }
+          rows.add({
+            'expenseId': expense.id,
+            'title': expense.title,
+            'category': expense.category.name,
+            'amount': payment.amount,
+            'rawAmount': payment.amount,
+            'date': payment.paidAt,
+            'vendor': expense.vendorName ?? '-',
+            'branchIds': expense.branchIds,
+            'paymentId': payment.id,
+          });
         }
       }
-      return result;
+      rows.sort((a, b) => (_safeDate(b['date']) ?? DateTime(0))
+          .compareTo(_safeDate(a['date']) ?? DateTime(0)));
+      return rows;
     } catch (e) {
       debugPrint('Error fetching expenses: $e');
       return [];
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchMenuItemsWithMargin(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchSupplierPurchaseData(
+      DateTimeRange dateRange, List<String> branchIds) async {
     try {
-      // Fetch menu items
-      final menuSnap = await FirebaseFirestore.instance.collection('menu_items').get();
-      // Fetch recipes for cost data
-      final recipeSnap = await FirebaseFirestore.instance.collection(AppConstants.collectionRecipes).get();
+      final safeRange = _normalizeReportRange(dateRange);
+      final endExclusive = _endExclusive(safeRange);
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      final supplierLookup = await _fetchSupplierLookup();
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+      Future<void> addDocsForDateField(String field) async {
+        final snapshot = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionPurchaseOrders)
+            .where(field,
+                isGreaterThanOrEqualTo: Timestamp.fromDate(safeRange.start))
+            .where(field, isLessThan: Timestamp.fromDate(endExclusive))
+            .limit(5000)
+            .get();
+        for (final doc in snapshot.docs) {
+          docsById[doc.id] = doc;
+        }
+      }
+
+      await addDocsForDateField('orderDate');
+      await addDocsForDateField('receivedDate');
+
+      final rows = <Map<String, dynamic>>[];
+      for (final doc in docsById.values) {
+        final data = doc.data();
+        if (!_mapMatchesBranchScope(data, normalizedBranchIds)) continue;
+        final status = (data['status'] ?? '').toString().toLowerCase();
+        if (status == 'deleted') continue;
+        final orderDate = _safeDate(data['orderDate']) ??
+            _safeDate(data['createdAt']) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final receivedDate = _safeDate(data['receivedDate']);
+        final inOrderRange = _dateInRange(orderDate, safeRange, endExclusive);
+        final inReceivedRange = receivedDate != null &&
+            _dateInRange(receivedDate, safeRange, endExclusive);
+        if (!inOrderRange && !inReceivedRange) continue;
+
+        final supplierId = (data['supplierId'] ?? '').toString();
+        final supplier = supplierLookup[supplierId] ?? <String, dynamic>{};
+        final supplierName = (data['supplierName'] ??
+                supplier['companyName'] ??
+                'Unknown Supplier')
+            .toString();
+        final branchList = _branchIdsFromData(data);
+        final lineItems = (data['lineItems'] as List? ?? const [])
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList();
+        final effectiveItems = lineItems.isEmpty
+            ? [
+                <String, dynamic>{
+                  'ingredientName': '-',
+                  'orderedQty': 0,
+                  'receivedQty': 0,
+                  'unitCost': 0,
+                  'unit': '',
+                }
+              ]
+            : lineItems;
+
+        for (final item in effectiveItems) {
+          final orderedQty = _safeDouble(item['orderedQty']);
+          final receivedQty = _safeDouble(item['receivedQty']);
+          final unitCost = _safeDouble(item['unitCost']);
+          rows.add({
+            'poId': doc.id,
+            'poNumber': (data['poNumber'] ?? doc.id).toString(),
+            'supplierId': supplierId,
+            'supplierName': supplierName,
+            'contactPerson': (supplier['contactPerson'] ?? '').toString(),
+            'phone': (supplier['phone'] ?? '').toString(),
+            'email':
+                (supplier['email'] ?? data['supplierEmail'] ?? '').toString(),
+            'paymentTerms': (supplier['paymentTerms'] ?? '').toString(),
+            'status': status,
+            'orderDate': orderDate,
+            'expectedDeliveryDate': _safeDate(data['expectedDeliveryDate']),
+            'receivedDate': receivedDate,
+            'branchIds': branchList,
+            'ingredientId': (item['ingredientId'] ?? '').toString(),
+            'ingredientName': (item['ingredientName'] ?? '-').toString(),
+            'orderedQty': orderedQty,
+            'receivedQty': receivedQty,
+            'unit': (item['unit'] ?? '').toString(),
+            'unitCost': unitCost,
+            'orderedTotal': _safeDouble(item['lineTotal']) > 0
+                ? _safeDouble(item['lineTotal'])
+                : orderedQty * unitCost,
+            'receivedTotal': receivedQty * unitCost,
+            'discrepancyFlags': (item['discrepancyFlags'] as List? ?? const [])
+                .map((e) => e.toString())
+                .join(', '),
+            'discrepancyNote': (item['discrepancyNote'] ?? '').toString(),
+          });
+        }
+      }
+
+      rows.sort((a, b) {
+        final supplierCmp = a['supplierName']
+            .toString()
+            .toLowerCase()
+            .compareTo(b['supplierName'].toString().toLowerCase());
+        if (supplierCmp != 0) return supplierCmp;
+        return (_safeDate(b['orderDate']) ?? DateTime(0))
+            .compareTo(_safeDate(a['orderDate']) ?? DateTime(0));
+      });
+      return rows;
+    } catch (e) {
+      debugPrint('Error fetching supplier purchase data: $e');
+      return [];
+    }
+  }
+
+  static Future<Map<String, Map<String, dynamic>>>
+      _fetchSupplierLookup() async {
+    final snapshot = await FirebaseFirestore.instance
+        .collection(AppConstants.collectionSuppliers)
+        .limit(5000)
+        .get();
+    final result = <String, Map<String, dynamic>>{};
+    for (final doc in snapshot.docs) {
+      final data = doc.data();
+      result[doc.id] = {'id': doc.id, ...data};
+    }
+    return result;
+  }
+
+  static bool _dateInRange(
+      DateTime value, DateTimeRange range, DateTime endExclusive) {
+    return !value.isBefore(range.start) && value.isBefore(endExclusive);
+  }
+
+  // ✅ Component 7 FIX: Query by month/year instead of runAt timestamp
+  // A payroll run belongs to a calendar month; querying by runAt timestamp misses
+  // runs that were saved in a different month than the reporting period.
+  static Future<List<Map<String, dynamic>>> _fetchPayrollData(
+      DateTimeRange dateRange, List<String> branchIds) async {
+    try {
+      // Collect all (month, year) tuples covered by the date range
+      final Set<String> monthKeys = {};
+      DateTime cursor = DateTime(dateRange.start.year, dateRange.start.month);
+      final end = DateTime(dateRange.end.year, dateRange.end.month);
+      while (!cursor.isAfter(end)) {
+        monthKeys.add('${cursor.month}_${cursor.year}');
+        cursor = DateTime(cursor.year, cursor.month + 1);
+      }
+
+      // Fetch runs in the covered years and filter client-side by month/branch.
+      // This keeps branch scopes exact and avoids Firestore's 10-branch
+      // arrayContainsAny limit silently dropping payroll runs.
+      final years = monthKeys.map((k) => int.parse(k.split('_')[1])).toSet();
+      final List<Map<String, dynamic>> result = [];
+
+      for (final year in years) {
+        Query query = FirebaseFirestore.instance
+            .collection('payroll_runs')
+            .where('year', isEqualTo: year);
+        final snap = await query.get();
+        for (var doc in snap.docs) {
+          final data = doc.data() as Map<String, dynamic>;
+          final month = (data['month'] as num?)?.toInt();
+          final docYear = (data['year'] as num?)?.toInt();
+          if (month == null || docYear == null) continue;
+          if (!monthKeys.contains('${month}_$docYear')) continue;
+          final normalized = _normalizePayrollRunForReport(
+            id: doc.id,
+            data: data,
+            branchIds: branchIds,
+          );
+          if (normalized != null) result.add(normalized);
+        }
+      }
+      return _dedupePayrollRunsForReport(result, branchIds);
+    } catch (e) {
+      debugPrint('Error fetching payroll data: $e');
+      return [];
+    }
+  }
+
+  static List<Map<String, dynamic>> _dedupePayrollRunsForReport(
+    List<Map<String, dynamic>> runs,
+    List<String> branchIds,
+  ) {
+    final filterBranches = ExpenseService.normalizeBranchIds(branchIds);
+    if (runs.length <= 1 || filterBranches.length != 1) return runs;
+
+    final selectedBranch = filterBranches.first;
+    final byPeriod = <String, List<Map<String, dynamic>>>{};
+    for (final run in runs) {
+      final month = (run['month'] as num?)?.toInt() ?? 0;
+      final year = (run['year'] as num?)?.toInt() ?? 0;
+      byPeriod.putIfAbsent('$year-$month', () => []).add(run);
+    }
+
+    final deduped = <Map<String, dynamic>>[];
+    for (final periodRuns in byPeriod.values) {
+      if (periodRuns.length == 1) {
+        deduped.add(periodRuns.first);
+        continue;
+      }
+
+      final exactBranchRuns = periodRuns.where((run) {
+        final runBranches = _branchIdsFromData(run);
+        return runBranches.length == 1 && runBranches.first == selectedBranch;
+      }).toList();
+      final candidates =
+          exactBranchRuns.isNotEmpty ? exactBranchRuns : periodRuns;
+      candidates.sort(
+          (a, b) => _payrollRunSortDate(b).compareTo(_payrollRunSortDate(a)));
+      deduped.add(candidates.first);
+    }
+
+    deduped.sort(
+        (a, b) => _payrollRunSortDate(b).compareTo(_payrollRunSortDate(a)));
+    return deduped;
+  }
+
+  static DateTime _payrollRunSortDate(Map<String, dynamic> run) {
+    return _safeDate(run['runAt']) ??
+        _safeDate(run['createdAt']) ??
+        _safeDate(run['updatedAt']) ??
+        DateTime(0);
+  }
+
+  static Map<String, dynamic>? _normalizePayrollRunForReport({
+    required String id,
+    required Map<String, dynamic> data,
+    required List<String> branchIds,
+  }) {
+    final filterBranches = ExpenseService.normalizeBranchIds(branchIds);
+    final rawSummaries = data['summaries'] as List? ?? [];
+    final rawAdjustments = data['adjustments'] as Map? ?? {};
+
+    final visibleSummaries = <Map<String, dynamic>>[];
+    for (final rawSummary in rawSummaries) {
+      if (rawSummary is! Map) continue;
+      final summary = Map<String, dynamic>.from(rawSummary);
+      final staffBranches = ExpenseService.normalizeBranchIds(
+          (summary['branchIds'] as List? ?? []).map((id) => id.toString()));
+      final visible = filterBranches.isEmpty ||
+          (staffBranches.isNotEmpty &&
+              staffBranches.any(filterBranches.contains));
+      if (visible) visibleSummaries.add(summary);
+    }
+
+    if (filterBranches.isNotEmpty && visibleSummaries.isEmpty) {
+      final runBranches = _branchIdsFromData(data);
+      if (runBranches.isEmpty || !runBranches.any(filterBranches.contains)) {
+        return null;
+      }
+    }
+
+    double totalGross = 0.0;
+    double totalDeductions = 0.0;
+    double totalNet = 0.0;
+    double totalBasePay = 0.0;
+    double totalAllowancePay = 0.0;
+    double totalOvertimePay = 0.0;
+    for (final summary in visibleSummaries) {
+      final staffId = summary['staffId']?.toString() ?? '';
+      totalGross += _safeDouble(summary['totalGrossEarnings']);
+      if (_safeDouble(summary['totalGrossEarnings']) <= 0) {
+        totalGross += _safeDouble(summary['grossBasePay']);
+        totalGross += _safeDouble(summary['overtimePay']);
+        totalGross += _safeDouble(summary['housingAllowance']);
+        totalGross += _safeDouble(summary['transportAllowance']);
+      }
+      totalBasePay += _safeDouble(summary['grossBasePay']);
+      totalAllowancePay += _safeDouble(summary['housingAllowance']);
+      totalAllowancePay += _safeDouble(summary['transportAllowance']);
+      totalOvertimePay += _safeDouble(summary['overtimePay']);
+      totalDeductions += _safeDouble(summary['totalDeductions']);
+      totalNet += _safeDouble(summary['netPay']);
+
+      final staffAdjustments = rawAdjustments[staffId];
+      if (staffAdjustments is List) {
+        for (final rawAdjustment in staffAdjustments) {
+          if (rawAdjustment is! Map) continue;
+          final amount = _safeDouble(rawAdjustment['amount']);
+          totalNet += rawAdjustment['type'] == 'bonus' ? amount : -amount;
+        }
+      }
+    }
+
+    if (visibleSummaries.isEmpty) {
+      totalGross = _safeDouble(data['totalGrossPay']);
+      totalDeductions = _safeDouble(data['totalDeductions']);
+      totalBasePay = _safeDouble(data['totalBasePay']);
+      totalAllowancePay = _safeDouble(data['totalAllowancePay']);
+      totalOvertimePay = _safeDouble(data['totalOvertimePay']);
+      final adjustedTotal = data['adjustedTotalNetPay'];
+      totalNet = adjustedTotal == null
+          ? _adjustPayrollTotalFromMap(data)
+          : _safeDouble(adjustedTotal);
+    }
+
+    if (totalNet < 0) totalNet = 0.0;
+
+    return {
+      'id': id,
+      ...data,
+      'staffCount': visibleSummaries.isNotEmpty
+          ? visibleSummaries.length
+          : (data['staffCount'] as num?)?.toInt() ?? 0,
+      'totalGrossPay': totalGross,
+      'totalDeductions': totalDeductions,
+      'totalBasePay': totalBasePay,
+      'totalAllowancePay': totalAllowancePay,
+      'totalOvertimePay': totalOvertimePay,
+      'totalNetPay': totalNet,
+      'adjustedTotalNetPay': totalNet,
+      'summaries':
+          visibleSummaries.isNotEmpty ? visibleSummaries : data['summaries'],
+    };
+  }
+
+  static double _adjustPayrollTotalFromMap(Map<String, dynamic> data) {
+    double total = _safeDouble(data['totalNetPay']);
+    final adjustments = data['adjustments'];
+    if (adjustments is Map) {
+      for (final value in adjustments.values) {
+        if (value is! List) continue;
+        for (final raw in value) {
+          if (raw is! Map) continue;
+          final amount = _safeDouble(raw['amount']);
+          total += raw['type'] == 'bonus' ? amount : -amount;
+        }
+      }
+    }
+    return total < 0 ? 0.0 : total;
+  }
+
+  static double _safeDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    }
+    return 0.0;
+  }
+
+  static double _firstNonZeroDouble(List<dynamic> values) {
+    for (final value in values) {
+      final parsed = _safeDouble(value);
+      if (parsed != 0) return parsed;
+    }
+    return 0.0;
+  }
+
+  static double _firstPositiveDouble(List<dynamic> values) {
+    for (final value in values) {
+      final parsed = _safeDouble(value);
+      if (parsed > 0) return parsed;
+    }
+    return 0.0;
+  }
+
+  static int _safeInt(dynamic value, {int fallback = 0}) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? fallback;
+    return fallback;
+  }
+
+  static List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((id) => id.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toList();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
+  }
+
+  static String _transferItemSummary(dynamic rawItems) {
+    final items = rawItems is List ? rawItems : const [];
+    final parts = <String>[];
+    for (final raw in items.take(6)) {
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
+      final type = (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+          .toString();
+      final name = type == AppConstants.transferItemTypeDish
+          ? (item['itemName'] ?? 'Dish').toString()
+          : (item['ingredientName'] ?? 'Ingredient').toString();
+      final qty = _safeDouble(item['quantity']);
+      final unit = (item['unit'] ?? '').toString();
+      parts.add(
+          '${qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 1)} $unit $name'
+              .trim());
+    }
+    if (items.length > 6) parts.add('+${items.length - 6} more');
+    return parts.isEmpty ? '${items.length} items' : parts.join(', ');
+  }
+
+  static List<String> _branchIdsFromData(Map<String, dynamic> data) {
+    final ids = <String>{};
+    for (final key in const ['branchIds']) {
+      ids.addAll(_stringList(data[key]));
+    }
+    return ExpenseService.normalizeBranchIds(ids);
+  }
+
+  static DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
+  static String _dateKey(dynamic value) {
+    final date = _safeDate(value);
+    if (date == null) return '';
+    return _dateStr(DateTime(date.year, date.month, date.day));
+  }
+
+  static bool _mapMatchesBranchScope(
+    Map<String, dynamic> data,
+    List<String> filterBranchIds,
+  ) {
+    if (filterBranchIds.isEmpty) return true;
+    final docBranches = _branchIdsFromData(data);
+    return docBranches.isNotEmpty && docBranches.any(filterBranchIds.contains);
+  }
+
+  static String _normalizedStatus(Map<String, dynamic> order) {
+    return AggregatorService.normalizedOrderStatus(order);
+  }
+
+  static bool _isBillableOrder(Map<String, dynamic> order) {
+    return AggregatorService.isBillableOrder(order);
+  }
+
+  static bool _isProblemOrder(Map<String, dynamic> order) {
+    const problemStatuses = {
+      'cancelled',
+      'canceled',
+      'refunded',
+      'failed',
+      'void',
+      'rejected',
+    };
+    return problemStatuses.contains(_normalizedStatus(order));
+  }
+
+  static bool _hasAggregatorSections(Set<String> selectedSections) {
+    return selectedSections.contains('aggregator_summary') ||
+        selectedSections.contains('aggregator_commission') ||
+        selectedSections.contains('aggregator_sales_history');
+  }
+
+  static String _sourceLabel(
+    Map<String, dynamic> order,
+    List<AggregatorConfig> aggregatorConfigs,
+  ) {
+    final source = AggregatorService.sourceFromOrder(order);
+    final label = AggregatorService.displayNameForSource(
+      source,
+      configs: aggregatorConfigs,
+      orderData: order,
+    );
+    return label.trim().isEmpty ? 'App' : label;
+  }
+
+  static bool _matchesOrderTypeFilter(
+    Map<String, dynamic> order,
+    String rawFilter,
+  ) {
+    final filter = rawFilter.trim();
+    if (filter.isEmpty || filter.toLowerCase() == 'all') return true;
+    final orderType = AppConstants.normalizeOrderType(
+      (order['Order_type'] ??
+              order['orderType'] ??
+              order['type'] ??
+              order['fulfillmentType'])
+          ?.toString(),
+    );
+    final wanted = AppConstants.normalizeOrderType(filter);
+    return orderType == wanted;
+  }
+
+  static bool _matchesStatusFilter(
+    Map<String, dynamic> order,
+    String rawFilter,
+  ) {
+    final filter = rawFilter.trim();
+    if (filter.isEmpty || filter.toLowerCase() == 'all') return true;
+    if (filter.toLowerCase() == 'completed') {
+      return AggregatorService.isBillableOrder(order);
+    }
+    final wanted =
+        filter.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
+    return _normalizedStatus(order) == wanted;
+  }
+
+  static List<String> _visibleOrderBranches(
+    Map<String, dynamic> order,
+    List<String> filterBranchIds,
+  ) {
+    final orderBranches = _branchIdsFromData(order);
+    if (filterBranchIds.isEmpty) {
+      return orderBranches.isEmpty ? const ['Unassigned'] : orderBranches;
+    }
+    return orderBranches.where(filterBranchIds.contains).toList();
+  }
+
+  static Future<List<Map<String, dynamic>>> _fetchMenuItemsWithMargin(
+      List<String> branchIds) async {
+    try {
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      // ✅ FIX: Fetch menu items — dishCost is the source of truth (written by RecipeService)
+      Query<Map<String, dynamic>> menuQuery = FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuItems);
+      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
+        menuQuery = normalizedBranchIds.length == 1
+            ? menuQuery.where('branchIds',
+                arrayContains: normalizedBranchIds.first)
+            : menuQuery.where('branchIds',
+                arrayContainsAny: normalizedBranchIds);
+      }
+      final menuSnap = await menuQuery.get();
+
+      // Fetch recipes as fallback for items that don't yet have dishCost
+      // ✅ FIX: Use correct field name 'linkedMenuItemId' and 'totalCost'
+      final recipeSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionRecipes)
+          .where('isActive', isEqualTo: true)
+          .get();
+
+      // recipe.linkedMenuItemId -> recipe.totalCost (fallback only)
+      final Map<String, double> recipeFallbackCost = {};
+      for (final doc in recipeSnap.docs) {
+        final data = doc.data();
+        final linkedMenuItemId =
+            (data['linkedMenuItemId'] ?? data['menuItemId'] ?? '').toString();
+        final cost = _safeDouble(data['totalCost']);
+        if (linkedMenuItemId.isNotEmpty && cost > 0) {
+          recipeFallbackCost[linkedMenuItemId] = cost;
+        }
+      }
+
       // Fetch categories for name mapping
-      final catSnap = await FirebaseFirestore.instance.collection(AppConstants.collectionMenuCategories).get();
-      
+      final catSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuCategories)
+          .get();
       final Map<String, String> catMap = {};
       for (final doc in catSnap.docs) {
         catMap[doc.id] = doc.data()['name']?.toString() ?? 'Unknown';
       }
 
-      // Build recipe cost map: menuItemId -> costPerServing
-      final Map<String, double> recipeCostMap = {};
-      for (final doc in recipeSnap.docs) {
-        final data = doc.data();
-        final menuItemId = data['menuItemId']?.toString() ?? '';
-        final cost = (data['costPerServing'] as num?)?.toDouble() ?? 0;
-        if (menuItemId.isNotEmpty && cost > 0) {
-          recipeCostMap[menuItemId] = cost;
-        }
-      }
+      final List<Map<String, dynamic>> withCost = [];
+      final List<Map<String, dynamic>> withoutCost = [];
 
-      final List<Map<String, dynamic>> result = [];
       for (final doc in menuSnap.docs) {
         final data = doc.data();
-        final price = (data['price'] as num?)?.toDouble() ?? 0;
-        final cost = recipeCostMap[doc.id] ?? 0;
-        final margin = price > 0 ? ((price - cost) / price * 100) : 0.0;
+        if (normalizedBranchIds.isNotEmpty) {
+          final itemBranches = _branchIdsFromData(data);
+          if (itemBranches.isEmpty ||
+              !itemBranches.any(normalizedBranchIds.contains)) {
+            continue;
+          }
+        }
+        final price = _safeDouble(data['price']);
+
+        // ✅ FIX: Primary source = dishCost on menu_item; fallback = recipe totalCost
+        double cost = _safeDouble(data['dishCost']);
+        if (cost <= 0) cost = recipeFallbackCost[doc.id] ?? 0;
+
+        final margin =
+            (price > 0 && cost > 0) ? ((price - cost) / price * 100) : 0.0;
         final profit = price - cost;
-
         final catId = data['categoryId']?.toString() ?? '';
-        final categoryName = catMap[catId] ?? data['category']?.toString() ?? '-';
+        final categoryName =
+            catMap[catId] ?? data['category']?.toString() ?? '-';
+        final hasCost = cost > 0;
 
-        result.add({
+        final row = {
           'name': data['name'] ?? 'Unknown',
           'price': price,
           'cost': cost,
           'margin': margin,
           'profit': profit,
           'category': categoryName,
-        });
+          'hasCost': hasCost,
+        };
+
+        if (hasCost) {
+          withCost.add(row);
+        } else {
+          withoutCost.add(row);
+        }
       }
 
-      // Sort by margin ascending (worst margin first)
-      result.sort((a, b) => (a['margin'] as double).compareTo(b['margin'] as double));
-      return result;
+      // Sort: items WITH cost by margin ascending (worst first); items WITHOUT cost appended at end
+      withCost.sort(
+          (a, b) => (a['margin'] as double).compareTo(b['margin'] as double));
+      withoutCost
+          .sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
+
+      return [...withCost, ...withoutCost];
     } catch (e) {
       debugPrint('Error fetching margin data: $e');
       return [];
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchInventoryData(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchInventoryData(
+      List<String> branchIds) async {
     try {
-      final snap = await FirebaseFirestore.instance.collection(AppConstants.collectionIngredients).get();
-      final branchId = branchIds.isNotEmpty ? branchIds.first : 'default';
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionIngredients)
+          .get();
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
 
       final List<Map<String, dynamic>> result = [];
       for (final doc in snap.docs) {
-        final data = doc.data();
-        // Branch-specific stock
-        final stockMap = data['stock'] as Map<String, dynamic>? ?? {};
-        final stock = (stockMap[branchId] as num?)?.toDouble() ?? (data['currentStock'] as num?)?.toDouble() ?? 0;
-        final unit = data['unit']?.toString() ?? '-';
-        final costPerUnit = (data['costPerUnit'] as num?)?.toDouble() ?? 0;
-        final value = stock * costPerUnit;
+        final ingredient = IngredientModel.fromFirestore(
+            doc as DocumentSnapshot<Map<String, dynamic>>);
+        if (!ingredient.isActive) continue;
 
-        final minThresholdMap = data['minThreshold'] as Map<String, dynamic>? ?? {};
-        final minThreshold = (minThresholdMap[branchId] as num?)?.toDouble() ?? (data['minThreshold'] as num?)?.toDouble() ?? 0;
+        final stockBranchKeys = ExpenseService.normalizeBranchIds(
+            ingredient.branchStocks.keys.map((id) => id.toString()));
+        final rawIngredientBranches =
+            ExpenseService.normalizeBranchIds(ingredient.branchIds);
+        final ingredientBranches = rawIngredientBranches.isNotEmpty
+            ? rawIngredientBranches
+            : stockBranchKeys;
+        final stockBranches = normalizedBranchIds.isEmpty
+            ? (ingredientBranches.isNotEmpty
+                ? ingredientBranches
+                : stockBranchKeys)
+            : ingredientBranches
+                .where((id) => normalizedBranchIds.contains(id))
+                .toList();
 
-        final bool isLow = minThreshold > 0 && stock <= minThreshold;
-        final bool isOut = stock <= 0;
+        if (normalizedBranchIds.isNotEmpty && stockBranches.isEmpty) {
+          continue;
+        }
+
+        final effectiveBranchIds = stockBranches.isNotEmpty
+            ? stockBranches
+            : const <String>['default'];
+
+        final stock = ingredient.getStockForBranches(effectiveBranchIds);
+        final minThreshold =
+            ingredient.getMinThresholdForBranches(effectiveBranchIds);
+        final value = stock * ingredient.costPerUnit;
+
+        final bool isOut =
+            ingredient.isOutOfStockForBranches(effectiveBranchIds);
+        final bool isLow = ingredient.isLowStockForBranches(effectiveBranchIds);
 
         result.add({
-          'name': data['name'] ?? 'Unknown',
+          'name': ingredient.name,
           'stock': stock,
-          'unit': unit,
-          'costPerUnit': costPerUnit,
+          'unit': ingredient.unit,
+          'costPerUnit': ingredient.costPerUnit,
           'value': value,
           'minThreshold': minThreshold,
           'isLow': isLow,
@@ -278,7 +1069,8 @@ class ExportReportService {
         });
       }
 
-      result.sort((a, b) => (a['stock'] as double).compareTo(b['stock'] as double));
+      result.sort(
+          (a, b) => (a['stock'] as double).compareTo(b['stock'] as double));
       return result;
     } catch (e) {
       debugPrint('Error fetching inventory data: $e');
@@ -286,23 +1078,33 @@ class ExportReportService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchStaffData(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchStaffData(
+      List<String> branchIds) async {
     try {
-      Query<Map<String, dynamic>> query = FirebaseFirestore.instance.collection(AppConstants.collectionStaff);
-      if (branchIds.isNotEmpty) {
-        query = query.where('branchIds', arrayContainsAny: branchIds);
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      Query<Map<String, dynamic>> query =
+          FirebaseFirestore.instance.collection(AppConstants.collectionStaff);
+      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
+        query = query.where('branchIds', arrayContainsAny: normalizedBranchIds);
       }
       final snap = await query.get();
 
-      return snap.docs.map((doc) {
+      return snap.docs.where((doc) {
         final data = doc.data();
+        final staffBranches = _branchIdsFromData(data);
+        return normalizedBranchIds.isEmpty ||
+            (staffBranches.isNotEmpty &&
+                staffBranches.any(normalizedBranchIds.contains));
+      }).map((doc) {
+        final data = doc.data();
+        final staffBranches = _branchIdsFromData(data);
         return {
           'name': data['name'] ?? 'Unknown',
           'email': data['email'] ?? '-',
           'role': data['role'] ?? 'Staff',
           'salary': double.tryParse(data['salary']?.toString() ?? '0') ?? 0.0,
           'isActive': data['isActive'] ?? true,
-          'branches': (data['branchIds'] as List?)?.join(', ') ?? '-',
+          'branches': staffBranches.isEmpty ? '-' : staffBranches.join(', '),
         };
       }).toList();
     } catch (e) {
@@ -311,40 +1113,105 @@ class ExportReportService {
     }
   }
 
-  static Future<Map<String, dynamic>> _fetchPromotionsData(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchLeaveData(
+      DateTimeRange dateRange, List<String> branchIds) async {
     try {
-      final comboSnap = await FirebaseFirestore.instance.collection('combos').where('isActive', isEqualTo: true).get();
-      final saleSnap = await FirebaseFirestore.instance.collection('promoSales').where('isActive', isEqualTo: true).get();
-      final couponSnap = await FirebaseFirestore.instance.collection(AppConstants.collectionCoupons).where('active', isEqualTo: true).get();
+      final safeRange = _normalizeReportRange(dateRange);
+      final startStr = _dateStr(safeRange.start);
+      final endStr = _dateStr(safeRange.end);
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      final leaveDocsById = <String, QueryDocumentSnapshot>{};
+      final baseQuery = FirebaseFirestore.instance.collection('leave_requests');
+      if (normalizedBranchIds.isEmpty) {
+        final snap = await baseQuery.get();
+        for (final doc in snap.docs) {
+          leaveDocsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+          final chunk = normalizedBranchIds.sublist(
+              i, (i + 10).clamp(0, normalizedBranchIds.length));
+          final snap =
+              await baseQuery.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            leaveDocsById[doc.id] = doc;
+          }
+        }
+      }
+      final List<Map<String, dynamic>> result = [];
+      for (var doc in leaveDocsById.values) {
+        final data = doc.data() as Map<String, dynamic>;
+        final sd = _dateKey(data['startDate']);
+        final ed = _dateKey(data['endDate']);
+        if (sd.isEmpty || ed.isEmpty) continue;
+        if (sd.compareTo(endStr) > 0 || ed.compareTo(startStr) < 0) continue;
+        result.add({
+          'id': doc.id,
+          ...data,
+          'startDate': sd,
+          'endDate': ed,
+        });
+      }
+      return result;
+    } catch (e) {
+      debugPrint('Error fetching leave data: $e');
+      return [];
+    }
+  }
 
-      final combos = comboSnap.docs.map((d) {
+  static Future<Map<String, dynamic>> _fetchPromotionsData(
+      List<String> branchIds) async {
+    try {
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      final comboSnap = await FirebaseFirestore.instance
+          .collection('combos')
+          .where('isActive', isEqualTo: true)
+          .get();
+      final saleSnap = await FirebaseFirestore.instance
+          .collection('promoSales')
+          .where('isActive', isEqualTo: true)
+          .get();
+      final couponSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionCoupons)
+          .where('active', isEqualTo: true)
+          .get();
+
+      final combos = comboSnap.docs.where((d) {
+        return _mapMatchesBranchScope(d.data(), normalizedBranchIds);
+      }).map((d) {
         final data = d.data();
         return {
           'type': 'Combo',
           'name': data['name'] ?? '-',
-          'price': (data['comboPrice'] as num?)?.toDouble() ?? 0,
-          'orders': (data['orderCount'] as num?)?.toInt() ?? 0,
+          'price': _safeDouble(data['comboPrice']),
+          'orders': _safeInt(data['orderCount']),
           'active': data['isActive'] ?? false,
         };
       }).toList();
 
-      final sales = saleSnap.docs.map((d) {
+      final sales = saleSnap.docs.where((d) {
+        return _mapMatchesBranchScope(d.data(), normalizedBranchIds);
+      }).map((d) {
         final data = d.data();
         return {
           'type': 'Sale',
           'name': data['name'] ?? '-',
-          'discount': '${data['discountValue'] ?? 0}${data['discountType'] == 'percentage' ? '%' : ' QAR'}',
+          'discount':
+              '${data['discountValue'] ?? 0}${data['discountType'] == 'percentage' ? '%' : ' QAR'}',
           'active': data['isActive'] ?? false,
         };
       }).toList();
 
-      final coupons = couponSnap.docs.map((d) {
+      final coupons = couponSnap.docs.where((d) {
+        return _mapMatchesBranchScope(d.data(), normalizedBranchIds);
+      }).map((d) {
         final data = d.data();
         return {
           'type': 'Coupon',
           'code': data['code'] ?? '-',
-          'value': '${data['value'] ?? 0}${data['type'] == 'percentage' ? '%' : ' QAR'}',
-          'uses': (data['usageCount'] as num?)?.toInt() ?? 0,
+          'value':
+              '${data['value'] ?? 0}${data['type'] == 'percentage' ? '%' : ' QAR'}',
+          'uses': _safeInt(data['usageCount']),
           'active': data['active'] ?? false,
         };
       }).toList();
@@ -364,8 +1231,135 @@ class ExportReportService {
     }
   }
 
+  static List<Map<String, dynamic>> _buildCustomerReportRows(
+    List<Map<String, dynamic>> orders,
+  ) {
+    final byKey = <String, Map<String, dynamic>>{};
+    for (final order in orders) {
+      final name = _cleanCustomerName(_firstNonEmptyString(order, const [
+        'customerName',
+        'customer_name',
+        'name',
+        'customer',
+      ]));
+      final phone = _cleanPhone(_firstNonEmptyString(order, const [
+        'customerPhone',
+        'phone',
+        'mobile',
+        'phoneNumber',
+      ]));
+      final email = _cleanEmail(_firstNonEmptyString(order, const [
+        'customerEmail',
+        'email',
+        'userEmail',
+      ]));
+      final key = phone.isNotEmpty
+          ? 'phone:$phone'
+          : (email.isNotEmpty
+              ? 'email:$email'
+              : 'guest:${name.toLowerCase()}:${order['docId'] ?? ''}');
+      final row = byKey.putIfAbsent(
+        key,
+        () => {
+          'name': name,
+          'phone': phone,
+          'email': email,
+          'orders': 0,
+          'revenue': 0.0,
+          'discount': 0.0,
+          'lastOrderAt': null,
+          'couponCodes': <String>{},
+          'branchIds': <String>{},
+        },
+      );
+
+      if ((row['name'] as String) == 'Guest' && name != 'Guest') {
+        row['name'] = name;
+      }
+      if ((row['phone'] as String).isEmpty && phone.isNotEmpty) {
+        row['phone'] = phone;
+      }
+      if ((row['email'] as String).isEmpty && email.isNotEmpty) {
+        row['email'] = email;
+      }
+      row['orders'] = _safeInt(row['orders']) + 1;
+      if (_isBillableOrder(order)) {
+        row['revenue'] = _safeDouble(row['revenue']) +
+            _safeDouble(
+                order['totalAmount'] ?? order['grandTotal'] ?? order['amount']);
+        row['discount'] = _safeDouble(row['discount']) +
+            _safeDouble(order['couponDiscount'] ??
+                order['discountAmount'] ??
+                order['discount']);
+      }
+      final ts = _safeDate(order['timestamp']);
+      if (ts != null &&
+          (row['lastOrderAt'] == null ||
+              ts.isAfter(row['lastOrderAt'] as DateTime))) {
+        row['lastOrderAt'] = ts;
+      }
+      final coupon =
+          (order['couponCode'] ?? order['coupon_code'] ?? '').toString().trim();
+      if (coupon.isNotEmpty) {
+        (row['couponCodes'] as Set<String>).add(coupon.toUpperCase());
+      }
+      (row['branchIds'] as Set<String>).addAll(_branchIdsFromData(order));
+    }
+
+    final rows = byKey.values.map((row) {
+      return {
+        ...row,
+        'couponCodes': (row['couponCodes'] as Set<String>).toList()..sort(),
+        'branchIds': (row['branchIds'] as Set<String>).toList()..sort(),
+      };
+    }).toList()
+      ..sort((a, b) =>
+          _safeDouble(b['revenue']).compareTo(_safeDouble(a['revenue'])));
+    return rows;
+  }
+
+  static String _firstNonEmptyString(
+    Map<String, dynamic> data,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final value = data[key];
+      if (value == null) continue;
+      if (value is Map) {
+        for (final nestedKey in const ['name', 'phone', 'email']) {
+          final nested = value[nestedKey]?.toString().trim() ?? '';
+          if (nested.isNotEmpty) return nested;
+        }
+      }
+      final text = value.toString().trim();
+      if (text.isNotEmpty && text.toLowerCase() != 'null') return text;
+    }
+    return '';
+  }
+
+  static String _cleanCustomerName(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || trimmed.toLowerCase() == 'guest') return 'Guest';
+    if (trimmed.contains('@')) return trimmed.split('@').first;
+    return trimmed.length > 80 ? trimmed.substring(0, 80) : trimmed;
+  }
+
+  static String _cleanPhone(String value) {
+    final cleaned = value.replaceAll(RegExp(r'[^0-9+]'), '');
+    return cleaned.length < 7 ? '' : cleaned;
+  }
+
+  static String _cleanEmail(String value) {
+    final email = value.trim().toLowerCase();
+    return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email) ? email : '';
+  }
+
   // ─── Report Computation ─────────────────────────────────────
-  static Map<String, dynamic> _computeStats(List<Map<String, dynamic>> orders) {
+  static Map<String, dynamic> _computeStats(
+    List<Map<String, dynamic>> orders,
+    List<String> branchIds, {
+    List<AggregatorConfig> aggregatorConfigs = const [],
+  }) {
     double totalRevenue = 0;
     int completedOrders = 0;
     int cancelledOrders = 0;
@@ -377,61 +1371,117 @@ class ExportReportService {
     final Map<int, double> revenueByHour = {};
     final Map<int, int> ordersByHour = {};
     final Map<String, int> ordersByType = {};
-    double totalTax = 0;
     double totalDiscount = 0;
+    final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
 
     for (final order in orders) {
-      final amount = (order['totalAmount'] as num?)?.toDouble() ?? 0;
-      final status = order['status']?.toString() ?? '';
-      final source = (order['source']?.toString() ?? order['Order_source']?.toString() ?? 'app').toUpperCase();
-      final branchList = order['branchIds'] as List<dynamic>? ?? [];
-      final branch = branchList.isNotEmpty ? branchList.first.toString() : 'Unknown';
-      final orderType = AppConstants.normalizeOrderType(order['Order_type']?.toString());
-      final ts = order['timestamp'] as Timestamp?;
+      final amount = _safeDouble(
+        order['totalAmount'] ?? order['grandTotal'] ?? order['amount'],
+      );
+      final isBillable = _isBillableOrder(order);
+      final isProblem = _isProblemOrder(order);
+      final source = _sourceLabel(order, aggregatorConfigs);
+      final orderType =
+          AppConstants.normalizeOrderType(order['Order_type']?.toString());
+      final ts = _safeDate(order['timestamp']);
 
-      if (!['cancelled', 'refunded'].contains(status.toLowerCase())) {
+      if (isBillable) {
         totalRevenue += amount;
         completedOrders++;
-      } else {
+      } else if (isProblem) {
         cancelledOrders++;
       }
 
       // Hourly breakdown
       if (ts != null) {
-        final hour = ts.toDate().hour;
-        revenueByHour[hour] = (revenueByHour[hour] ?? 0) + amount;
+        final hour = ts.hour;
+        if (isBillable) {
+          revenueByHour[hour] = (revenueByHour[hour] ?? 0) + amount;
+        }
         ordersByHour[hour] = (ordersByHour[hour] ?? 0) + 1;
       }
 
       // Order type breakdown
       ordersByType[orderType] = (ordersByType[orderType] ?? 0) + 1;
 
-      // Tax & discount
-      totalTax += (order['tax'] as num?)?.toDouble() ?? 0;
-      totalDiscount += (order['discountAmount'] as num?)?.toDouble() ?? (order['discount'] as num?)?.toDouble() ?? 0;
+      if (!isBillable) continue;
 
-      revenueBySource[source] = (revenueBySource[source] ?? 0) + amount;
-      countBySource[source] = (countBySource[source] ?? 0) + 1;
-      revenueByBranch[branch] = (revenueByBranch[branch] ?? 0) + amount;
-      countByBranch[branch] = (countByBranch[branch] ?? 0) + 1;
+      final aggregatorCharge = AggregatorService.calculateOrderCharge(
+        order,
+        configs: aggregatorConfigs,
+      );
+      final sourceLabel =
+          aggregatorCharge.isAggregator ? aggregatorCharge.displayName : source;
 
-      // Item-level aggregation
-      final items = order['items'] as List<dynamic>? ?? [];
-      for (final item in items) {
-        if (item is Map<String, dynamic>) {
-          final name = item['name']?.toString() ?? 'Unknown';
-          final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-          final price = (item['price'] as num?)?.toDouble() ?? 0;
-          if (!itemSales.containsKey(name)) {
-            itemSales[name] = {'name': name, 'quantity': 0, 'revenue': 0.0};
-          }
-          itemSales[name]!['quantity'] = (itemSales[name]!['quantity'] as int) + qty;
-          itemSales[name]!['revenue'] = (itemSales[name]!['revenue'] as double) + (price * qty);
+      // Discount (cover all discount field variants)
+      totalDiscount += _firstNonZeroDouble([
+        order['discountAmount'],
+        order['promoDiscount'],
+        order['discount'],
+      ]);
+
+      revenueBySource[sourceLabel] =
+          (revenueBySource[sourceLabel] ?? 0) + amount;
+      countBySource[sourceLabel] = (countBySource[sourceLabel] ?? 0) + 1;
+
+      final visibleBranches = _visibleOrderBranches(order, normalizedBranchIds);
+      if (visibleBranches.isNotEmpty) {
+        final branchShare = amount / visibleBranches.length;
+        for (final branch in visibleBranches) {
+          revenueByBranch[branch] =
+              (revenueByBranch[branch] ?? 0) + branchShare;
+          countByBranch[branch] = (countByBranch[branch] ?? 0) + 1;
         }
+      }
+
+      // Item-level aggregation for billable orders only.
+      final rawItems = order['items'] ?? order['orderItems'] ?? [];
+      final items = rawItems is List ? rawItems : const [];
+      for (final item in items) {
+        if (item is! Map) continue;
+        final itemData =
+            item.map((key, value) => MapEntry(key.toString(), value));
+        final itemName = _firstNonEmptyString(itemData, const [
+          'name',
+          'itemName',
+          'menuItemName',
+          'productName',
+          'title',
+        ]);
+        final name = itemName.isNotEmpty ? itemName : 'Unknown';
+        final qty = _safeInt(item['quantity'] ?? item['qty'], fallback: 1);
+        if (qty <= 0) continue;
+        final lineTotal = _firstPositiveDouble([
+          item['lineTotal'],
+          item['totalPrice'],
+          item['total'],
+          item['subtotal'],
+          item['amount'],
+        ]);
+        final unitPrice = _firstPositiveDouble([
+          item['discountedPrice'],
+          item['finalPrice'],
+          item['unitPrice'],
+          item['price'],
+        ]);
+        final itemRevenue = lineTotal > 0 ? lineTotal : unitPrice * qty;
+        if (!itemSales.containsKey(name)) {
+          itemSales[name] = {
+            'name': name,
+            'quantity': 0,
+            'revenue': 0.0,
+            'menuItemId': item['menuItemId'] ?? item['itemId'] ?? ''
+          };
+        }
+        itemSales[name]!['quantity'] =
+            (itemSales[name]!['quantity'] as int) + qty;
+        itemSales[name]!['revenue'] =
+            (itemSales[name]!['revenue'] as double) + itemRevenue;
       }
     }
 
-    final avgOrderValue = completedOrders > 0 ? totalRevenue / completedOrders : 0.0;
+    final avgOrderValue =
+        completedOrders > 0 ? totalRevenue / completedOrders : 0.0;
 
     // Peak hour
     int peakHour = 0;
@@ -448,17 +1498,32 @@ class ExportReportService {
     for (final item in itemSales.values) {
       totalItems += item['quantity'] as int;
     }
-    final avgItemsPerOrder = completedOrders > 0 ? totalItems / completedOrders : 0.0;
+    final avgItemsPerOrder =
+        completedOrders > 0 ? totalItems / completedOrders : 0.0;
+    final aggregatorSummary = AggregatorService.summarizeOrders(
+      orders,
+      configs: aggregatorConfigs,
+    );
 
     return {
       'totalOrders': orders.length,
       'completedOrders': completedOrders,
       'cancelledOrders': cancelledOrders,
-      'cancellationRate': orders.isNotEmpty ? (cancelledOrders / orders.length * 100) : 0.0,
+      'cancellationRate':
+          orders.isNotEmpty ? (cancelledOrders / orders.length * 100) : 0.0,
       'totalRevenue': totalRevenue,
       'avgOrderValue': avgOrderValue,
-      'totalTax': totalTax,
       'totalDiscount': totalDiscount,
+      'aggregatorOrders': aggregatorSummary.orderCount,
+      'aggregatorGrossSales': aggregatorSummary.grossSales,
+      'aggregatorDeductions': aggregatorSummary.aggregatorDeductions,
+      'aggregatorOwnRiderCost': aggregatorSummary.ownRiderCost,
+      'aggregatorOrdersBySource': aggregatorSummary.countBySource,
+      'aggregatorGrossBySource': aggregatorSummary.grossBySource,
+      'aggregatorDeductionsBySource': aggregatorSummary.deductionsBySource,
+      'aggregatorOwnRiderCostBySource': aggregatorSummary.ownRiderCostBySource,
+      'aggregatorNetReceivable': aggregatorSummary.netReceivable,
+      'aggregatorNetAfterOwnRiderCost': aggregatorSummary.netAfterOwnRiderCost,
       'revenueBySource': revenueBySource,
       'revenueByBranch': revenueByBranch,
       'countBySource': countBySource,
@@ -467,13 +1532,14 @@ class ExportReportService {
       'peakHour': peakHour,
       'peakHourOrders': peakOrders,
       'avgItemsPerOrder': avgItemsPerOrder,
-      'itemSales': itemSales.values.toList()..sort((a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int)),
+      'itemSales': itemSales.values.toList()
+        ..sort(
+            (a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int)),
     };
   }
 
   // ─── PDF Generation ─────────────────────────────────────────
   static Future<void> _generatePdf(
-    BuildContext context,
     List<Map<String, dynamic>> orders,
     DateTimeRange dateRange,
     Set<String> selectedSections,
@@ -483,13 +1549,21 @@ class ExportReportService {
     List<Map<String, dynamic>> marginData,
     List<Map<String, dynamic>> inventoryData,
     List<Map<String, dynamic>> staffData,
+    List<Map<String, dynamic>> payrollData,
+    List<Map<String, dynamic>> leaveData,
     Map<String, dynamic> promoData,
+    List<Map<String, dynamic>> customerData,
     List<Map<String, dynamic>> expenseData,
+    List<Map<String, dynamic>> supplierData,
     List<Map<String, dynamic>> transferData,
+    ProfitLossSnapshot? pnlSnapshot,
+    FinancialStatementSnapshot? financialSnapshot,
+    List<AggregatorConfig> aggregatorConfigs,
   ) async {
     final pdf = pw.Document();
     final dateFmt = DateFormat('MMM dd, yyyy');
-    final dateStr = '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
+    final dateStr =
+        '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
     final branchLabel = branchFilter.selectedBranchId == null
         ? 'All Branches'
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
@@ -515,19 +1589,16 @@ class ExportReportService {
       logoBytes = data.buffer.asUint8List();
     } catch (_) {}
 
-    pdf.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(40),
-        theme: pw.ThemeData.withFont(
-          base: regular,
-          bold: bold,
-        ).copyWith(
-          defaultTextStyle: pw.TextStyle(
-            fontFallback: arabic != null ? [arabic] : [],
-          ),
-        ),
-        header: (ctx) => pw.Column(
+    final theme = pw.ThemeData.withFont(
+      base: regular,
+      bold: bold,
+    ).copyWith(
+      defaultTextStyle: pw.TextStyle(
+        fontFallback: arabic != null ? [arabic] : [],
+      ),
+    );
+
+    pw.Widget buildHeader(pw.Context ctx) => pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             pw.Row(
@@ -540,11 +1611,21 @@ class ExportReportService {
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Qore Operations Intelligence', style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold, color: PdfColors.deepPurple)),
+                    pw.Text('Qore Operations Intelligence',
+                        style: pw.TextStyle(
+                            fontSize: 18,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.deepPurple)),
                     pw.SizedBox(height: 4),
-                    pw.Text('Business Performance Report', style: const pw.TextStyle(fontSize: 12, color: PdfColors.grey800)),
-                    pw.Text(dateStr, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-                    pw.Text('Branch: $branchLabel', style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
+                    pw.Text('Business Performance Report',
+                        style: const pw.TextStyle(
+                            fontSize: 12, color: PdfColors.grey800)),
+                    pw.Text(dateStr,
+                        style: const pw.TextStyle(
+                            fontSize: 10, color: PdfColors.grey700)),
+                    pw.Text('Branch: $branchLabel',
+                        style: const pw.TextStyle(
+                            fontSize: 9, color: PdfColors.grey600)),
                   ],
                 ),
               ],
@@ -552,26 +1633,58 @@ class ExportReportService {
             pw.Divider(color: PdfColors.deepPurple, thickness: 1.5),
             pw.SizedBox(height: 8),
           ],
-        ),
-        footer: (ctx) => pw.Container(
+        );
+
+    pw.Widget buildFooter(pw.Context ctx) => pw.Container(
           alignment: pw.Alignment.centerRight,
           margin: const pw.EdgeInsets.only(top: 10),
           child: pw.Text(
-            'Page ${ctx.pageNumber}/${ctx.pagesCount} | Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(DateTime.now())}',
+            'Page ${ctx.pageNumber}/${ctx.pagesCount} | Generated: ${DateFormat('MMM dd, yyyy HH:mm').format(TimeUtils.nowQatar())}',
             style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey),
           ),
+        );
+
+    final sections = _buildPdfContent(
+        selectedSections,
+        stats,
+        orders,
+        branchFilter,
+        marginData,
+        inventoryData,
+        staffData,
+        payrollData,
+        leaveData,
+        promoData,
+        customerData,
+        expenseData,
+        supplierData,
+        transferData,
+        pnlSnapshot,
+        financialSnapshot,
+        aggregatorConfigs);
+
+    for (final sectionWidgets in sections) {
+      if (sectionWidgets.isEmpty) continue;
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(40),
+          theme: theme,
+          header: buildHeader,
+          footer: buildFooter,
+          build: (ctx) => sectionWidgets,
         ),
-        build: (ctx) => _buildPdfContent(selectedSections, stats, orders, branchFilter, marginData, inventoryData, staffData, promoData, expenseData, transferData),
-      ),
-    );
+      );
+    }
 
     await Printing.layoutPdf(
       onLayout: (format) async => pdf.save(),
-      name: 'Business_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.pdf',
+      name:
+          'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.pdf',
     );
   }
 
-  static List<pw.Widget> _buildPdfContent(
+  static List<List<pw.Widget>> _buildPdfContent(
     Set<String> selectedSections,
     Map<String, dynamic> stats,
     List<Map<String, dynamic>> orders,
@@ -579,85 +1692,137 @@ class ExportReportService {
     List<Map<String, dynamic>> marginData,
     List<Map<String, dynamic>> inventoryData,
     List<Map<String, dynamic>> staffData,
+    List<Map<String, dynamic>> payrollData,
+    List<Map<String, dynamic>> leaveData,
     Map<String, dynamic> promoData,
+    List<Map<String, dynamic>> customerData,
     List<Map<String, dynamic>> expenseData,
+    List<Map<String, dynamic>> supplierData,
     List<Map<String, dynamic>> transferData,
+    ProfitLossSnapshot? pnlSnapshot,
+    FinancialStatementSnapshot? financialSnapshot,
+    List<AggregatorConfig> aggregatorConfigs,
   ) {
-    final widgets = <pw.Widget>[];
+    final sections = <List<pw.Widget>>[];
 
     // Always show summary KPIs
-    widgets.add(pw.Container(
-      padding: const pw.EdgeInsets.all(16),
-      decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(8)),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-        children: [
-          _pdfKpi('Total Orders', '${stats['totalOrders']}', PdfColors.blue),
-          _pdfKpi('Revenue', 'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(0)}', PdfColors.green),
-          _pdfKpi('Avg Order', 'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(0)}', PdfColors.orange),
-          _pdfKpi('Cancel Rate', '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%', PdfColors.red),
-        ],
+    sections.add([
+      pw.Container(
+        padding: const pw.EdgeInsets.all(16),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(8)),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+          children: [
+            _pdfKpi('Total Orders', '${stats['totalOrders']}', PdfColors.blue),
+            _pdfKpi(
+                'Revenue',
+                'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(0)}',
+                PdfColors.green),
+            _pdfKpi(
+                'Avg Order',
+                'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(0)}',
+                PdfColors.orange),
+            _pdfKpi(
+                'Cancel Rate',
+                '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%',
+                PdfColors.red),
+            _pdfKpi('Aggregator Orders', '${stats['aggregatorOrders'] ?? 0}',
+                PdfColors.teal),
+          ],
+        ),
       ),
-    ));
-    widgets.add(pw.SizedBox(height: 20));
+    ]);
+
+    // Formal statements: income statement + direct-method cash flow.
+    if (selectedSections.contains('cash_flow') && financialSnapshot != null) {
+      sections
+          .add(_buildPnlStatementSection(financialSnapshot.incomeStatement));
+      sections.add(_buildCashFlowSection(financialSnapshot.cashFlow));
+    }
+
+    if (selectedSections.contains('balance_sheet') &&
+        financialSnapshot != null) {
+      sections.add(_buildBalanceSheetSection(financialSnapshot.balanceSheet));
+    }
 
     // Build sections based on selection
     if (selectedSections.contains('sales_summary')) {
-      widgets.addAll(_buildSalesSummarySection(stats));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildSalesSummarySection(stats));
     }
 
     if (selectedSections.contains('order_details')) {
-      widgets.addAll(_buildOrderDetailsTable(orders));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildOrderDetailsTable(orders, aggregatorConfigs));
     }
 
     if (selectedSections.contains('revenue_by_source')) {
-      widgets.addAll(_buildRevenueBySource(stats));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildRevenueBySource(stats));
+    }
+
+    if (_hasAggregatorSections(selectedSections)) {
+      sections.add(_buildAggregatorSummarySection(
+        stats,
+        orders,
+        aggregatorConfigs,
+        includeOverview: selectedSections.contains('aggregator_summary'),
+        includeCommission: selectedSections.contains('aggregator_commission'),
+        includeHistory: selectedSections.contains('aggregator_sales_history'),
+      ));
     }
 
     if (selectedSections.contains('revenue_by_branch')) {
-      widgets.addAll(_buildRevenueByBranch(stats, branchFilter));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildRevenueByBranch(stats, branchFilter));
     }
 
     if (selectedSections.contains('item_wise_sales')) {
-      widgets.addAll(_buildItemWiseSales(stats));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildItemWiseSales(stats));
     }
 
     if (selectedSections.contains('profit_margin')) {
-      widgets.addAll(_buildProfitMarginSection(marginData));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildProfitMarginSection(marginData));
     }
 
     if (selectedSections.contains('inventory_stock')) {
-      widgets.addAll(_buildInventorySection(inventoryData));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildInventorySection(inventoryData));
     }
 
     if (selectedSections.contains('staff_summary')) {
-      widgets.addAll(_buildStaffSection(staffData));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildStaffSection(staffData));
     }
 
     if (selectedSections.contains('promotions_performance')) {
-      widgets.addAll(_buildPromotionsSection(promoData));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildPromotionsSection(promoData));
+    }
+
+    if (selectedSections.contains('customer_summary')) {
+      sections.add(_buildCustomerSummarySection(customerData));
     }
 
     if (selectedSections.contains('expense_summary')) {
-      widgets.addAll(_buildExpenseSection(expenseData));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildExpenseSection(expenseData));
+    }
+
+    if (selectedSections.contains('supplier_summary')) {
+      sections.add(_buildSupplierSection(supplierData));
+    }
+
+    if (selectedSections.contains('payroll_summary')) {
+      sections.add(_buildPayrollSection(payrollData, leaveData));
     }
 
     if (selectedSections.contains('ck_transfers')) {
-      widgets.addAll(_buildTransferSection(transferData));
-      widgets.add(pw.SizedBox(height: 16));
+      sections.add(_buildTransferSection(transferData));
     }
 
-    return widgets;
+    // Combine the top-level KPI into the first section if there is one to prevent a mostly empty first page
+    if (sections.length > 1) {
+      final firstSection = sections[1];
+      sections[0] = [...sections[0], pw.SizedBox(height: 20), ...firstSection];
+      sections.removeAt(1);
+    }
+
+    return sections;
   }
 
   // ─── PDF Section Builders ───────────────────────────────────
@@ -668,7 +1833,8 @@ class ExportReportService {
       _pdfSection('Sales Summary'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(8),
         cellAlignment: pw.Alignment.center,
@@ -677,44 +1843,106 @@ class ExportReportService {
           ['Total Orders', '${stats['totalOrders']}'],
           ['Completed Orders', '${stats['completedOrders']}'],
           ['Cancelled Orders', '${stats['cancelledOrders']}'],
-          ['Cancellation Rate', '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%'],
-          ['Total Revenue', 'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(2)}'],
-          ['Avg Order Value', 'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(2)}'],
-          ['Total Tax', 'QAR ${(stats['totalTax'] as double).toStringAsFixed(2)}'],
-          ['Total Discounts', 'QAR ${(stats['totalDiscount'] as double).toStringAsFixed(2)}'],
-          ['Peak Hour', '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)'],
-          ['Avg Items/Order', ((stats['avgItemsPerOrder'] as double).toStringAsFixed(1))],
-          ...ordersByType.entries.map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
+          [
+            'Cancellation Rate',
+            '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%'
+          ],
+          [
+            'Total Revenue',
+            'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(2)}'
+          ],
+          [
+            'Avg Order Value',
+            'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(2)}'
+          ],
+          [
+            'Total Discounts',
+            'QAR ${(stats['totalDiscount'] as double).toStringAsFixed(2)}'
+          ],
+          ['Aggregator Orders', '${stats['aggregatorOrders'] ?? 0}'],
+          [
+            'Aggregator Gross Sales',
+            'QAR ${((stats['aggregatorGrossSales'] as double?) ?? 0).toStringAsFixed(2)}'
+          ],
+          [
+            'Aggregator Deductions',
+            'QAR ${((stats['aggregatorDeductions'] as double?) ?? 0).toStringAsFixed(2)}'
+          ],
+          [
+            'Peak Hour',
+            '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)'
+          ],
+          [
+            'Avg Items/Order',
+            ((stats['avgItemsPerOrder'] as double).toStringAsFixed(1))
+          ],
+          ...ordersByType.entries
+              .map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
         ],
       ),
     ];
   }
 
-  static List<pw.Widget> _buildOrderDetailsTable(List<Map<String, dynamic>> orders) {
+  static List<pw.Widget> _buildOrderDetailsTable(
+    List<Map<String, dynamic>> orders,
+    List<AggregatorConfig> aggregatorConfigs,
+  ) {
     final dateFmt = DateFormat('dd/MM HH:mm');
     return [
       _pdfSection('Order Details'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         cellStyle: const pw.TextStyle(fontSize: 9),
         cellAlignment: pw.Alignment.center,
-        headers: ['#', 'Date', 'Customer', 'Source', 'Items', 'Total', 'Status'],
+        headers: [
+          '#',
+          'Date',
+          'Customer',
+          'Source',
+          'Items',
+          'Total',
+          'Agg. Fees',
+          'Status'
+        ],
         data: orders.take(100).toList().asMap().entries.map((e) {
           final o = e.value;
-          final ts = o['timestamp'] as Timestamp?;
-          final date = ts != null ? dateFmt.format(ts.toDate()) : '-';
-          final items = (o['items'] as List?)?.length ?? 0;
-          final amount = (o['totalAmount'] as num?)?.toDouble() ?? 0;
+          final ts = _safeDate(o['timestamp']);
+          final date = ts != null ? dateFmt.format(ts) : '-';
+          final rawItems = o['items'] ?? o['orderItems'] ?? [];
+          final items = rawItems is List ? rawItems.length : 0;
+          final amount =
+              _safeDouble(o['totalAmount'] ?? o['grandTotal'] ?? o['amount']);
+          final aggregatorCharge = AggregatorService.calculateOrderCharge(
+            o,
+            configs: aggregatorConfigs,
+          );
+          // ✅ FIX: customer name fallback chain
+          final customer =
+              o['customerName']?.toString().trim().isNotEmpty == true
+                  ? o['customerName'].toString()
+                  : o['customerPhone']?.toString().trim().isNotEmpty == true
+                      ? o['customerPhone'].toString()
+                      : 'Guest';
           return [
             '${e.key + 1}',
             date,
-            o['customerName'] ?? 'Guest',
-            (o['source'] ?? o['Order_source'] ?? 'App').toString().toUpperCase(),
+            customer,
+            aggregatorCharge.isAggregator
+                ? aggregatorCharge.displayName.toUpperCase()
+                : (o['source'] ?? o['Order_source'] ?? 'App')
+                    .toString()
+                    .toUpperCase(),
             '$items',
             'QAR ${amount.toStringAsFixed(2)}',
+            aggregatorCharge.isAggregator
+                ? 'QAR ${aggregatorCharge.totalAggregatorDeduction.toStringAsFixed(2)}'
+                : '-',
             (o['status'] ?? '-').toString(),
           ];
         }).toList(),
@@ -725,26 +1953,195 @@ class ExportReportService {
   static List<pw.Widget> _buildRevenueBySource(Map<String, dynamic> stats) {
     final revenueBySource = stats['revenueBySource'] as Map<String, double>;
     final countBySource = stats['countBySource'] as Map<String, int>;
+    final aggregatorDeductions =
+        (stats['aggregatorDeductionsBySource'] as Map<String, double>?) ?? {};
     if (revenueBySource.isEmpty) return [];
     return [
       _pdfSection('Revenue by Source'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(8),
         cellAlignment: pw.Alignment.center,
-        headers: ['Source', 'Orders', 'Revenue', '% of Total'],
+        headers: ['Source', 'Orders', 'Revenue', 'Aggregator Fees', 'Net', '%'],
         data: revenueBySource.entries.map((e) {
           final total = stats['totalRevenue'] as double;
-          final pct = total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
-          return [e.key, '${countBySource[e.key] ?? 0}', 'QAR ${e.value.toStringAsFixed(2)}', '$pct%'];
+          final pct =
+              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+          final fees = aggregatorDeductions[e.key] ?? 0;
+          return [
+            e.key,
+            '${countBySource[e.key] ?? 0}',
+            'QAR ${e.value.toStringAsFixed(2)}',
+            fees > 0 ? 'QAR ${fees.toStringAsFixed(2)}' : '-',
+            'QAR ${(e.value - fees).toStringAsFixed(2)}',
+            '$pct%'
+          ];
         }).toList(),
       ),
     ];
   }
 
-  static List<pw.Widget> _buildRevenueByBranch(Map<String, dynamic> stats, BranchFilterService branchFilter) {
+  static List<pw.Widget> _buildAggregatorSummarySection(
+    Map<String, dynamic> stats,
+    List<Map<String, dynamic>> orders,
+    List<AggregatorConfig> aggregatorConfigs, {
+    required bool includeOverview,
+    required bool includeCommission,
+    required bool includeHistory,
+  }) {
+    final aggregatorOrderCount = (stats['aggregatorOrders'] as int?) ?? 0;
+    final grossSales = (stats['aggregatorGrossSales'] as double?) ?? 0.0;
+    final deductions = (stats['aggregatorDeductions'] as double?) ?? 0.0;
+    final ownRiderCost = (stats['aggregatorOwnRiderCost'] as double?) ?? 0.0;
+    final netReceivable = (stats['aggregatorNetReceivable'] as double?) ?? 0.0;
+    final netAfterRider =
+        (stats['aggregatorNetAfterOwnRiderCost'] as double?) ?? 0.0;
+    final ordersBySource = Map<String, int>.from(
+        (stats['aggregatorOrdersBySource'] as Map?) ?? const {});
+    final grossBySource = Map<String, double>.from(
+        (stats['aggregatorGrossBySource'] as Map?) ?? const {});
+    final deductionsBySource = Map<String, double>.from(
+        (stats['aggregatorDeductionsBySource'] as Map?) ?? const {});
+    final ownRiderBySource = Map<String, double>.from(
+        (stats['aggregatorOwnRiderCostBySource'] as Map?) ?? const {});
+    final dateFmt = DateFormat('dd/MM HH:mm');
+
+    final aggregatorRows = orders
+        .where(_isBillableOrder)
+        .map((order) => MapEntry(
+              order,
+              AggregatorService.calculateOrderCharge(
+                order,
+                configs: aggregatorConfigs,
+              ),
+            ))
+        .where((entry) => entry.value.isAggregator)
+        .map((entry) {
+      final order = entry.key;
+      final charge = entry.value;
+      final ts = _safeDate(order['timestamp']);
+      final riderLabel = charge.riderMode == AggregatorService.riderModeOwn
+          ? 'Own rider'
+          : 'Aggregator rider';
+      return [
+        ts != null ? dateFmt.format(ts) : '-',
+        (order['docId'] ?? order['orderId'] ?? order['id'] ?? '-').toString(),
+        charge.displayName.toUpperCase(),
+        'QAR ${charge.grossOrderAmount.toStringAsFixed(2)}',
+        'QAR ${charge.totalAggregatorDeduction.toStringAsFixed(2)}',
+        charge.ownRiderCost > 0
+            ? 'QAR ${charge.ownRiderCost.toStringAsFixed(2)}'
+            : '-',
+        'QAR ${charge.netAfterOwnRiderCost.toStringAsFixed(2)}',
+        riderLabel,
+      ];
+    }).toList();
+
+    if (!includeOverview && !includeCommission && !includeHistory) return [];
+
+    return [
+      _pdfSection('Aggregator Reports'),
+      pw.SizedBox(height: 8),
+      if (includeOverview)
+        pw.Table.fromTextArray(
+          headerStyle: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.teal),
+          cellPadding: const pw.EdgeInsets.all(8),
+          cellAlignment: pw.Alignment.center,
+          headers: ['Metric', 'Value'],
+          data: [
+            ['Total Aggregator Orders', '$aggregatorOrderCount'],
+            ['Total Aggregator Sales', 'QAR ${grossSales.toStringAsFixed(2)}'],
+            [
+              'Total Aggregator Commission / Fees',
+              'QAR ${deductions.toStringAsFixed(2)}'
+            ],
+            ['Own Rider Cost', 'QAR ${ownRiderCost.toStringAsFixed(2)}'],
+            [
+              'Net Receivable From Aggregators',
+              'QAR ${netReceivable.toStringAsFixed(2)}'
+            ],
+            [
+              'Net After Aggregator & Rider',
+              'QAR ${netAfterRider.toStringAsFixed(2)}'
+            ],
+          ],
+        ),
+      if (includeCommission && ordersBySource.isNotEmpty) ...[
+        pw.SizedBox(height: 12),
+        pw.Text('Sales & Commission by Aggregator',
+            style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
+        pw.SizedBox(height: 6),
+        pw.Table.fromTextArray(
+          headerStyle: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
+          cellPadding: const pw.EdgeInsets.all(7),
+          cellAlignment: pw.Alignment.center,
+          headers: [
+            'Aggregator',
+            'Orders',
+            'Sales',
+            'Fees',
+            'Own Rider',
+            'Net'
+          ],
+          data: ordersBySource.entries.map((entry) {
+            final source = entry.key;
+            final gross = grossBySource[source] ?? 0.0;
+            final fees = deductionsBySource[source] ?? 0.0;
+            final rider = ownRiderBySource[source] ?? 0.0;
+            return [
+              source,
+              '${entry.value}',
+              'QAR ${gross.toStringAsFixed(2)}',
+              'QAR ${fees.toStringAsFixed(2)}',
+              rider > 0 ? 'QAR ${rider.toStringAsFixed(2)}' : '-',
+              'QAR ${(gross - fees - rider).toStringAsFixed(2)}',
+            ];
+          }).toList(),
+        ),
+      ],
+      if (includeHistory && aggregatorRows.isNotEmpty) ...[
+        pw.SizedBox(height: 12),
+        pw.Text('Aggregator Sales History',
+            style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
+        pw.SizedBox(height: 6),
+        pw.Table.fromTextArray(
+          headerStyle: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.white,
+              fontSize: 8),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.blueGrey),
+          cellPadding: const pw.EdgeInsets.all(5),
+          cellStyle: const pw.TextStyle(fontSize: 8),
+          cellAlignment: pw.Alignment.center,
+          headers: [
+            'Date',
+            'Order',
+            'Aggregator',
+            'Sales',
+            'Fees',
+            'Own Rider',
+            'Net',
+            'Rider'
+          ],
+          data: aggregatorRows,
+        ),
+      ] else if (includeHistory)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 10),
+          child: pw.Text('No aggregator orders found in this date range.'),
+        ),
+    ];
+  }
+
+  static List<pw.Widget> _buildRevenueByBranch(
+      Map<String, dynamic> stats, BranchFilterService branchFilter) {
     final revenueByBranch = stats['revenueByBranch'] as Map<String, double>;
     final countByBranch = stats['countByBranch'] as Map<String, int>;
     if (revenueByBranch.isEmpty) return [];
@@ -752,16 +2149,23 @@ class ExportReportService {
       _pdfSection('Revenue by Branch'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(8),
         cellAlignment: pw.Alignment.center,
         headers: ['Branch', 'Orders', 'Revenue', '% of Total'],
         data: revenueByBranch.entries.map((e) {
           final total = stats['totalRevenue'] as double;
-          final pct = total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+          final pct =
+              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
           final name = branchFilter.getBranchName(e.key);
-          return [name, '${countByBranch[e.key] ?? 0}', 'QAR ${e.value.toStringAsFixed(2)}', '$pct%'];
+          return [
+            name,
+            '${countByBranch[e.key] ?? 0}',
+            'QAR ${e.value.toStringAsFixed(2)}',
+            '$pct%'
+          ];
         }).toList(),
       ),
     ];
@@ -774,7 +2178,10 @@ class ExportReportService {
       _pdfSection('Item-wise Sales (Top 30)'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 10),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 10),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         cellAlignment: pw.Alignment.center,
@@ -792,44 +2199,138 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildProfitMarginSection(List<Map<String, dynamic>> marginData) {
+  static List<pw.Widget> _buildProfitMarginSection(
+      List<Map<String, dynamic>> marginData) {
     if (marginData.isEmpty) {
       return [
         _pdfSection('Profit & Margin Analysis'),
         pw.SizedBox(height: 8),
-        pw.Text('No recipe/cost data available. Configure recipes for margin analysis.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text(
+          'No recipe/cost data available. Assign recipes to menu items to enable margin analysis.',
+          style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600),
+        ),
       ];
     }
-    return [
+
+    final withCost =
+        marginData.where((m) => (m['hasCost'] as bool?) == true).toList();
+    final noCost =
+        marginData.where((m) => (m['hasCost'] as bool?) != true).toList();
+
+    // ✅ NEW: P&L summary row
+    double totalRevenue = 0, totalCost = 0;
+    for (final m in withCost) {
+      totalRevenue += _safeDouble(m['price']);
+      totalCost += _safeDouble(m['cost']);
+    }
+    final avgMargin = withCost.isNotEmpty
+        ? withCost.fold<double>(0, (s, m) => s + _safeDouble(m['margin'])) /
+            withCost.length
+        : 0.0;
+
+    final widgets = <pw.Widget>[
       _pdfSection('Profit & Margin Analysis'),
       pw.SizedBox(height: 8),
-      pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+    ];
+
+    if (withCost.isNotEmpty) {
+      widgets.add(pw.Container(
+        padding: const pw.EdgeInsets.all(12),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+          children: [
+            _pdfKpi('Items with Cost', '${withCost.length}', PdfColors.blue),
+            _pdfKpi(
+                'Avg Selling Price',
+                'QAR ${withCost.isNotEmpty ? (totalRevenue / withCost.length).toStringAsFixed(2) : "0.00"}',
+                PdfColors.green),
+            _pdfKpi(
+                'Avg Food Cost',
+                'QAR ${withCost.isNotEmpty ? (totalCost / withCost.length).toStringAsFixed(2) : "0.00"}',
+                PdfColors.orange),
+            _pdfKpi('Avg Margin', '${avgMargin.toStringAsFixed(1)}%',
+                avgMargin >= 50 ? PdfColors.green : PdfColors.orange),
+          ],
+        ),
+      ));
+      widgets.add(pw.SizedBox(height: 8));
+      widgets.add(pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         cellStyle: const pw.TextStyle(fontSize: 9),
         cellAlignment: pw.Alignment.center,
-        headers: ['Item', 'Category', 'Price', 'Cost', 'Profit', 'Margin %'],
-        data: marginData.take(50).map((m) {
+        headers: [
+          'Item',
+          'Category',
+          'Selling Price',
+          'Dish Cost',
+          'Gross Profit',
+          'Margin %'
+        ],
+        data: withCost.take(50).map((m) {
+          final margin = _safeDouble(m['margin']);
           return [
             m['name'],
             m['category'],
-            'QAR ${(m['price'] as double).toStringAsFixed(2)}',
-            m['cost'] > 0 ? 'QAR ${(m['cost'] as double).toStringAsFixed(2)}' : 'N/A',
-            m['cost'] > 0 ? 'QAR ${(m['profit'] as double).toStringAsFixed(2)}' : 'N/A',
-            m['cost'] > 0 ? '${(m['margin'] as double).toStringAsFixed(1)}%' : 'N/A',
+            'QAR ${_safeDouble(m['price']).toStringAsFixed(2)}',
+            'QAR ${_safeDouble(m['cost']).toStringAsFixed(2)}',
+            'QAR ${_safeDouble(m['profit']).toStringAsFixed(2)}',
+            '${margin.toStringAsFixed(1)}%',
           ];
         }).toList(),
-      ),
-    ];
+      ));
+    }
+
+    if (noCost.isNotEmpty) {
+      widgets.add(pw.SizedBox(height: 12));
+      widgets.add(pw.Text(
+        'Items Without Recipe Cost (${noCost.length} items — assign recipes to calculate margin)',
+        style: pw.TextStyle(
+            fontSize: 10,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.grey700),
+      ));
+      widgets.add(pw.SizedBox(height: 4));
+      widgets.add(pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.grey500),
+        cellPadding: const pw.EdgeInsets.all(5),
+        cellStyle: const pw.TextStyle(fontSize: 9),
+        headers: ['Item', 'Category', 'Selling Price', 'Dish Cost', 'Margin %'],
+        data: noCost
+            .take(30)
+            .map((m) => [
+                  m['name'],
+                  m['category'],
+                  'QAR ${_safeDouble(m['price']).toStringAsFixed(2)}',
+                  'Not set',
+                  'N/A',
+                ])
+            .toList(),
+      ));
+    }
+
+    return widgets;
   }
 
-  static List<pw.Widget> _buildInventorySection(List<Map<String, dynamic>> inventoryData) {
+  static List<pw.Widget> _buildInventorySection(
+      List<Map<String, dynamic>> inventoryData) {
     if (inventoryData.isEmpty) {
       return [
         _pdfSection('Inventory & Stock Status'),
         pw.SizedBox(height: 8),
-        pw.Text('No inventory data available.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No inventory data available.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -837,7 +2338,7 @@ class ExportReportService {
     int lowStockCount = 0;
     int outOfStockCount = 0;
     for (final item in inventoryData) {
-      totalValue += item['value'] as double;
+      totalValue += _safeDouble(item['value']);
       if (item['isOut'] == true) {
         outOfStockCount++;
       } else if (item['isLow'] == true) lowStockCount++;
@@ -848,12 +2349,15 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
             _pdfKpi('Total Items', '${inventoryData.length}', PdfColors.blue),
-            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}', PdfColors.green),
+            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}',
+                PdfColors.green),
             _pdfKpi('Low Stock', '$lowStockCount', PdfColors.orange),
             _pdfKpi('Out of Stock', '$outOfStockCount', PdfColors.red),
           ],
@@ -861,7 +2365,10 @@ class ExportReportService {
       ),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
@@ -870,9 +2377,9 @@ class ExportReportService {
         data: inventoryData.take(50).map((i) {
           return [
             i['name'],
-            ((i['stock'] as double).toStringAsFixed(1)),
+            _safeDouble(i['stock']).toStringAsFixed(1),
             i['unit'],
-            'QAR ${(i['value'] as double).toStringAsFixed(2)}',
+            'QAR ${_safeDouble(i['value']).toStringAsFixed(2)}',
             i['status'],
           ];
         }).toList(),
@@ -880,12 +2387,14 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildStaffSection(List<Map<String, dynamic>> staffData) {
+  static List<pw.Widget> _buildStaffSection(
+      List<Map<String, dynamic>> staffData) {
     if (staffData.isEmpty) {
       return [
         _pdfSection('Staff Summary'),
         pw.SizedBox(height: 8),
-        pw.Text('No staff data available.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No staff data available.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -902,7 +2411,9 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
@@ -914,7 +2425,10 @@ class ExportReportService {
       ),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 10),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 10),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         headers: ['Name', 'Role', 'Email', 'Salary', 'Status'],
@@ -923,7 +2437,7 @@ class ExportReportService {
             s['name'],
             s['role'],
             s['email'],
-            'QAR ${(s['salary'] as double).toStringAsFixed(0)}',
+            'QAR ${_safeDouble(s['salary']).toStringAsFixed(0)}',
             s['isActive'] == true ? 'Active' : 'Inactive',
           ];
         }).toList(),
@@ -931,13 +2445,15 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildPromotionsSection(Map<String, dynamic> promoData) {
+  static List<pw.Widget> _buildPromotionsSection(
+      Map<String, dynamic> promoData) {
     final totalActive = promoData['totalActive'] ?? 0;
     if (totalActive == 0) {
       return [
         _pdfSection('Promotions Performance'),
         pw.SizedBox(height: 8),
-        pw.Text('No active promotions found.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No active promotions found.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -946,13 +2462,18 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
-            _pdfKpi('Active Combos', '${promoData['activeCombos'] ?? 0}', PdfColors.blue),
-            _pdfKpi('Active Sales', '${promoData['activeSales'] ?? 0}', PdfColors.green),
-            _pdfKpi('Active Coupons', '${promoData['activeCoupons'] ?? 0}', PdfColors.orange),
+            _pdfKpi('Active Combos', '${promoData['activeCombos'] ?? 0}',
+                PdfColors.blue),
+            _pdfKpi('Active Sales', '${promoData['activeSales'] ?? 0}',
+                PdfColors.green),
+            _pdfKpi('Active Coupons', '${promoData['activeCoupons'] ?? 0}',
+                PdfColors.orange),
           ],
         ),
       ),
@@ -962,15 +2483,25 @@ class ExportReportService {
     final combos = promoData['combos'] as List? ?? [];
     if (combos.isNotEmpty) {
       widgets.add(pw.SizedBox(height: 8));
-      widgets.add(pw.Text('Active Combos', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
+      widgets.add(pw.Text('Active Combos',
+          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
       widgets.add(pw.SizedBox(height: 4));
       widgets.add(pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         headers: ['Name', 'Price', 'Orders'],
-        data: combos.map((c) => [c['name'], 'QAR ${(c['price'] as double).toStringAsFixed(2)}', '${c['orders']}']).toList(),
+        data: combos
+            .map((c) => [
+                  c['name'],
+                  'QAR ${(c['price'] as double).toStringAsFixed(2)}',
+                  '${c['orders']}'
+                ])
+            .toList(),
       ));
     }
 
@@ -978,26 +2509,488 @@ class ExportReportService {
     final coupons = promoData['coupons'] as List? ?? [];
     if (coupons.isNotEmpty) {
       widgets.add(pw.SizedBox(height: 8));
-      widgets.add(pw.Text('Active Coupons', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
+      widgets.add(pw.Text('Active Coupons',
+          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
       widgets.add(pw.SizedBox(height: 4));
       widgets.add(pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         headers: ['Code', 'Discount', 'Uses'],
-        data: coupons.map((c) => [c['code'], c['value'], '${c['uses']}']).toList(),
+        data: coupons
+            .map((c) => [c['code'], c['value'], '${c['uses']}'])
+            .toList(),
       ));
     }
 
     return widgets;
   }
 
+  static List<pw.Widget> _buildCustomerSummarySection(
+      List<Map<String, dynamic>> customerData) {
+    final totalCustomers = customerData.length;
+    final reachable = customerData.where((c) {
+      return (c['phone'] ?? '').toString().isNotEmpty ||
+          (c['email'] ?? '').toString().isNotEmpty;
+    }).length;
+    final totalOrders =
+        customerData.fold<int>(0, (sum, c) => sum + _safeInt(c['orders']));
+    final totalRevenue = customerData.fold<double>(
+        0, (sum, c) => sum + _safeDouble(c['revenue']));
+
+    if (customerData.isEmpty) {
+      return [
+        _pdfSection('Customer Orders & Outreach'),
+        pw.SizedBox(height: 8),
+        pw.Text('No customer order data found for this report range.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+      ];
+    }
+
+    return [
+      _pdfSection('Customer Orders & Outreach'),
+      pw.SizedBox(height: 8),
+      pw.Container(
+        padding: const pw.EdgeInsets.all(12),
+        decoration: pw.BoxDecoration(
+          color: PdfColors.grey100,
+          borderRadius: pw.BorderRadius.circular(6),
+        ),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+          children: [
+            _pdfKpi('Customers', '$totalCustomers', PdfColors.blue),
+            _pdfKpi('Reachable', '$reachable', PdfColors.green),
+            _pdfKpi('Orders', '$totalOrders', PdfColors.orange),
+            _pdfKpi('Revenue', 'QAR ${totalRevenue.toStringAsFixed(0)}',
+                PdfColors.deepPurple),
+          ],
+        ),
+      ),
+      pw.SizedBox(height: 10),
+      pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 8),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
+        cellPadding: const pw.EdgeInsets.all(4),
+        cellStyle: const pw.TextStyle(fontSize: 8),
+        headers: [
+          'Customer',
+          'Phone',
+          'Email',
+          'Orders',
+          'Spend',
+          'Last Order',
+          'Coupons'
+        ],
+        data: customerData.take(60).map((c) {
+          final last = _safeDate(c['lastOrderAt']);
+          final coupons = c['couponCodes'] is List
+              ? (c['couponCodes'] as List).join(', ')
+              : '';
+          return [
+            c['name']?.toString() ?? 'Guest',
+            c['phone']?.toString() ?? '',
+            c['email']?.toString() ?? '',
+            _safeInt(c['orders']).toString(),
+            'QAR ${_safeDouble(c['revenue']).toStringAsFixed(2)}',
+            last == null ? '' : DateFormat('yyyy-MM-dd').format(last),
+            coupons,
+          ];
+        }).toList(),
+      ),
+      if (customerData.length > 60)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 6),
+          child: pw.Text('Showing top 60 customers by spend.',
+              style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
+        ),
+    ];
+  }
+
+  // ─── Cash Flow Statement Section ─────────────────────────────────────────
+  static List<pw.Widget> _buildCashFlowSection(CashFlowStatement cashFlow) {
+    String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
+
+    return [
+      _pdfSection('Cash Flow Statement'),
+      pw.SizedBox(height: 8),
+      pw.Container(
+        padding: const pw.EdgeInsets.all(12),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+          children: [
+            _pdfKpi('Beginning Cash', _qar(cashFlow.beginningCashBalance),
+                PdfColors.blue800),
+            _pdfKpi('Cash In', _qar(cashFlow.totalOperatingCashInflow),
+                PdfColors.green900),
+            _pdfKpi('Cash Out', _qar(cashFlow.totalOperatingCashOutflow),
+                PdfColors.red900),
+          ],
+        ),
+      ),
+      pw.SizedBox(height: 8),
+      pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
+        cellPadding: const pw.EdgeInsets.all(6),
+        cellStyle: const pw.TextStyle(fontSize: 9),
+        headers: ['Cash Flow Line', 'Amount'],
+        data: [
+          ['Cash collections', _qar(cashFlow.cashCollections)],
+          ['Card collections', _qar(cashFlow.cardCollections)],
+          ['Online / bank collections', _qar(cashFlow.onlineCollections)],
+          [
+            'Aggregator remittances received',
+            _qar(cashFlow.aggregatorCollections)
+          ],
+          ['Other collections', _qar(cashFlow.otherCollections)],
+          [
+            'Total operating cash inflow',
+            _qar(cashFlow.totalOperatingCashInflow)
+          ],
+          [
+            'Paid operating expenses',
+            '(${_qar(cashFlow.paidOperatingExpenses)})'
+          ],
+          [
+            'Supplier purchase payments',
+            '(${_qar(cashFlow.paidSupplierPurchases)})'
+          ],
+          ['Payroll paid', '(${_qar(cashFlow.paidPayroll)})'],
+          [
+            'Net cash from operating activities',
+            _qar(cashFlow.netCashFromOperations)
+          ],
+          [
+            'Net cash from investing activities',
+            _qar(cashFlow.netCashFromInvesting)
+          ],
+          [
+            'Financing / opening float / reconciliation',
+            _qar(cashFlow.netCashFromFinancing)
+          ],
+          ['Net change in cash', _qar(cashFlow.netChangeInCash)],
+          ['Ending cash and equivalents', _qar(cashFlow.endingCashBalance)],
+        ],
+      ),
+      pw.SizedBox(height: 8),
+      pw.Container(
+        padding: const pw.EdgeInsets.all(8),
+        decoration: pw.BoxDecoration(
+          color: PdfColors.amber50,
+          borderRadius: pw.BorderRadius.circular(4),
+        ),
+        child: pw.Text(
+          'Aggregator deductions withheld: ${_qar(cashFlow.aggregatorDeductionsWithheld)}. '
+          'Aggregator receivable created but not yet settled: ${_qar(cashFlow.aggregatorReceivableCreated)}. '
+          'Register cash balance: ${_qar(cashFlow.registerCashBalance)}. '
+          'Closed-register cash variance in this period: ${_qar(cashFlow.registerVariance)}.',
+          style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey800),
+        ),
+      ),
+    ];
+  }
+
+  // ─── Balance Sheet Statement Section ─────────────────────────────────────
+  static List<pw.Widget> _buildBalanceSheetSection(
+    BalanceSheetStatement balance,
+  ) {
+    String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
+
+    pw.Widget _table(String title, List<List<String>> rows, PdfColor color) {
+      return pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(title,
+              style: pw.TextStyle(
+                  fontSize: 12, fontWeight: pw.FontWeight.bold, color: color)),
+          pw.SizedBox(height: 4),
+          pw.Table.fromTextArray(
+            headerStyle: pw.TextStyle(
+                fontWeight: pw.FontWeight.bold,
+                color: PdfColors.white,
+                fontSize: 9),
+            headerDecoration: pw.BoxDecoration(color: color),
+            cellPadding: const pw.EdgeInsets.all(6),
+            cellStyle: const pw.TextStyle(fontSize: 9),
+            headers: ['Line', 'Amount'],
+            data: rows,
+          ),
+        ],
+      );
+    }
+
+    return [
+      _pdfSection('Balance Sheet'),
+      pw.SizedBox(height: 6),
+      pw.Text(
+        'As of ${DateFormat('MMM dd, yyyy').format(balance.asOf)}',
+        style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+      ),
+      pw.SizedBox(height: 10),
+      _table(
+          'Assets',
+          [
+            ['Cash and cash equivalents', _qar(balance.cashAndCashEquivalents)],
+            ['Accounts receivable', _qar(balance.accountsReceivable)],
+            ['Aggregator receivable', _qar(balance.aggregatorReceivable)],
+            ['Inventory value', _qar(balance.inventoryValue)],
+            ['Other current assets', _qar(balance.otherCurrentAssets)],
+            ['TOTAL ASSETS', _qar(balance.totalAssets)],
+          ],
+          PdfColors.blue800),
+      pw.SizedBox(height: 12),
+      _table(
+          'Liabilities',
+          [
+            ['Accounts payable', _qar(balance.accountsPayable)],
+            ['Supplier payable', _qar(balance.supplierPayable)],
+            ['Payroll payable / accrued wages', _qar(balance.payrollPayable)],
+            ['Accrued expenses', _qar(balance.accruedExpenses)],
+            ['TOTAL LIABILITIES', _qar(balance.totalLiabilities)],
+          ],
+          PdfColors.red800),
+      pw.SizedBox(height: 12),
+      _table(
+          'Equity',
+          [
+            [
+              'Retained earnings / owner equity estimate',
+              _qar(balance.retainedEarningsEstimate)
+            ],
+            ['Current period net income', _qar(balance.currentPeriodNetIncome)],
+            ['TOTAL EQUITY', _qar(balance.totalEquity)],
+          ],
+          PdfColors.green800),
+      pw.SizedBox(height: 8),
+      pw.Container(
+        padding: const pw.EdgeInsets.all(8),
+        decoration: pw.BoxDecoration(
+          color: balance.isBalanced ? PdfColors.green50 : PdfColors.red50,
+          borderRadius: pw.BorderRadius.circular(4),
+        ),
+        child: pw.Text(
+          'Balance check: Assets - Liabilities - Equity = ${_qar(balance.balanceCheck)}. '
+          'Open receivable documents: ${balance.openCustomerInvoiceCount}. '
+          'Open supplier documents: ${balance.openSupplierDocumentCount}.',
+          style: pw.TextStyle(
+            fontSize: 9,
+            color: balance.isBalanced ? PdfColors.green900 : PdfColors.red900,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  // ─── P&L Statement Section ────────────────────────────────────────────────
+  static List<pw.Widget> _buildPnlStatementSection(ProfitLossSnapshot pnl) {
+    String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
+    String _pct(double v) => '${v.toStringAsFixed(1)}%';
+    final rev = pnl.totalRevenue;
+
+    // Row builder: [label, amount, pct of revenue]
+    pw.Widget _row(
+      String label,
+      double amount, {
+      bool bold = false,
+      bool deduction = false,
+      PdfColor color = PdfColors.grey900,
+      PdfColor? bg,
+      int indent = 0,
+    }) {
+      final prefix = deduction ? '− ' : '  ';
+      return pw.Container(
+        color: bg,
+        padding: pw.EdgeInsets.symmetric(
+            vertical: 5, horizontal: 8 + (indent * 16.0)),
+        child: pw.Row(
+          children: [
+            pw.Expanded(
+                child: pw.Text(label,
+                    style: pw.TextStyle(
+                        fontSize: 10,
+                        fontWeight: bold ? pw.FontWeight.bold : null,
+                        color: color))),
+            pw.Text('$prefix${_qar(amount)}',
+                style: pw.TextStyle(
+                    fontSize: 10,
+                    fontWeight: bold ? pw.FontWeight.bold : null,
+                    color: color)),
+            pw.SizedBox(width: 16),
+            pw.SizedBox(
+              width: 56,
+              child: pw.Text(rev > 0 ? _pct((amount / rev) * 100) : '-',
+                  textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    pw.Widget _dividerRow() =>
+        pw.Divider(color: PdfColors.grey400, thickness: 0.5);
+
+    final widgets = <pw.Widget>[
+      _pdfSection('Profit & Loss Statement'),
+      pw.SizedBox(height: 4),
+      // Column headers
+      pw.Container(
+        color: PdfColors.deepPurple50,
+        padding: const pw.EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        child: pw.Row(children: [
+          pw.Expanded(
+              child: pw.Text('Description',
+                  style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColors.deepPurple))),
+          pw.Text('Amount',
+              style: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.deepPurple)),
+          pw.SizedBox(width: 16),
+          pw.SizedBox(
+              width: 56,
+              child: pw.Text('% Revenue',
+                  textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColors.deepPurple))),
+        ]),
+      ),
+
+      // Revenue
+      _row('Revenue (Completed Orders)', pnl.totalRevenue,
+          bold: true, color: PdfColors.blue800),
+      _dividerRow(),
+
+      // COGS
+      _row('(−) Cost of Goods Sold (COGS)', pnl.totalCogs,
+          deduction: true, indent: 1, color: PdfColors.orange900),
+      _row('   Food Cost %: ${_pct(pnl.foodCostPct)}', 0,
+          indent: 2, color: PdfColors.grey600),
+      _dividerRow(),
+
+      // Gross Profit
+      _row('GROSS PROFIT', pnl.grossProfit,
+          bold: true,
+          color: pnl.grossProfit >= 0 ? PdfColors.green900 : PdfColors.red900,
+          bg: pnl.grossProfit >= 0 ? PdfColors.green50 : PdfColors.red50),
+      pw.SizedBox(height: 8),
+    ];
+
+    // Operating Expenses
+    if (pnl.totalOperatingExpenses > 0) {
+      widgets.add(pw.Text('Operating Expenses',
+          style: pw.TextStyle(
+              fontSize: 10,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.grey800)));
+      widgets.add(pw.SizedBox(height: 2));
+      if (pnl.aggregatorDeductions > 0) {
+        widgets.add(_row(
+          '(−) Aggregator deductions — ${pnl.aggregatorOrderCount} orders',
+          pnl.aggregatorDeductions,
+          deduction: true,
+          indent: 1,
+          color: PdfColors.pink900,
+        ));
+      }
+      if (pnl.aggregatorOwnRiderCost > 0) {
+        widgets.add(_row(
+          '(−) Own rider cost for aggregator orders',
+          pnl.aggregatorOwnRiderCost,
+          deduction: true,
+          indent: 1,
+          color: PdfColors.purple900,
+        ));
+      }
+      for (final entry in pnl.expensesByCategory.entries) {
+        if (entry.value > 0) {
+          widgets.add(_row(
+            '(−) ${ProfitLossService.categoryLabel(entry.key)}',
+            entry.value,
+            deduction: true,
+            indent: 1,
+            color: PdfColors.red900,
+          ));
+        }
+      }
+      widgets.add(_row('Total Operating Expenses', pnl.totalOperatingExpenses,
+          bold: true, deduction: true, color: PdfColors.red900));
+      widgets.add(_dividerRow());
+    }
+
+    // Labour
+    if (pnl.totalLabourCost > 0) {
+      widgets.add(_row(
+        '(−) Labour Cost — ${pnl.staffCount} staff, prorated ${pnl.rangeDays} days',
+        pnl.totalLabourCost,
+        deduction: true,
+        color: PdfColors.purple900,
+      ));
+      widgets.add(pw.Padding(
+        padding: const pw.EdgeInsets.only(left: 24, bottom: 4),
+        child: pw.Text(
+            pnl.labourCostFromSavedRun
+                ? '(Locked saved payroll run, prorated for ${pnl.rangeDays} days)'
+                : '(Projected from attendance/config for ${pnl.rangeDays} days)',
+            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
+      ));
+      widgets.add(_dividerRow());
+    }
+
+    // Net Profit
+    final netColor = pnl.netProfit >= 0 ? PdfColors.green900 : PdfColors.red900;
+    final netBg = pnl.netProfit >= 0 ? PdfColors.green50 : PdfColors.red50;
+    widgets.addAll([
+      _row('NET PROFIT', pnl.netProfit, bold: true, color: netColor, bg: netBg),
+      pw.SizedBox(height: 8),
+      // Summary insight
+      pw.Container(
+        padding: const pw.EdgeInsets.all(8),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(4)),
+        child: pw.Text(
+          pnl.netProfit >= 0
+              ? 'Net margin: ${_pct(pnl.netMarginPct)}  |  COGS: ${_pct(pnl.foodCostPct)}  |  '
+                  'Operating expenses: ${rev > 0 ? _pct((pnl.totalOperatingExpenses / rev) * 100) : "0%"}  |  '
+                  'Labour: ${rev > 0 ? _pct((pnl.totalLabourCost / rev) * 100) : "0%"}'
+              : 'Operating at a loss. Total costs (QAR ${(pnl.totalCogs + pnl.totalOperatingExpenses + pnl.totalLabourCost).toStringAsFixed(0)}) '
+                  'exceed revenue (QAR ${pnl.totalRevenue.toStringAsFixed(0)}).',
+          style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+        ),
+      ),
+    ]);
+
+    return widgets;
+  }
+
   static pw.Widget _pdfKpi(String title, String value, PdfColor color) {
     return pw.Column(children: [
-      pw.Text(value, style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, color: color)),
+      pw.Text(value,
+          style: pw.TextStyle(
+              fontSize: 16, fontWeight: pw.FontWeight.bold, color: color)),
       pw.SizedBox(height: 4),
-      pw.Text(title, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+      pw.Text(title,
+          style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
     ]);
   }
 
@@ -1006,28 +2999,40 @@ class ExportReportService {
       padding: const pw.EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       decoration: const pw.BoxDecoration(
         color: PdfColors.deepPurple50,
-        border: pw.Border(left: pw.BorderSide(color: PdfColors.deepPurple, width: 4)),
+        border: pw.Border(
+            left: pw.BorderSide(color: PdfColors.deepPurple, width: 4)),
       ),
-      child: pw.Text(title, style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold, color: PdfColors.deepPurple)),
+      child: pw.Text(title,
+          style: pw.TextStyle(
+              fontSize: 15,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.deepPurple)),
     );
   }
 
   static String _formatOrderType(String type) {
-    return type.replaceAll('_', ' ').split(' ').map((w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '').join(' ');
+    return type
+        .replaceAll('_', ' ')
+        .split(' ')
+        .map(
+            (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
+        .join(' ');
   }
 
-  static List<pw.Widget> _buildExpenseSection(List<Map<String, dynamic>> expenseData) {
+  static List<pw.Widget> _buildExpenseSection(
+      List<Map<String, dynamic>> expenseData) {
     if (expenseData.isEmpty) {
       return [
         _pdfSection('Expense Summary'),
         pw.SizedBox(height: 8),
-        pw.Text('No expenses recorded for this period.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No expenses recorded for this period.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
     double totalExpenses = 0.0;
     for (final e in expenseData) {
-      totalExpenses += (e['amount'] as double);
+      totalExpenses += _safeDouble(e['amount']);
     }
 
     return [
@@ -1035,36 +3040,344 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
-            _pdfKpi('Total Paid', 'QAR ${totalExpenses.toStringAsFixed(2)}', PdfColors.red),
+            _pdfKpi('Total Paid', 'QAR ${totalExpenses.toStringAsFixed(2)}',
+                PdfColors.red),
             _pdfKpi('Total Entries', '${expenseData.length}', PdfColors.purple),
           ],
         ),
       ),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         headers: ['Date', 'Title', 'Category', 'Vendor', 'Amount'],
         data: expenseData.map((e) {
+          final date = _safeDate(e['date']);
           return [
-            DateFormat('MMM dd').format(e['date'] as DateTime),
-            e['title'].toString(),
-            e['category'].toString(),
-            e['vendor'].toString(),
-            'QAR ${(e['amount'] as double).toStringAsFixed(2)}',
+            date != null ? DateFormat('MMM dd').format(date) : '-',
+            e['title']?.toString() ?? '-',
+            e['category']?.toString() ?? '-',
+            e['vendor']?.toString() ?? '-',
+            'QAR ${_safeDouble(e['amount']).toStringAsFixed(2)}',
           ];
         }).toList(),
       ),
     ];
   }
 
-  static List<pw.Widget> _buildTransferSection(List<Map<String, dynamic>> transferData) {
+  static List<pw.Widget> _buildSupplierSection(
+      List<Map<String, dynamic>> supplierData) {
+    if (supplierData.isEmpty) {
+      return [
+        _pdfSection('Supplier Purchase Detail'),
+        pw.SizedBox(height: 8),
+        pw.Text('No supplier purchase activity found for this period.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+      ];
+    }
+
+    final summary = <String, Map<String, dynamic>>{};
+    for (final row in supplierData) {
+      final supplierName = row['supplierName']?.toString() ?? 'Unknown';
+      final bucket = summary.putIfAbsent(
+        supplierName,
+        () => {
+          'orders': <String>{},
+          'orderedTotal': 0.0,
+          'receivedTotal': 0.0,
+          'receivedLines': 0,
+          'lastReceived': null,
+        },
+      );
+      (bucket['orders'] as Set<String>).add(row['poId']?.toString() ?? '');
+      bucket['orderedTotal'] = _safeDouble(bucket['orderedTotal']) +
+          _safeDouble(row['orderedTotal']);
+      bucket['receivedTotal'] = _safeDouble(bucket['receivedTotal']) +
+          _safeDouble(row['receivedTotal']);
+      if (_safeDouble(row['receivedQty']) > 0) {
+        bucket['receivedLines'] = _safeInt(bucket['receivedLines']) + 1;
+      }
+      final receivedDate = _safeDate(row['receivedDate']);
+      final currentLast = bucket['lastReceived'] as DateTime?;
+      if (receivedDate != null &&
+          (currentLast == null || receivedDate.isAfter(currentLast))) {
+        bucket['lastReceived'] = receivedDate;
+      }
+    }
+
+    final dateFmt = DateFormat('dd/MM/yy');
+    final summaryRows = summary.entries.map((entry) {
+      final bucket = entry.value;
+      final lastReceived = bucket['lastReceived'] as DateTime?;
+      return [
+        entry.key,
+        '${(bucket['orders'] as Set<String>).where((id) => id.isNotEmpty).length}',
+        'QAR ${_safeDouble(bucket['orderedTotal']).toStringAsFixed(2)}',
+        'QAR ${_safeDouble(bucket['receivedTotal']).toStringAsFixed(2)}',
+        '${bucket['receivedLines']}',
+        lastReceived != null ? dateFmt.format(lastReceived) : '-',
+      ];
+    }).toList()
+      ..sort((a, b) => b[3].compareTo(a[3]));
+
+    return [
+      _pdfSection('Supplier Purchase Detail'),
+      pw.SizedBox(height: 8),
+      pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
+        cellPadding: const pw.EdgeInsets.all(7),
+        cellAlignment: pw.Alignment.center,
+        headers: [
+          'Supplier',
+          'POs',
+          'Ordered',
+          'Received Value',
+          'Received Lines',
+          'Last Receipt'
+        ],
+        data: summaryRows.take(40).toList(),
+      ),
+      pw.SizedBox(height: 12),
+      pw.Text('Line Item Detail',
+          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
+      pw.SizedBox(height: 6),
+      pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 8),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.blueGrey),
+        cellPadding: const pw.EdgeInsets.all(4),
+        cellStyle: const pw.TextStyle(fontSize: 8),
+        headers: [
+          'PO',
+          'Date',
+          'Supplier',
+          'Ingredient',
+          'Ordered',
+          'Received',
+          'Unit Cost',
+          'Received QAR',
+          'Status'
+        ],
+        data: supplierData.take(120).map((row) {
+          final orderDate = _safeDate(row['orderDate']);
+          return [
+            row['poNumber']?.toString() ?? '-',
+            orderDate != null ? dateFmt.format(orderDate) : '-',
+            row['supplierName']?.toString() ?? '-',
+            row['ingredientName']?.toString() ?? '-',
+            '${_safeDouble(row['orderedQty']).toStringAsFixed(2)} ${row['unit'] ?? ''}',
+            '${_safeDouble(row['receivedQty']).toStringAsFixed(2)} ${row['unit'] ?? ''}',
+            'QAR ${_safeDouble(row['unitCost']).toStringAsFixed(2)}',
+            'QAR ${_safeDouble(row['receivedTotal']).toStringAsFixed(2)}',
+            row['status']?.toString().toUpperCase() ?? '-',
+          ];
+        }).toList(),
+      ),
+    ];
+  }
+
+  // ✅ Component 7 UPGRADE: Richer PDF payroll section with KPI summary + per-run breakdown + leave summary
+  static List<pw.Widget> _buildPayrollSection(
+      List<Map<String, dynamic>> payrollData,
+      List<Map<String, dynamic>> leaveData) {
+    if (payrollData.isEmpty && leaveData.isEmpty) {
+      return [
+        _pdfSection('Payroll & Salaries Breakdown'),
+        pw.SizedBox(height: 8),
+        pw.Text('No payroll runs found for this period.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+      ];
+    }
+
+    double totalNet = 0;
+    double totalGross = 0;
+    double totalDeductions = 0;
+    int totalStaff = 0;
+    for (final run in payrollData) {
+      totalNet += _safeDouble(run['totalNetPay']);
+      totalGross += _safeDouble(run['totalGrossPay']);
+      totalDeductions += _safeDouble(run['totalDeductions']);
+      totalStaff = _safeInt(run['staffCount']) > totalStaff
+          ? _safeInt(run['staffCount'])
+          : totalStaff;
+    }
+
+    // Aggregate leave stats
+    int approvedPaidDays = 0, approvedUnpaidDays = 0, pendingCount = 0;
+    for (final req in leaveData) {
+      final status = req['status'] as String? ?? '';
+      final days = _safeInt(req['totalDays'], fallback: 1);
+      final isPaid = req['isPaid'] as bool? ?? true;
+      if (status == 'approved') {
+        if (isPaid) {
+          approvedPaidDays += days;
+        } else {
+          approvedUnpaidDays += days;
+        }
+      } else if (status == 'pending') {
+        pendingCount++;
+      }
+    }
+
+    final widgets = <pw.Widget>[
+      _pdfSection('Payroll & Salaries Breakdown'),
+      pw.SizedBox(height: 8),
+    ];
+
+    if (payrollData.isNotEmpty) {
+      widgets.addAll([
+        // KPI Summary row
+        pw.Container(
+          padding: const pw.EdgeInsets.all(12),
+          decoration: pw.BoxDecoration(
+              color: PdfColors.deepPurple50,
+              borderRadius: pw.BorderRadius.circular(6),
+              border:
+                  pw.Border.all(color: PdfColors.deepPurple200, width: 0.5)),
+          child: pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+            children: [
+              _pdfKpi('Total Runs', '${payrollData.length}', PdfColors.blue800),
+              _pdfKpi('Total Staff', '$totalStaff', PdfColors.indigo),
+              _pdfKpi('Gross Pay', 'QAR ${totalGross.toStringAsFixed(2)}',
+                  PdfColors.orange800),
+              _pdfKpi('Deductions', 'QAR ${totalDeductions.toStringAsFixed(2)}',
+                  PdfColors.red700),
+              _pdfKpi('Net Pay', 'QAR ${totalNet.toStringAsFixed(2)}',
+                  PdfColors.green800),
+            ],
+          ),
+        ),
+        pw.SizedBox(height: 10),
+        // Per-run breakdown table
+        pw.Table.fromTextArray(
+          headerStyle: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.white,
+              fontSize: 9),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
+          cellPadding: const pw.EdgeInsets.all(6),
+          cellStyle: const pw.TextStyle(fontSize: 9),
+          cellAlignments: {
+            0: pw.Alignment.centerLeft,
+            1: pw.Alignment.center,
+            2: pw.Alignment.center,
+            3: pw.Alignment.centerRight,
+            4: pw.Alignment.centerRight,
+            5: pw.Alignment.centerRight,
+            6: pw.Alignment.centerLeft,
+          },
+          headers: [
+            'Period',
+            'Run Date',
+            'Staff',
+            'Gross Pay',
+            'Deductions',
+            'Net Pay',
+            'Run By'
+          ],
+          data: payrollData.map((run) {
+            final runAt = (run['runAt'] as Timestamp?)?.toDate();
+            final gross = _safeDouble(run['totalGrossPay']);
+            final deductions = _safeDouble(run['totalDeductions']);
+            final net = _safeDouble(run['totalNetPay']);
+            return [
+              '${run['month']}/${run['year']}',
+              runAt != null ? DateFormat('dd/MM/yy').format(runAt) : '-',
+              '${run['staffCount'] ?? 0}',
+              'QAR ${gross.toStringAsFixed(2)}',
+              deductions > 0 ? '-QAR ${deductions.toStringAsFixed(2)}' : '-',
+              'QAR ${net.toStringAsFixed(2)}',
+              run['runBy']?.toString() ?? 'System',
+            ];
+          }).toList(),
+        ),
+      ]);
+    }
+
+    // Leave Summary subsection
+    widgets.addAll([
+      pw.SizedBox(height: 16),
+      pw.Text('Leave Management Summary',
+          style: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold,
+              fontSize: 11,
+              color: PdfColors.teal800)),
+      pw.SizedBox(height: 8),
+      pw.Container(
+        padding: const pw.EdgeInsets.all(12),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.teal50,
+            borderRadius: pw.BorderRadius.circular(6),
+            border: pw.Border.all(color: PdfColors.teal200, width: 0.5)),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+          children: [
+            _pdfKpi('Total Requests', '${leaveData.length}', PdfColors.teal800),
+            _pdfKpi('Approved (Paid)', '$approvedPaidDays days',
+                PdfColors.green800),
+            _pdfKpi('Approved (Unpaid)', '$approvedUnpaidDays days',
+                PdfColors.red700),
+            _pdfKpi('Pending', '$pendingCount requests', PdfColors.orange800),
+          ],
+        ),
+      ),
+    ]);
+
+    if (leaveData.isNotEmpty) {
+      widgets.add(pw.SizedBox(height: 10));
+      widgets.add(pw.Table.fromTextArray(
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
+        headerDecoration: const pw.BoxDecoration(color: PdfColors.teal),
+        cellPadding: const pw.EdgeInsets.all(6),
+        cellStyle: const pw.TextStyle(fontSize: 9),
+        cellAlignments: {
+          0: pw.Alignment.centerLeft,
+          1: pw.Alignment.centerLeft,
+          2: pw.Alignment.center,
+          3: pw.Alignment.center,
+          4: pw.Alignment.center,
+          5: pw.Alignment.centerLeft,
+        },
+        headers: ['Staff', 'Leave Type', 'From', 'To', 'Days', 'Status'],
+        data: leaveData.map((req) {
+          return [
+            req['staffName']?.toString() ?? '-',
+            (req['leaveType'] as String? ?? 'other')
+                .replaceAll('_', ' ')
+                .toUpperCase(),
+            req['startDate']?.toString() ?? '-',
+            req['endDate']?.toString() ?? '-',
+            '${req['totalDays'] ?? 1}${(req['isPaid'] == false) ? ' (Unpaid)' : ''}',
+            (req['status'] as String? ?? '').toUpperCase(),
+          ];
+        }).toList(),
+      ));
+    }
+
+    return widgets;
+  }
+
+  static List<pw.Widget> _buildTransferSection(
+      List<Map<String, dynamic>> transferData) {
     if (transferData.isEmpty) {
       return [
         _pdfSection('Central Kitchen Transfers'),
@@ -1075,16 +3388,16 @@ class ExportReportService {
     }
 
     // Extract summary (first element)
-    final summaryRaw = transferData.firstWhere(
-        (t) => t['__summary__'] == true,
+    final summaryRaw = transferData.firstWhere((t) => t['__summary__'] == true,
         orElse: () => {});
     final totalCount = summaryRaw['totalCount'] ?? 0;
     final receivedCount = summaryRaw['receivedCount'] ?? 0;
     final pendingCount = summaryRaw['pendingCount'] ?? 0;
-    final totalValue = (summaryRaw['totalValue'] as num?)?.toDouble() ?? 0;
-    final receivedValue = (summaryRaw['receivedValue'] as num?)?.toDouble() ?? 0;
+    final totalValue = _safeDouble(summaryRaw['totalValue']);
+    final receivedValue = _safeDouble(summaryRaw['receivedValue']);
 
-    final details = transferData.where((t) => t['__summary__'] != true).toList();
+    final details =
+        transferData.where((t) => t['__summary__'] != true).toList();
 
     final widgets = <pw.Widget>[
       _pdfSection('Central Kitchen Transfers'),
@@ -1100,8 +3413,10 @@ class ExportReportService {
             _pdfKpi('Total Transfers', '$totalCount', PdfColors.blue),
             _pdfKpi('Received', '$receivedCount', PdfColors.green),
             _pdfKpi('Pending', '$pendingCount', PdfColors.orange),
-            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}', PdfColors.purple),
-            _pdfKpi('Received Value', 'QAR ${receivedValue.toStringAsFixed(0)}', PdfColors.teal),
+            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}',
+                PdfColors.purple),
+            _pdfKpi('Received Value', 'QAR ${receivedValue.toStringAsFixed(0)}',
+                PdfColors.teal),
           ],
         ),
       ),
@@ -1111,30 +3426,33 @@ class ExportReportService {
     if (details.isNotEmpty) {
       final dateFmt = DateFormat('dd/MM HH:mm');
       widgets.add(pw.Table.fromTextArray(
-        headerStyle:
-            pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         cellAlignment: pw.Alignment.center,
-        headers: ['Transfer #', 'Date', 'From', 'To', 'Items', 'Value', 'Status'],
+        headers: [
+          'Transfer #',
+          'Date',
+          'From',
+          'To',
+          'Items',
+          'Value',
+          'Status'
+        ],
         data: details.take(50).map((t) {
           final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
-          final items = (t['items'] as List? ?? []);
-          final dishCount = items.where((i) =>
-              (i['itemType'] ?? '') == AppConstants.transferItemTypeDish).length;
-          final ingCount = items.length - dishCount;
-          final itemSummary = [
-            if (ingCount > 0) '$ingCount ingr.',
-            if (dishCount > 0) '$dishCount dish',
-          ].join(' + ');
+          final itemSummary = _transferItemSummary(t['items']);
           return [
             t['transferNumber'] ?? '-',
             createdAt != null ? dateFmt.format(createdAt) : '-',
             t['sourceBranchName'] ?? '-',
             t['destinationBranchName'] ?? '-',
-            itemSummary.isEmpty ? '${items.length}' : itemSummary,
-            'QAR ${((t['totalCost'] as num?)?.toDouble() ?? 0).toStringAsFixed(2)}',
+            itemSummary,
+            'QAR ${_safeDouble(t['totalCost']).toStringAsFixed(2)}',
             (t['status'] ?? '-').toString().toUpperCase(),
           ];
         }).toList(),
@@ -1142,7 +3460,10 @@ class ExportReportService {
     }
 
     // Top items transferred
-    final topItems = (summaryRaw['topItems'] as List? ?? []).cast<Map<String, dynamic>>();
+    final topItems = (summaryRaw['topItems'] as List? ?? [])
+        .whereType<Map>()
+        .map((i) => Map<String, dynamic>.from(i))
+        .toList();
     if (topItems.isNotEmpty) {
       widgets.addAll([
         pw.SizedBox(height: 8),
@@ -1150,20 +3471,25 @@ class ExportReportService {
             style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
         pw.SizedBox(height: 4),
         pw.Table.fromTextArray(
-          headerStyle:
-              pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+          headerStyle: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.white,
+              fontSize: 9),
           headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
           cellPadding: const pw.EdgeInsets.all(5),
           cellStyle: const pw.TextStyle(fontSize: 9),
           headers: ['Item', 'Type', 'Total Qty'],
-          data: topItems.map((i) => [
-            i['name']?.toString() ?? '-',
-            (i['itemType'] ?? AppConstants.transferItemTypeIngredient).toString() ==
-                    AppConstants.transferItemTypeDish
-                ? '🍽️ Dish'
-                : '🥬 Ingredient',
-            ((i['quantity'] as num?)?.toStringAsFixed(1) ?? '0'),
-          ]).toList(),
+          data: topItems
+              .map((i) => [
+                    i['name']?.toString() ?? '-',
+                    (i['itemType'] ?? AppConstants.transferItemTypeIngredient)
+                                .toString() ==
+                            AppConstants.transferItemTypeDish
+                        ? 'Dish'
+                        : 'Ingredient',
+                    _safeDouble(i['quantity']).toStringAsFixed(1),
+                  ])
+              .toList(),
         ),
       ]);
     }
@@ -1182,51 +3508,413 @@ class ExportReportService {
     List<Map<String, dynamic>> marginData,
     List<Map<String, dynamic>> inventoryData,
     List<Map<String, dynamic>> staffData,
+    List<Map<String, dynamic>> payrollData,
+    List<Map<String, dynamic>> leaveData,
     Map<String, dynamic> promoData,
+    List<Map<String, dynamic>> customerData,
     List<Map<String, dynamic>> expenseData,
+    List<Map<String, dynamic>> supplierData,
     List<Map<String, dynamic>> transferData,
+    ProfitLossSnapshot? pnlSnapshot,
+    FinancialStatementSnapshot? financialSnapshot,
+    List<AggregatorConfig> aggregatorConfigs,
   ) async {
     final excel = xl.Excel.createExcel();
     final dateFmt = DateFormat('MMM dd, yyyy');
-    final dateStr = '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
+    final dateStr =
+        '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
 
     // ─── Summary Sheet (always) ─────────────────────────────
     final summarySheet = excel['Summary'];
     summarySheet.appendRow([xl.TextCellValue('Business Report')]);
     summarySheet.appendRow([xl.TextCellValue('Date Range: $dateStr')]);
     summarySheet.appendRow([xl.TextCellValue('')]);
-    summarySheet.appendRow([xl.TextCellValue('Metric'), xl.TextCellValue('Value')]);
-    summarySheet.appendRow([xl.TextCellValue('Total Orders'), xl.IntCellValue(stats['totalOrders'] as int)]);
-    summarySheet.appendRow([xl.TextCellValue('Completed Orders'), xl.IntCellValue(stats['completedOrders'] as int)]);
-    summarySheet.appendRow([xl.TextCellValue('Cancelled Orders'), xl.IntCellValue(stats['cancelledOrders'] as int)]);
-    summarySheet.appendRow([xl.TextCellValue('Cancellation Rate'), xl.TextCellValue('${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')]);
-    summarySheet.appendRow([xl.TextCellValue('Total Revenue (QAR)'), xl.DoubleCellValue(stats['totalRevenue'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Avg Order Value (QAR)'), xl.DoubleCellValue(stats['avgOrderValue'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Total Tax (QAR)'), xl.DoubleCellValue(stats['totalTax'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Total Discounts (QAR)'), xl.DoubleCellValue(stats['totalDiscount'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Peak Hour'), xl.TextCellValue('${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)')]);
+    summarySheet
+        .appendRow([xl.TextCellValue('Metric'), xl.TextCellValue('Value')]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Orders'),
+      xl.IntCellValue(stats['totalOrders'] as int)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Completed Orders'),
+      xl.IntCellValue(stats['completedOrders'] as int)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Cancelled Orders'),
+      xl.IntCellValue(stats['cancelledOrders'] as int)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Cancellation Rate'),
+      xl.TextCellValue(
+          '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Revenue (QAR)'),
+      xl.DoubleCellValue(stats['totalRevenue'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Avg Order Value (QAR)'),
+      xl.DoubleCellValue(stats['avgOrderValue'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Discounts (QAR)'),
+      xl.DoubleCellValue(stats['totalDiscount'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Aggregator Orders'),
+      xl.IntCellValue((stats['aggregatorOrders'] as int?) ?? 0)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Aggregator Gross Sales (QAR)'),
+      xl.DoubleCellValue((stats['aggregatorGrossSales'] as double?) ?? 0)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Aggregator Deductions (QAR)'),
+      xl.DoubleCellValue((stats['aggregatorDeductions'] as double?) ?? 0)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Own Rider Cost for Aggregators (QAR)'),
+      xl.DoubleCellValue((stats['aggregatorOwnRiderCost'] as double?) ?? 0)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Peak Hour'),
+      xl.TextCellValue(
+          '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)')
+    ]);
+
+    // ─── Income Statement + Cash Flow Statement ──────────────────────
+    if (selectedSections.contains('cash_flow') && financialSnapshot != null) {
+      final pnl = financialSnapshot.incomeStatement;
+      final pnlSheet = excel['Income Statement'];
+      final rev = pnl.totalRevenue;
+
+      void _addPnlRow(String desc, double amount, [String type = '']) {
+        pnlSheet.appendRow([
+          xl.TextCellValue(desc),
+          xl.TextCellValue(type),
+          xl.DoubleCellValue(amount),
+          xl.TextCellValue(
+              rev > 0 ? '${((amount / rev) * 100).toStringAsFixed(1)}%' : '-'),
+        ]);
+      }
+
+      pnlSheet.appendRow([
+        xl.TextCellValue('Description'),
+        xl.TextCellValue('Type'),
+        xl.TextCellValue('Amount (QAR)'),
+        xl.TextCellValue('% Revenue')
+      ]);
+
+      // Revenue
+      _addPnlRow('Revenue (Completed Orders)', pnl.totalRevenue, 'Income');
+      pnlSheet.appendRow([xl.TextCellValue('')]);
+
+      // COGS
+      _addPnlRow('Cost of Goods Sold (COGS)', pnl.totalCogs, 'Deduction');
+
+      // Gross
+      pnlSheet.appendRow([xl.TextCellValue('')]);
+      _addPnlRow('GROSS PROFIT', pnl.grossProfit, 'Subtotal');
+      pnlSheet.appendRow([xl.TextCellValue('')]);
+
+      // Operating Expenses
+      if (pnl.totalOperatingExpenses > 0) {
+        pnlSheet.appendRow([
+          xl.TextCellValue('OPERATING EXPENSES'),
+          xl.TextCellValue('Group'),
+          xl.TextCellValue(''),
+          xl.TextCellValue('')
+        ]);
+        if (pnl.aggregatorDeductions > 0) {
+          _addPnlRow(
+              '  Aggregator deductions (${pnl.aggregatorOrderCount} orders)',
+              pnl.aggregatorDeductions,
+              'Deduction');
+        }
+        if (pnl.aggregatorOwnRiderCost > 0) {
+          _addPnlRow('  Own rider cost for aggregator orders',
+              pnl.aggregatorOwnRiderCost, 'Deduction');
+        }
+        for (final entry in pnl.expensesByCategory.entries) {
+          if (entry.value > 0) {
+            _addPnlRow('  ${ProfitLossService.categoryLabel(entry.key)}',
+                entry.value, 'Deduction');
+          }
+        }
+        _addPnlRow(
+            'Total Operating Expenses', pnl.totalOperatingExpenses, 'Subtotal');
+        pnlSheet.appendRow([xl.TextCellValue('')]);
+      }
+
+      // Labour
+      if (pnl.totalLabourCost > 0) {
+        _addPnlRow(
+            'Labour Cost (${pnl.staffCount} staff, prorated ${pnl.rangeDays} days)',
+            pnl.totalLabourCost,
+            'Deduction');
+        pnlSheet.appendRow([xl.TextCellValue('')]);
+      }
+
+      // Net
+      _addPnlRow('NET PROFIT', pnl.netProfit, 'Total');
+
+      final cf = financialSnapshot.cashFlow;
+      final cfSheet = excel['Cash Flow Statement'];
+      cfSheet.appendRow(
+          [xl.TextCellValue('Line'), xl.TextCellValue('Amount (QAR)')]);
+      void addCf(String label, double amount) {
+        cfSheet
+            .appendRow([xl.TextCellValue(label), xl.DoubleCellValue(amount)]);
+      }
+
+      addCf('Beginning cash and equivalents', cf.beginningCashBalance);
+      addCf('Cash collections', cf.cashCollections);
+      addCf('Card collections', cf.cardCollections);
+      addCf('Online / bank collections', cf.onlineCollections);
+      addCf('Aggregator remittances received', cf.aggregatorCollections);
+      addCf('Other collections', cf.otherCollections);
+      addCf('Total operating cash inflow', cf.totalOperatingCashInflow);
+      addCf('Paid operating expenses', -cf.paidOperatingExpenses);
+      addCf('Supplier purchase payments', -cf.paidSupplierPurchases);
+      addCf('Payroll paid', -cf.paidPayroll);
+      addCf('Net cash from operating activities', cf.netCashFromOperations);
+      addCf('Net cash from investing activities', cf.netCashFromInvesting);
+      addCf('Financing / opening float / reconciliation',
+          cf.netCashFromFinancing);
+      addCf('Net change in cash', cf.netChangeInCash);
+      addCf('Ending cash and equivalents', cf.endingCashBalance);
+      addCf('Register cash balance', cf.registerCashBalance);
+      addCf('Closed-register cash variance', cf.registerVariance);
+      addCf('Aggregator deductions withheld', cf.aggregatorDeductionsWithheld);
+      addCf('Aggregator receivable created', cf.aggregatorReceivableCreated);
+    }
+
+    // ─── Balance Sheet Sheet ──────────────────────
+    if (selectedSections.contains('balance_sheet') &&
+        financialSnapshot != null) {
+      final bs = financialSnapshot.balanceSheet;
+      final sheet = excel['Balance Sheet'];
+      sheet.appendRow([
+        xl.TextCellValue('As of'),
+        xl.TextCellValue(DateFormat('yyyy-MM-dd').format(bs.asOf)),
+      ]);
+      sheet.appendRow([xl.TextCellValue('')]);
+      sheet.appendRow([
+        xl.TextCellValue('Section'),
+        xl.TextCellValue('Line'),
+        xl.TextCellValue('Amount (QAR)')
+      ]);
+
+      void addBs(String section, String line, double amount) {
+        sheet.appendRow([
+          xl.TextCellValue(section),
+          xl.TextCellValue(line),
+          xl.DoubleCellValue(amount),
+        ]);
+      }
+
+      addBs('Assets', 'Cash and cash equivalents', bs.cashAndCashEquivalents);
+      addBs('Assets', 'Accounts receivable', bs.accountsReceivable);
+      addBs('Assets', 'Aggregator receivable', bs.aggregatorReceivable);
+      addBs('Assets', 'Inventory value', bs.inventoryValue);
+      addBs('Assets', 'Other current assets', bs.otherCurrentAssets);
+      addBs('Assets', 'TOTAL ASSETS', bs.totalAssets);
+      sheet.appendRow([xl.TextCellValue('')]);
+      addBs('Liabilities', 'Accounts payable', bs.accountsPayable);
+      addBs('Liabilities', 'Supplier payable', bs.supplierPayable);
+      addBs(
+          'Liabilities', 'Payroll payable / accrued wages', bs.payrollPayable);
+      addBs('Liabilities', 'Accrued expenses', bs.accruedExpenses);
+      addBs('Liabilities', 'TOTAL LIABILITIES', bs.totalLiabilities);
+      sheet.appendRow([xl.TextCellValue('')]);
+      addBs('Equity', 'Retained earnings / owner equity estimate',
+          bs.retainedEarningsEstimate);
+      addBs('Equity', 'Current period net income', bs.currentPeriodNetIncome);
+      addBs('Equity', 'TOTAL EQUITY', bs.totalEquity);
+      sheet.appendRow([xl.TextCellValue('')]);
+      addBs('Check', 'Assets - Liabilities - Equity', bs.balanceCheck);
+      sheet.appendRow([
+        xl.TextCellValue('Open customer receivable documents'),
+        xl.IntCellValue(bs.openCustomerInvoiceCount),
+      ]);
+      sheet.appendRow([
+        xl.TextCellValue('Open supplier documents'),
+        xl.IntCellValue(bs.openSupplierDocumentCount),
+      ]);
+    }
+
+    // ─── Aggregator Reports ──────────────────────
+    if (_hasAggregatorSections(selectedSections)) {
+      final ordersBySource = Map<String, int>.from(
+          (stats['aggregatorOrdersBySource'] as Map?) ?? const {});
+      final grossBySource = Map<String, double>.from(
+          (stats['aggregatorGrossBySource'] as Map?) ?? const {});
+      final deductionsBySource = Map<String, double>.from(
+          (stats['aggregatorDeductionsBySource'] as Map?) ?? const {});
+      final ownRiderBySource = Map<String, double>.from(
+          (stats['aggregatorOwnRiderCostBySource'] as Map?) ?? const {});
+      final netReceivable =
+          (stats['aggregatorNetReceivable'] as double?) ?? 0.0;
+      final netAfterRider =
+          (stats['aggregatorNetAfterOwnRiderCost'] as double?) ?? 0.0;
+
+      if (selectedSections.contains('aggregator_summary')) {
+        final sheet = excel['Aggregator Overview'];
+        sheet.appendRow([
+          xl.TextCellValue('Metric'),
+          xl.TextCellValue('Value'),
+        ]);
+        sheet.appendRow([
+          xl.TextCellValue('Total Aggregator Orders'),
+          xl.IntCellValue((stats['aggregatorOrders'] as int?) ?? 0),
+        ]);
+        sheet.appendRow([
+          xl.TextCellValue('Total Aggregator Sales (QAR)'),
+          xl.DoubleCellValue((stats['aggregatorGrossSales'] as double?) ?? 0),
+        ]);
+        sheet.appendRow([
+          xl.TextCellValue('Total Aggregator Commission / Fees (QAR)'),
+          xl.DoubleCellValue((stats['aggregatorDeductions'] as double?) ?? 0),
+        ]);
+        sheet.appendRow([
+          xl.TextCellValue('Own Rider Cost (QAR)'),
+          xl.DoubleCellValue((stats['aggregatorOwnRiderCost'] as double?) ?? 0),
+        ]);
+        sheet.appendRow([
+          xl.TextCellValue('Net Receivable From Aggregators (QAR)'),
+          xl.DoubleCellValue(netReceivable),
+        ]);
+        sheet.appendRow([
+          xl.TextCellValue('Net After Aggregator & Rider (QAR)'),
+          xl.DoubleCellValue(netAfterRider),
+        ]);
+      }
+
+      if (selectedSections.contains('aggregator_commission')) {
+        final sheet = excel['Aggregator Commission'];
+        sheet.appendRow([
+          xl.TextCellValue('Aggregator'),
+          xl.TextCellValue('Orders'),
+          xl.TextCellValue('Gross Sales (QAR)'),
+          xl.TextCellValue('Commission / Fees (QAR)'),
+          xl.TextCellValue('Own Rider Cost (QAR)'),
+          xl.TextCellValue('Net Receivable (QAR)'),
+          xl.TextCellValue('Net After Aggregator & Rider (QAR)'),
+        ]);
+        for (final entry in ordersBySource.entries) {
+          final source = entry.key;
+          final gross = grossBySource[source] ?? 0.0;
+          final fees = deductionsBySource[source] ?? 0.0;
+          final rider = ownRiderBySource[source] ?? 0.0;
+          sheet.appendRow([
+            xl.TextCellValue(source),
+            xl.IntCellValue(entry.value),
+            xl.DoubleCellValue(gross),
+            xl.DoubleCellValue(fees),
+            xl.DoubleCellValue(rider),
+            xl.DoubleCellValue(gross - fees),
+            xl.DoubleCellValue(gross - fees - rider),
+          ]);
+        }
+      }
+
+      if (selectedSections.contains('aggregator_sales_history')) {
+        final sheet = excel['Aggregator Sales History'];
+        sheet.appendRow([
+          xl.TextCellValue('Date'),
+          xl.TextCellValue('Order ID'),
+          xl.TextCellValue('Aggregator'),
+          xl.TextCellValue('Gross Sales (QAR)'),
+          xl.TextCellValue('Commission %'),
+          xl.TextCellValue('Commission % Amount (QAR)'),
+          xl.TextCellValue('Commission Per Order (QAR)'),
+          xl.TextCellValue('Aggregator Rider Fee (QAR)'),
+          xl.TextCellValue('Own Rider Cost (QAR)'),
+          xl.TextCellValue('Total Aggregator Deduction (QAR)'),
+          xl.TextCellValue('Net Receivable (QAR)'),
+          xl.TextCellValue('Net After Own Rider (QAR)'),
+          xl.TextCellValue('Rider Mode'),
+          xl.TextCellValue('Status'),
+          xl.TextCellValue('Branch IDs'),
+        ]);
+        final orderDateFmt = DateFormat('yyyy-MM-dd HH:mm');
+        for (final order in orders) {
+          if (!_isBillableOrder(order)) continue;
+          final charge = AggregatorService.calculateOrderCharge(
+            order,
+            configs: aggregatorConfigs,
+          );
+          if (!charge.isAggregator) continue;
+          final ts = _safeDate(order['timestamp']);
+          sheet.appendRow([
+            xl.TextCellValue(ts != null ? orderDateFmt.format(ts) : ''),
+            xl.TextCellValue(
+                (order['docId'] ?? order['orderId'] ?? order['id'] ?? '')
+                    .toString()),
+            xl.TextCellValue(charge.displayName),
+            xl.DoubleCellValue(charge.grossOrderAmount),
+            xl.DoubleCellValue(charge.commissionPercent),
+            xl.DoubleCellValue(charge.commissionPercentAmount),
+            xl.DoubleCellValue(charge.commissionPerOrderAmount),
+            xl.DoubleCellValue(charge.aggregatorRiderFee),
+            xl.DoubleCellValue(charge.ownRiderCost),
+            xl.DoubleCellValue(charge.totalAggregatorDeduction),
+            xl.DoubleCellValue(charge.netReceivableFromAggregator),
+            xl.DoubleCellValue(charge.netAfterOwnRiderCost),
+            xl.TextCellValue(charge.riderMode == AggregatorService.riderModeOwn
+                ? 'Own Rider'
+                : 'Aggregator Rider'),
+            xl.TextCellValue(order['status']?.toString() ?? ''),
+            xl.TextCellValue(_branchIdsFromData(order).join(', ')),
+          ]);
+        }
+      }
+    }
 
     // ─── Orders Sheet ─────────────────────────────────────────
-    if (selectedSections.contains('order_details') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('order_details') ||
+        selectedSections.contains('sales_summary')) {
       final ordersSheet = excel['Orders'];
       ordersSheet.appendRow([
-        xl.TextCellValue('Date'), xl.TextCellValue('Customer'), xl.TextCellValue('Source'),
-        xl.TextCellValue('Type'), xl.TextCellValue('Items'), xl.TextCellValue('Total (QAR)'),
-        xl.TextCellValue('Status'), xl.TextCellValue('Branch'),
+        xl.TextCellValue('Date'),
+        xl.TextCellValue('Customer'),
+        xl.TextCellValue('Source'),
+        xl.TextCellValue('Type'),
+        xl.TextCellValue('Items'),
+        xl.TextCellValue('Total (QAR)'),
+        xl.TextCellValue('Aggregator Deduction (QAR)'),
+        xl.TextCellValue('Own Rider Cost (QAR)'),
+        xl.TextCellValue('Net After Aggregator (QAR)'),
+        xl.TextCellValue('Status'),
+        xl.TextCellValue('Branch'),
       ]);
       final orderDateFmt = DateFormat('yyyy-MM-dd HH:mm');
       for (final order in orders) {
-        final ts = order['timestamp'] as Timestamp?;
-        final date = ts != null ? orderDateFmt.format(ts.toDate()) : '';
+        final ts = _safeDate(order['timestamp']);
+        final date = ts != null ? orderDateFmt.format(ts) : '';
         final branchList = order['branchIds'] as List<dynamic>? ?? [];
-        final branch = branchList.isNotEmpty ? branchList.first.toString() : '';
+        final branch = branchList.map((id) => id.toString()).join(', ');
+        final rawItems = order['items'] ?? order['orderItems'] ?? [];
+        final aggregatorCharge = AggregatorService.calculateOrderCharge(
+          order,
+          configs: aggregatorConfigs,
+        );
+        final total = _safeDouble(
+            order['totalAmount'] ?? order['grandTotal'] ?? order['amount']);
         ordersSheet.appendRow([
           xl.TextCellValue(date),
           xl.TextCellValue(order['customerName']?.toString() ?? 'Guest'),
-          xl.TextCellValue((order['source'] ?? order['Order_source'] ?? 'App').toString()),
+          xl.TextCellValue(aggregatorCharge.isAggregator
+              ? aggregatorCharge.displayName
+              : (order['source'] ?? order['Order_source'] ?? 'App').toString()),
           xl.TextCellValue(order['Order_type']?.toString() ?? 'delivery'),
-          xl.IntCellValue((order['items'] as List?)?.length ?? 0),
-          xl.DoubleCellValue((order['totalAmount'] as num?)?.toDouble() ?? 0),
+          xl.IntCellValue(rawItems is List ? rawItems.length : 0),
+          xl.DoubleCellValue(total),
+          xl.DoubleCellValue(aggregatorCharge.totalAggregatorDeduction),
+          xl.DoubleCellValue(aggregatorCharge.ownRiderCost),
+          xl.DoubleCellValue(aggregatorCharge.isAggregator
+              ? aggregatorCharge.netAfterOwnRiderCost
+              : total),
           xl.TextCellValue(order['status']?.toString() ?? ''),
           xl.TextCellValue(branch),
         ]);
@@ -1234,59 +3922,123 @@ class ExportReportService {
     }
 
     // Revenue by Source
-    if (selectedSections.contains('revenue_by_source') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('revenue_by_source') ||
+        selectedSections.contains('sales_summary')) {
       final sourceSheet = excel['By Source'];
-      sourceSheet.appendRow([xl.TextCellValue('Source'), xl.TextCellValue('Orders'), xl.TextCellValue('Revenue (QAR)')]);
+      sourceSheet.appendRow([
+        xl.TextCellValue('Source'),
+        xl.TextCellValue('Orders'),
+        xl.TextCellValue('Revenue (QAR)'),
+        xl.TextCellValue('Aggregator Deductions (QAR)'),
+        xl.TextCellValue('Net After Deductions (QAR)')
+      ]);
       final revBySource = stats['revenueBySource'] as Map<String, double>;
       final countBySource = stats['countBySource'] as Map<String, int>;
+      final deductionsBySource =
+          (stats['aggregatorDeductionsBySource'] as Map<String, double>?) ?? {};
       for (final entry in revBySource.entries) {
-        sourceSheet.appendRow([xl.TextCellValue(entry.key), xl.IntCellValue(countBySource[entry.key] ?? 0), xl.DoubleCellValue(entry.value)]);
+        final deductions = deductionsBySource[entry.key] ?? 0.0;
+        sourceSheet.appendRow([
+          xl.TextCellValue(entry.key),
+          xl.IntCellValue(countBySource[entry.key] ?? 0),
+          xl.DoubleCellValue(entry.value),
+          xl.DoubleCellValue(deductions),
+          xl.DoubleCellValue(entry.value - deductions)
+        ]);
       }
     }
 
     // Revenue by Branch
-    if (selectedSections.contains('revenue_by_branch') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('revenue_by_branch') ||
+        selectedSections.contains('sales_summary')) {
       final branchSheet = excel['By Branch'];
-      branchSheet.appendRow([xl.TextCellValue('Branch'), xl.TextCellValue('Orders'), xl.TextCellValue('Revenue (QAR)')]);
+      branchSheet.appendRow([
+        xl.TextCellValue('Branch'),
+        xl.TextCellValue('Orders'),
+        xl.TextCellValue('Revenue (QAR)')
+      ]);
       final revByBranch = stats['revenueByBranch'] as Map<String, double>;
       final countByBranch = stats['countByBranch'] as Map<String, int>;
       for (final entry in revByBranch.entries) {
-        branchSheet.appendRow([xl.TextCellValue(branchFilter.getBranchName(entry.key)), xl.IntCellValue(countByBranch[entry.key] ?? 0), xl.DoubleCellValue(entry.value)]);
+        branchSheet.appendRow([
+          xl.TextCellValue(branchFilter.getBranchName(entry.key)),
+          xl.IntCellValue(countByBranch[entry.key] ?? 0),
+          xl.DoubleCellValue(entry.value)
+        ]);
       }
     }
 
     // Item Sales
-    if (selectedSections.contains('item_wise_sales') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('item_wise_sales') ||
+        selectedSections.contains('sales_summary')) {
       final itemSheet = excel['Item Sales'];
-      itemSheet.appendRow([xl.TextCellValue('Item'), xl.TextCellValue('Qty Sold'), xl.TextCellValue('Revenue (QAR)')]);
+      itemSheet.appendRow([
+        xl.TextCellValue('Item'),
+        xl.TextCellValue('Qty Sold'),
+        xl.TextCellValue('Revenue (QAR)')
+      ]);
       final items = stats['itemSales'] as List<Map<String, dynamic>>;
       for (final item in items) {
-        itemSheet.appendRow([xl.TextCellValue(item['name'] as String), xl.IntCellValue(item['quantity'] as int), xl.DoubleCellValue(item['revenue'] as double)]);
+        itemSheet.appendRow([
+          xl.TextCellValue(item['name']?.toString() ?? ''),
+          xl.IntCellValue(_safeInt(item['quantity'])),
+          xl.DoubleCellValue(_safeDouble(item['revenue']))
+        ]);
       }
     }
 
-    // Profit & Margin
+    // Profit & Margin — ✅ FIX: split into with-cost / without-cost, use correct headers
     if (selectedSections.contains('profit_margin') && marginData.isNotEmpty) {
       final marginSheet = excel['Profit Margin'];
-      marginSheet.appendRow([xl.TextCellValue('Item'), xl.TextCellValue('Category'), xl.TextCellValue('Price'), xl.TextCellValue('Cost'), xl.TextCellValue('Profit'), xl.TextCellValue('Margin %')]);
+      marginSheet.appendRow([
+        xl.TextCellValue('Item'),
+        xl.TextCellValue('Category'),
+        xl.TextCellValue('Selling Price (QAR)'),
+        xl.TextCellValue('Dish Cost (QAR)'),
+        xl.TextCellValue('Gross Profit (QAR)'),
+        xl.TextCellValue('Margin %'),
+        xl.TextCellValue('Has Recipe Cost'),
+      ]);
       for (final m in marginData) {
+        final hasCost = (m['hasCost'] as bool?) == true;
         marginSheet.appendRow([
-          xl.TextCellValue(m['name']), xl.TextCellValue(m['category']),
-          xl.DoubleCellValue(m['price']), xl.DoubleCellValue(m['cost']),
-          xl.DoubleCellValue(m['profit']), xl.DoubleCellValue(m['margin']),
+          xl.TextCellValue(m['name']?.toString() ?? ''),
+          xl.TextCellValue(m['category']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(m['price'])),
+          hasCost
+              ? xl.DoubleCellValue(_safeDouble(m['cost']))
+              : xl.TextCellValue('Not set'),
+          hasCost
+              ? xl.DoubleCellValue(_safeDouble(m['profit']))
+              : xl.TextCellValue('N/A'),
+          hasCost
+              ? xl.DoubleCellValue(_safeDouble(m['margin']))
+              : xl.TextCellValue('N/A'),
+          xl.TextCellValue(hasCost ? 'Yes' : 'No — assign recipe'),
         ]);
       }
     }
 
     // Inventory
-    if (selectedSections.contains('inventory_stock') && inventoryData.isNotEmpty) {
+    if (selectedSections.contains('inventory_stock') &&
+        inventoryData.isNotEmpty) {
       final invSheet = excel['Inventory'];
-      invSheet.appendRow([xl.TextCellValue('Ingredient'), xl.TextCellValue('Stock'), xl.TextCellValue('Unit'), xl.TextCellValue('Cost/Unit'), xl.TextCellValue('Value'), xl.TextCellValue('Status')]);
+      invSheet.appendRow([
+        xl.TextCellValue('Ingredient'),
+        xl.TextCellValue('Stock'),
+        xl.TextCellValue('Unit'),
+        xl.TextCellValue('Cost/Unit'),
+        xl.TextCellValue('Value'),
+        xl.TextCellValue('Status')
+      ]);
       for (final i in inventoryData) {
         invSheet.appendRow([
-          xl.TextCellValue(i['name']), xl.DoubleCellValue(i['stock']),
-          xl.TextCellValue(i['unit']), xl.DoubleCellValue(i['costPerUnit']),
-          xl.DoubleCellValue(i['value']), xl.TextCellValue(i['status']),
+          xl.TextCellValue(i['name']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(i['stock'])),
+          xl.TextCellValue(i['unit']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(i['costPerUnit'])),
+          xl.DoubleCellValue(_safeDouble(i['value'])),
+          xl.TextCellValue(i['status']?.toString() ?? ''),
         ]);
       }
     }
@@ -1294,11 +4046,19 @@ class ExportReportService {
     // Staff
     if (selectedSections.contains('staff_summary') && staffData.isNotEmpty) {
       final staffSheet = excel['Staff'];
-      staffSheet.appendRow([xl.TextCellValue('Name'), xl.TextCellValue('Role'), xl.TextCellValue('Email'), xl.TextCellValue('Salary (QAR)'), xl.TextCellValue('Status')]);
+      staffSheet.appendRow([
+        xl.TextCellValue('Name'),
+        xl.TextCellValue('Role'),
+        xl.TextCellValue('Email'),
+        xl.TextCellValue('Salary (QAR)'),
+        xl.TextCellValue('Status')
+      ]);
       for (final s in staffData) {
         staffSheet.appendRow([
-          xl.TextCellValue(s['name']), xl.TextCellValue(s['role']),
-          xl.TextCellValue(s['email']), xl.DoubleCellValue(s['salary'] as double),
+          xl.TextCellValue(s['name']?.toString() ?? ''),
+          xl.TextCellValue(s['role']?.toString() ?? ''),
+          xl.TextCellValue(s['email']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(s['salary'])),
           xl.TextCellValue(s['isActive'] == true ? 'Active' : 'Inactive'),
         ]);
       }
@@ -1307,29 +4067,150 @@ class ExportReportService {
     // Promotions
     if (selectedSections.contains('promotions_performance')) {
       final promoSheet = excel['Promotions'];
-      promoSheet.appendRow([xl.TextCellValue('Type'), xl.TextCellValue('Name/Code'), xl.TextCellValue('Details')]);
+      promoSheet.appendRow([
+        xl.TextCellValue('Type'),
+        xl.TextCellValue('Name/Code'),
+        xl.TextCellValue('Details')
+      ]);
       for (final c in (promoData['combos'] as List? ?? [])) {
-        promoSheet.appendRow([xl.TextCellValue('Combo'), xl.TextCellValue(c['name']), xl.TextCellValue('QAR ${c['price']}, ${c['orders']} orders')]);
+        promoSheet.appendRow([
+          xl.TextCellValue('Combo'),
+          xl.TextCellValue(c['name']?.toString() ?? ''),
+          xl.TextCellValue('QAR ${c['price']}, ${c['orders']} orders')
+        ]);
       }
       for (final s in (promoData['sales'] as List? ?? [])) {
-        promoSheet.appendRow([xl.TextCellValue('Sale'), xl.TextCellValue(s['name']), xl.TextCellValue('${s['discount']} OFF')]);
+        promoSheet.appendRow([
+          xl.TextCellValue('Sale'),
+          xl.TextCellValue(s['name']?.toString() ?? ''),
+          xl.TextCellValue('${s['discount']} OFF')
+        ]);
       }
       for (final c in (promoData['coupons'] as List? ?? [])) {
-        promoSheet.appendRow([xl.TextCellValue('Coupon'), xl.TextCellValue(c['code']), xl.TextCellValue('${c['value']} OFF, ${c['uses']} uses')]);
+        promoSheet.appendRow([
+          xl.TextCellValue('Coupon'),
+          xl.TextCellValue(c['code']?.toString() ?? ''),
+          xl.TextCellValue('${c['value']} OFF, ${c['uses']} uses')
+        ]);
+      }
+    }
+
+    if (selectedSections.contains('customer_summary')) {
+      final customerSheet = excel['Customers'];
+      customerSheet.appendRow([
+        xl.TextCellValue('Name'),
+        xl.TextCellValue('Phone'),
+        xl.TextCellValue('Email'),
+        xl.TextCellValue('Orders'),
+        xl.TextCellValue('Total Spend (QAR)'),
+        xl.TextCellValue('Discounts Used (QAR)'),
+        xl.TextCellValue('Last Order'),
+        xl.TextCellValue('Coupons Used'),
+        xl.TextCellValue('Branches'),
+        xl.TextCellValue('Reachable'),
+      ]);
+      final fmt = DateFormat('yyyy-MM-dd HH:mm');
+      for (final c in customerData) {
+        final last = _safeDate(c['lastOrderAt']);
+        final coupons = c['couponCodes'] is List
+            ? (c['couponCodes'] as List).join(', ')
+            : '';
+        final branches =
+            c['branchIds'] is List ? (c['branchIds'] as List).join(', ') : '';
+        final hasContact = (c['phone'] ?? '').toString().isNotEmpty ||
+            (c['email'] ?? '').toString().isNotEmpty;
+        customerSheet.appendRow([
+          xl.TextCellValue(c['name']?.toString() ?? 'Guest'),
+          xl.TextCellValue(c['phone']?.toString() ?? ''),
+          xl.TextCellValue(c['email']?.toString() ?? ''),
+          xl.IntCellValue(_safeInt(c['orders'])),
+          xl.DoubleCellValue(_safeDouble(c['revenue'])),
+          xl.DoubleCellValue(_safeDouble(c['discount'])),
+          xl.TextCellValue(last == null ? '' : fmt.format(last)),
+          xl.TextCellValue(coupons),
+          xl.TextCellValue(branches),
+          xl.TextCellValue(hasContact ? 'Yes' : 'No'),
+        ]);
       }
     }
 
     // Expenses
-    if (selectedSections.contains('expense_summary') && expenseData.isNotEmpty) {
+    if (selectedSections.contains('expense_summary') &&
+        expenseData.isNotEmpty) {
       final expSheet = excel['Expenses'];
-      expSheet.appendRow([xl.TextCellValue('Date'), xl.TextCellValue('Title'), xl.TextCellValue('Category'), xl.TextCellValue('Vendor'), xl.TextCellValue('Amount (QAR)')]);
+      expSheet.appendRow([
+        xl.TextCellValue('Date'),
+        xl.TextCellValue('Title'),
+        xl.TextCellValue('Category'),
+        xl.TextCellValue('Vendor'),
+        xl.TextCellValue('Amount (QAR)')
+      ]);
       for (final e in expenseData) {
+        final date = _safeDate(e['date']);
         expSheet.appendRow([
-          xl.TextCellValue(DateFormat('yyyy-MM-dd').format(e['date'] as DateTime)),
-          xl.TextCellValue(e['title'].toString()),
-          xl.TextCellValue(e['category'].toString()),
-          xl.TextCellValue(e['vendor'].toString()),
-          xl.DoubleCellValue(e['amount'] as double),
+          xl.TextCellValue(
+              date != null ? DateFormat('yyyy-MM-dd').format(date) : ''),
+          xl.TextCellValue(e['title']?.toString() ?? ''),
+          xl.TextCellValue(e['category']?.toString() ?? ''),
+          xl.TextCellValue(e['vendor']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(e['amount'])),
+        ]);
+      }
+    }
+
+    if (selectedSections.contains('supplier_summary') &&
+        supplierData.isNotEmpty) {
+      final supplierSheet = excel['Supplier Purchases'];
+      supplierSheet.appendRow([
+        xl.TextCellValue('PO Number'),
+        xl.TextCellValue('Order Date'),
+        xl.TextCellValue('Expected Date'),
+        xl.TextCellValue('Received Date'),
+        xl.TextCellValue('Supplier'),
+        xl.TextCellValue('Contact'),
+        xl.TextCellValue('Phone'),
+        xl.TextCellValue('Email'),
+        xl.TextCellValue('Payment Terms'),
+        xl.TextCellValue('Ingredient'),
+        xl.TextCellValue('Ordered Qty'),
+        xl.TextCellValue('Received Qty'),
+        xl.TextCellValue('Unit'),
+        xl.TextCellValue('Unit Cost (QAR)'),
+        xl.TextCellValue('Ordered Total (QAR)'),
+        xl.TextCellValue('Received Total (QAR)'),
+        xl.TextCellValue('Status'),
+        xl.TextCellValue('Branches'),
+        xl.TextCellValue('Discrepancy Flags'),
+        xl.TextCellValue('Discrepancy Note'),
+      ]);
+      final dateFmt = DateFormat('yyyy-MM-dd');
+      for (final row in supplierData) {
+        final orderDate = _safeDate(row['orderDate']);
+        final expectedDate = _safeDate(row['expectedDeliveryDate']);
+        final receivedDate = _safeDate(row['receivedDate']);
+        supplierSheet.appendRow([
+          xl.TextCellValue(row['poNumber']?.toString() ?? ''),
+          xl.TextCellValue(orderDate != null ? dateFmt.format(orderDate) : ''),
+          xl.TextCellValue(
+              expectedDate != null ? dateFmt.format(expectedDate) : ''),
+          xl.TextCellValue(
+              receivedDate != null ? dateFmt.format(receivedDate) : ''),
+          xl.TextCellValue(row['supplierName']?.toString() ?? ''),
+          xl.TextCellValue(row['contactPerson']?.toString() ?? ''),
+          xl.TextCellValue(row['phone']?.toString() ?? ''),
+          xl.TextCellValue(row['email']?.toString() ?? ''),
+          xl.TextCellValue(row['paymentTerms']?.toString() ?? ''),
+          xl.TextCellValue(row['ingredientName']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(row['orderedQty'])),
+          xl.DoubleCellValue(_safeDouble(row['receivedQty'])),
+          xl.TextCellValue(row['unit']?.toString() ?? ''),
+          xl.DoubleCellValue(_safeDouble(row['unitCost'])),
+          xl.DoubleCellValue(_safeDouble(row['orderedTotal'])),
+          xl.DoubleCellValue(_safeDouble(row['receivedTotal'])),
+          xl.TextCellValue(row['status']?.toString() ?? ''),
+          xl.TextCellValue(_stringList(row['branchIds']).join(', ')),
+          xl.TextCellValue(row['discrepancyFlags']?.toString() ?? ''),
+          xl.TextCellValue(row['discrepancyNote']?.toString() ?? ''),
         ]);
       }
     }
@@ -1338,30 +4219,112 @@ class ExportReportService {
     if (selectedSections.contains('ck_transfers') && transferData.isNotEmpty) {
       final tSheet = excel['CK Transfers'];
       tSheet.appendRow([
-        xl.TextCellValue('Transfer #'), xl.TextCellValue('Date'),
-        xl.TextCellValue('From Branch'), xl.TextCellValue('To Branch'),
-        xl.TextCellValue('Items'), xl.TextCellValue('Value (QAR)'), xl.TextCellValue('Status'),
+        xl.TextCellValue('Transfer #'),
+        xl.TextCellValue('Date'),
+        xl.TextCellValue('From Branch'),
+        xl.TextCellValue('To Branch'),
+        xl.TextCellValue('Items'),
+        xl.TextCellValue('Value (QAR)'),
+        xl.TextCellValue('Status'),
       ]);
       final dateFmt = DateFormat('yyyy-MM-dd HH:mm');
       for (final t in transferData) {
         if (t['__summary__'] == true) continue;
         final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
-        final items = (t['items'] as List? ?? []);
-        final dishCount = items.where((i) =>
-            (i['itemType'] ?? '') == AppConstants.transferItemTypeDish).length;
-        final ingCount = items.length - dishCount;
-        final itemSummary = [
-          if (ingCount > 0) '$ingCount ingredient',
-          if (dishCount > 0) '$dishCount dish',
-        ].join(' + ');
+        final itemSummary = _transferItemSummary(t['items']);
         tSheet.appendRow([
           xl.TextCellValue(t['transferNumber']?.toString() ?? ''),
           xl.TextCellValue(createdAt != null ? dateFmt.format(createdAt) : ''),
           xl.TextCellValue(t['sourceBranchName']?.toString() ?? ''),
           xl.TextCellValue(t['destinationBranchName']?.toString() ?? ''),
-          xl.TextCellValue(itemSummary.isEmpty ? '${items.length} items' : itemSummary),
+          xl.TextCellValue(itemSummary),
           xl.DoubleCellValue((t['totalCost'] as num?)?.toDouble() ?? 0),
           xl.TextCellValue(t['status']?.toString() ?? ''),
+        ]);
+      }
+    }
+
+    // ✅ Component 7 UPGRADE: Payroll Excel sheet with gross/deductions breakdown
+    if (selectedSections.contains('payroll_summary') &&
+        payrollData.isNotEmpty) {
+      final pSheet = excel['Payroll'];
+      double xlTotalGross = 0,
+          xlTotalAllowances = 0,
+          xlTotalOvertime = 0,
+          xlTotalDed = 0,
+          xlTotalNet = 0;
+      pSheet.appendRow([
+        xl.TextCellValue('Period'),
+        xl.TextCellValue('Run Date'),
+        xl.TextCellValue('Staff Count'),
+        xl.TextCellValue('Total Gross (QAR)'),
+        xl.TextCellValue('Allowances (QAR)'),
+        xl.TextCellValue('Overtime (QAR)'),
+        xl.TextCellValue('Total Deductions (QAR)'),
+        xl.TextCellValue('Total Net (QAR)'),
+        xl.TextCellValue('Run By'),
+      ]);
+      for (final run in payrollData) {
+        final runAt = (run['runAt'] as Timestamp?)?.toDate();
+        final gross = _safeDouble(run['totalGrossPay']);
+        final allowances = _safeDouble(run['totalAllowancePay']);
+        final overtime = _safeDouble(run['totalOvertimePay']);
+        final ded = _safeDouble(run['totalDeductions']);
+        final net = _safeDouble(run['totalNetPay']);
+        xlTotalGross += gross;
+        xlTotalAllowances += allowances;
+        xlTotalOvertime += overtime;
+        xlTotalDed += ded;
+        xlTotalNet += net;
+        pSheet.appendRow([
+          xl.TextCellValue('${run['month']}/${run['year']}'),
+          xl.TextCellValue(
+              runAt != null ? DateFormat('yyyy-MM-dd').format(runAt) : ''),
+          xl.IntCellValue(_safeInt(run['staffCount'])),
+          xl.DoubleCellValue(gross),
+          xl.DoubleCellValue(allowances),
+          xl.DoubleCellValue(overtime),
+          xl.DoubleCellValue(ded),
+          xl.DoubleCellValue(net),
+          xl.TextCellValue(run['runBy']?.toString() ?? ''),
+        ]);
+      }
+      // Totals row
+      pSheet.appendRow([
+        xl.TextCellValue('TOTAL'),
+        xl.TextCellValue(''),
+        xl.TextCellValue(''),
+        xl.DoubleCellValue(xlTotalGross),
+        xl.DoubleCellValue(xlTotalAllowances),
+        xl.DoubleCellValue(xlTotalOvertime),
+        xl.DoubleCellValue(xlTotalDed),
+        xl.DoubleCellValue(xlTotalNet),
+        xl.TextCellValue(''),
+      ]);
+    }
+
+    if (selectedSections.contains('payroll_summary') && leaveData.isNotEmpty) {
+      final lSheet = excel['Leave'];
+      lSheet.appendRow([
+        xl.TextCellValue('Staff Name'),
+        xl.TextCellValue('Leave Type'),
+        xl.TextCellValue('Start Date'),
+        xl.TextCellValue('End Date'),
+        xl.TextCellValue('Total Days'),
+        xl.TextCellValue('Paid/Unpaid'),
+        xl.TextCellValue('Status'),
+      ]);
+      for (final req in leaveData) {
+        lSheet.appendRow([
+          xl.TextCellValue(req['staffName']?.toString() ?? ''),
+          xl.TextCellValue((req['leaveType'] as String? ?? '')
+              .replaceAll('_', ' ')
+              .toUpperCase()),
+          xl.TextCellValue(req['startDate']?.toString() ?? ''),
+          xl.TextCellValue(req['endDate']?.toString() ?? ''),
+          xl.IntCellValue(_safeInt(req['totalDays'], fallback: 1)),
+          xl.TextCellValue((req['isPaid'] == false) ? 'Unpaid' : 'Paid'),
+          xl.TextCellValue((req['status'] as String? ?? '').toUpperCase()),
         ]);
       }
     }
@@ -1373,7 +4336,8 @@ class ExportReportService {
     final bytes = excel.encode();
     if (bytes != null) {
       await FileSaver.instance.saveFile(
-        name: 'Business_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.xlsx',
+        name:
+            'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.xlsx',
         bytes: Uint8List.fromList(bytes),
         mimeType: MimeType.microsoftExcel,
       );

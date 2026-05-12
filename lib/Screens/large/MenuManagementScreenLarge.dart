@@ -5,6 +5,7 @@ import '../../main.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../management/PremiumMenuItemCard.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
+import '../../Widgets/AppCachedImage.dart';
 import 'DishEditScreenLarge.dart';
 import '../../Widgets/BranchFilterService.dart';
 
@@ -42,8 +43,11 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
             child: Container(
               decoration: BoxDecoration(
                 color: isDark ? const Color(0xFF303134) : Colors.white,
-                border: Border(right: BorderSide(
-                  color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                border: Border(
+                    right: BorderSide(
+                  color: isDark
+                      ? const Color(0xFF3C4043).withOpacity(0.15)
+                      : Colors.black.withOpacity(0.06),
                 )),
               ),
               child: Column(
@@ -111,8 +115,11 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF303134) : Colors.white,
-        border: Border(bottom: BorderSide(
-          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        border: Border(
+            bottom: BorderSide(
+          color: isDark
+              ? const Color(0xFF3C4043).withOpacity(0.15)
+              : Colors.black.withOpacity(0.06),
         )),
       ),
       child: Column(
@@ -148,8 +155,11 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF303134) : Colors.white,
-        border: Border(bottom: BorderSide(
-          color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
+        border: Border(
+            bottom: BorderSide(
+          color: isDark
+              ? const Color(0xFF3C4043).withOpacity(0.15)
+              : Colors.black.withOpacity(0.06),
         )),
       ),
       child: Row(
@@ -165,7 +175,8 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
                   borderSide: BorderSide.none,
                 ),
                 filled: true,
-                fillColor: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+                fillColor:
+                    isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               ),
               onChanged: (val) => setState(() => _searchQuery = val),
@@ -282,47 +293,53 @@ class _CategoriesList extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: isSelected
-                        ? primary
-                        : (isDark ? const Color(0xFF303134) : Colors.white),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
                       color: isSelected
                           ? primary
-                          : (isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06)),
-                      width: isSelected ? 2 : 1,
-                    ),
-                    boxShadow: isSelected
-                        ? []
-                        : [
-                            BoxShadow(
-                              color: isDark ? Colors.black.withOpacity(0.15) : Colors.black.withOpacity(0.04),
-                              blurRadius: 12,
-                              spreadRadius: -2,
-                              offset: const Offset(0, 4),
-                            ),
-                          ]),
+                          : (isDark ? const Color(0xFF303134) : Colors.white),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isSelected
+                            ? primary
+                            : (isDark
+                                ? const Color(0xFF3C4043).withOpacity(0.15)
+                                : Colors.black.withOpacity(0.06)),
+                        width: isSelected ? 2 : 1,
+                      ),
+                      boxShadow: isSelected
+                          ? []
+                          : [
+                              BoxShadow(
+                                color: isDark
+                                    ? Colors.black.withOpacity(0.15)
+                                    : Colors.black.withOpacity(0.04),
+                                blurRadius: 12,
+                                spreadRadius: -2,
+                                offset: const Offset(0, 4),
+                              ),
+                            ]),
                   child: Row(
                     children: [
                       Container(
                         width: 40,
                         height: 40,
                         decoration: BoxDecoration(
-                            color: theme.brightness == Brightness.dark
-                                ? theme.colorScheme.surface
-                                : Colors.grey[100],
-                            borderRadius: BorderRadius.circular(8),
-                            image: data['imageUrl'] != null &&
-                                    data['imageUrl'].toString().isNotEmpty
-                                ? DecorationImage(
-                                    image: NetworkImage(data['imageUrl']),
-                                    fit: BoxFit.cover)
-                                : null),
-                        child: data['imageUrl'] == null ||
-                                data['imageUrl'].toString().isEmpty
-                            ? const Icon(Icons.category,
-                                size: 20, color: Colors.grey)
-                            : null,
+                          color: theme.brightness == Brightness.dark
+                              ? theme.colorScheme.surface
+                              : Colors.grey[100],
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: AppCachedImage(
+                          imageUrl: data['imageUrl']?.toString(),
+                          width: 40,
+                          height: 40,
+                          borderRadius: BorderRadius.circular(8),
+                          fallbackIcon: Icons.category,
+                          fallbackColor: Colors.grey,
+                          fallbackIconSize: 20,
+                          backgroundColor: theme.brightness == Brightness.dark
+                              ? theme.colorScheme.surface
+                              : Colors.grey[100],
+                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(

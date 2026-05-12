@@ -8,18 +8,20 @@ class PromoSettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: Colors.white,
+        backgroundColor: colorScheme.surface,
         centerTitle: true,
-        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
-        title: const Text(
+        iconTheme: IconThemeData(color: colorScheme.primary),
+        title: Text(
           'Promotions & Deals',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
+            color: colorScheme.primary,
             fontSize: 24,
           ),
         ),
@@ -75,8 +77,9 @@ class PromoSettingsScreen extends StatelessWidget {
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Theme.of(context).dividerColor),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.04),
@@ -115,10 +118,10 @@ class PromoSettingsScreen extends StatelessWidget {
                     children: [
                       Text(
                         title,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
-                          color: Colors.black87,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -126,7 +129,7 @@ class PromoSettingsScreen extends StatelessWidget {
                         subtitle,
                         style: TextStyle(
                           fontSize: 14,
-                          color: Colors.grey[600],
+                          color: Theme.of(context).hintColor,
                           height: 1.3,
                         ),
                       ),
@@ -137,13 +140,14 @@ class PromoSettingsScreen extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: Colors.grey[100],
+                    color:
+                        Theme.of(context).colorScheme.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
                     Icons.arrow_forward_ios_rounded,
                     size: 16,
-                    color: Colors.grey[600],
+                    color: Theme.of(context).hintColor,
                   ),
                 ),
               ],

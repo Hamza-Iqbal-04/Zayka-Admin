@@ -265,6 +265,30 @@
             <button class="secondary-btn" id="cart-browse-btn" style="margin-top:24px;">Browse Menu</button>
         </div>
         <div class="cart-footer" id="cart-footer" style="display:none;">
+            <div class="customer-contact-card">
+                <div class="contact-title-row">
+                    <div>
+                        <div class="contact-title">Your details</div>
+                        <div class="contact-subtitle">Used for order updates and offers.</div>
+                    </div>
+                </div>
+                <div class="contact-field">
+                    <label for="customer-name">Name</label>
+                    <input id="customer-name" type="text" inputmode="text" autocomplete="name" maxlength="80" placeholder="Your name">
+                </div>
+                <div class="contact-field">
+                    <label for="customer-phone">Phone number</label>
+                    <input id="customer-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+974 5xxx xxxx">
+                </div>
+                <div class="contact-field">
+                    <label for="customer-email">Email <span>optional</span></label>
+                    <input id="customer-email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@example.com">
+                </div>
+                <label class="marketing-consent-row">
+                    <input id="marketing-consent" type="checkbox" checked>
+                    <span>Send me updates and offers</span>
+                </label>
+            </div>
             <div class="cart-notes">
                 <label>Order notes</label>
                 <textarea id="order-notes" placeholder="Any special requests for the kitchen…" maxlength="500" rows="2"></textarea>

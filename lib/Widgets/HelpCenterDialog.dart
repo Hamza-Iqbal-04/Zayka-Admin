@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'AppErrorDialog.dart';
 import 'BugReportDialog.dart';
+import '../theme/app_theme_tokens.dart';
 
 /// An industry-grade Help Center dialog providing support contacts,
 /// quick FAQs, system status, and a gateway to bug reporting.
@@ -16,7 +18,8 @@ class HelpCenterDialog extends StatelessWidget {
       return showDialog<void>(
         context: context,
         builder: (_) => Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           insetPadding: const EdgeInsets.all(40),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 600, maxHeight: 800),
@@ -50,11 +53,9 @@ class HelpCenterDialog extends StatelessWidget {
       await launchUrl(url, mode: LaunchMode.externalApplication);
     } else {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not launch $urlString'),
-            backgroundColor: Colors.red,
-          ),
+        showAppErrorDialog(
+          context,
+          Exception('Could not launch $urlString'),
         );
       }
     }
@@ -85,7 +86,8 @@ class HelpCenterDialog extends StatelessWidget {
                       subtitle: 'Fastest response',
                       icon: Icons.chat_outlined,
                       color: const Color(0xFF25D366),
-                      onTap: () => _launchUrl('https://wa.me/97400000000', context),
+                      onTap: () =>
+                          _launchUrl('https://wa.me/97400000000', context),
                       isDark: isDark,
                     ),
                   ),
@@ -96,7 +98,7 @@ class HelpCenterDialog extends StatelessWidget {
                       title: 'Call Us',
                       subtitle: '+974 0000 0000',
                       icon: Icons.phone_outlined,
-                      color: const Color(0xFF8AB4F8),
+                      color: Theme.of(context).colorScheme.primary,
                       onTap: () => _launchUrl('tel:+97400000000', context),
                       isDark: isDark,
                     ),
@@ -149,7 +151,8 @@ class HelpCenterDialog extends StatelessWidget {
                           color: Colors.white.withOpacity(0.2),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(Icons.bug_report_rounded, color: Colors.white, size: 28),
+                        child: const Icon(Icons.bug_report_rounded,
+                            color: Colors.white, size: 28),
                       ),
                       const SizedBox(width: 16),
                       const Expanded(
@@ -175,7 +178,8 @@ class HelpCenterDialog extends StatelessWidget {
                           ],
                         ),
                       ),
-                      const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white70, size: 16),
+                      const Icon(Icons.arrow_forward_ios_rounded,
+                          color: Colors.white70, size: 16),
                     ],
                   ),
                 ),
@@ -189,19 +193,22 @@ class HelpCenterDialog extends StatelessWidget {
               _buildFaqItem(
                 context: context,
                 question: 'How do I add new ingredients?',
-                answer: 'Go to the Inventory dashboard and click "Stock-In". You can also create a Purchase Order from the Purchases tab to track incoming stock from suppliers.',
+                answer:
+                    'Go to the Inventory dashboard and click "Stock-In". You can also create a Purchase Order from Procurement to track incoming stock from suppliers.',
                 isDark: isDark,
               ),
               _buildFaqItem(
                 context: context,
                 question: 'How does Central Kitchen work?',
-                answer: 'The Central Kitchen tab allows you to manage bulk recipes, fulfill supply requests from branches, and track large-scale production yields.',
+                answer:
+                    'The Central Kitchen tab allows you to manage bulk recipes, fulfill supply requests from branches, and track large-scale production yields.',
                 isDark: isDark,
               ),
               _buildFaqItem(
                 context: context,
                 question: 'Can I export my data?',
-                answer: 'Yes! Look for the "Export Report" button at the top right of the Dashboard, Orders, or Inventory screens to download a PDF report.',
+                answer:
+                    'Yes! Look for the "Export Report" button at the top right of the Dashboard, Orders, or Inventory screens to download a PDF report.',
                 isDark: isDark,
               ),
 
@@ -213,7 +220,9 @@ class HelpCenterDialog extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: isDark ? Colors.white.withOpacity(0.03) : Colors.grey.shade50,
+                  color: isDark
+                      ? Colors.white.withOpacity(0.03)
+                      : Colors.grey.shade50,
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: isDark ? Colors.white12 : Colors.grey.shade200,
@@ -223,19 +232,24 @@ class HelpCenterDialog extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.cloud_done_rounded, color: Colors.green, size: 20),
+                        const Icon(Icons.cloud_done_rounded,
+                            color: Colors.green, size: 20),
                         const SizedBox(width: 12),
                         const Text('System Status'),
                         const Spacer(),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
                             color: Colors.green.withOpacity(0.1),
                             borderRadius: BorderRadius.circular(20),
                           ),
                           child: const Text(
                             'All Operational',
-                            style: TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                                color: Colors.green,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold),
                           ),
                         ),
                       ],
@@ -243,13 +257,16 @@ class HelpCenterDialog extends StatelessWidget {
                     const Divider(height: 24),
                     Row(
                       children: [
-                        Icon(Icons.info_outline_rounded, color: theme.iconTheme.color, size: 20),
+                        Icon(Icons.info_outline_rounded,
+                            color: theme.iconTheme.color, size: 20),
                         const SizedBox(width: 12),
                         const Text('App Version'),
                         const Spacer(),
                         Text(
                           'v1.0.0 (Production)',
-                          style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 13),
+                          style: TextStyle(
+                              color: theme.textTheme.bodySmall?.color,
+                              fontSize: 13),
                         ),
                       ],
                     ),
@@ -264,6 +281,7 @@ class HelpCenterDialog extends StatelessWidget {
   }
 
   Widget _buildHeader(ThemeData theme, BuildContext context) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.fromLTRB(24, 20, 16, 16),
       decoration: BoxDecoration(
@@ -276,10 +294,11 @@ class HelpCenterDialog extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: const Color(0xFF8AB4F8).withOpacity(0.15),
+              color: colors.primary.withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(Icons.help_center_rounded, color: Color(0xFF8AB4F8), size: 24),
+            child: Icon(Icons.help_center_rounded,
+                color: colors.primary, size: 24),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -310,8 +329,8 @@ class HelpCenterDialog extends StatelessWidget {
             onPressed: () => Navigator.of(context).pop(),
             icon: Icon(Icons.close_rounded, color: theme.iconTheme.color),
             style: IconButton.styleFrom(
-              backgroundColor: theme.brightness == Brightness.dark 
-                  ? Colors.white.withOpacity(0.05) 
+              backgroundColor: theme.brightness == Brightness.dark
+                  ? Colors.white.withOpacity(0.05)
                   : Colors.grey.shade100,
             ),
             tooltip: 'Close',
@@ -349,66 +368,80 @@ class HelpCenterDialog extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: isDark ? Colors.white.withOpacity(0.03) : color.withOpacity(0.05),
+          color:
+              isDark ? Colors.white.withOpacity(0.03) : color.withOpacity(0.05),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: isDark ? Colors.white12 : color.withOpacity(0.2),
           ),
         ),
-        child: isFullWidth 
-          ? Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: color.withOpacity(0.15),
-                    shape: BoxShape.circle,
+        child: isFullWidth
+            ? Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: color.withOpacity(0.15),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(icon, color: color, size: 24),
                   ),
-                  child: Icon(icon, color: color, size: 24),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        style: TextStyle(color: isDark ? Colors.grey.shade400 : Colors.grey.shade600, fontSize: 13),
-                      ),
-                    ],
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                              color: isDark
+                                  ? Colors.grey.shade400
+                                  : Colors.grey.shade600,
+                              fontSize: 13),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                Icon(Icons.open_in_new_rounded, color: isDark ? Colors.grey.shade600 : Colors.grey.shade400, size: 18),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: color.withOpacity(0.15),
-                    shape: BoxShape.circle,
+                  Icon(Icons.open_in_new_rounded,
+                      color:
+                          isDark ? Colors.grey.shade600 : Colors.grey.shade400,
+                      size: 18),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: color.withOpacity(0.15),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(icon, color: color, size: 22),
                   ),
-                  child: Icon(icon, color: color, size: 22),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: TextStyle(color: isDark ? Colors.grey.shade400 : Colors.grey.shade600, fontSize: 12),
-                ),
-              ],
-            ),
+                  const SizedBox(height: 16),
+                  Text(
+                    title,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                        color: isDark
+                            ? Colors.grey.shade400
+                            : Colors.grey.shade600,
+                        fontSize: 12),
+                  ),
+                ],
+              ),
       ),
     );
   }
@@ -433,10 +466,12 @@ class HelpCenterDialog extends StatelessWidget {
           question,
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
         ),
-        iconColor: const Color(0xFF8AB4F8),
-        collapsedIconColor: isDark ? Colors.grey.shade500 : Colors.grey.shade400,
+        iconColor: Theme.of(context).colorScheme.primary,
+        collapsedIconColor:
+            isDark ? Colors.grey.shade500 : Colors.grey.shade400,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        collapsedShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        collapsedShape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [

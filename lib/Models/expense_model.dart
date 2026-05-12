@@ -21,14 +21,7 @@ enum ExpenseCategory {
   other
 }
 
-enum ExpenseFrequency {
-  oneTime,
-  daily,
-  weekly,
-  monthly,
-  quarterly,
-  yearly
-}
+enum ExpenseFrequency { oneTime, daily, weekly, monthly, quarterly, yearly }
 
 enum ExpenseStatus {
   active, // recurring expense still active
@@ -64,7 +57,8 @@ class ExpenseModel {
 
   // Attachments (optional)
   final String? receiptUrl; // Firebase Storage receipt image
-  final List<Map<String, dynamic>> attachments; // e.g., [{"url": "...", "name": "receipt.pdf", "ext": "pdf"}]
+  final List<Map<String, dynamic>>
+      attachments; // e.g., [{"url": "...", "name": "receipt.pdf", "ext": "pdf"}]
   final String? vendorName; // Who you pay this to
   final String? vendorContact; // Optional vendor info
 
@@ -99,36 +93,59 @@ class ExpenseModel {
   });
 
   factory ExpenseModel.fromFirestore(DocumentSnapshot doc) {
-    Map<String, dynamic> data = doc.data() as Map<String, dynamic>;
+    final Map<String, dynamic> data =
+        Map<String, dynamic>.from(doc.data() as Map);
+    final category = _categoryFromString(data['category']);
+    final isPayrollLinked = category == ExpenseCategory.salaries &&
+        ((data['isSystemGenerated'] as bool? ?? false) ||
+            (data['linkedPayrollRunId']?.toString().isNotEmpty ?? false));
+    final frequency = _frequencyFromString(
+        data['frequency'] ?? (isPayrollLinked ? 'oneTime' : null));
+    final payments = _parsePaymentHistory(data['paymentHistory']);
+    final createdAt = _dateFromValue(data['createdAt']) ??
+        _latestPaymentDate(payments) ??
+        DateTime.now();
+    final startDate = _dateFromValue(data['startDate']) ??
+        _latestPaymentDate(payments) ??
+        createdAt;
+    final lastPaidDate =
+        _dateFromValue(data['lastPaidDate']) ?? _latestPaymentDate(payments);
+    final amount = _doubleFromValue(data['amount']) ??
+        (payments.isNotEmpty
+            ? payments.fold<double>(0.0, (sum, p) => sum + p.amount)
+            : 0.0);
+    final status = data.containsKey('status')
+        ? _statusFromString(data['status'])
+        : (isPayrollLinked ||
+                lastPaidDate != null && frequency == ExpenseFrequency.oneTime
+            ? ExpenseStatus.completed
+            : ExpenseStatus.active);
 
     return ExpenseModel(
       id: doc.id,
-      title: data['title'] ?? 'Unknown Expense',
-      description: data['description'],
-      category: _categoryFromString(data['category']),
-      frequency: _frequencyFromString(data['frequency']),
-      amount: (data['amount'] as num?)?.toDouble() ?? 0.0,
-      status: _statusFromString(data['status']),
-      startDate: (data['startDate'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      endDate: (data['endDate'] as Timestamp?)?.toDate(),
-      nextDueDate: (data['nextDueDate'] as Timestamp?)?.toDate(),
-      lastPaidDate: (data['lastPaidDate'] as Timestamp?)?.toDate(),
+      title: data['title']?.toString() ?? 'Unknown Expense',
+      description: data['description']?.toString(),
+      category: category,
+      frequency: frequency,
+      amount: amount,
+      status: status,
+      startDate: startDate,
+      endDate: _dateFromValue(data['endDate']),
+      nextDueDate: isPayrollLinked ? null : _dateFromValue(data['nextDueDate']),
+      lastPaidDate: lastPaidDate,
       branchIds: _parseBranchIds(data),
-      createdBy: data['createdBy'] ?? '',
-      createdByName: data['createdByName'] ?? 'Unknown',
-      createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      updatedAt: (data['updatedAt'] as Timestamp?)?.toDate(),
-      paymentHistory: (data['paymentHistory'] as List?)
-              ?.map((e) => ExpensePayment.fromMap(e))
-              .toList() ??
-          [],
-      receiptUrl: data['receiptUrl'],
-      attachments: List<Map<String, dynamic>>.from(data['attachments'] ?? []),
-      vendorName: data['vendorName'],
-      vendorContact: data['vendorContact'],
-      tags: List<String>.from(data['tags'] ?? []),
-      isRecurring: data['frequency'] != 'ExpenseFrequency.oneTime' &&
-          data['frequency'] != 'oneTime',
+      createdBy: data['createdBy']?.toString() ?? '',
+      createdByName: data['createdByName']?.toString() ?? 'Unknown',
+      createdAt: createdAt,
+      updatedAt: _dateFromValue(data['updatedAt']),
+      paymentHistory: payments,
+      receiptUrl: data['receiptUrl']?.toString(),
+      attachments: _mapListFromValue(data['attachments']),
+      vendorName: data['vendorName']?.toString(),
+      vendorContact: data['vendorContact']?.toString(),
+      tags: (data['tags'] as List? ?? []).map((e) => e.toString()).toList(),
+      isRecurring: (data['isRecurring'] as bool?) ??
+          frequency != ExpenseFrequency.oneTime,
     );
   }
 
@@ -142,9 +159,11 @@ class ExpenseModel {
       'status': status.name,
       'startDate': Timestamp.fromDate(startDate),
       'endDate': endDate != null ? Timestamp.fromDate(endDate!) : null,
-      'nextDueDate': nextDueDate != null ? Timestamp.fromDate(nextDueDate!) : null,
-      'lastPaidDate': lastPaidDate != null ? Timestamp.fromDate(lastPaidDate!) : null,
-      'branchIds': branchIds,
+      'nextDueDate':
+          nextDueDate != null ? Timestamp.fromDate(nextDueDate!) : null,
+      'lastPaidDate':
+          lastPaidDate != null ? Timestamp.fromDate(lastPaidDate!) : null,
+      'branchIds': _normalizeBranchIds(branchIds),
       'createdBy': createdBy,
       'createdByName': createdByName,
       'createdAt': Timestamp.fromDate(createdAt),
@@ -211,44 +230,93 @@ class ExpenseModel {
     );
   }
 
-  static ExpenseCategory _categoryFromString(String? val) {
+  static ExpenseCategory _categoryFromString(dynamic val) {
     if (val == null) return ExpenseCategory.other;
+    final normalized = _enumKey(val);
     return ExpenseCategory.values.firstWhere(
-      (e) => e.name == val,
+      (e) => e.name == normalized,
       orElse: () => ExpenseCategory.other,
     );
   }
 
-  static ExpenseFrequency _frequencyFromString(String? val) {
+  static ExpenseFrequency _frequencyFromString(dynamic val) {
     if (val == null) return ExpenseFrequency.oneTime;
+    final normalized = _enumKey(val);
     return ExpenseFrequency.values.firstWhere(
-      (e) => e.name == val,
+      (e) => e.name == normalized,
       orElse: () => ExpenseFrequency.oneTime,
     );
   }
 
-  static ExpenseStatus _statusFromString(String? val) {
+  static ExpenseStatus _statusFromString(dynamic val) {
     if (val == null) return ExpenseStatus.active;
+    final normalized = _enumKey(val);
     return ExpenseStatus.values.firstWhere(
-      (e) => e.name == val,
+      (e) => e.name == normalized,
       orElse: () => ExpenseStatus.active,
     );
   }
 
   static List<String> _parseBranchIds(Map<String, dynamic> data) {
-    // 1. Check primary plural field
-    if (data['branchIds'] is List) {
-      return List<String>.from(data['branchIds']);
+    final ids = <String>{};
+    final rawBranchIds = data['branchIds'];
+    if (rawBranchIds is Iterable) {
+      ids.addAll(rawBranchIds.map((id) => id.toString()));
     }
-    // 2. Check alternate casing plural field
-    if (data['branchids'] is List) {
-      return List<String>.from(data['branchids']);
+    return _normalizeBranchIds(ids);
+  }
+
+  static List<String> _normalizeBranchIds(Iterable<String> branchIds) {
+    return branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
+  static String _enumKey(dynamic value) {
+    final raw = value.toString().trim();
+    return raw.contains('.') ? raw.split('.').last : raw;
+  }
+
+  static double? _doubleFromValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim());
     }
-    // 3. Fallback to singular string field (critical for lazy migration)
-    if (data['branchId'] is String && (data['branchId'] as String).isNotEmpty) {
-      return [data['branchId'] as String];
-    }
-    return [];
+    return null;
+  }
+
+  static DateTime? _dateFromValue(dynamic value) {
+    if (value == null) return null;
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
+  static List<ExpensePayment> _parsePaymentHistory(dynamic value) {
+    if (value is! List) return [];
+    return value
+        .whereType<Map>()
+        .map((e) => ExpensePayment.fromMap(Map<String, dynamic>.from(e)))
+        .toList()
+      ..sort((a, b) => a.paidAt.compareTo(b.paidAt));
+  }
+
+  static DateTime? _latestPaymentDate(List<ExpensePayment> payments) {
+    if (payments.isEmpty) return null;
+    return payments.map((p) => p.paidAt).reduce((a, b) => a.isAfter(b) ? a : b);
+  }
+
+  static List<Map<String, dynamic>> _mapListFromValue(dynamic value) {
+    if (value is! List) return [];
+    return value
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
   }
 }
 
@@ -274,15 +342,22 @@ class ExpensePayment {
   });
 
   factory ExpensePayment.fromMap(Map<String, dynamic> data) {
+    final paidAt = ExpenseModel._dateFromValue(data['paidAt']) ??
+        ExpenseModel._dateFromValue(data['createdAt']) ??
+        DateTime.now();
+    final amount = ExpenseModel._doubleFromValue(data['amount']) ?? 0.0;
+    final rawId = data['id']?.toString().trim();
     return ExpensePayment(
-      id: data['id'] ?? '',
-      amount: (data['amount'] as num?)?.toDouble() ?? 0.0,
-      paidAt: (data['paidAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      paidBy: data['paidBy'] ?? '',
-      paidByName: data['paidByName'] ?? 'Unknown',
-      notes: data['notes'],
-      receiptUrl: data['receiptUrl'],
-      attachments: List<Map<String, dynamic>>.from(data['attachments'] ?? []),
+      id: rawId?.isNotEmpty == true
+          ? rawId!
+          : '${paidAt.millisecondsSinceEpoch}_${amount.toStringAsFixed(2)}',
+      amount: amount,
+      paidAt: paidAt,
+      paidBy: data['paidBy']?.toString() ?? '',
+      paidByName: data['paidByName']?.toString() ?? 'Unknown',
+      notes: data['notes']?.toString(),
+      receiptUrl: data['receiptUrl']?.toString(),
+      attachments: ExpenseModel._mapListFromValue(data['attachments']),
     );
   }
 

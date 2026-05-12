@@ -10,6 +10,9 @@ enum ScreenAction {
   newExpense,
   setBudgets,
   newTransfer,
+  runPayroll,
+  savePayroll,
+  exportPayroll,
 }
 
 class ScreenActionService extends ChangeNotifier {

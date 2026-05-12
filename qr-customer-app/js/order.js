@@ -4,6 +4,69 @@
 
 let _isSubmitting = false; // Global guard against double-submission
 
+function normalizeCustomerPhoneInput(value) {
+    const raw = String(value || '').replace(/[^\d+]/g, '');
+    if (raw.startsWith('00')) return `+${raw.slice(2)}`;
+    const digits = raw.replace(/[^\d]/g, '');
+    if (!raw.startsWith('+') && digits.length === 8) return `+974${digits}`;
+    if (!raw.startsWith('+') && digits.length > 8) return `+${digits}`;
+    return raw;
+}
+
+function clearContactValidation() {
+    ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.remove('contact-invalid');
+    });
+}
+
+function invalidContactField(id, message) {
+    const el = document.getElementById(id);
+    if (el) {
+        el.classList.add('contact-invalid');
+        el.focus({ preventScroll: false });
+    }
+    showToast(message, 'warning', 4500);
+    return null;
+}
+
+function collectCustomerContact() {
+    clearContactValidation();
+    const nameEl = document.getElementById('customer-name');
+    const phoneEl = document.getElementById('customer-phone');
+    const emailEl = document.getElementById('customer-email');
+    const consentEl = document.getElementById('marketing-consent');
+
+    const name = (nameEl?.value || '').trim().replace(/\s+/g, ' ');
+    const phone = normalizeCustomerPhoneInput(phoneEl?.value || '');
+    const email = (emailEl?.value || '').trim().toLowerCase();
+    const marketingConsent = consentEl ? consentEl.checked === true : true;
+
+    if (name.length < 2) {
+        return invalidContactField('customer-name', 'Please enter your name before placing the order.');
+    }
+
+    const phoneDigits = phone.replace(/[^\d]/g, '');
+    if (phoneDigits.length < 7 || phoneDigits.length > 15) {
+        return invalidContactField('customer-phone', 'Please enter a valid phone number.');
+    }
+
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        return invalidContactField('customer-email', 'Please enter a valid email address or leave it blank.');
+    }
+
+    const customer = { name, phone, email, marketingConsent };
+    persistCustomerContact(customer);
+    return customer;
+}
+
+['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+        el.addEventListener('input', () => el.classList.remove('contact-invalid'));
+    }
+});
+
 // ─── Place Order ──────────────────────────────────────────────────────────────
 document.getElementById('place-order-btn').addEventListener('click', async (e) => {
     // Guard: prevent double-tap
@@ -36,6 +99,9 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
         return;
     }
 
+    const customer = collectCustomerContact();
+    if (!customer) return;
+
     // Determine if this is an addon order (existing orders on this session)
     const hasExistingOrders = (session.orderIds || []).length > 0;
     const submitText = hasExistingOrders ? '⏳ Updating order…' : '⏳ Placing order…';
@@ -49,6 +115,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     btn.textContent = submitText;
 
     try {
+        const submittedItemCount = window.AppState.cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
         // DEV MODE: Mock success
         if (window.AppState.params.token === 'dev-token') {
             await new Promise(r => setTimeout(r, 800)); // simulate lag
@@ -60,6 +127,10 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
                 status: 'preparing',
                 paymentStatus: 'unpaid',
                 items: [...window.AppState.cart],
+                customer,
+                customerName: customer.name,
+                customerPhone: customer.phone,
+                customerEmail: customer.email,
                 totalAmount: window.AppState.cart.reduce((sum, i) => sum + (i.price * i.quantity), 0),
                 createdAt: new Date()
             };
@@ -88,7 +159,8 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
 
         const result = await submitFn({
             sessionId: window.AppState.session.id,
-            notes: orderNotes,
+            orderNotes,
+            customer,
         });
 
         // Clear local cart & notes
@@ -104,7 +176,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
 
         // Show appropriate success message
         const appendedMsg = result.data?.appended
-            ? `✅ ${window.AppState.cart.length || 'New'} items added to Order #${result.data.orderNumber || ''}`
+            ? `✅ ${submittedItemCount || 'New'} item${submittedItemCount === 1 ? '' : 's'} added to Order #${result.data.orderNumber || ''}`
             : successText;
         showToast(appendedMsg, 'success', 4000);
 

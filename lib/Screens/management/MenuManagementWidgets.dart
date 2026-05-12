@@ -1,12 +1,13 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart' as intl;
-import 'package:firebase_storage/firebase_storage.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import 'BranchManagement.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../services/upload/image_upload_service.dart';
+import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../utils/currency_formatter.dart';
 
 extension StringExtension on String {
@@ -139,14 +140,14 @@ class CategoryCard extends StatelessWidget {
                         const SizedBox(height: 4),
                         Text(
                           'Sort Order: $sortOrder',
-                          style:
-                              const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                          style: const TextStyle(
+                              color: Color(0xFF94A3B8), fontSize: 12),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           'Branches: ${branchIds.length}',
-                          style:
-                              const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                          style: const TextStyle(
+                              color: Color(0xFF94A3B8), fontSize: 12),
                         ),
                       ],
                     ),
@@ -489,6 +490,8 @@ class _CategoryDialogState extends State<CategoryDialog> {
   late bool _isActive;
   late List<String> _selectedBranchIds;
   bool _isLoading = false;
+  final ImageUploadService _imageUploadService = ImageUploadService();
+  UploadedImageResult? _uploadedImageResult;
 
   bool get _isEdit => widget.doc != null;
 
@@ -515,104 +518,83 @@ class _CategoryDialogState extends State<CategoryDialog> {
     super.dispose();
   }
 
-  Future<String?> pickAndUploadWebP({
-    required BuildContext context,
-    required String storageFolder,
-    int quality = 90,
-    int minWidth = 800,
-    int minHeight = 800,
-  }) async {
-    try {
-      final ImagePicker picker = ImagePicker();
-      final XFile? image = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: minWidth.toDouble(),
-        maxHeight: minHeight.toDouble(),
-        imageQuality: quality,
-      );
-
-      if (image == null) return null;
-
-      if (!mounted) return null;
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => const AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 16),
-              Text('Uploading image...'),
-            ],
-          ),
-        ),
-      );
-
-      final String downloadUrl = await _convertAndUploadImage(
-        image.path,
-        storageFolder,
-      );
-
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-
-      return downloadUrl;
-    } catch (e) {
-      if (mounted) {
-        Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to upload image: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-      return null;
-    }
-  }
-
-  Future<String> _convertAndUploadImage(
-    String imagePath,
-    String storageFolder,
-  ) async {
-    try {
-      final File imageFile = File(imagePath);
-      final String fileName =
-          '${DateTime.now().millisecondsSinceEpoch}_${imageFile.uri.pathSegments.last}';
-      final String storagePath = '$storageFolder/$fileName';
-
-      final Reference storageRef =
-          FirebaseStorage.instance.ref().child(storagePath);
-      final UploadTask uploadTask = storageRef.putFile(imageFile);
-
-      final TaskSnapshot snapshot = await uploadTask;
-      final String downloadUrl = await snapshot.ref.getDownloadURL();
-
-      return downloadUrl;
-    } catch (e) {
-      throw Exception('Failed to process image: $e');
-    }
-  }
-
   Future<void> _uploadCategoryImage() async {
-    final url = await pickAndUploadWebP(
+    final result = await _imageUploadService.pickCompressAndUploadImage(
       context: context,
       storageFolder: 'menu_categories',
-      quality: 85,
-      minWidth: 800,
-      minHeight: 800,
+      filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
+      quality: 80,
+      maxWidth: 1000,
+      maxHeight: 1000,
+      maxFileSizeBytes: 900 * 1024,
     );
-    if (url != null) {
-      if (!mounted) return;
-      setState(() => _imageUrlController.text = url);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Image uploaded successfully!'),
-          backgroundColor: Colors.green,
-        ),
-      );
+    if (result == null || !mounted) return;
+    setState(() {
+      _uploadedImageResult = result;
+      _imageUrlController.text = result.downloadUrl;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Image compressed and uploaded successfully!'),
+        backgroundColor: Colors.green,
+      ),
+    );
+  }
+
+  void _handleCategoryImageUrlChanged(String value) {
+    if (_uploadedImageResult != null &&
+        value.trim() != _uploadedImageResult!.downloadUrl) {
+      _uploadedImageResult = null;
     }
+    setState(() {});
+  }
+
+  void _applyCategoryImageFields(Map<String, dynamic> data) {
+    final imageUrl = _imageUrlController.text.trim();
+    if (_uploadedImageResult != null &&
+        imageUrl == _uploadedImageResult!.downloadUrl) {
+      data.addAll({
+        'imageUrl': _uploadedImageResult!.downloadUrl,
+        'imageStoragePath': _uploadedImageResult!.storagePath,
+        'imageContentType': _uploadedImageResult!.contentType,
+        'imageSizeBytes': _uploadedImageResult!.sizeBytes,
+        'imageOriginalSizeBytes': _uploadedImageResult!.originalSizeBytes,
+        'imageOriginalName': _uploadedImageResult!.originalName,
+        'imageCompressed': _uploadedImageResult!.compressed,
+        'imageMetadata': _uploadedImageResult!.toFirestore(),
+        'imageUpdatedAt': FieldValue.serverTimestamp(),
+      });
+      return;
+    }
+
+    final originalData = widget.doc?.data() as Map<String, dynamic>? ?? {};
+    final originalImageUrl = (originalData['imageUrl'] ?? '').toString();
+    if (imageUrl.isEmpty || imageUrl != originalImageUrl) {
+      data.addAll({
+        'imageStoragePath': null,
+        'imageContentType': null,
+        'imageSizeBytes': null,
+        'imageOriginalSizeBytes': null,
+        'imageOriginalName': null,
+        'imageCompressed': null,
+        'imageMetadata': null,
+        'imageUpdatedAt':
+            imageUrl.isEmpty ? null : FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  Future<void> _deletePreviousCategoryImageIfReplaced() async {
+    final uploaded = _uploadedImageResult;
+    if (uploaded == null) return;
+    final originalData = widget.doc?.data() as Map<String, dynamic>? ?? {};
+    final oldPath = (originalData['imageStoragePath'] ?? '').toString().trim();
+    if (oldPath.isEmpty ||
+        oldPath == uploaded.storagePath ||
+        !oldPath.startsWith('menu_categories/')) {
+      return;
+    }
+    await _imageUploadService.deleteImageByPath(oldPath);
   }
 
   Future<void> _saveCategory() async {
@@ -632,20 +614,19 @@ class _CategoryDialogState extends State<CategoryDialog> {
       branchIdsToSave = _selectedBranchIds;
       if (branchIdsToSave.isEmpty) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              backgroundColor: Colors.red,
-              content: Text('Super Admins must select at least one branch.')),
+        showAppErrorDialog(
+          context,
+          Exception('Super Admins must select at least one branch.'),
         );
         setState(() => _isLoading = false);
         return;
       }
     } else {
-      final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId =
+          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       if (branchId == null) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('No branch assigned'), backgroundColor: Colors.red));
+        showAppErrorDialog(context, Exception('No branch assigned'));
         setState(() => _isLoading = false);
         return;
       }
@@ -660,6 +641,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
       'branchIds': branchIdsToSave,
       'sortOrder': int.tryParse(_sortOrderController.text) ?? 0,
     };
+    _applyCategoryImageFields(data);
 
     try {
       if (_isEdit) {
@@ -667,6 +649,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
       } else {
         await db.collection('menu_categories').doc(name).set(data);
       }
+      await _deletePreviousCategoryImageIfReplaced();
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -676,8 +659,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+        showAppErrorDialog(context, e);
       }
     } finally {
       if (mounted) {
@@ -739,6 +721,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
                             decoration: const InputDecoration(
                                 labelText: 'Image URL',
                                 border: OutlineInputBorder()),
+                            onChanged: _handleCategoryImageUrlChanged,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -845,11 +828,18 @@ class MenuItemCard extends StatelessWidget {
     final variants = data['variants'] as Map? ?? {};
     final tags = data['tags'] as Map? ?? {};
 
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
     final userScope = context.read<UserScopeService>();
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        outOfStockBranches.any((b) => userScope.branchIds.contains(b));
+        userScope.branchIds.any((branchId) =>
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              branchId,
+            ) ||
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
 
     return Container(
       decoration: BoxDecoration(
@@ -984,7 +974,8 @@ class MenuItemCard extends StatelessWidget {
                         Row(
                           children: [
                             Text(
-                              CurrencyFormatter.format((hasDiscount ? discountedPrice : price)),
+                              CurrencyFormatter.format(
+                                  (hasDiscount ? discountedPrice : price)),
                               style: TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
@@ -1208,8 +1199,8 @@ class MenuItemCard extends StatelessWidget {
                     onPressed: () => _showMenuItemDetails(context),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFF8AB4F8),
-                      side:
-                          BorderSide(color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+                      side: BorderSide(
+                          color: const Color(0xFF8AB4F8).withOpacity(0.5)),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -1270,11 +1261,18 @@ class MenuItemCard extends StatelessWidget {
             ? branchIds.map((id) => id.toString()).join(', ')
             : 'Not assigned';
 
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
     final userScope = context.read<UserScopeService>();
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        outOfStockBranches.any((b) => userScope.branchIds.contains(b));
+        userScope.branchIds.any((branchId) =>
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              branchId,
+            ) ||
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
 
     showDialog(
       context: context,
@@ -1450,7 +1448,9 @@ class MenuItemCard extends StatelessWidget {
                                     ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    CurrencyFormatter.format((data['price'] as num? ?? 0.0).toDouble()),
+                                    CurrencyFormatter.format(
+                                        (data['price'] as num? ?? 0.0)
+                                            .toDouble()),
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 18,
@@ -1653,12 +1653,14 @@ class MenuItemCard extends StatelessWidget {
                                       horizontal: 12, vertical: 6),
                                   decoration: BoxDecoration(
                                     color: isActive
-                                        ? const Color(0xFF8AB4F8).withOpacity(0.1)
+                                        ? const Color(0xFF8AB4F8)
+                                            .withOpacity(0.1)
                                         : Colors.grey[200],
                                     borderRadius: BorderRadius.circular(16),
                                     border: Border.all(
                                       color: isActive
-                                          ? const Color(0xFF8AB4F8).withOpacity(0.3)
+                                          ? const Color(0xFF8AB4F8)
+                                              .withOpacity(0.3)
                                           : Colors.grey.withOpacity(0.3),
                                     ),
                                   ),
@@ -1694,7 +1696,8 @@ class MenuItemCard extends StatelessWidget {
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF8AB4F8),
                                 side: BorderSide(
-                                    color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+                                    color: const Color(0xFF8AB4F8)
+                                        .withOpacity(0.5)),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -1870,26 +1873,28 @@ class CategoryDropdown extends StatelessWidget {
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const LinearProgressIndicator();
 
-        final items = snapshot.data!.docs.map((doc) {
+        final items = SafeDropdown.uniqueItems(snapshot.data!.docs.map((doc) {
           final data = doc.data() as Map<String, dynamic>;
           return DropdownMenuItem<String>(
             value: doc.id,
             child: Text(data['name'] ?? '...'),
           );
-        }).toList();
+        }));
+        final dropdownItems = [
+          const DropdownMenuItem<String>(
+              value: null, child: Text('Select Category')),
+          ...items,
+        ];
 
         return DropdownButtonFormField<String>(
-          value: selectedId,
-          items: [
-            const DropdownMenuItem(value: null, child: Text('Select Category')),
-            ...items
-          ],
+          value: SafeDropdown.value(selectedId, dropdownItems),
+          items: dropdownItems,
           onChanged: onChanged,
           decoration: const InputDecoration(
-              labelText: 'Category', 
-              border: OutlineInputBorder(),
-              filled: true,
-              fillColor: Colors.white,
+            labelText: 'Category',
+            border: OutlineInputBorder(),
+            filled: true,
+            fillColor: Colors.white,
           ),
         );
       },
@@ -1920,6 +1925,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   late bool _isAvailable;
   late bool _isPopular;
   late bool _isOutOfStock;
+  bool _isAutoOutOfStock = false;
+  String? _autoOutOfStockReason;
   late bool _isHealthy;
   late bool _isSpicy;
   late bool _isVeg;
@@ -1928,6 +1935,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   late List<String> _selectedBranchIds;
   DateTime? _discountExpiryDate;
   bool _isLoading = false;
+  bool _isGlobal = false; // ✅ Apply to All Branches
+  final ImageUploadService _imageUploadService = ImageUploadService();
+  UploadedImageResult? _uploadedImageResult;
+
+  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
 
   // Preparation time options in 5-minute intervals
   static const List<int> _prepTimeOptions = [
@@ -1996,6 +2008,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
         text: (data['calories'] as num?)?.toString() ?? '');
     _selectedCategoryId = data['categoryId'];
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
+    _isGlobal = data['isGlobal'] as bool? ?? false;
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
     _variants.addAll(variantsData.entries.map((entry) => {
@@ -2011,11 +2024,24 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     });
 
     final userScope = context.read<UserScopeService>();
-    final currentBranch = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
-    _isOutOfStock =
-        currentBranch != null && outOfStockBranches.contains(currentBranch);
+    final currentBranch =
+        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    _isOutOfStock = currentBranch != null &&
+        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _isAutoOutOfStock = currentBranch != null &&
+        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _autoOutOfStockReason = currentBranch != null
+        ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
+            data,
+            currentBranch,
+          )
+        : null;
   }
 
   @override
@@ -2043,7 +2069,15 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     final db = FirebaseFirestore.instance;
 
     List<String> branchIdsToSave;
-    if (userScope.isSuperAdmin) {
+    if (_isGlobal) {
+      // ✅ Global item — let MenuGlobalService handle branchId expansion;
+      // for now save with current branch(es), flag isGlobal=true
+      branchIdsToSave = userScope.isSuperAdmin
+          ? (_selectedBranchIds.isNotEmpty
+              ? _selectedBranchIds
+              : userScope.branchIds)
+          : userScope.branchIds;
+    } else if (userScope.isSuperAdmin) {
       branchIdsToSave = _selectedBranchIds;
       if (branchIdsToSave.isEmpty) {
         if (!mounted) return;
@@ -2052,7 +2086,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
         return;
       }
     } else {
-      final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId =
+          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       if (branchId == null) {
         if (!mounted) return;
         _showError('No branch assigned. Please contact administrator.');
@@ -2094,6 +2129,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
       'preparationTime': _preparationTime,
       'categoryId': _selectedCategoryId,
       'branchIds': branchIdsToSave,
+      'isGlobal': _isGlobal, // ✅ persist isGlobal flag
       'tags': _tags,
       'variants': variantsMap.isNotEmpty ? variantsMap : null,
       'discountExpiryDate': _discountExpiryDate != null
@@ -2101,32 +2137,46 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
           : null,
       'lastUpdated': FieldValue.serverTimestamp(),
     };
+    _applyMenuImageFields(data);
 
     try {
       if (_isEdit) {
-        if (userScope.branchIds.isNotEmpty) {
-          if (_isOutOfStock) {
-            data['outOfStockBranches'] =
-                FieldValue.arrayUnion([userScope.branchIds.first]);
-          } else {
-            data['outOfStockBranches'] =
-                FieldValue.arrayRemove([userScope.branchIds.first]);
-          }
+        if (branchIdsToSave.isNotEmpty) {
+          data.addAll(MenuItemStockAssessmentService.manualOutOfStockUpdate(
+            branchIds: branchIdsToSave,
+            isOutOfStock: _isOutOfStock,
+            updatedBy: userScope.userIdentifier,
+          ));
         }
 
         await db.collection('menu_items').doc(widget.doc!.id).update(data);
         _showSuccess('Menu item updated successfully!');
       } else {
-        final branchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
-        if (_isOutOfStock && branchId != null) {
-          data['outOfStockBranches'] = [branchId];
-        } else {
-          data['outOfStockBranches'] = [];
-        }
+        data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(
+          branchIds: branchIdsToSave,
+          isOutOfStock: _isOutOfStock,
+          updatedBy: userScope.userIdentifier,
+        ));
 
         await db.collection('menu_items').add(data);
         _showSuccess('Menu item added successfully!');
       }
+      await _deletePreviousMenuImageIfReplaced();
+
+      // Auto-link the category to the selected branches
+      if (_selectedCategoryId != null && branchIdsToSave.isNotEmpty) {
+        try {
+          await db
+              .collection('menu_categories')
+              .doc(_selectedCategoryId)
+              .update({
+            'branchIds': FieldValue.arrayUnion(branchIdsToSave),
+          });
+        } catch (e) {
+          debugPrint('Could not auto-link category: $e');
+        }
+      }
+
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       _showError('Error saving menu item: $e');
@@ -2137,18 +2187,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
 
   void _showError(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: Colors.red,
-        content: Row(
-          children: [
-            const Icon(Icons.error_outline, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-      ),
-    );
+    showAppErrorDialog(context, Exception(message));
   }
 
   void _showSuccess(String message) {
@@ -2167,99 +2206,78 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     );
   }
 
-  Future<String?> pickAndUploadWebP({
-    required BuildContext context,
-    required String storageFolder,
-    int quality = 90,
-    int minWidth = 800,
-    int minHeight = 800,
-  }) async {
-    try {
-      final ImagePicker picker = ImagePicker();
-      final XFile? image = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: minWidth.toDouble(),
-        maxHeight: minHeight.toDouble(),
-        imageQuality: quality,
-      );
-
-      if (image == null) return null;
-
-      if (!mounted) return null;
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => const AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 16),
-              Text('Uploading image...'),
-            ],
-          ),
-        ),
-      );
-
-      final String downloadUrl = await _convertAndUploadImage(
-        image.path,
-        storageFolder,
-      );
-
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-
-      return downloadUrl;
-    } catch (e) {
-      if (mounted) {
-        Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to upload image: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-      return null;
-    }
-  }
-
-  Future<String> _convertAndUploadImage(
-    String imagePath,
-    String storageFolder,
-  ) async {
-    try {
-      final File imageFile = File(imagePath);
-      final String fileName =
-          '${DateTime.now().millisecondsSinceEpoch}_${imageFile.uri.pathSegments.last}';
-      final String storagePath = '$storageFolder/$fileName';
-
-      final Reference storageRef =
-          FirebaseStorage.instance.ref().child(storagePath);
-      final UploadTask uploadTask = storageRef.putFile(imageFile);
-
-      final TaskSnapshot snapshot = await uploadTask;
-      final String downloadUrl = await snapshot.ref.getDownloadURL();
-
-      return downloadUrl;
-    } catch (e) {
-      throw Exception('Failed to process image: $e');
-    }
-  }
-
   Future<void> _uploadMenuImage() async {
-    final url = await pickAndUploadWebP(
+    final result = await _imageUploadService.pickCompressAndUploadImage(
       context: context,
       storageFolder: 'menu_items',
-      quality: 90,
-      minWidth: 1200,
-      minHeight: 1200,
+      filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
+      quality: 82,
+      maxWidth: 1400,
+      maxHeight: 1400,
+      maxFileSizeBytes: 1200 * 1024,
     );
-    if (url != null) {
-      if (!mounted) return;
-      setState(() => _imageUrlController.text = url);
-      _showSuccess('Image uploaded successfully!');
+    if (result == null || !mounted) return;
+    setState(() {
+      _uploadedImageResult = result;
+      _imageUrlController.text = result.downloadUrl;
+    });
+    _showSuccess('Image compressed and uploaded successfully!');
+  }
+
+  void _handleMenuImageUrlChanged(String value) {
+    if (_uploadedImageResult != null &&
+        value.trim() != _uploadedImageResult!.downloadUrl) {
+      _uploadedImageResult = null;
     }
+    setState(() {});
+  }
+
+  void _applyMenuImageFields(Map<String, dynamic> data) {
+    final imageUrl = _imageUrlController.text.trim();
+    if (_uploadedImageResult != null &&
+        imageUrl == _uploadedImageResult!.downloadUrl) {
+      data.addAll({
+        'imageUrl': _uploadedImageResult!.downloadUrl,
+        'imageStoragePath': _uploadedImageResult!.storagePath,
+        'imageContentType': _uploadedImageResult!.contentType,
+        'imageSizeBytes': _uploadedImageResult!.sizeBytes,
+        'imageOriginalSizeBytes': _uploadedImageResult!.originalSizeBytes,
+        'imageOriginalName': _uploadedImageResult!.originalName,
+        'imageCompressed': _uploadedImageResult!.compressed,
+        'imageMetadata': _uploadedImageResult!.toFirestore(),
+        'imageUpdatedAt': FieldValue.serverTimestamp(),
+      });
+      return;
+    }
+
+    final originalData = widget.doc?.data() as Map<String, dynamic>? ?? {};
+    final originalImageUrl = (originalData['imageUrl'] ?? '').toString();
+    if (imageUrl.isEmpty || imageUrl != originalImageUrl) {
+      data.addAll({
+        'imageStoragePath': null,
+        'imageContentType': null,
+        'imageSizeBytes': null,
+        'imageOriginalSizeBytes': null,
+        'imageOriginalName': null,
+        'imageCompressed': null,
+        'imageMetadata': null,
+        'imageUpdatedAt':
+            imageUrl.isEmpty ? null : FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  Future<void> _deletePreviousMenuImageIfReplaced() async {
+    final uploaded = _uploadedImageResult;
+    if (uploaded == null) return;
+    final originalData = widget.doc?.data() as Map<String, dynamic>? ?? {};
+    final oldPath = (originalData['imageStoragePath'] ?? '').toString().trim();
+    if (oldPath.isEmpty ||
+        oldPath == uploaded.storagePath ||
+        !oldPath.startsWith('menu_items/')) {
+      return;
+    }
+    await _imageUploadService.deleteImageByPath(oldPath);
   }
 
   void _showMultiSelect() async {
@@ -2432,7 +2450,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
         title: Row(
           children: [
             Icon(icon,
-                size: 20, color: value ? const Color(0xFF8AB4F8) : Colors.grey[600]),
+                size: 20,
+                color: value ? const Color(0xFF8AB4F8) : Colors.grey[600]),
             const SizedBox(width: 8),
             Text(
               title,
@@ -2748,6 +2767,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                               filled: true,
                               fillColor: Colors.white,
                             ),
+                            onChanged: _handleMenuImageUrlChanged,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -2830,7 +2850,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 12, vertical: 6),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                                      color: const Color(0xFF8AB4F8)
+                                          .withOpacity(0.1),
                                       borderRadius: BorderRadius.circular(16),
                                       border: Border.all(
                                           color: const Color(0xFF8AB4F8)
@@ -2876,8 +2897,10 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                     ),
                                   ),
                                   Text(
-                                    userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'Not assigned',
-                                 style: TextStyle(
+                                    userScope.branchIds.isNotEmpty
+                                        ? userScope.branchIds.first
+                                        : 'Not assigned',
+                                    style: TextStyle(
                                       color: Colors.blue[600],
                                       fontSize: 14,
                                     ),
@@ -3028,13 +3051,17 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: _isOutOfStock
-                                  ? Colors.orange[50]
+                              color: _effectiveOutOfStock
+                                  ? (_isAutoOutOfStock
+                                      ? Colors.red[50]
+                                      : Colors.orange[50])
                                   : Colors.grey[50],
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
-                                color: _isOutOfStock
-                                    ? Colors.orange
+                                color: _effectiveOutOfStock
+                                    ? (_isAutoOutOfStock
+                                        ? Colors.red
+                                        : Colors.orange)
                                     : Colors.grey[300]!,
                               ),
                             ),
@@ -3044,8 +3071,10 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                 children: [
                                   Icon(
                                     Icons.inventory_2,
-                                    color: _isOutOfStock
-                                        ? Colors.orange
+                                    color: _effectiveOutOfStock
+                                        ? (_isAutoOutOfStock
+                                            ? Colors.red
+                                            : Colors.orange)
                                         : Colors.grey[600],
                                     size: 20,
                                   ),
@@ -3059,34 +3088,115 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                           'Out of Stock',
                                           style: TextStyle(
                                             fontWeight: FontWeight.w600,
-                                            color: _isOutOfStock
-                                                ? Colors.orange
+                                            color: _effectiveOutOfStock
+                                                ? (_isAutoOutOfStock
+                                                    ? Colors.red
+                                                    : Colors.orange)
                                                 : Colors.grey[800],
                                           ),
                                         ),
                                         Text(
-                                          _isOutOfStock
-                                              ? 'This item will be hidden from ${userScope.branchIds.isNotEmpty ? userScope.branchIds.first : "current branch"}'
-                                           : 'Item is available for order',
+                                          _isAutoOutOfStock
+                                              ? (_autoOutOfStockReason
+                                                          ?.isNotEmpty ==
+                                                      true
+                                                  ? 'Auto: $_autoOutOfStockReason'
+                                                  : 'Auto: ingredient stock is blocking this dish')
+                                              : _isOutOfStock
+                                                  ? 'This item will be hidden from ${userScope.branchIds.isNotEmpty ? userScope.branchIds.first : "current branch"}'
+                                                  : 'Item is available for order',
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: _isOutOfStock
-                                                ? Colors.orange[700]
+                                            color: _effectiveOutOfStock
+                                                ? (_isAutoOutOfStock
+                                                    ? Colors.red[700]
+                                                    : Colors.orange[700])
                                                 : Colors.grey[600],
                                           ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ],
                                     ),
                                   ),
                                 ],
                               ),
-                              value: _isOutOfStock,
-                              onChanged: (val) =>
-                                  setState(() => _isOutOfStock = val),
+                              value: _effectiveOutOfStock,
+                              onChanged: (val) {
+                                if (!val && _isAutoOutOfStock) {
+                                  final hadManualOverride = _isOutOfStock;
+                                  setState(() => _isOutOfStock = false);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        hadManualOverride
+                                            ? 'Manual override removed. This dish will stay out of stock until ingredients are restocked.'
+                                            : 'This dish is controlled by ingredient stock. Restock the ingredient to make it available.',
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                setState(() => _isOutOfStock = val);
+                              },
                               activeColor: Colors.orange,
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    // ✅ Apply to All Branches toggle
+                    const SizedBox(height: 16),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: _isGlobal
+                            ? Colors.blue.withOpacity(0.06)
+                            : Colors.grey.withOpacity(0.04),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _isGlobal
+                              ? Colors.blue.withOpacity(0.25)
+                              : Colors.grey.withOpacity(0.15),
+                        ),
+                      ),
+                      child: SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 6),
+                        secondary: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: (_isGlobal ? Colors.blue : Colors.grey)
+                                .withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            _isGlobal ? Icons.public : Icons.store_outlined,
+                            color: _isGlobal ? Colors.blue : Colors.grey,
+                            size: 20,
+                          ),
+                        ),
+                        title: Text(
+                          _isGlobal ? 'All Branches' : 'Branch-Specific',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            color: _isGlobal ? Colors.blue.shade800 : null,
+                          ),
+                        ),
+                        subtitle: Text(
+                          _isGlobal
+                              ? 'Shared across all branches. New branches will inherit this item automatically.'
+                              : 'Only visible to the selected branch(es).',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: _isGlobal
+                                ? Colors.blue.shade600
+                                : Colors.grey.shade600,
+                          ),
+                        ),
+                        value: _isGlobal,
+                        activeColor: Colors.blue,
+                        onChanged: (v) => setState(() => _isGlobal = v),
                       ),
                     ),
                   ],

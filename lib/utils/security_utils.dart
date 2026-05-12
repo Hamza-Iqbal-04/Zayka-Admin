@@ -153,7 +153,8 @@ class InputValidator {
   }
 
   /// Validates a name field (person, item, etc.).
-  static String? validateName(String? value, {
+  static String? validateName(
+    String? value, {
     bool required = true,
     int maxLength = 100,
     String fieldName = 'Name',
@@ -181,7 +182,8 @@ class InputValidator {
   }
 
   /// Validates a document ID (Firestore document ID, order ID, etc.).
-  static String? validateDocumentId(String? value, {
+  static String? validateDocumentId(
+    String? value, {
     bool required = true,
     String fieldName = 'ID',
   }) {
@@ -203,7 +205,8 @@ class InputValidator {
   }
 
   /// Validates price input.
-  static String? validatePrice(String? value, {
+  static String? validatePrice(
+    String? value, {
     bool required = true,
     double minValue = 0.0,
     double? maxValue,
@@ -231,7 +234,8 @@ class InputValidator {
   }
 
   /// Validates quantity input.
-  static String? validateQuantity(String? value, {
+  static String? validateQuantity(
+    String? value, {
     bool required = true,
     int minValue = 1,
     int? maxValue,
@@ -259,7 +263,8 @@ class InputValidator {
   }
 
   /// Validates general text input with length limit.
-  static String? validateText(String? value, {
+  static String? validateText(
+    String? value, {
     bool required = false,
     int maxLength = 1000,
     String fieldName = 'Text',
@@ -283,7 +288,8 @@ class InputValidator {
   }
 
   /// Validates URL format.
-  static String? validateUrl(String? value, {
+  static String? validateUrl(
+    String? value, {
     bool required = false,
     bool requireHttps = true,
   }) {
@@ -374,7 +380,8 @@ class InputSanitizer {
     sanitized = sanitized.replaceAll(RegExp(r'\s+'), ' ');
 
     // Remove null bytes and other control characters
-    sanitized = sanitized.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '');
+    sanitized =
+        sanitized.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '');
 
     return sanitized;
   }
@@ -437,7 +444,8 @@ class InputSanitizer {
     sanitized = sanitized.replaceAll(ValidationPatterns.noHtmlTags, '');
 
     // Remove null bytes and other control characters (except newline, tab)
-    sanitized = sanitized.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '');
+    sanitized =
+        sanitized.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '');
 
     // Trim and limit consecutive newlines
     sanitized = sanitized.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
@@ -454,7 +462,8 @@ class InputSanitizer {
 class OrderDataValidator {
   /// Validates order data before creation/update.
   /// Returns null if valid, or list of error messages if invalid.
-  static List<String>? validateOrderData(Map<String, dynamic> data, {
+  static List<String>? validateOrderData(
+    Map<String, dynamic> data, {
     bool isUpdate = false,
   }) {
     final errors = <String>[];
@@ -497,7 +506,8 @@ class OrderDataValidator {
       if (items is! List) {
         errors.add('Items must be a list');
       } else if (items.length > InputLimits.maxItemsPerOrder) {
-        errors.add('Too many items in order (max ${InputLimits.maxItemsPerOrder})');
+        errors.add(
+            'Too many items in order (max ${InputLimits.maxItemsPerOrder})');
       }
     }
 
@@ -512,27 +522,57 @@ class OrderDataValidator {
     // Validate cancellation reason if present
     if (data.containsKey('cancellationReason')) {
       final reason = data['cancellationReason'];
-      if (reason is String && reason.length > InputLimits.maxCancellationReason) {
+      if (reason is String &&
+          reason.length > InputLimits.maxCancellationReason) {
         errors.add('Cancellation reason too long');
       }
     }
 
     // Check for unexpected fields (NoSQL injection prevention)
     final allowedFields = {
-      'status', 'timestamp', 'totalAmount', 'items', 'notes',
-      'branchIds', 'customerId', 'customerName', 'customerPhone', 'customerEmail',
-      'deliveryAddress', 'Order_type', 'orderType', 'paymentMethod', 'paymentStatus',
-      'riderId', 'cancellationReason', 'cancelledBy', 'dailyOrderNumber',
-      'orderSequence', 'timestamps', 'autoAssignStarted', 'assignmentNotes',
-      'isExchange', 'originalOrderId', 'specialInstructions', 'tableNumber',
-      'carPlateNumber', 'subTotal', 'deliveryFee', 'discount', 'tax',
-      '_cloudFunctionUpdate', '_invalidTransitionLog', 'orderNumberAssignedAt',
-      'orderNumberFallback', 'createdAt',
+      'status',
+      'timestamp',
+      'totalAmount',
+      'items',
+      'notes',
+      'branchIds',
+      'customerId',
+      'customerName',
+      'customerPhone',
+      'customerEmail',
+      'deliveryAddress',
+      'Order_type',
+      'orderType',
+      'paymentMethod',
+      'paymentStatus',
+      'riderId',
+      'cancellationReason',
+      'cancelledBy',
+      'dailyOrderNumber',
+      'orderSequence',
+      'timestamps',
+      'autoAssignStarted',
+      'assignmentNotes',
+      'isExchange',
+      'originalOrderId',
+      'specialInstructions',
+      'tableNumber',
+      'carPlateNumber',
+      'subTotal',
+      'deliveryFee',
+      'discount',
+      '_cloudFunctionUpdate',
+      '_invalidTransitionLog',
+      'orderNumberAssignedAt',
+      'orderNumberFallback',
+      'createdAt',
     };
 
-    final unexpectedFields = data.keys.where((k) => !allowedFields.contains(k)).toList();
+    final unexpectedFields =
+        data.keys.where((k) => !allowedFields.contains(k)).toList();
     if (unexpectedFields.isNotEmpty) {
-      errors.add('Unexpected fields in order data: ${unexpectedFields.join(", ")}');
+      errors.add(
+          'Unexpected fields in order data: ${unexpectedFields.join(", ")}');
     }
 
     return errors.isEmpty ? null : errors;
@@ -544,14 +584,16 @@ class OrderDataValidator {
 /// ================================
 /// Schema-based validation for menu item data.
 class MenuItemDataValidator {
-  static List<String>? validateMenuItemData(Map<String, dynamic> data, {
+  static List<String>? validateMenuItemData(
+    Map<String, dynamic> data, {
     bool isUpdate = false,
   }) {
     final errors = <String>[];
 
     // Required fields for new items
     if (!isUpdate) {
-      if (!data.containsKey('name') || (data['name'] as String?)?.isEmpty == true) {
+      if (!data.containsKey('name') ||
+          (data['name'] as String?)?.isEmpty == true) {
         errors.add('Menu item name is required');
       }
       if (!data.containsKey('price')) {
@@ -616,9 +658,16 @@ class MenuItemDataValidator {
 /// Schema-based validation for staff data.
 class StaffDataValidator {
   /// Valid role values
-  static const validRoles = {'super_admin', 'branch_admin', 'branchadmin', 'staff', 'manager'};
+  static const validRoles = {
+    'super_admin',
+    'branch_admin',
+    'branchadmin',
+    'staff',
+    'manager'
+  };
 
-  static List<String>? validateStaffData(Map<String, dynamic> data, {
+  static List<String>? validateStaffData(
+    Map<String, dynamic> data, {
     bool isUpdate = false,
   }) {
     final errors = <String>[];

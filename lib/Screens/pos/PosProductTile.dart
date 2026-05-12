@@ -3,6 +3,8 @@
 
 import 'package:flutter/material.dart';
 
+import '../../theme/app_theme_tokens.dart';
+
 class PosProductTile extends StatelessWidget {
   final String name;
   final double price;
@@ -32,9 +34,10 @@ class PosProductTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
     final isDark = theme.brightness == Brightness.dark;
-    final innerBg = isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final innerBg = colors.surfaceSubtle;
+    final glassBorder = colors.border;
 
     return Tooltip(
       message: !isAvailable && unavailableReason != null
@@ -42,95 +45,94 @@ class PosProductTile extends StatelessWidget {
           : (isAvailable && onLongPress != null ? 'Hold for bulk order' : ''),
       waitDuration: const Duration(seconds: 1),
       child: Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: (isAvailable || !disableTapWhenUnavailable) ? onTap : null,
-        onLongPress: isAvailable ? onLongPress : null,
-        borderRadius: BorderRadius.circular(16),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          decoration: BoxDecoration(
-            color: isAvailable ? innerBg : innerBg.withOpacity(0.5),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: glassBorder),
-            // Removed shadows for inner grid items
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Container(
-                        alignment: Alignment.center,
-                        child: Text(
-                          name,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: isAvailable
-                                ? Theme.of(context).textTheme.bodyLarge?.color
-                                : Theme.of(context).disabledColor,
-                            height: 1.25,
-                          ),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // Category Chin Color
-              if (chinColor != null)
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: Container(
-                    height: 4,
-                    color: isAvailable
-                        ? chinColor
-                        : chinColor!.withValues(alpha: 0.3),
-                  ),
-                ),
-              // Unavailable overlay
-              if (!isAvailable)
-                Positioned.fill(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.red.withValues(alpha: 0.9),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          unavailableLabel,
-                          style: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark ? Colors.white : Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: (isAvailable || !disableTapWhenUnavailable) ? onTap : null,
+          onLongPress: isAvailable ? onLongPress : null,
+          borderRadius: BorderRadius.circular(16),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            decoration: BoxDecoration(
+              color: isAvailable
+                  ? innerBg
+                  : innerBg.withValues(alpha: isDark ? 0.55 : 0.68),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: glassBorder),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Container(
+                          alignment: Alignment.center,
+                          child: Text(
+                            name,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: isAvailable
+                                  ? colors.textPrimary
+                                  : theme.disabledColor,
+                              height: 1.25,
+                            ),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
-            ],
+                if (chinColor != null)
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      height: 4,
+                      color: isAvailable
+                          ? chinColor
+                          : chinColor!.withValues(alpha: 0.3),
+                    ),
+                  ),
+                if (!isAvailable)
+                  Positioned.fill(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: colors.surface.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: colors.danger.withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            unavailableLabel,
+                            style: TextStyle(
+                              color: AppThemeColors.readableOn(colors.danger),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
-      ),
       ),
     );
   }

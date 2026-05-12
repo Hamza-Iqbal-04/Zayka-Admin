@@ -1,6 +1,7 @@
 // lib/Screens/pos/components/kds_constants.dart
 
 import 'package:flutter/material.dart';
+import '../../../../../services/aggregators/aggregator_service.dart';
 
 class KDSConfig {
   static const int onTimeMinutes = 10; // Green
@@ -9,8 +10,8 @@ class KDSConfig {
   static const int columnsCount = 3; // 3 orders per row
 
   // Grid View time thresholds (Odoo Kitchen Display style)
-  static const int gridFreshMinutes = 5;    // Green — just arrived
-  static const int gridWarningMinutes = 10;  // Orange — waiting too long
+  static const int gridFreshMinutes = 5; // Green — just arrived
+  static const int gridWarningMinutes = 10; // Orange — waiting too long
   // 10+ min = Red (urgent)
 
   // Delayed alert threshold (configurable)
@@ -18,8 +19,12 @@ class KDSConfig {
 
   /// Color for grid tile background based on elapsed minutes
   static Color getGridTileColor(int elapsedMinutes) {
-    if (elapsedMinutes >= gridWarningMinutes) return const Color(0xFFE53935); // Red
-    if (elapsedMinutes >= gridFreshMinutes) return const Color(0xFFF57C00);   // Orange
+    if (elapsedMinutes >= gridWarningMinutes) {
+      return const Color(0xFFE53935); // Red
+    }
+    if (elapsedMinutes >= gridFreshMinutes) {
+      return const Color(0xFFF57C00); // Orange
+    }
     return const Color(0xFF43A047); // Green
   }
 
@@ -59,6 +64,9 @@ class KDSConfig {
       case 'whatsapp':
         return const Color(0xFF25D366); // WhatsApp Green
       default:
+        if (AggregatorService.isKnownAggregatorSource(source)) {
+          return const Color(0xFF0F9D58);
+        }
         return Colors.blueGrey;
     }
   }
@@ -82,7 +90,12 @@ class KDSConfig {
       case 'whatsapp':
         return 'WHATSAPP';
       default:
-        return 'APP';
+        if (AggregatorService.isKnownAggregatorSource(source)) {
+          return AggregatorService.displayNameForSource(source).toUpperCase();
+        }
+        return AggregatorService.normalizeSource(source).isEmpty
+            ? 'APP'
+            : AggregatorService.displayNameForSource(source).toUpperCase();
     }
   }
 
@@ -100,6 +113,9 @@ class KDSConfig {
       case 'whatsapp':
         return Icons.message;
       default:
+        if (AggregatorService.isKnownAggregatorSource(source)) {
+          return Icons.delivery_dining_rounded;
+        }
         return Icons.phone_android;
     }
   }

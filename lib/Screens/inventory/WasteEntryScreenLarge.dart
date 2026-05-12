@@ -5,9 +5,11 @@ import 'package:provider/provider.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart' as intl;
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class WasteEntryScreenLarge extends StatefulWidget {
   const WasteEntryScreenLarge({super.key});
@@ -61,28 +63,18 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
 
   void _showError(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: Colors.red,
-        content: Row(
-          children: [
-            const Icon(Icons.error_outline, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-      ),
-    );
+    showAppErrorDialog(context, Exception(message));
   }
 
   void _showSuccess(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        backgroundColor: Colors.green,
+        backgroundColor: context.appColors.success,
         content: Row(
           children: [
-            const Icon(Icons.check_circle, color: Colors.white, size: 20),
+            Icon(Icons.check_circle,
+                color: context.appColors.onPrimary, size: 20),
             const SizedBox(width: 8),
             Expanded(child: Text(message)),
           ],
@@ -111,7 +103,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required String recordedBy,
   }) async {
     if (branchIds.isEmpty) {
-      _showError('No branch selected. Please select a branch from the top menu.');
+      _showError(
+          'No branch selected. Please select a branch from the top menu.');
       return;
     }
     if (!_formKey.currentState!.validate()) return;
@@ -125,21 +118,26 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Confirm Waste Entry', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: Text('Are you sure you want to log $qty ${_unitCtrl.text.trim()} of $_itemName as waste?\n\nThis will permanently deduct the quantity from your inventory.', style: const TextStyle(fontSize: 15)),
+        title: const Text('Confirm Waste Entry',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Text(
+            'Are you sure you want to log $qty ${_unitCtrl.text.trim()} of $_itemName as waste?\n\nThis will permanently deduct the quantity from your inventory.',
+            style: const TextStyle(fontSize: 15)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancel',
+                style: TextStyle(color: context.appColors.textSecondary)),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
+              backgroundColor: context.appColors.danger,
+              foregroundColor: context.appColors.onPrimary,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
             ),
             child: const Text('Log Waste'),
           ),
@@ -270,19 +268,13 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   // ══════════════════════════════════════════════════════════════
 
   Widget _buildHeader(List<String> branchIds, String recorderId) {
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.02) : Colors.white,
-        border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
-        boxShadow: [
-          if (Theme.of(context).brightness == Brightness.light)
-            BoxShadow(
-              color: Colors.black.withOpacity(0.04),
-              offset: const Offset(0, 2),
-              blurRadius: 6,
-            ),
-        ],
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.border)),
+        boxShadow: colors.panelShadow(blur: 8, y: 2),
       ),
       child: Row(
         children: [
@@ -298,26 +290,30 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               children: [
                 Row(
                   children: [
-                    const Text(
+                    Text(
                       'Log Waste Entry',
-                      style:
-                          TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary,
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: Colors.red.shade50,
+                        color: colors.danger.withValues(alpha: 0.10),
                         borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.red.shade200),
+                        border: Border.all(
+                            color: colors.danger.withValues(alpha: 0.22)),
                       ),
                       child: Text(
                         'Deduction',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: Colors.red.shade700,
+                          color: colors.danger,
                         ),
                       ),
                     ),
@@ -327,7 +323,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                   'Branches: ${branchIds.join(", ")}  •  Recording as: $recorderId',
                   style: TextStyle(
                     fontSize: 12,
-                    color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5),
+                    color: colors.textMuted,
                   ),
                 ),
               ],
@@ -336,8 +332,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           OutlinedButton(
             onPressed: _isLoading ? null : () => Navigator.of(context).pop(),
             style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFF4A148C),
-              side: BorderSide(color: Colors.black.withOpacity(0.4)),
+              foregroundColor: colors.primary,
+              side: BorderSide(color: colors.primary.withValues(alpha: 0.35)),
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
@@ -350,18 +346,18 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                 ? null
                 : () => _save(branchIds: branchIds, recordedBy: recorderId),
             icon: _isLoading
-                ? const SizedBox(
+                ? SizedBox(
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation(Colors.white)),
+                        valueColor: AlwaysStoppedAnimation(colors.onPrimary)),
                   )
                 : const Icon(Icons.save_rounded, size: 18),
             label: const Text('Save Entry'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF4A148C),
-              foregroundColor: Colors.white,
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10)),
@@ -378,6 +374,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   // ══════════════════════════════════════════════════════════════
 
   Widget _buildItemDetailsCard(List<Map<String, dynamic>> items) {
+    final colors = context.appColors;
     return _card(
       icon: Icons.inventory_2_outlined,
       title: 'Item Details',
@@ -414,20 +411,21 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                     backgroundColor: WidgetStateProperty.resolveWith<Color?>(
                       (Set<WidgetState> states) {
                         if (states.contains(WidgetState.selected)) {
-                          return const Color(0xFF4A148C);
+                          return colors.primary;
                         }
-                        return Colors.black.withOpacity(0.15);
+                        return colors.surfaceSubtle;
                       },
                     ),
                     foregroundColor: WidgetStateProperty.resolveWith<Color?>(
                       (Set<WidgetState> states) {
                         if (states.contains(WidgetState.selected)) {
-                          return Colors.white;
+                          return colors.onPrimary;
                         }
-                        return const Color(0xFF4A148C);
+                        return colors.primary;
                       },
                     ),
-                    side: WidgetStateProperty.all(BorderSide(color: Colors.black.withOpacity(0.4))),
+                    side: WidgetStateProperty.all(
+                        BorderSide(color: colors.border)),
                   ),
                 ),
               ),
@@ -468,7 +466,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                 child: _textField(
                   controller: _unitCtrl,
                   label: 'Unit Measurement',
-                  helperText: _itemType == 'menu_item' ? 'Usually "portion"' : null,
+                  helperText:
+                      _itemType == 'menu_item' ? 'Usually "portion"' : null,
                 ),
               ),
             ],
@@ -479,6 +478,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   }
 
   Widget _buildItemSelector(List<Map<String, dynamic>> items) {
+    final colors = context.appColors;
     return FormField<String>(
       validator: (v) =>
           (_itemId == null || _itemId!.isEmpty) ? 'Required' : null,
@@ -491,27 +491,26 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
             decoration: InputDecoration(
               labelText: 'Select item to log *',
               filled: true,
-              fillColor: Colors.white,
+              fillColor: colors.surfaceSubtle,
               prefixIcon: Icon(
                   _itemType == 'ingredient'
                       ? Icons.kitchen
                       : Icons.restaurant_menu_outlined,
                   size: 20,
-                  color: const Color(0xFF4A148C).withOpacity(0.4)),
+                  color: colors.primary.withValues(alpha: 0.65)),
               suffixIcon: Icon(Icons.keyboard_arrow_down_rounded,
-                  color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.4)),
+                  color: colors.textMuted),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderSide: BorderSide(color: colors.border),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderSide: BorderSide(color: colors.border),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
-                borderSide:
-                    const BorderSide(color: Color(0xFF4A148C), width: 1.5),
+                borderSide: BorderSide(color: colors.primary, width: 1.5),
               ),
               errorText: state.errorText,
               contentPadding:
@@ -521,8 +520,9 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               hasSelection ? _itemName : 'Tap to search and select item...',
               style: TextStyle(
                   fontSize: 14,
-                  fontWeight: hasSelection ? FontWeight.w600 : FontWeight.normal,
-                  color: hasSelection ? Colors.black87 : Colors.grey[600]),
+                  fontWeight:
+                      hasSelection ? FontWeight.w600 : FontWeight.normal,
+                  color: hasSelection ? colors.textPrimary : colors.textMuted),
             ),
           ),
         );
@@ -610,20 +610,14 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   // ══════════════════════════════════════════════════════════════
 
   Widget _buildValueAndContextCard() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
+    final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
-        color: cardBg,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: isDark ? glassBorder : Colors.red.withOpacity(0.15), width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-            blurRadius: 32, spreadRadius: -4, offset: const Offset(0, 12),
-          ),
-        ],
+        border:
+            Border.all(color: colors.danger.withValues(alpha: 0.18), width: 1),
+        boxShadow: colors.panelShadow(blur: 32, y: 12),
       ),
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -632,10 +626,13 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           Row(
             children: [
               Icon(Icons.money_off_csred_rounded,
-                  color: Colors.red.shade400, size: 22),
+                  color: colors.danger, size: 22),
               const SizedBox(width: 10),
-              const Text('Value & Context',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              Text('Value & Context',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: colors.textPrimary)),
             ],
           ),
           const SizedBox(height: 20),
@@ -655,22 +652,25 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           // Date/Time picker
           Container(
             decoration: BoxDecoration(
-              color: Colors.grey.shade50,
+              color: colors.surfaceSubtle,
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.grey.shade300),
+              border: Border.all(color: colors.border),
             ),
             child: ListTile(
               leading: Icon(Icons.event_outlined,
-                  size: 20, color: const Color(0xFF4A148C).withOpacity(0.4)),
-              title: const Text('Waste date & time',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                  size: 20, color: colors.primary.withValues(alpha: 0.65)),
+              title: Text('Waste date & time',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: colors.textPrimary)),
               subtitle: Text(
                 intl.DateFormat('MMM dd, yyyy · hh:mm a').format(_wasteDate),
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                style: TextStyle(fontSize: 12, color: colors.textMuted),
               ),
               trailing: IconButton(
-                icon: const Icon(Icons.edit_calendar_outlined,
-                    color: Color(0xFF4A148C), size: 20),
+                icon: Icon(Icons.edit_calendar_outlined,
+                    color: colors.primary, size: 20),
                 onPressed: _pickDateTime,
               ),
             ),
@@ -711,15 +711,16 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   // ══════════════════════════════════════════════════════════════
 
   Widget _buildPhotoProofCard() {
+    final colors = context.appColors;
     return _card(
       icon: Icons.add_a_photo_outlined,
       title: 'Photo Proof',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Attaching photos of damaged or spilled items helps with record keeping and auditing.',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
+            style: TextStyle(fontSize: 12, color: colors.textMuted),
           ),
           const SizedBox(height: 12),
           if (_photos.isEmpty)
@@ -727,17 +728,18 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 24),
               decoration: BoxDecoration(
-                color: Colors.grey.shade50,
+                color: colors.surfaceSubtle,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.grey.shade200),
+                border: Border.all(color: colors.border),
               ),
               child: Column(
                 children: [
                   Icon(Icons.photo_library_outlined,
-                      size: 32, color: Colors.grey.shade400),
+                      size: 32,
+                      color: colors.textMuted.withValues(alpha: 0.65)),
                   const SizedBox(height: 8),
                   Text('No photos added',
-                      style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.5))),
+                      style: TextStyle(color: colors.textMuted)),
                 ],
               ),
             )
@@ -750,7 +752,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                   children: [
                     Container(
                       decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey.shade300),
+                        border: Border.all(color: colors.border),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: ClipRRect(
@@ -770,13 +772,13 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                         onPressed: () =>
                             setState(() => _photos.removeAt(entry.key)),
                         icon: Container(
-                          decoration: const BoxDecoration(
+                          decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: Colors.white,
+                            color: colors.surface,
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.cancel,
-                            color: Colors.red,
+                            color: colors.danger,
                             size: 20,
                           ),
                         ),
@@ -795,8 +797,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
               label: const Text('Add Photo'),
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF4A148C),
-                side: BorderSide(color: const Color(0xFF4A148C).withOpacity(0.4)),
+                foregroundColor: colors.primary,
+                side: BorderSide(color: colors.primary.withValues(alpha: 0.35)),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8)),
               ),
@@ -846,24 +848,14 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required Widget child,
     Widget? trailing,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06);
-    final primary = Theme.of(context).colorScheme.primary;
+    final colors = context.appColors;
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: cardBg,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder, width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: isDark ? Colors.black.withOpacity(0.25) : Colors.black.withOpacity(0.06),
-            blurRadius: 32,
-            spreadRadius: -4,
-            offset: const Offset(0, 12),
-          ),
-        ],
+        border: Border.all(color: colors.border, width: 1),
+        boxShadow: colors.panelShadow(blur: 32, y: 12),
       ),
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -871,12 +863,13 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         children: [
           Row(
             children: [
-              Icon(icon, color: primary, size: 22),
+              Icon(icon, color: colors.primary, size: 22),
               const SizedBox(width: 10),
               Text(title,
                   style: TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.bold,
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: colors.textPrimary,
                       letterSpacing: -0.3)),
               if (trailing != null) ...[const Spacer(), trailing],
             ],
@@ -898,7 +891,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     String? Function(String?)? validator,
     ValueChanged<String>? onChanged,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
     return TextFormField(
       controller: controller,
       maxLines: maxLines,
@@ -911,22 +904,18 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         helperText: helperText,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(
-            color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
-          ),
+          borderSide: BorderSide(color: colors.border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(
-            color: isDark ? const Color(0xFF3C4043).withOpacity(0.15) : Colors.black.withOpacity(0.06),
-          ),
+          borderSide: BorderSide(color: colors.border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: Theme.of(context).colorScheme.primary, width: 2),
+          borderSide: BorderSide(color: colors.primary, width: 2),
         ),
         filled: true,
-        fillColor: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
+        fillColor: colors.surfaceSubtle,
       ),
     );
   }
@@ -940,6 +929,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required void Function(String) onChanged,
   }) {
     IconData valueIcon = iconFn(value);
+    final colors = context.appColors;
 
     return InkWell(
       onTap: () => _showPicker(label, value, items, labelFn, iconFn, onChanged),
@@ -948,29 +938,28 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         decoration: InputDecoration(
           labelText: label,
           filled: true,
-          fillColor: Colors.white,
-          prefixIcon: Icon(valueIcon,
-              size: 20, color: Colors.deepPurple.shade300),
+          fillColor: colors.surfaceSubtle,
+          prefixIcon: Icon(valueIcon, size: 20, color: colors.primary),
           suffixIcon:
-              Icon(Icons.keyboard_arrow_down_rounded, color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.4)),
+              Icon(Icons.keyboard_arrow_down_rounded, color: colors.textMuted),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: Colors.grey.shade300),
+            borderSide: BorderSide(color: colors.border),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: Colors.grey.shade300),
+            borderSide: BorderSide(color: colors.border),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
+            borderSide: BorderSide(color: colors.primary, width: 1.5),
           ),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         ),
         child: Text(
           labelFn(value),
-          style: TextStyle(fontSize: 14, color: Theme.of(context).textTheme.bodyLarge?.color?.withOpacity(0.87)),
+          style: TextStyle(fontSize: 14, color: colors.textPrimary),
         ),
       ),
     );
@@ -986,60 +975,63 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   ) {
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: 400,
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: items.length,
-            itemBuilder: (ctx, i) {
-              final item = items[i];
-              final selected = item == current;
-              IconData itemIcon = iconFn(item);
+      builder: (ctx) {
+        final colors = ctx.appColors;
+        return AlertDialog(
+          title: Text(title),
+          content: SizedBox(
+            width: 400,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: items.length,
+              itemBuilder: (ctx, i) {
+                final item = items[i];
+                final selected = item == current;
+                IconData itemIcon = iconFn(item);
 
-              return ListTile(
-                onTap: () {
-                  onSelect(item);
-                  Navigator.pop(ctx);
-                },
-                leading: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: selected
-                          ? const Color(0xFF8AB4F8).withOpacity(0.3)
-                          : Colors.grey.shade200,
+                return ListTile(
+                  onTap: () {
+                    onSelect(item);
+                    Navigator.pop(ctx);
+                  },
+                  leading: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceRaised,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: selected
+                            ? colors.primary.withValues(alpha: 0.30)
+                            : colors.border,
+                      ),
                     ),
+                    child: Icon(itemIcon,
+                        size: 18,
+                        color: selected ? colors.primary : colors.textMuted),
                   ),
-                  child: Icon(itemIcon,
-                      size: 18,
-                      color: selected ? const Color(0xFF8AB4F8) : Colors.grey[600]),
-                ),
-                title: Text(labelFn(item),
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight:
-                          selected ? FontWeight.bold : FontWeight.normal,
-                      color: selected ? const Color(0xFF8AB4F8) : Colors.black87,
-                    )),
-                trailing: selected
-                    ? const Icon(Icons.check_circle,
-                        color: Color(0xFF8AB4F8), size: 20)
-                    : null,
-              );
-            },
+                  title: Text(labelFn(item),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight:
+                            selected ? FontWeight.bold : FontWeight.normal,
+                        color: selected ? colors.primary : colors.textPrimary,
+                      )),
+                  trailing: selected
+                      ? Icon(Icons.check_circle,
+                          color: colors.primary, size: 20)
+                      : null,
+                );
+              },
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          )
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            )
+          ],
+        );
+      },
     );
   }
 
@@ -1115,6 +1107,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final filtered = widget.items.where((i) {
       final name = (i['name'] ?? '').toString().toLowerCase();
       final idText = (i['id'] ?? '').toString().toLowerCase();
@@ -1124,16 +1117,16 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.7,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Column(
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
             decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+              border: Border(bottom: BorderSide(color: colors.border)),
             ),
             child: Row(
               children: [
@@ -1147,7 +1140,7 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                         borderSide: BorderSide.none,
                       ),
                       filled: true,
-                      fillColor: Theme.of(context).brightness == Brightness.dark ? Colors.white.withOpacity(0.05) : Colors.grey[100],
+                      fillColor: colors.surfaceSubtle,
                       contentPadding: EdgeInsets.zero,
                     ),
                     onChanged: (v) => setState(() => _search = v),
@@ -1172,22 +1165,23 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                 final isSelected = widget.currentId == id;
                 return ListTile(
                   selected: isSelected,
-                  selectedTileColor: Colors.deepPurple.shade50,
+                  selectedTileColor: colors.primary.withValues(alpha: 0.10),
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
                   title: Text(name,
                       style: TextStyle(
-                          fontWeight:
-                              isSelected ? FontWeight.bold : FontWeight.w500)),
+                        fontWeight:
+                            isSelected ? FontWeight.bold : FontWeight.w500,
+                        color: isSelected ? colors.primary : colors.textPrimary,
+                      )),
                   subtitle: Text(
                       widget.itemType == 'ingredient'
                           ? 'Stock: ${item['currentStock']} ${item['unit']} | Cost: QAR ${item['costPerUnit']}'
                           : 'Price: QAR ${item['price']}',
-                      style:
-                          TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.6), fontSize: 13)),
+                      style: TextStyle(color: colors.textMuted, fontSize: 13)),
                   trailing: isSelected
-                      ? const Icon(Icons.check, color: Color(0xFF8AB4F8))
-                      : const Icon(Icons.chevron_right, color: Colors.grey),
+                      ? Icon(Icons.check, color: colors.primary)
+                      : Icon(Icons.chevron_right, color: colors.textMuted),
                   onTap: () {
                     widget.onSelect(id, name, item);
                     Navigator.pop(context);

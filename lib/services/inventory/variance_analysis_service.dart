@@ -22,6 +22,9 @@ class VarianceAnalysisService {
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
       _db.collection(AppConstants.collectionIngredients);
 
+  CollectionReference<Map<String, dynamic>> get _stocktakesCol =>
+      _db.collection(AppConstants.collectionStocktakes);
+
   /// Compute variance report for all ingredients at a branch over a date range.
   Future<List<StockVariance>> getVarianceReport({
     required String branchId,
@@ -39,9 +42,30 @@ class VarianceAnalysisService {
     // 2. Fetch all movements for this branch in the date range
     final movSnap = await _movementsCol
         .where('branchIds', arrayContains: branchId)
-        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
+        .where('createdAt',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
         .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(endDate))
         .get();
+
+    final stocktakeSnap = await _stocktakesCol
+        .where('branchIds', arrayContains: branchId)
+        .where('status', isEqualTo: 'completed')
+        .limit(100)
+        .get();
+    final stocktakes = stocktakeSnap.docs
+        .map((doc) => doc.data())
+        .where((data) => data['createdAt'] is Timestamp)
+        .toList()
+      ..sort((a, b) => (a['createdAt'] as Timestamp)
+          .toDate()
+          .compareTo((b['createdAt'] as Timestamp).toDate()));
+    final openingCounts =
+        _latestStocktakeCounts(stocktakes, beforeOrAt: startDate);
+    final closingCounts = _latestStocktakeCounts(
+      stocktakes,
+      afterOrAt: startDate,
+      beforeOrAt: endDate,
+    );
 
     // Index movements by ingredientId
     final movementsByIngredient = <String, List<Map<String, dynamic>>>{};
@@ -60,7 +84,8 @@ class VarianceAnalysisService {
       final ingId = ingDoc.id;
       final ingName = (ingData['name'] ?? '').toString();
       final ingUnit = (ingData['unit'] ?? '').toString();
-      final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+      final branchStocks =
+          ingData['branchStocks'] as Map<String, dynamic>? ?? {};
       final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
 
       final movements = movementsByIngredient[ingId] ?? [];
@@ -92,8 +117,13 @@ class VarianceAnalysisService {
             wasteLogged += qty.abs();
             break;
           case 'manual_adjustment':
+            manualAdjustments +=
+                qty; // Signed: positive = add, negative = remove
+            break;
           case 'stocktake':
-            manualAdjustments += qty; // Signed: positive = add, negative = remove
+            // Stocktake movements are physical count corrections, so including
+            // them in theoretical stock would hide the very differences this
+            // audit screen is meant to surface.
             break;
           case 'transfer_rollback_in':
             transfersIn += qty.abs();
@@ -107,18 +137,29 @@ class VarianceAnalysisService {
         }
       }
 
-      // Opening stock = Current − all net movements in the period
-      // Net movement = purchases + transfersIn + manualAdjustments − posDeductions − transfersOut − wasteLogged
-      final netMovement = purchases + transfersIn + manualAdjustments
-          - posDeductions - transfersOut - wasteLogged;
-      final openingStock = currentStock - netMovement;
+      // Opening stock is best sourced from the latest completed stocktake
+      // before the period. Without a stocktake, we back into an estimate from
+      // current stock and period movements.
+      final netMovement = purchases +
+          transfersIn +
+          manualAdjustments -
+          posDeductions -
+          transfersOut -
+          wasteLogged;
+      final openingStock = openingCounts[ingId] ?? (currentStock - netMovement);
 
       // Theoretical closing = opening + all expected flows
-      final theoreticalClosing = openingStock + purchases + transfersIn
-          - posDeductions - transfersOut - wasteLogged + manualAdjustments;
+      final theoreticalClosing = openingStock +
+          purchases +
+          transfersIn -
+          posDeductions -
+          transfersOut -
+          wasteLogged +
+          manualAdjustments;
 
-      // Actual closing = current stock from Firestore
-      final actualClosing = currentStock;
+      // Prefer the latest completed stocktake in the period as the physical
+      // closing count; otherwise use current on-hand stock.
+      final actualClosing = closingCounts[ingId] ?? currentStock;
       final variance = actualClosing - theoreticalClosing;
       final variancePercent = theoreticalClosing != 0
           ? (variance / theoreticalClosing) * 100
@@ -144,7 +185,8 @@ class VarianceAnalysisService {
     }
 
     // Sort by absolute variance percentage descending (worst first)
-    results.sort((a, b) => b.variancePercent.abs().compareTo(a.variancePercent.abs()));
+    results.sort(
+        (a, b) => b.variancePercent.abs().compareTo(a.variancePercent.abs()));
     return results;
   }
 
@@ -160,15 +202,20 @@ class VarianceAnalysisService {
       endDate: endDate,
     );
 
-    final critical = report.where((v) => v.varianceCategory == 'critical').length;
-    final concerning = report.where((v) => v.varianceCategory == 'concerning').length;
+    final critical =
+        report.where((v) => v.varianceCategory == 'critical').length;
+    final concerning =
+        report.where((v) => v.varianceCategory == 'concerning').length;
     final warning = report.where((v) => v.varianceCategory == 'warning').length;
-    final acceptable = report.where((v) => v.varianceCategory == 'acceptable').length;
+    final acceptable =
+        report.where((v) => v.varianceCategory == 'acceptable').length;
 
-    final totalVarianceValue = report.fold<double>(0, (sum, v) => sum + v.variance.abs());
+    final totalVarianceValue =
+        report.fold<double>(0, (sum, v) => sum + v.variance.abs());
     final avgVariancePercent = report.isEmpty
         ? 0.0
-        : report.fold<double>(0, (sum, v) => sum + v.variancePercent.abs()) / report.length;
+        : report.fold<double>(0, (sum, v) => sum + v.variancePercent.abs()) /
+            report.length;
 
     return {
       'totalItems': report.length,
@@ -180,5 +227,29 @@ class VarianceAnalysisService {
       'avgVariancePercent': avgVariancePercent,
       'report': report,
     };
+  }
+
+  Map<String, double> _latestStocktakeCounts(
+    List<Map<String, dynamic>> stocktakes, {
+    DateTime? afterOrAt,
+    required DateTime beforeOrAt,
+  }) {
+    Map<String, dynamic>? latest;
+    for (final stocktake in stocktakes) {
+      final createdAt = (stocktake['createdAt'] as Timestamp).toDate();
+      if (createdAt.isAfter(beforeOrAt)) continue;
+      if (afterOrAt != null && createdAt.isBefore(afterOrAt)) continue;
+      latest = stocktake;
+    }
+    if (latest == null) return const {};
+    final counts = <String, double>{};
+    for (final raw in latest['items'] as List? ?? const []) {
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
+      final ingredientId = (item['ingredientId'] ?? '').toString();
+      if (ingredientId.isEmpty) continue;
+      counts[ingredientId] = (item['actualCount'] as num?)?.toDouble() ?? 0.0;
+    }
+    return counts;
   }
 }

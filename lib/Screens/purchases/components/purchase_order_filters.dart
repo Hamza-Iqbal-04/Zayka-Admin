@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../../../Widgets/SafeDropdown.dart';
 
 class PurchaseFilterSelection {
   final String status;
@@ -17,7 +18,8 @@ class PurchaseFilterSelection {
         supplierId = null,
         dateRange = null;
 
-  bool get isActive => status != 'all' || supplierId != null || dateRange != null;
+  bool get isActive =>
+      status != 'all' || supplierId != null || dateRange != null;
 }
 
 class PurchaseOrderFilters extends StatelessWidget {
@@ -34,32 +36,35 @@ class PurchaseOrderFilters extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         _FilterChip(
           label: 'Status: ${selection.status.toUpperCase()}',
           isActive: selection.status != 'all',
           onTap: () => _showFilterDialog(context),
         ),
-        const SizedBox(width: 8),
         _FilterChip(
-          label: selection.supplierId == null ? 'All Suppliers' : 'Supplier Filtered',
+          label: selection.supplierId == null
+              ? 'All Suppliers'
+              : 'Supplier Filtered',
           isActive: selection.supplierId != null,
           onTap: () => _showFilterDialog(context),
         ),
-        const SizedBox(width: 8),
         _FilterChip(
           label: selection.dateRange == null ? 'All Dates' : 'Date Range',
           isActive: selection.dateRange != null,
           onTap: () => _showFilterDialog(context),
         ),
-        if (selection.isActive) ...[
-          const SizedBox(width: 12),
+        if (selection.isActive)
           TextButton(
-            onPressed: () => onFilterChanged(const PurchaseFilterSelection.all()),
-            child: const Text('Clear All', style: TextStyle(color: Colors.red, fontSize: 13)),
+            onPressed: () =>
+                onFilterChanged(const PurchaseFilterSelection.all()),
+            child: const Text('Clear All',
+                style: TextStyle(color: Colors.red, fontSize: 13)),
           ),
-        ],
       ],
     );
   }
@@ -74,6 +79,24 @@ class PurchaseOrderFilters extends StatelessWidget {
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            final statusItems = SafeDropdown.uniqueItems(
+              const <DropdownMenuItem<String>>[
+                DropdownMenuItem(value: 'all', child: Text('All Statuses')),
+                DropdownMenuItem(value: 'draft', child: Text('Draft')),
+                DropdownMenuItem(value: 'submitted', child: Text('Submitted')),
+                DropdownMenuItem(value: 'partial', child: Text('Partial')),
+                DropdownMenuItem(value: 'received', child: Text('Received')),
+                DropdownMenuItem(value: 'cancelled', child: Text('Cancelled')),
+              ],
+            );
+            final supplierItems = SafeDropdown.uniqueItems(
+              <DropdownMenuItem<String?>>[
+                const DropdownMenuItem(
+                    value: null, child: Text('All Suppliers')),
+                ...supplierOptions.map((s) => DropdownMenuItem<String?>(
+                    value: s['id'], child: Text(s['name'] ?? '-'))),
+              ],
+            );
             return AlertDialog(
               title: const Text('Filter Orders'),
               content: SizedBox(
@@ -82,27 +105,27 @@ class PurchaseOrderFilters extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     DropdownButtonFormField<String>(
-                      value: tempStatus,
-                      decoration: const InputDecoration(labelText: 'Order Status', border: OutlineInputBorder()),
-                      items: const [
-                        DropdownMenuItem(value: 'all', child: Text('All Statuses')),
-                        DropdownMenuItem(value: 'draft', child: Text('Draft')),
-                        DropdownMenuItem(value: 'submitted', child: Text('Submitted')),
-                        DropdownMenuItem(value: 'partial', child: Text('Partial')),
-                        DropdownMenuItem(value: 'received', child: Text('Received')),
-                        DropdownMenuItem(value: 'cancelled', child: Text('Cancelled')),
-                      ],
-                      onChanged: (val) => setDialogState(() => tempStatus = val!),
+                      value: SafeDropdown.value(
+                        tempStatus,
+                        statusItems,
+                        fallback: 'all',
+                      ),
+                      decoration: const InputDecoration(
+                          labelText: 'Order Status',
+                          border: OutlineInputBorder()),
+                      items: statusItems,
+                      onChanged: (val) =>
+                          setDialogState(() => tempStatus = val!),
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String?>(
-                      value: tempSupplierId,
-                      decoration: const InputDecoration(labelText: 'Supplier', border: OutlineInputBorder()),
-                      items: [
-                        const DropdownMenuItem(value: null, child: Text('All Suppliers')),
-                        ...supplierOptions.map((s) => DropdownMenuItem(value: s['id'], child: Text(s['name'] ?? '-'))),
-                      ],
-                      onChanged: (val) => setDialogState(() => tempSupplierId = val),
+                      value: SafeDropdown.value<String?>(
+                          tempSupplierId, supplierItems),
+                      decoration: const InputDecoration(
+                          labelText: 'Supplier', border: OutlineInputBorder()),
+                      items: supplierItems,
+                      onChanged: (val) =>
+                          setDialogState(() => tempSupplierId = val),
                     ),
                     const SizedBox(height: 16),
                     InkWell(
@@ -110,13 +133,17 @@ class PurchaseOrderFilters extends StatelessWidget {
                         final picked = await showDateRangePicker(
                           context: context,
                           firstDate: DateTime(2020),
-                          lastDate: DateTime.now().add(const Duration(days: 365)),
+                          lastDate:
+                              DateTime.now().add(const Duration(days: 365)),
                           initialDateRange: tempDateRange,
                         );
-                        if (picked != null) setDialogState(() => tempDateRange = picked);
+                        if (picked != null)
+                          setDialogState(() => tempDateRange = picked);
                       },
                       child: InputDecorator(
-                        decoration: const InputDecoration(labelText: 'Order Date', border: OutlineInputBorder()),
+                        decoration: const InputDecoration(
+                            labelText: 'Order Date',
+                            border: OutlineInputBorder()),
                         child: Text(
                           tempDateRange == null
                               ? 'All Dates'
@@ -128,9 +155,16 @@ class PurchaseOrderFilters extends StatelessWidget {
                 ),
               ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel')),
                 ElevatedButton(
-                  onPressed: () => Navigator.pop(context, PurchaseFilterSelection(status: tempStatus, supplierId: tempSupplierId, dateRange: tempDateRange)),
+                  onPressed: () => Navigator.pop(
+                      context,
+                      PurchaseFilterSelection(
+                          status: tempStatus,
+                          supplierId: tempSupplierId,
+                          dateRange: tempDateRange)),
                   child: const Text('Apply Filters'),
                 ),
               ],
@@ -151,7 +185,8 @@ class _FilterChip extends StatelessWidget {
   final bool isActive;
   final VoidCallback onTap;
 
-  const _FilterChip({required this.label, required this.isActive, required this.onTap});
+  const _FilterChip(
+      {required this.label, required this.isActive, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -159,18 +194,23 @@ class _FilterChip extends StatelessWidget {
       label: Text(label),
       selected: isActive,
       onSelected: (_) => onTap(),
-      selectedColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
-      checkmarkColor: Theme.of(context).colorScheme.primary,
+      selectedColor: Theme.of(context).colorScheme.primary,
+      checkmarkColor: Colors.white,
       labelStyle: TextStyle(
-        color: isActive 
-          ? Theme.of(context).colorScheme.primary 
-          : (Theme.of(context).brightness == Brightness.dark ? Colors.white60 : Colors.grey.shade700),
+        color: isActive
+            ? Colors.white
+            : (Theme.of(context).brightness == Brightness.dark
+                ? Colors.white60
+                : Colors.grey.shade700),
         fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
         fontSize: 12,
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: isActive ? Theme.of(context).colorScheme.primary : Colors.grey.shade300),
+        side: BorderSide(
+            color: isActive
+                ? Theme.of(context).colorScheme.primary
+                : Colors.grey.shade300),
       ),
     );
   }

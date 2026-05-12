@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import '../../constants.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -27,61 +28,125 @@ class CKAlertService extends ChangeNotifier {
 
   // ── State ─────────────────────────────────────────────────────────────────
   final Set<String> _seenIds = {};
-  final List<CKAlert> _activeAlerts = [];
+  final Set<String> _dismissedIds = {};
+  final Map<String, CKAlert> _activeAlertsById = {};
+  final Map<String, String> _alertQueryKeys = {};
+  final Set<String> _initializedQueries = {};
   List<StreamSubscription> _subscriptions = [];
+  bool _notifyScheduled = false;
 
-  List<CKAlert> get activeAlerts => List.unmodifiable(_activeAlerts);
-  int get alertCount => _activeAlerts.length;
+  /// The branch IDs that the current subscriptions are listening to.
+  /// Used to short-circuit redundant start/stop cycles.
+  List<String> _lastBranchIds = [];
+
+  List<CKAlert> get activeAlerts {
+    final alerts = _activeAlertsById.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return List.unmodifiable(alerts);
+  }
+
+  int get alertCount => _activeAlertsById.length;
 
   // ── Initialize ────────────────────────────────────────────────────────────
 
   /// Start listening for alerts for a list of branch IDs.
-  /// Call this once the user is authenticated and branch IDs are known.
+  /// No-ops when called with the same branch set to avoid unnecessary
+  /// stop/restart cycles which can crash the Firestore Web SDK.
   void startListening(List<String> branchIds) {
-    stopListening();
+    // Skip if the branch set has not changed – avoids tearing down and
+    // re-creating streams on every didChangeDependencies call.
+    final sortedNew = List<String>.from(branchIds)..sort();
+    final sortedOld = List<String>.from(_lastBranchIds)..sort();
+    if (sortedNew.toString() == sortedOld.toString()) return;
+
+    _lastBranchIds = List<String>.from(branchIds);
+    _stopListeningAsync();
+    _activeAlertsById.clear();
+    _alertQueryKeys.clear();
+    _initializedQueries.clear();
+    _notifySafely();
+
     if (branchIds.isEmpty) return;
 
-    for (final branchId in branchIds) {
+    final uniqueBranchIds = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    for (final branchId in uniqueBranchIds) {
       // Alert 1: Someone requested from this branch (this branch is source/CK).
       // The CK team needs to ACTION the dispatch.
+      final inboundKey = '$branchId:${CKAlertType.inboundRequest.name}';
       final sub1 = _db
           .collection(AppConstants.collectionStockTransfers)
           .where('sourceBranchId', isEqualTo: branchId)
-          .where('status', isEqualTo: AppConstants.transferStatusPending)
           .snapshots()
-          .listen((snap) => _handleSnapshot(snap, CKAlertType.inboundRequest));
+          .listen((snap) =>
+              _handleSnapshot(snap, CKAlertType.inboundRequest, inboundKey));
 
       // Alert 2: A transfer is incoming to this branch (this branch is dest).
       // The receiving branch staff needs to know it's coming.
+      final inTransitKey = '$branchId:${CKAlertType.inTransit.name}';
       final sub2 = _db
           .collection(AppConstants.collectionStockTransfers)
           .where('destinationBranchId', isEqualTo: branchId)
-          .where('status', isEqualTo: AppConstants.transferStatusInTransit)
           .snapshots()
-          .listen((snap) => _handleSnapshot(snap, CKAlertType.inTransit));
+          .listen((snap) =>
+              _handleSnapshot(snap, CKAlertType.inTransit, inTransitKey));
 
       _subscriptions.addAll([sub1, sub2]);
     }
   }
 
+  /// Cancel subscriptions synchronously – safe to call from dispose().
   void stopListening() {
-    for (final sub in _subscriptions) {
+    _lastBranchIds = [];
+    _activeAlertsById.clear();
+    _alertQueryKeys.clear();
+    _initializedQueries.clear();
+    final toCancel = List<StreamSubscription>.from(_subscriptions);
+    _subscriptions = [];
+    for (final sub in toCancel) {
       sub.cancel();
     }
+  }
+
+  /// Cancel subscriptions asynchronously so that any in-progress Firestore
+  /// event delivery can finish before the stream is torn down.  This prevents
+  /// the `FIRESTORE INTERNAL ASSERTION FAILED: Unexpected state (ID: ca9)`
+  /// crash that occurs on Web when a listener is cancelled mid-event.
+  void _stopListeningAsync() {
+    final toCancel = List<StreamSubscription>.from(_subscriptions);
     _subscriptions = [];
+    Future.microtask(() {
+      for (final sub in toCancel) {
+        sub.cancel();
+      }
+    });
   }
 
   // ── Internal ──────────────────────────────────────────────────────────────
 
   void _handleSnapshot(
-      QuerySnapshot<Map<String, dynamic>> snap, CKAlertType type) {
+    QuerySnapshot<Map<String, dynamic>> snap,
+    CKAlertType type,
+    String queryKey,
+  ) {
     bool changed = false;
+    final expectedStatus = type == CKAlertType.inboundRequest
+        ? AppConstants.transferStatusPending
+        : AppConstants.transferStatusInTransit;
+    final isInitialSnapshot = !_initializedQueries.contains(queryKey);
+    final currentIds = <String>{};
+
     for (final doc in snap.docs) {
       final id = '${doc.id}_${type.name}';
-      if (_seenIds.contains(id)) continue;
-      _seenIds.add(id);
-
       final data = doc.data();
+      if ((data['status'] ?? '').toString() != expectedStatus) continue;
+      if (_dismissedIds.contains(id)) continue;
+      currentIds.add(id);
+
       final items = List<Map<String, dynamic>>.from(
         (data['items'] as List? ?? [])
             .map((e) => Map<String, dynamic>.from(e as Map)),
@@ -90,9 +155,9 @@ class CKAlertService extends ChangeNotifier {
       // Build a summary string: "3x Pizza, 2x Burger"
       final summary = items.take(3).map((item) {
         final qty = (item['quantity'] as num?)?.toInt() ?? 0;
-        final itemType = (item['itemType'] ??
-                AppConstants.transferItemTypeIngredient)
-            .toString();
+        final itemType =
+            (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+                .toString();
         final name = itemType == AppConstants.transferItemTypeDish
             ? (item['itemName'] ?? 'Dish').toString()
             : (item['ingredientName'] ?? 'Item').toString();
@@ -115,33 +180,72 @@ class CKAlertService extends ChangeNotifier {
         destinationBranchName: data['destinationBranchName'] ?? '',
         itemSummary: '$summary$extraCount',
         itemCount: items.length,
-        createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+        createdAt:
+            (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       );
 
-      _activeAlerts.add(alert);
+      final isNewActive = !_activeAlertsById.containsKey(id);
+      _activeAlertsById[id] = alert;
+      _alertQueryKeys[id] = queryKey;
 
-      // Broadcast to any popup listeners
-      if (!_newAlertController.isClosed) {
+      // Existing unresolved transfers stay in the banner, while popups fire
+      // only for new work arriving after this listener's first snapshot.
+      if (!isInitialSnapshot &&
+          isNewActive &&
+          _seenIds.add(id) &&
+          !_newAlertController.isClosed) {
         _newAlertController.add(alert);
       }
 
       changed = true;
     }
-    if (changed) notifyListeners();
+
+    final staleIds = _alertQueryKeys.entries
+        .where((entry) =>
+            entry.value == queryKey && !currentIds.contains(entry.key))
+        .map((entry) => entry.key)
+        .toList();
+    for (final id in staleIds) {
+      _activeAlertsById.remove(id);
+      _alertQueryKeys.remove(id);
+      changed = true;
+    }
+
+    _initializedQueries.add(queryKey);
+    if (changed) _notifySafely();
+  }
+
+  void _notifySafely() {
+    if (_notifyScheduled || !hasListeners || _newAlertController.isClosed) {
+      return;
+    }
+    _notifyScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _notifyScheduled = false;
+      if (hasListeners && !_newAlertController.isClosed) {
+        notifyListeners();
+      }
+    });
   }
 
   // ── Public Actions ────────────────────────────────────────────────────────
 
   /// Dismiss a specific alert (mark as seen, remove from active list).
   void dismissAlert(String alertId) {
-    _activeAlerts.removeWhere((a) => a.id == alertId);
-    notifyListeners();
+    _seenIds.add(alertId);
+    _dismissedIds.add(alertId);
+    _activeAlertsById.remove(alertId);
+    _alertQueryKeys.remove(alertId);
+    _notifySafely();
   }
 
   /// Dismiss all active alerts.
   void dismissAll() {
-    _activeAlerts.clear();
-    notifyListeners();
+    _seenIds.addAll(_activeAlertsById.keys);
+    _dismissedIds.addAll(_activeAlertsById.keys);
+    _activeAlertsById.clear();
+    _alertQueryKeys.clear();
+    _notifySafely();
   }
 
   @override

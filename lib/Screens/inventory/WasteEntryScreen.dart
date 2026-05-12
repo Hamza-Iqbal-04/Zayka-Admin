@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
@@ -538,15 +539,18 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
                       ),
                       child: Icon(itemIcon,
                           size: 18,
-                          color:
-                              selected ? const Color(0xFF8AB4F8) : Colors.grey[600]),
+                          color: selected
+                              ? const Color(0xFF8AB4F8)
+                              : Colors.grey[600]),
                     ),
                     title: Text(labelFn(item),
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight:
                               selected ? FontWeight.bold : FontWeight.normal,
-                          color: selected ? const Color(0xFF8AB4F8) : Colors.black87,
+                          color: selected
+                              ? const Color(0xFF8AB4F8)
+                              : Colors.black87,
                         )),
                     trailing: selected
                         ? const Icon(Icons.check_circle,
@@ -763,10 +767,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Save failed: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Save failed: $e'));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -881,8 +882,9 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                                 ? Icons.eco_outlined
                                 : Icons.restaurant_menu_outlined,
                             size: 18,
-                            color:
-                                selected ? const Color(0xFF8AB4F8) : Colors.grey[500],
+                            color: selected
+                                ? const Color(0xFF8AB4F8)
+                                : Colors.grey[500],
                           ),
                         ),
                         title: Text(name,
@@ -891,8 +893,9 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                               fontWeight: selected
                                   ? FontWeight.bold
                                   : FontWeight.normal,
-                              color:
-                                  selected ? const Color(0xFF8AB4F8) : Colors.black87,
+                              color: selected
+                                  ? const Color(0xFF8AB4F8)
+                                  : Colors.black87,
                             )),
                         subtitle: item['category'] != null
                             ? Text(item['category'],

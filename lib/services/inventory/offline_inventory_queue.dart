@@ -1,0 +1,65 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+class OfflineInventoryQueue {
+  static const collection = 'offline_inventory_operations';
+  static const pending = 'pending';
+  static const processing = 'processing';
+  static const completed = 'completed';
+  static const failed = 'failed';
+
+  static Future<String> queueOperation({
+    required String type,
+    required Map<String, dynamic> payload,
+    Iterable<dynamic> branchIds = const [],
+    String? createdBy,
+    String? description,
+    String? idempotencyKey,
+  }) async {
+    final normalizedBranches = normalizeBranchIds(branchIds);
+    final ref = FirebaseFirestore.instance.collection(collection).doc();
+    final now = Timestamp.fromDate(DateTime.now());
+
+    await ref.set({
+      'type': type,
+      'payload': _sanitize(payload),
+      'branchIds': normalizedBranches,
+      'status': pending,
+      'attempts': 0,
+      'description': description ?? type,
+      'createdBy': createdBy ?? '',
+      'idempotencyKey': idempotencyKey ?? ref.id,
+      'createdAt': now,
+      'updatedAt': now,
+      'lastError': null,
+    });
+
+    return ref.id;
+  }
+
+  static List<String> normalizeBranchIds(Iterable<dynamic> ids) {
+    return ids
+        .map((id) => id.toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
+  static dynamic _sanitize(dynamic value) {
+    if (value == null ||
+        value is String ||
+        value is num ||
+        value is bool ||
+        value is Timestamp) {
+      return value;
+    }
+    if (value is DateTime) return Timestamp.fromDate(value);
+    if (value is Iterable) return value.map(_sanitize).toList();
+    if (value is Map) {
+      return value.map(
+        (key, child) => MapEntry(key.toString(), _sanitize(child)),
+      );
+    }
+    return value.toString();
+  }
+}

@@ -3,13 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Models/promo_models.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/BranchFilterSelector.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../promotions/ComboMealsScreen.dart'; // For ComboMealAddEditScreen
 import '../promotions/PromoSalesScreen.dart'; // For PromoSaleAddEditScreen
 import '../promotions/CouponsScreen.dart'; // For CouponAddEditScreen
 import '../../constants.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/SafeDropdown.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
   const PromotionsScreenLarge({super.key});
@@ -44,7 +47,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   final TextEditingController _targetTypeController = TextEditingController();
   final TextEditingController _imageUrlController = TextEditingController();
 
-  int _inventoryLimit = 5;
+  int _inventoryLimit = 25;
   int? _lastInventoryLimit;
 
   bool _isSaving = false;
@@ -80,6 +83,127 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     super.dispose();
   }
 
+  String _collectionForSelectedCategory() {
+    if (_selectedCategory == 'sales') return 'promoSales';
+    if (_selectedCategory == 'coupons') return AppConstants.collectionCoupons;
+    return 'combos';
+  }
+
+  String _activeFieldForSelectedCategory() =>
+      _selectedCategory == 'coupons' ? 'active' : 'isActive';
+
+  static bool _safeBool(dynamic value, {bool fallback = false}) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    if (value is String) {
+      final normalized = value.trim().toLowerCase();
+      if (normalized == 'true' || normalized == 'yes' || normalized == '1') {
+        return true;
+      }
+      if (normalized == 'false' || normalized == 'no' || normalized == '0') {
+        return false;
+      }
+    }
+    return fallback;
+  }
+
+  static double _safeDouble(dynamic value, {double fallback = 0}) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? fallback;
+    }
+    return fallback;
+  }
+
+  static int _safeInt(dynamic value, {int fallback = 0}) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? fallback;
+    return fallback;
+  }
+
+  static DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
+    if (value is DateTime) return TimeUtils.getRestaurantTime(value);
+    if (value is String) {
+      final parsed = DateTime.tryParse(value);
+      return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+    }
+    return null;
+  }
+
+  static List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((id) => id.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toList();
+    }
+    final single = value?.toString().trim() ?? '';
+    return single.isEmpty ? <String>[] : <String>[single];
+  }
+
+  static List<dynamic> _rawList(dynamic value) =>
+      value is Iterable ? value.toList() : <dynamic>[];
+
+  bool _matchesBranchScope(Map<String, dynamic> data, List<String> branchIds) {
+    if (branchIds.isEmpty) return true;
+    final docBranches = _stringList(data['branchIds']);
+    if (docBranches.isEmpty) return true;
+    return docBranches.any(branchIds.contains);
+  }
+
+  String? _validateCampaignInputs() {
+    final name = _nameController.text.trim();
+    if (name.isEmpty) return 'Campaign name is required.';
+    if (_selectedCategory == 'coupons') {
+      final code = _codeController.text.trim();
+      if (code.isEmpty) return 'Coupon code is required.';
+      if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(code)) {
+        return 'Coupon code can only contain letters, numbers, _ and -.';
+      }
+    }
+
+    final value = _safeDouble(_valueController.text);
+    if (value < 0) return 'Discount or price cannot be negative.';
+    final type = (_selectedCategory == 'sales'
+            ? _selectedPromoData['discountType']
+            : _selectedPromoData['type'])
+        ?.toString();
+    if (type == 'percentage' && value > 100) {
+      return 'Percentage discounts cannot be more than 100%.';
+    }
+    if (_safeDouble(_minSubtotalController.text) < 0 ||
+        _safeDouble(_maxDiscountController.text) < 0) {
+      return 'Minimum subtotal and max discount cannot be negative.';
+    }
+    if (_maxUsesController.text.trim().isNotEmpty &&
+        _safeInt(_maxUsesController.text, fallback: -1) < 0) {
+      return 'Usage limits cannot be negative.';
+    }
+
+    final start = _safeDate(
+        _selectedPromoData['startDate'] ?? _selectedPromoData['valid_from']);
+    final end = _safeDate(
+        _selectedPromoData['endDate'] ?? _selectedPromoData['valid_until']);
+    if (start != null && end != null && end.isBefore(start)) {
+      return 'End date cannot be before start date.';
+    }
+    return null;
+  }
+
+  void _showSnack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    if (isError) {
+      showAppErrorDialog(context, Exception(message));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+      ),
+    );
+  }
+
   void _loadPromoData(Map<String, dynamic> data) {
     _selectedPromoData = data;
     _nameController.text = (data['name'] ?? data['title'] ?? '').toString();
@@ -100,19 +224,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     _priorityController.text = (data['priority']?.toString() ?? '0');
     _targetTypeController.text = (data['targetType'] ?? 'all').toString();
     _imageUrlController.text = (data['imageUrl'] ?? '').toString();
-    _editingBranchIds =
-        List<String>.from(data['branchIds'] ?? data['branchids'] ?? []);
+    _editingBranchIds = _stringList(data['branchIds'] ?? data['branchids']);
   }
 
   Future<void> _updateProperty(String field, dynamic value) async {
     if (_selectedPromoId == null) return;
-    String collection = _selectedCategory == 'combos'
-        ? 'combos'
-        : (_selectedCategory == 'sales'
-            ? 'promoSales'
-            : AppConstants.collectionCoupons);
+    final collection = _collectionForSelectedCategory();
 
-    setState(() => _isSaving = true);
+    if (mounted) setState(() => _isSaving = true);
     try {
       await FirebaseFirestore.instance
           .collection(collection)
@@ -121,14 +240,16 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         field: value,
         'lastUpdated': FieldValue.serverTimestamp(),
       });
+      if (!mounted) return;
       setState(() {
         _selectedPromoData[field] = value;
+        if (field == 'targetType')
+          _targetTypeController.text = value.toString();
       });
     } catch (e) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Error updating $field: $e')));
+      _showSnack('Error updating $field: $e', isError: true);
     } finally {
-      setState(() => _isSaving = false);
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -193,46 +314,109 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
   }
 
-  void launchCampaign() => _launchCampaign();
-
-  void _launchCampaign() {
-    if (_selectedCategory == 'combos') {
-      Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (context) => const ComboMealAddEditScreen()));
-    } else if (_selectedCategory == 'sales') {
-      Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (context) => const PromoSaleAddEditScreen()));
-    } else {
-      Navigator.push(context,
-          MaterialPageRoute(builder: (context) => const CouponAddEditScreen()));
+  String _normalizePromotionCategory(String? category) {
+    switch ((category ?? _selectedCategory).trim().toLowerCase()) {
+      case 'combo':
+      case 'combos':
+        return 'combos';
+      case 'sale':
+      case 'sales':
+      case 'campaign':
+      case 'campaigns':
+      case 'promo_sale':
+      case 'promosales':
+        return 'sales';
+      case 'coupon':
+      case 'coupons':
+        return 'coupons';
+      default:
+        return _selectedCategory;
     }
   }
 
+  String _createLabelForCategory(String category) {
+    switch (_normalizePromotionCategory(category)) {
+      case 'combos':
+        return 'New Combo';
+      case 'coupons':
+        return 'New Coupon';
+      case 'sales':
+      default:
+        return 'New Campaign';
+    }
+  }
+
+  IconData _createIconForCategory(String category) {
+    switch (_normalizePromotionCategory(category)) {
+      case 'combos':
+        return Icons.fastfood_outlined;
+      case 'coupons':
+        return Icons.confirmation_number_outlined;
+      case 'sales':
+      default:
+        return Icons.campaign_outlined;
+    }
+  }
+
+  void launchCampaign({String? category}) =>
+      _launchCreateFlow(category: category);
+
+  void _launchCreateFlow({String? category}) {
+    final targetCategory = _normalizePromotionCategory(category);
+    if (targetCategory != _selectedCategory) {
+      setState(() {
+        _selectedCategory = targetCategory;
+        _selectedPromoId = null;
+        _selectedPromoData = null;
+      });
+    }
+
+    final Widget screen;
+    switch (targetCategory) {
+      case 'combos':
+        screen = const ComboMealAddEditScreen();
+        break;
+      case 'coupons':
+        screen = const CouponAddEditScreen();
+        break;
+      case 'sales':
+      default:
+        screen = const PromoSaleAddEditScreen();
+        break;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => screen),
+    );
+  }
+
   void _editPromo(String id, Map<String, dynamic> data) {
-    if (_selectedCategory == 'combos') {
-      final combo = ComboModel.fromMap(data, id);
-      Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (context) =>
-                  ComboMealAddEditScreen(comboModel: combo, docId: id)));
-    } else if (_selectedCategory == 'sales') {
-      final sale = PromoSaleModel.fromMap(data, id);
-      Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (context) =>
-                  PromoSaleAddEditScreen(saleModel: sale, docId: id)));
-    } else {
-      Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (context) =>
-                  CouponAddEditScreen(initialData: data, docId: id)));
+    try {
+      if (_selectedCategory == 'combos') {
+        final combo = ComboModel.fromMap(data, id);
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (context) =>
+                    ComboMealAddEditScreen(comboModel: combo, docId: id)));
+      } else if (_selectedCategory == 'sales') {
+        final sale = PromoSaleModel.fromMap(data, id);
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (context) =>
+                    PromoSaleAddEditScreen(saleModel: sale, docId: id)));
+      } else {
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (context) =>
+                    CouponAddEditScreen(initialData: data, docId: id)));
+      }
+    } catch (e) {
+      _showSnack('This campaign has invalid data and cannot be opened: $e',
+          isError: true);
     }
   }
 
@@ -348,6 +532,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             setState(() {
               _selectedCategory = v;
               _selectedPromoId = null; // Clear selection on category change
+              _selectedPromoData = null;
             });
           }, primaryColor, innerBoxBg, glassBorder),
 
@@ -395,8 +580,92 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               ),
             ),
           ),
-
+          const SizedBox(width: 16),
+          _buildCreateActionButton(
+            label: _createLabelForCategory(_selectedCategory),
+            icon: _createIconForCategory(_selectedCategory),
+            onPressed: () => launchCampaign(),
+            primaryColor: primaryColor,
+          ),
+          const SizedBox(width: 10),
+          _buildCreateTypeMenu(
+            primaryColor: primaryColor,
+            innerBoxBg: innerBoxBg,
+            glassBorder: glassBorder,
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCreateTypeMenu({
+    required Color primaryColor,
+    required Color innerBoxBg,
+    required Color glassBorder,
+  }) {
+    return PopupMenuButton<String>(
+      tooltip: 'Create another promotion type',
+      color: Theme.of(context).colorScheme.surface,
+      onSelected: (category) => launchCampaign(category: category),
+      itemBuilder: (context) {
+        final categories = ['sales', 'coupons', 'combos']
+            .where((category) => category != _selectedCategory)
+            .toList();
+        return categories.map((category) {
+          return PopupMenuItem<String>(
+            value: category,
+            child: Row(
+              children: [
+                Icon(
+                  _createIconForCategory(category),
+                  size: 18,
+                  color: primaryColor,
+                ),
+                const SizedBox(width: 10),
+                Text(_createLabelForCategory(category)),
+              ],
+            ),
+          );
+        }).toList();
+      },
+      child: Container(
+        height: 42,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: innerBoxBg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: glassBorder),
+        ),
+        child: Icon(Icons.add_rounded, color: primaryColor, size: 20),
+      ),
+    );
+  }
+
+  Widget _buildCreateActionButton({
+    required String label,
+    required IconData icon,
+    required VoidCallback onPressed,
+    required Color primaryColor,
+  }) {
+    return SizedBox(
+      height: 42,
+      child: ElevatedButton.icon(
+        onPressed: onPressed,
+        icon: Icon(icon, size: 18),
+        label: Text(
+          'Create $label',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primaryColor,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
       ),
     );
   }
@@ -430,10 +699,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               duration: const Duration(milliseconds: 200),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: BoxDecoration(
-                color: isSelected ? primary.withOpacity(0.1) : Colors.transparent,
+                color: isSelected ? primary : Colors.transparent,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: isSelected ? primary.withOpacity(0.5) : Colors.transparent,
+                  color: isSelected ? primary : Colors.transparent,
                 ),
               ),
               child: Text(
@@ -442,7 +711,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
                   color:
-                      isSelected ? primary : Theme.of(context).hintColor,
+                      isSelected ? Colors.white : Theme.of(context).hintColor,
                 ),
               ),
             ),
@@ -521,13 +790,12 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
                       for (var doc in validOrders) {
                         final data = doc.data() as Map<String, dynamic>;
-                        double discount =
-                            (data['discountAmount'] as num?)?.toDouble() ??
-                                (data['discount'] as num?)?.toDouble() ??
-                                0;
+                        double discount = _safeDouble(
+                            data['discountAmount'] ?? data['discount']);
                         if (discount > 0) {
-                          totalRevenue +=
-                              (data['totalAmount'] as num?)?.toDouble() ?? 0;
+                          totalRevenue += _safeDouble(data['totalAmount'] ??
+                              data['grandTotal'] ??
+                              data['amount']);
                           ordersWithDiscount++;
                           uniqueCustomers.add(
                               data['customerName']?.toString() ??
@@ -889,25 +1157,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               if (docs.isEmpty) return _buildEmptyState();
 
               // Status Filtering
-              final now = DateTime.now();
+              final now = TimeUtils.nowQatar();
               final isCoupon = _selectedCategory == 'coupons';
               final statusField = isCoupon ? 'active' : 'isActive';
 
               docs = docs.where((doc) {
                 final data = doc.data() as Map<String, dynamic>;
-                final bool isFieldActive = data[statusField] ?? false;
-                final start = data['valid_from'] ?? data['startDate'];
-                final end = data['valid_until'] ?? data['endDate'];
-
-                DateTime? startTime;
-                if (start is Timestamp) startTime = start.toDate();
-                DateTime? endTime;
-                if (end is Timestamp) endTime = end.toDate();
+                final bool isFieldActive = _safeBool(data[statusField]);
+                final startTime =
+                    _safeDate(data['valid_from'] ?? data['startDate']);
+                final endTime =
+                    _safeDate(data['valid_until'] ?? data['endDate']);
 
                 if (filterBranchIds.isNotEmpty) {
-                  final List bIds = data['branchIds'] as List? ?? [];
-                  if (!bIds
-                      .any((id) => filterBranchIds.contains(id.toString()))) {
+                  if (!_matchesBranchScope(data, filterBranchIds)) {
                     return false;
                   }
                 }
@@ -1004,66 +1267,73 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     String duration = 'Permanent';
 
     if (_selectedCategory == 'combos') {
-      final combo = ComboModel.fromMap(data, doc.id);
-      isActive = combo.isActive;
-      title = combo.name;
-      sub = combo.description.length > 40
-          ? '${combo.description.substring(0, 40)}...'
-          : combo.description;
-      pricing = CurrencyFormatter.format(combo.comboPrice);
-      double saved = combo.originalTotalPrice - combo.comboPrice;
-      if (combo.originalTotalPrice > 0) {
+      isActive = _safeBool(data['isActive']);
+      title = (data['name'] ?? 'Untitled Combo').toString();
+      final description = (data['description'] ?? '').toString();
+      sub = description.length > 40
+          ? '${description.substring(0, 40)}...'
+          : description;
+      final comboPrice = _safeDouble(data['comboPrice']);
+      final originalTotalPrice = _safeDouble(data['originalTotalPrice']);
+      pricing = CurrencyFormatter.format(comboPrice);
+      double saved = originalTotalPrice - comboPrice;
+      if (originalTotalPrice > 0) {
         savings =
-            '${(saved / combo.originalTotalPrice * 100).toStringAsFixed(0)}% BUNDLE SAVINGS';
+            '${(saved / originalTotalPrice * 100).toStringAsFixed(0)}% BUNDLE SAVINGS';
       }
       impactLabel = 'REDEMPTIONS';
-      int count = combo.orderCount;
+      int count = _safeInt(data['orderCount']);
       impactVal = count.toString();
       progress = (count / 100).clamp(0.0, 1.0);
 
-      if (combo.isLimitedTime &&
-          combo.startDate != null &&
-          combo.endDate != null) {
+      final startDate = _safeDate(data['startDate']);
+      final endDate = _safeDate(data['endDate']);
+      if (_safeBool(data['isLimitedTime']) &&
+          startDate != null &&
+          endDate != null) {
         duration =
-            '${combo.startDate!.month}/${combo.startDate!.day} - ${combo.endDate!.month}/${combo.endDate!.day}';
+            '${startDate.month}/${startDate.day} - ${endDate.month}/${endDate.day}';
       }
     } else if (_selectedCategory == 'sales') {
-      final sale = PromoSaleModel.fromMap(data, doc.id);
-      isActive = sale.isActive;
-      title = sale.name;
-      sub = 'Scope: ${sale.targetType}';
-      pricing = sale.discountType == 'percentage'
-          ? '${sale.discountValue}% OFF'
-          : 'QAR ${sale.discountValue} OFF';
-      savings = 'MIN. QAR ${sale.minOrderValue ?? 0} ORDER';
+      isActive = _safeBool(data['isActive']);
+      title = (data['name'] ?? 'Untitled Sale').toString();
+      final targetType = (data['targetType'] ?? 'all').toString();
+      final discountType = (data['discountType'] ?? 'percentage').toString();
+      final discountValue = _safeDouble(data['discountValue']);
+      sub = 'Scope: $targetType';
+      pricing = discountType == 'percentage'
+          ? '$discountValue% OFF'
+          : 'QAR $discountValue OFF';
+      savings = 'MIN. QAR ${_safeDouble(data['minOrderValue'])} ORDER';
       impactLabel = 'USAGES';
 
-      int usages = (data['usageCount'] ?? data['redemptions'] ?? 0) as int;
+      int usages = _safeInt(data['usageCount'] ?? data['redemptions'] ?? 0);
       if (usages == 0) {
         usages = allOrders.where((o) {
           final oData = o.data() as Map<String, dynamic>;
-          return oData['promoId'] == doc.id || oData['promoName'] == sale.name;
+          return oData['promoId'] == doc.id || oData['promoName'] == title;
         }).length;
       }
 
       impactVal = formatCount(usages);
       progress = (usages / 100).clamp(0.0, 1.0);
-      duration =
-          '${sale.startDate.month}/${sale.startDate.day} - ${sale.endDate.month}/${sale.endDate.day}';
+      final startDate = _safeDate(data['startDate']);
+      final endDate = _safeDate(data['endDate']);
+      duration = startDate != null && endDate != null
+          ? '${startDate.month}/${startDate.day} - ${endDate.month}/${endDate.day}'
+          : 'Permanent';
     } else {
-      isActive = data['active'] ?? false;
-      title = data['code'] ?? '';
-      sub = data['title'] ?? 'New User Welcome';
+      isActive = _safeBool(data['active']);
+      title = (data['code'] ?? '').toString();
+      sub = (data['title'] ?? 'New User Welcome').toString();
       pricing = data['type'] == 'percentage'
           ? '${data['value']}% OFF'
           : 'QAR ${data['value']} FLAT';
       savings = 'LIMIT ${data['maxUsesPerUser'] ?? 1} PER USER';
       impactLabel = 'USES';
 
-      int uses = (data['usageCount'] ??
-          data['totalUses'] ??
-          data['redemptions'] ??
-          0) as int;
+      int uses = _safeInt(
+          data['usageCount'] ?? data['totalUses'] ?? data['redemptions'] ?? 0);
       if (uses == 0) {
         uses = allOrders.where((o) {
           final oData = o.data() as Map<String, dynamic>;
@@ -1072,14 +1342,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       }
 
       impactVal = formatCount(uses);
-      int max = (data['maxUses'] ?? 100) as int;
+      int max = _safeInt(data['maxUses'], fallback: 100);
+      if (max <= 0) max = 1;
       progress = (uses / max).clamp(0.0, 1.0);
 
-      final start = data['valid_from'] as Timestamp?;
-      final end = data['valid_until'] as Timestamp?;
+      final start = _safeDate(data['valid_from']);
+      final end = _safeDate(data['valid_until']);
       if (start != null && end != null) {
-        duration =
-            '${start.toDate().month}/${start.toDate().day} - ${end.toDate().month}/${end.toDate().day}';
+        duration = '${start.month}/${start.day} - ${end.month}/${end.day}';
       }
     }
 
@@ -1232,15 +1502,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: InkWell(
-        onTap: () {
-          String collection = _selectedCategory == 'sales'
-              ? 'promoSales'
-              : (_selectedCategory == 'combos' ? 'combos' : 'coupons');
-          String field = _selectedCategory == 'coupons' ? 'active' : 'isActive';
-          FirebaseFirestore.instance
-              .collection(collection)
-              .doc(doc.id)
-              .update({field: !active});
+        onTap: () async {
+          final collection = _collectionForSelectedCategory();
+          final field = _activeFieldForSelectedCategory();
+          try {
+            await FirebaseFirestore.instance
+                .collection(collection)
+                .doc(doc.id)
+                .update({
+              field: !active,
+              'lastUpdated': FieldValue.serverTimestamp()
+            });
+          } catch (e) {
+            _showSnack('Unable to update campaign status: $e', isError: true);
+          }
         },
         child: Container(
           width: 44,
@@ -1340,7 +1615,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         Map<String, int> dailyRedemptions = {};
         List<String> last7Days = [];
         for (int i = 6; i >= 0; i--) {
-          final date = DateTime.now().subtract(Duration(days: i));
+          final date = TimeUtils.nowQatar().subtract(Duration(days: i));
           final key = '${date.day}/${date.month}';
           last7Days.add(key);
           dailyRedemptions[key] = 0;
@@ -1349,12 +1624,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         if (snapshot.hasData) {
           for (var doc in snapshot.data!.docs) {
             final data = doc.data() as Map<String, dynamic>;
-            final ts = data['timestamp'] as Timestamp?;
-            if (ts != null) {
-              final date = ts.toDate();
+            final date = _safeDate(data['timestamp']);
+            if (date != null) {
               final key = '${date.day}/${date.month}';
               if (dailyRedemptions.containsKey(key)) {
-                if (((data['discount'] as num?)?.toDouble() ?? 0) > 0) {
+                if (_safeDouble(data['discount'] ??
+                        data['discountAmount'] ??
+                        data['couponDiscount']) >
+                    0) {
                   dailyRedemptions[key] = (dailyRedemptions[key] ?? 0) + 1;
                 }
               }
@@ -1612,10 +1889,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         _buildBranchMultiSelector(
                             userScope.branchIds, primaryColor)
                       else
-                        _buildTagList(
-                            _selectedPromoData['branchIds'] as List? ?? [],
-                            innerBoxBg,
-                            glassBorder),
+                        _buildTagList(_rawList(_selectedPromoData['branchIds']),
+                            innerBoxBg, glassBorder),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Discount Configuration', [
@@ -1727,10 +2002,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Bundle Components', [
-                      ...(_selectedPromoData['itemNames'] as List? ??
-                              _selectedPromoData['itemIds'] as List? ??
-                              _selectedPromoData['targetItemIds'] as List? ??
-                              [])
+                      ..._rawList(_selectedPromoData['itemNames'] ??
+                              _selectedPromoData['itemIds'] ??
+                              _selectedPromoData['targetItemIds'])
                           .map((name) => _buildRemovableItem(
                               name.toString(), innerBoxBg, glassBorder))
                           .toList(),
@@ -1846,10 +2120,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         'specific_items') ...[
                       const SizedBox(height: 32),
                       _buildEditorSection('Bundle Components', [
-                        ...(_selectedPromoData['itemNames'] as List? ??
-                                _selectedPromoData['itemIds'] as List? ??
-                                _selectedPromoData['targetItemIds'] as List? ??
-                                [])
+                        ..._rawList(_selectedPromoData['itemNames'] ??
+                                _selectedPromoData['itemIds'] ??
+                                _selectedPromoData['targetItemIds'])
                             .map((name) => _buildRemovableItem(
                                 name.toString(), innerBoxBg, glassBorder))
                             .toList(),
@@ -1859,8 +2132,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         'category') ...[
                       const SizedBox(height: 32),
                       _buildEditorSection('Target Categories', [
-                        ...(_selectedPromoData['targetCategoryIds'] as List? ??
-                                [])
+                        ..._rawList(_selectedPromoData['targetCategoryIds'])
                             .map((id) => _buildRemovableCategory(
                                 id.toString(), innerBoxBg, glassBorder))
                             .toList(),
@@ -2040,21 +2312,32 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               border: Border.all(color: glassBorder),
             ),
             child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: options.contains(value) ? value : options.first,
-                dropdownColor: Theme.of(context).cardColor,
-                style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600),
-                items: options
-                    .map((o) => DropdownMenuItem(
-                        value: o,
-                        child: Text(o, style: TextStyle(fontSize: 14))))
-                    .toList(),
-                onChanged: (v) => onChanged(v!),
-                isExpanded: true,
-              ),
+              child: Builder(builder: (context) {
+                final displayItems = SafeDropdown.uniqueItems<String>(
+                  options.map(
+                    (option) => DropdownMenuItem<String>(
+                      value: option,
+                      child: Text(option, style: const TextStyle(fontSize: 14)),
+                    ),
+                  ),
+                );
+                final safeValue =
+                    SafeDropdown.value<String>(value, displayItems) ??
+                        SafeDropdown.fallbackValue(displayItems);
+                return DropdownButton<String>(
+                  value: safeValue,
+                  dropdownColor: Theme.of(context).cardColor,
+                  style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600),
+                  items: displayItems,
+                  onChanged: (v) {
+                    if (v != null) onChanged(v);
+                  },
+                  isExpanded: true,
+                );
+              }),
             ),
           ),
         ],
@@ -2064,8 +2347,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
   Widget _buildDatePickerField(String label, dynamic value, Color innerBoxBg,
       Color glassBorder, Function(Timestamp) onSelected) {
-    final DateTime date =
-        (value is Timestamp) ? value.toDate() : DateTime.now();
+    final DateTime date = _safeDate(value) ?? TimeUtils.nowQatar();
     return InkWell(
       onTap: () async {
         final pickedDate = await showDatePicker(
@@ -2077,8 +2359,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           final pickedTime = await showTimePicker(
               context: context, initialTime: TimeOfDay.fromDateTime(date));
           if (pickedTime != null) {
-            final finalDate = DateTime(pickedDate.year, pickedDate.month,
-                pickedDate.day, pickedTime.hour, pickedTime.minute);
+            final finalDate = TimeUtils.restaurantDateTime(
+              pickedDate.year,
+              pickedDate.month,
+              pickedDate.day,
+              pickedTime.hour,
+              pickedTime.minute,
+            );
             onSelected(Timestamp.fromDate(finalDate));
           }
         }
@@ -2095,8 +2382,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   String _formatTs(dynamic ts) {
-    if (ts is Timestamp) {
-      final date = ts.toDate();
+    final date = _safeDate(ts);
+    if (date != null) {
       return '${date.day}/${date.month}/${date.year} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
     }
     return ts?.toString() ?? 'N/A';
@@ -2145,10 +2432,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             icon: Icon(Icons.delete_outline,
                 color: Theme.of(context).hintColor, size: 20),
             onPressed: () {
-              final items = List<String>.from(_selectedPromoData['itemNames'] ??
+              final items = _stringList(_selectedPromoData['itemNames'] ??
                   _selectedPromoData['itemIds'] ??
-                  _selectedPromoData['targetItemIds'] ??
-                  []);
+                  _selectedPromoData['targetItemIds']);
               items.remove(name);
               String field = _selectedPromoData.containsKey('itemNames')
                   ? 'itemNames'
@@ -2217,10 +2503,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
 
     if (result != null && _selectedPromoId != null) {
-      final items = List<String>.from(_selectedPromoData['itemNames'] ??
+      final items = _stringList(_selectedPromoData['itemNames'] ??
           _selectedPromoData['itemIds'] ??
-          _selectedPromoData['targetItemIds'] ??
-          []);
+          _selectedPromoData['targetItemIds']);
       if (!items.contains(result)) {
         items.add(result);
         String field = _selectedPromoData.containsKey('itemNames')
@@ -2322,8 +2607,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
 
     if (result != null && _selectedPromoId != null) {
-      final cats =
-          List<String>.from(_selectedPromoData['targetCategoryIds'] ?? []);
+      final cats = _stringList(_selectedPromoData['targetCategoryIds']);
       if (!cats.contains(result)) {
         cats.add(result);
         _updateProperty('targetCategoryIds', cats);
@@ -2408,6 +2692,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         ElevatedButton(
           onPressed: () async {
             if (_selectedPromoId == null) return;
+            final validationMessage = _validateCampaignInputs();
+            if (validationMessage != null) {
+              _showSnack(validationMessage, isError: true);
+              return;
+            }
 
             final nameField = _selectedCategory == 'coupons' ? 'title' : 'name';
             final Map<String, dynamic> updates = {
@@ -2448,7 +2737,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 'discountType':
                     _selectedPromoData['discountType'] ?? 'percentage',
               if (_selectedCategory == 'sales')
-                'targetType': _targetTypeController.text,
+                'targetType': _selectedPromoData['targetType'] ??
+                    _targetTypeController.text,
               if (_selectedCategory == 'sales')
                 'imageUrl': _imageUrlController.text,
               if (_selectedCategory == 'sales')
@@ -2470,8 +2760,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               if (_selectedCategory == 'coupons')
                 'valid_until': _selectedPromoData['valid_until'] ??
                     _selectedPromoData['endDate'],
-              if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
-                'branchids': _editingBranchIds,
               'branchIds': _editingBranchIds,
               'lastUpdated': FieldValue.serverTimestamp(),
             };
@@ -2488,31 +2776,26 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               }
             }
 
-            setState(() => _isSaving = true);
+            if (mounted) setState(() => _isSaving = true);
             try {
-              String collection = _selectedCategory == 'combos'
-                  ? 'combos'
-                  : (_selectedCategory == 'sales'
-                      ? 'promoSales'
-                      : AppConstants.collectionCoupons);
+              final collection = _collectionForSelectedCategory();
               await FirebaseFirestore.instance
                   .collection(collection)
                   .doc(_selectedPromoId)
                   .update(updates);
 
+              if (!mounted) return;
               setState(() {
                 updates.forEach((key, value) {
                   _selectedPromoData[key] = value;
                 });
               });
 
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                  content: Text('Campaign updates saved successfully')));
+              _showSnack('Campaign updates saved successfully');
             } catch (e) {
-              ScaffoldMessenger.of(context)
-                  .showSnackBar(SnackBar(content: Text('Save failed: $e')));
+              _showSnack('Save failed: $e', isError: true);
             } finally {
-              setState(() => _isSaving = false);
+              if (mounted) setState(() => _isSaving = false);
             }
           },
           style: ElevatedButton.styleFrom(
@@ -2554,8 +2837,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           if (confirm == true) {
             await _updateProperty(field, false);
             setState(() => _selectedPromoId = null);
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text('Campaign archived successfully')));
+            _showSnack('Campaign archived successfully');
           }
         }, primaryColor),
       ],
@@ -2654,7 +2936,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   onSelected: (val) {
                     setState(() {
                       if (val) {
-                        _editingBranchIds.add(id);
+                        if (!_editingBranchIds.contains(id)) {
+                          _editingBranchIds.add(id);
+                        }
                       } else {
                         _editingBranchIds.remove(id);
                       }

@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../../Widgets/BranchFilterService.dart';
 import '../../../services/inventory/purchase_order_service.dart';
 import '../../../Models/inventory/purchase_order.dart';
 import '../../../main.dart';
+import '../../../theme/app_theme_tokens.dart';
 
-class SupplierPurchaseOrdersList extends StatelessWidget {
+class SupplierPurchaseOrdersList extends StatefulWidget {
   final String supplierId;
   final List<String> branchIds;
 
@@ -16,22 +18,62 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
   });
 
   @override
+  State<SupplierPurchaseOrdersList> createState() =>
+      _SupplierPurchaseOrdersListState();
+}
+
+class _SupplierPurchaseOrdersListState
+    extends State<SupplierPurchaseOrdersList> {
+  final ScrollController _scrollController = ScrollController();
+  Stream<List<PurchaseOrder>>? _ordersStream;
+  String _ordersStreamKey = '';
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Stream<List<PurchaseOrder>> _getOrdersStream(PurchaseOrderService service) {
+    final key = '${widget.supplierId}|${_branchScopeKey(widget.branchIds)}';
+    if (_ordersStream == null || _ordersStreamKey != key) {
+      _ordersStreamKey = key;
+      _ordersStream = service.streamPurchaseOrders(
+        widget.branchIds,
+        supplierId: widget.supplierId,
+      );
+    }
+    return _ordersStream!;
+  }
+
+  String _branchScopeKey(List<String> branchIds) {
+    final sorted = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    return sorted.join('|');
+  }
+
+  @override
   Widget build(BuildContext context) {
     final poService = Provider.of<PurchaseOrderService>(context, listen: false);
+    final colors = context.appColors;
     final userScope = context.watch<UserScopeService>();
-    final isAllBranches = branchIds.length >= userScope.branchIds.length && branchIds.length > 1;
+    final branchFilter = context.watch<BranchFilterService>();
+    final isAllBranches =
+        widget.branchIds.length >= userScope.branchIds.length &&
+            widget.branchIds.length > 1;
 
     return StreamBuilder<List<PurchaseOrder>>(
-      stream: poService.streamPurchaseOrders(
-        branchIds,
-        supplierId: supplierId,
-      ),
+      stream: _getOrdersStream(poService),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(
             child: Padding(
               padding: EdgeInsets.all(24.0),
-              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF8AB4F8)),
+              child: CircularProgressIndicator(strokeWidth: 2),
             ),
           );
         }
@@ -40,22 +82,23 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Text('Error loading history: ${snapshot.error}',
-                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+                  style: TextStyle(color: colors.danger, fontSize: 12)),
             ),
           );
         }
         final orders = snapshot.data ?? [];
         if (orders.isEmpty) {
-          return const Center(
+          return Center(
             child: Padding(
-              padding: EdgeInsets.all(32.0),
+              padding: const EdgeInsets.all(32.0),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.receipt_long_outlined, size: 32, color: Colors.grey),
-                  SizedBox(height: 8),
+                  Icon(Icons.receipt_long_outlined,
+                      size: 32, color: colors.textMuted),
+                  const SizedBox(height: 8),
                   Text('No purchase orders found',
-                      style: TextStyle(color: Colors.grey, fontSize: 13)),
+                      style: TextStyle(color: colors.textMuted, fontSize: 13)),
                 ],
               ),
             ),
@@ -63,12 +106,16 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
         }
 
         return Scrollbar(
+          controller: _scrollController,
           thumbVisibility: true,
           child: ListView.separated(
+            controller: _scrollController,
+            primary: false,
             padding: const EdgeInsets.all(12),
             itemCount: orders.length,
             shrinkWrap: true,
-            separatorBuilder: (_, __) => const Divider(height: 16, color: Color(0xFFEEEEEE)),
+            separatorBuilder: (_, __) =>
+                Divider(height: 16, color: colors.border),
             itemBuilder: (context, index) {
               final order = orders[index];
               final poNumber = order.poNumber;
@@ -80,13 +127,14 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
 
               return Row(
                 children: [
-                   Container(
+                  Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.1),
+                      color: statusColor.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: Icon(Icons.description_outlined, size: 16, color: statusColor),
+                    child: Icon(Icons.description_outlined,
+                        size: 16, color: statusColor),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -95,27 +143,39 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
                       children: [
                         Text(
                           poNumber,
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87),
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: colors.textPrimary),
                         ),
                         Text(
                           DateFormat('MMM dd, yyyy • hh:mm a').format(date),
-                          style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                          style:
+                              TextStyle(fontSize: 10, color: colors.textMuted),
                         ),
                         if (isAllBranches && orderBranchIds.isNotEmpty) ...[
                           const SizedBox(height: 4),
                           Wrap(
                             spacing: 4,
-                            children: orderBranchIds.take(2).map((b) => Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: Colors.blue.shade50,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                'Branch $b',
-                                style: TextStyle(fontSize: 8, color: Colors.blue.shade700, fontWeight: FontWeight.bold),
-                              ),
-                            )).toList(),
+                            children: orderBranchIds
+                                .take(2)
+                                .map((b) => Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 4, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            colors.info.withValues(alpha: 0.1),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        branchFilter.getBranchName(b),
+                                        style: TextStyle(
+                                            fontSize: 8,
+                                            color: colors.info,
+                                            fontWeight: FontWeight.bold),
+                                      ),
+                                    ))
+                                .toList(),
                           ),
                         ],
                       ],
@@ -125,16 +185,21 @@ class SupplierPurchaseOrdersList extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        '\$${amount.toStringAsFixed(2)}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87),
+                        'QAR ${amount.toStringAsFixed(2)}',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: colors.textPrimary),
                       ),
                       const SizedBox(height: 4),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: statusColor.withOpacity(0.1),
+                          color: statusColor.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: statusColor.withOpacity(0.3)),
+                          border: Border.all(
+                              color: statusColor.withValues(alpha: 0.3)),
                         ),
                         child: Text(
                           status.toUpperCase(),

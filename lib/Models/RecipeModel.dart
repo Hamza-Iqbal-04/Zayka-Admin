@@ -18,10 +18,10 @@ class RecipeIngredientLine {
 
   factory RecipeIngredientLine.fromMap(Map<String, dynamic> m) {
     return RecipeIngredientLine(
-      ingredientId: m['ingredientId'] as String? ?? '',
-      ingredientName: m['ingredientName'] as String? ?? '',
-      quantity: (m['quantity'] as num?)?.toDouble() ?? 0.0,
-      unit: m['unit'] as String? ?? '',
+      ingredientId: m['ingredientId']?.toString().trim() ?? '',
+      ingredientName: m['ingredientName']?.toString().trim() ?? '',
+      quantity: _safeDouble(m['quantity']),
+      unit: m['unit']?.toString().trim() ?? '',
     );
   }
 
@@ -64,6 +64,7 @@ class RecipeModel {
   final String? linkedMenuItemId; // optional link to a menu_items doc
   final String? linkedMenuItemName; // denormalized for display
   final bool isActive;
+  final bool isGlobal; // ✅ shared across all branches
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -85,35 +86,44 @@ class RecipeModel {
     this.linkedMenuItemId,
     this.linkedMenuItemName,
     required this.isActive,
+    this.isGlobal = false,
     required this.createdAt,
     required this.updatedAt,
   });
 
   factory RecipeModel.fromFirestore(
       DocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data()!;
+    return RecipeModel.fromMap(doc.id, doc.data() ?? {});
+  }
+
+  factory RecipeModel.fromMap(String id, Map<String, dynamic> d) {
     return RecipeModel(
-      id: doc.id,
-      branchIds: List<String>.from(d['branchIds'] as List? ?? []),
+      id: id,
+      branchIds: _stringList(d['branchIds']),
       name: d['name'] as String? ?? '',
       description: d['description'] as String? ?? '',
-      ingredients: (d['ingredients'] as List? ?? [])
-          .map((e) => RecipeIngredientLine.fromMap(e as Map<String, dynamic>))
+      ingredients: (d['ingredients'] is List
+              ? d['ingredients'] as List
+              : const [])
+          .whereType<Map>()
+          .map(
+              (e) => RecipeIngredientLine.fromMap(Map<String, dynamic>.from(e)))
           .toList(),
-      totalCost: (d['totalCost'] as num?)?.toDouble() ?? 0.0,
-      instructions: List<String>.from(d['instructions'] as List? ?? []),
-      prepTimeMinutes: d['prepTimeMinutes'] as int? ?? 0,
+      totalCost: _safeDouble(d['totalCost']),
+      instructions: _stringList(d['instructions']),
+      prepTimeMinutes: _safeInt(d['prepTimeMinutes']) ?? 0,
       yield_: d['yield'] as String? ?? '',
       servingSize: d['servingSize'] as String? ?? '',
       difficultyLevel: d['difficultyLevel'] as String? ?? 'easy',
-      categoryTags: List<String>.from(d['categoryTags'] as List? ?? []),
-      allergenTags: List<String>.from(d['allergenTags'] as List? ?? []),
-      photoUrls: List<String>.from(d['photoUrls'] as List? ?? []),
+      categoryTags: _stringList(d['categoryTags']),
+      allergenTags: _stringList(d['allergenTags']),
+      photoUrls: _stringList(d['photoUrls']),
       linkedMenuItemId: d['linkedMenuItemId'] as String?,
       linkedMenuItemName: d['linkedMenuItemName'] as String?,
       isActive: d['isActive'] as bool? ?? true,
-      createdAt: (d['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      updatedAt: (d['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      isGlobal: d['isGlobal'] as bool? ?? false,
+      createdAt: _safeDate(d['createdAt']) ?? DateTime.now(),
+      updatedAt: _safeDate(d['updatedAt']) ?? DateTime.now(),
     );
   }
 
@@ -134,6 +144,7 @@ class RecipeModel {
         'linkedMenuItemId': linkedMenuItemId,
         'linkedMenuItemName': linkedMenuItemName,
         'isActive': isActive,
+        'isGlobal': isGlobal,
         'createdAt': Timestamp.fromDate(createdAt),
         'updatedAt': Timestamp.fromDate(updatedAt),
       };
@@ -156,6 +167,7 @@ class RecipeModel {
     Object? linkedMenuItemId = _sentinel,
     Object? linkedMenuItemName = _sentinel,
     bool? isActive,
+    bool? isGlobal,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) =>
@@ -181,6 +193,7 @@ class RecipeModel {
             ? this.linkedMenuItemName
             : linkedMenuItemName as String?,
         isActive: isActive ?? this.isActive,
+        isGlobal: isGlobal ?? this.isGlobal,
         createdAt: createdAt ?? this.createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
       );
@@ -205,4 +218,37 @@ class RecipeModel {
     'main',
     'starter',
   ];
+}
+
+double _safeDouble(dynamic value) {
+  if (value is num) return value.toDouble();
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) return parsed;
+  }
+  return 0.0;
+}
+
+int? _safeInt(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
+}
+
+DateTime? _safeDate(dynamic value) {
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String) return DateTime.tryParse(value);
+  return null;
+}
+
+List<String> _stringList(dynamic value) {
+  if (value is Iterable) {
+    return value
+        .map((item) => item.toString().trim())
+        .where((item) => item.isNotEmpty)
+        .toList();
+  }
+  final single = value?.toString().trim() ?? '';
+  return single.isEmpty ? <String>[] : <String>[single];
 }

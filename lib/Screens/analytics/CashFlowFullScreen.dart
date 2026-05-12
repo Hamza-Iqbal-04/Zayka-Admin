@@ -108,7 +108,7 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
     return Scaffold(
       backgroundColor: scaffoldBg,
       appBar: AppBar(
-        title: const Text('Cash Flow Statement',
+        title: const Text('Financial Statements',
             style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: cardBg,
         foregroundColor: appText,
@@ -155,6 +155,16 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
                 final isCompact = constraints.maxWidth < 720;
                 final showBranchFilter =
                     userScope.branchIds.length > 1 || userScope.isSuperAdmin;
+                final branchOptions = <String, String>{
+                  for (final id in userScope.branchIds.toSet())
+                    id: branchFilter.getBranchName(id),
+                  ...branchFilter.branchNames,
+                };
+                final selectedBranchId = branchFilter.selectedBranchId;
+                final safeBranchValue = selectedBranchId != null &&
+                        branchOptions.containsKey(selectedBranchId)
+                    ? selectedBranchId
+                    : BranchFilterService.allBranchesValue;
 
                 Widget branchFilterControl() {
                   return Column(
@@ -175,7 +185,7 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
                         ),
                         child: DropdownButtonHideUnderline(
                           child: DropdownButton<String>(
-                            value: branchFilter.selectedBranchId,
+                            value: safeBranchValue,
                             isExpanded: true,
                             icon: Icon(Icons.arrow_drop_down, color: appText),
                             dropdownColor: cardBg,
@@ -183,7 +193,7 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
                               const DropdownMenuItem(
                                   value: BranchFilterService.allBranchesValue,
                                   child: Text('All Branches')),
-                              ...branchFilter.branchNames.entries.map((e) {
+                              ...branchOptions.entries.map((e) {
                                 return DropdownMenuItem(
                                   value: e.key,
                                   child: Text(e.value,

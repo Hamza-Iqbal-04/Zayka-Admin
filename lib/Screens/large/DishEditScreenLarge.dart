@@ -1,23 +1,24 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart' as intl;
 import 'package:timeago/timeago.dart' as timeago;
 import '../../main.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../management/BranchManagement.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
 
 class DishEditScreenLarge extends StatefulWidget {
@@ -49,9 +50,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       (_isDark ? Colors.white : Colors.grey[600]!);
 
   late RecipeService _recipeService;
-  late IngredientService _ingredientService;
   late InventoryService _inventoryService;
   late MenuItemStockAssessmentService _stockAssessmentService;
+  final ImageUploadService _imageUploadService = ImageUploadService();
+  UploadedImageResult? _uploadedImageResult;
 
   // â”€â”€ Controllers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   late TextEditingController _nameController;
@@ -69,7 +71,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   late bool _isAvailable;
   late bool _isPopular;
   late bool _isOutOfStock;
-  List<String> _branchesToMarkOutOfStock = [];
+  bool _isAutoOutOfStock = false;
+  String? _autoOutOfStockReason;
   late bool _isHealthy;
   late bool _isSpicy;
   late bool _isVeg;
@@ -78,6 +81,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   late List<String> _selectedBranchIds;
   DateTime? _discountExpiryDate;
   bool _isLoading = false;
+
+  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
 
   static const List<int> _prepTimeOptions = [
     5,
@@ -95,25 +100,24 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   ];
 
   static const List<String> _standardUnits = [
-    'Kg',
+    'kg',
     'g',
-    'gms',
-    'L',
+    'l',
     'ml',
-    'Pcs',
-    'Unit',
-    'Tbsp',
-    'Tsp',
-    'Cup',
-    'Bunch',
-    'Pinch',
-    'Box',
-    'Pkt',
-    'Oz',
-    'Lb',
-    'Gal',
-    'Quart',
-    'Pint',
+    'pcs',
+    'unit',
+    'tbsp',
+    'tsp',
+    'cup',
+    'bunch',
+    'pinch',
+    'box',
+    'pkt',
+    'oz',
+    'lb',
+    'gal',
+    'quart',
+    'pint',
   ];
 
   final List<Map<String, dynamic>> _variants = [];
@@ -141,7 +145,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   List<IngredientModel> _allIngredients = [];
   bool _loadingIngredients = true;
   final Map<int, TextEditingController> _ingredientQtyControllers = {};
-  StreamSubscription? _ingredientStreamSub; // ✅ FIX: Track subscription to prevent leak
+  StreamSubscription?
+      _ingredientStreamSub; // ✅ FIX: Track subscription to prevent leak
 
   bool get _isEdit => widget.doc != null;
 
@@ -152,7 +157,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     if (widget.doc == null) return;
     setState(() => _isLoadingSales = true);
     try {
-      final now = DateTime.now();
+      final now = TimeUtils.nowQatar();
       // start of day 6 days ago
       final weekAgoDate = now.subtract(const Duration(days: 6));
       final weekAgo =
@@ -169,11 +174,15 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       for (var doc in snap.docs) {
         final data = doc.data();
         final items = data['items'] as List<dynamic>? ?? [];
-        if (data['timestamp'] == null) continue;
-        final createdAt = (data['timestamp'] as Timestamp).toDate();
-        final daysAgo = now
-            .difference(
-                DateTime(createdAt.year, createdAt.month, createdAt.day))
+        final rawTimestamp = data['timestamp'];
+        final createdAt = rawTimestamp is Timestamp
+            ? TimeUtils.getRestaurantTime(rawTimestamp.toDate())
+            : rawTimestamp is DateTime
+                ? TimeUtils.getRestaurantTime(rawTimestamp)
+                : null;
+        if (createdAt == null) continue;
+        final daysAgo = TimeUtils.startOfRestaurantDay(now)
+            .difference(TimeUtils.startOfRestaurantDay(createdAt))
             .inDays;
 
         if (daysAgo >= 0 && daysAgo < 7) {
@@ -216,7 +225,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _originalData = Map<String, dynamic>.from(data);
 
     _recipeService = RecipeService();
-    _ingredientService = IngredientService();
     _inventoryService = InventoryService();
     _stockAssessmentService = MenuItemStockAssessmentService();
 
@@ -266,12 +274,25 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     });
 
     final userScope = context.read<UserScopeService>();
-    final currentBranch =
-        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
-    final outOfStockBranches =
-        List<String>.from(data['outOfStockBranches'] ?? []);
-    _isOutOfStock =
-        currentBranch.isNotEmpty && outOfStockBranches.contains(currentBranch);
+    final filterService = context.read<BranchFilterService>();
+    final currentBranch = filterService.selectedBranchId ??
+        (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+    _isOutOfStock = currentBranch.isNotEmpty &&
+        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _isAutoOutOfStock = currentBranch.isNotEmpty &&
+        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _autoOutOfStockReason = currentBranch.isNotEmpty
+        ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
+            data,
+            currentBranch,
+          )
+        : null;
 
     // Load existing recipe link
     _linkedRecipeId = data['recipeId'] as String?;
@@ -291,10 +312,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   Future<void> _loadIngredients() async {
     final userScope = context.read<UserScopeService>();
     final branchIds = userScope.branchIds;
-    
+
     // ✅ FIX: Store subscription to cancel in dispose()
     _ingredientStreamSub?.cancel();
-    _ingredientStreamSub = _inventoryService.streamIngredients(branchIds, isSuperAdmin: userScope.isSuperAdmin).listen((snap) {
+    _ingredientStreamSub = _inventoryService
+        .streamIngredients(branchIds, isSuperAdmin: userScope.isSuperAdmin)
+        .listen((snap) {
       if (mounted) {
         setState(() {
           _allIngredients = snap;
@@ -354,11 +377,21 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   void _recalcLiveRecipeCost() {
     double cost = 0.0;
     for (final line in _ingredientLines) {
+      if (line.ingredientId.isEmpty) continue;
       final ingredient =
           _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
-      if (ingredient != null) {
-        cost += ingredient.costPerUnit * line.quantity;
+      if (ingredient == null) continue;
+
+      double qty = line.quantity;
+      // ✅ Unit-aware cost: convert recipe line unit → ingredient's base unit
+      final lineUnit = line.unit.trim();
+      final ingUnit = ingredient.unit.trim();
+      if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
+        final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
+        if (converted == null) continue;
+        qty = converted;
       }
+      cost += ingredient.costPerUnit * qty;
     }
     setState(() {
       _liveRecipeCost = cost;
@@ -366,6 +399,86 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       _foodCostPct =
           (currentPrice > 0 && cost > 0) ? (cost / currentPrice) * 100 : 0.0;
     });
+  }
+
+  IngredientModel? _ingredientForLine(RecipeIngredientLine line) {
+    return _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
+  }
+
+  bool _canConvertRecipeUnit(String fromUnit, String toUnit) {
+    return IngredientService.canConvertUnit(fromUnit, toUnit);
+  }
+
+  String _preferredRecipeUnitForIngredient(
+    IngredientModel ingredient,
+    String currentUnit,
+  ) {
+    final cleanCurrent = currentUnit.trim();
+    if (cleanCurrent.isNotEmpty &&
+        _canConvertRecipeUnit(cleanCurrent, ingredient.unit)) {
+      return cleanCurrent;
+    }
+    return ingredient.unit;
+  }
+
+  double _quantityForUnitChange(
+    RecipeIngredientLine line,
+    String nextUnit,
+    IngredientModel? ingredient,
+  ) {
+    if (line.quantity <= 0) return line.quantity;
+    final previousUnit = line.unit.trim().isNotEmpty
+        ? line.unit.trim()
+        : (ingredient?.unit.trim() ?? '');
+    if (previousUnit.isEmpty || nextUnit.trim().isEmpty) return line.quantity;
+    final converted =
+        IngredientService.convertUnit(line.quantity, previousUnit, nextUnit);
+    return converted ?? line.quantity;
+  }
+
+  String _formatRecipeQuantity(double value) {
+    if (!value.isFinite || value <= 0) return '';
+    final fixed = value.abs() >= 100
+        ? value.toStringAsFixed(2)
+        : value.toStringAsFixed(4);
+    return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  String? _validateRecipeLinesForSave() {
+    for (final line in _ingredientLines) {
+      if (line.ingredientId.trim().isEmpty && line.quantity <= 0) continue;
+      if (line.ingredientId.trim().isEmpty) {
+        return 'Please select an ingredient for every recipe row, or remove the empty row.';
+      }
+      if (line.quantity <= 0) {
+        return 'Please enter a quantity greater than 0 for ${line.ingredientName.isNotEmpty ? line.ingredientName : 'each ingredient'}.';
+      }
+      final ingredient = _ingredientForLine(line);
+      if (ingredient == null) {
+        return '${line.ingredientName.isNotEmpty ? line.ingredientName : 'One ingredient'} is no longer available in inventory. Please reselect it.';
+      }
+      final recipeUnit =
+          line.unit.trim().isNotEmpty ? line.unit.trim() : ingredient.unit;
+      if (!_canConvertRecipeUnit(recipeUnit, ingredient.unit)) {
+        return '${ingredient.name} is stocked in ${ingredient.unit}. $recipeUnit cannot be converted to ${ingredient.unit}. Mass and volume units cannot be mixed unless the ingredient is created with the matching stock unit.';
+      }
+    }
+    return null;
+  }
+
+  List<RecipeIngredientLine> _normalizedRecipeLinesForSave() {
+    return _ingredientLines
+        .where((line) => line.ingredientId.trim().isNotEmpty)
+        .map((line) {
+      final ingredient = _ingredientForLine(line);
+      final rawUnit = line.unit.trim().isNotEmpty
+          ? line.unit.trim()
+          : (ingredient?.unit ?? '');
+      return line.copyWith(
+        ingredientName: ingredient?.name ?? line.ingredientName,
+        unit: rawUnit.isEmpty ? '' : IngredientService.normalizeUnit(rawUnit),
+      );
+    }).toList();
   }
 
   void _applyRecipeLink(Map<String, dynamic> recipe,
@@ -386,7 +499,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
   @override
   void dispose() {
-    _ingredientStreamSub?.cancel(); // ✅ FIX: Cancel ingredient stream to prevent leak
+    _ingredientStreamSub
+        ?.cancel(); // ✅ FIX: Cancel ingredient stream to prevent leak
     _nameController.dispose();
     _nameArController.dispose();
     _descController.dispose();
@@ -501,6 +615,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       branchIdsToSave = [branchId];
     }
 
+    final recipeValidationMessage = _validateRecipeLinesForSave();
+    if (recipeValidationMessage != null) {
+      _showError(recipeValidationMessage);
+      return;
+    }
+
     final canSave = await _confirmInventoryBeforeSave(branchIdsToSave);
     if (!canSave || !mounted) {
       return;
@@ -547,21 +667,25 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           : null,
       'lastUpdated': FieldValue.serverTimestamp(),
       'recipeId': _linkedRecipeId,
-      'prepTimeMinutes':
-          _preparationTime, // Use _preparationTime which might be updated by recipe
+      'prepTimeMinutes': _preparationTime,
       'allergenWarnings': _linkedAllergens,
-      'foodCostPercentage': _foodCostPct > 0 ? _foodCostPct : null,
+      'foodCostPercentage': _ingredientLines.isNotEmpty ? _foodCostPct : null,
+      // ✅ Store dish cost so dashboard & analytics can use it without recipe join
+      'dishCost': _ingredientLines.isNotEmpty ? _liveRecipeCost : null,
     };
+    _applyImageFields(data);
 
     try {
+      final String docId =
+          _isEdit ? widget.doc!.id : _nameController.text.trim();
+
       // â”€â”€ Handle Recipe saving/updating â”€â”€
       String? finalRecipeId = _linkedRecipeId;
       if (_ingredientLines.isNotEmpty ||
           _instructions.any((s) => s.trim().isNotEmpty)) {
         final cleanInstructions =
             _instructions.where((s) => s.trim().isNotEmpty).toList();
-        final cleanIngredients =
-            _ingredientLines.where((l) => l.ingredientId.isNotEmpty).toList();
+        final cleanIngredients = _normalizedRecipeLinesForSave();
 
         if (cleanInstructions.isNotEmpty || cleanIngredients.isNotEmpty) {
           if (finalRecipeId != null) {
@@ -577,9 +701,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                 totalCost: _liveRecipeCost,
                 instructions: cleanInstructions,
                 prepTimeMinutes: _preparationTime,
-                linkedMenuItemId: widget.doc?.id,
+                linkedMenuItemId: docId,
                 linkedMenuItemName: _nameController.text.trim(),
-                updatedAt: DateTime.now(),
+                updatedAt: TimeUtils.nowQatar(),
               );
               await _recipeService.updateRecipe(updatedRecipe);
             }
@@ -601,11 +725,11 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               categoryTags: [],
               allergenTags: [],
               photoUrls: [],
-              linkedMenuItemId: widget.doc?.id,
+              linkedMenuItemId: docId,
               linkedMenuItemName: _nameController.text.trim(),
               isActive: true,
-              createdAt: DateTime.now(),
-              updatedAt: DateTime.now(),
+              createdAt: TimeUtils.nowQatar(),
+              updatedAt: TimeUtils.nowQatar(),
             );
             await _recipeService.addRecipe(newRecipe);
             finalRecipeId = newRecipeId;
@@ -619,37 +743,46 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       // The recipe service updateRecipe/addRecipe already infers allergens
       // For now, we'll stick to the current data map.
 
-      String docId;
       final changedFields = _isEdit ? _getChangedFields() : ['Created'];
 
       if (_isEdit) {
-        docId = widget.doc!.id;
         final filterService = context.read<BranchFilterService>();
-        final List<String> currentContextBranches = filterService.selectedBranchId != null 
-            ? [filterService.selectedBranchId!] 
-            : userScope.branchIds;
+        final List<String> currentContextBranches =
+            filterService.selectedBranchId != null
+                ? [filterService.selectedBranchId!]
+                : userScope.branchIds;
 
         if (currentContextBranches.isNotEmpty) {
-          if (_isOutOfStock) {
-            final targets = _branchesToMarkOutOfStock.isNotEmpty 
-                ? _branchesToMarkOutOfStock 
-                : currentContextBranches;
-            data['outOfStockBranches'] = FieldValue.arrayUnion(targets);
-          } else {
-            data['outOfStockBranches'] = FieldValue.arrayRemove(currentContextBranches);
-          }
+          data.addAll(MenuItemStockAssessmentService.manualOutOfStockUpdate(
+            branchIds: currentContextBranches,
+            isOutOfStock: _isOutOfStock,
+            updatedBy: userScope.userIdentifier,
+          ));
         }
         await db.collection('menu_items').doc(docId).update(data);
       } else {
-        final branchId =
-            userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
-        if (_isOutOfStock && branchId.isNotEmpty) {
-          data['outOfStockBranches'] = [branchId];
-        } else {
-          data['outOfStockBranches'] = [];
-        }
-        docId = _nameController.text.trim();
+        data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(
+          branchIds: branchIdsToSave,
+          isOutOfStock: _isOutOfStock,
+          updatedBy: userScope.userIdentifier,
+        ));
         await db.collection('menu_items').doc(docId).set(data);
+      }
+
+      await _deletePreviousUploadedImageIfReplaced('menu_items/');
+
+      // Auto-link the category to the selected branches
+      if (_selectedCategoryId != null && branchIdsToSave.isNotEmpty) {
+        try {
+          await db
+              .collection('menu_categories')
+              .doc(_selectedCategoryId)
+              .update({
+            'branchIds': FieldValue.arrayUnion(branchIdsToSave),
+          });
+        } catch (e) {
+          debugPrint('Could not auto-link category: $e');
+        }
       }
 
       // Write edit history log
@@ -690,10 +823,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     final userScope = context.read<UserScopeService>();
     final filterService = context.read<BranchFilterService>();
-    
+
     // Determine which branches to validate stock against
-    final branchIdsToCheck = filterService.selectedBranchId != null 
-        ? [filterService.selectedBranchId!] 
+    final branchIdsToCheck = filterService.selectedBranchId != null
+        ? [filterService.selectedBranchId!]
         : userScope.branchIds;
 
     final assessment = _stockAssessmentService.assessDraftMenuItem(
@@ -707,7 +840,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       branchIds: branchIdsToCheck,
     );
 
-    final String branchContext = filterService.selectedBranchId != null 
+    final String branchContext = filterService.selectedBranchId != null
         ? filterService.getBranchName(filterService.selectedBranchId!)
         : 'All Branches';
 
@@ -717,7 +850,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     final hasBlockingIssues = assessment.hasBlockingIssues;
     final hasLowStockIssues = assessment.hasLowStockIssues;
-    
+
     final accentColor = hasBlockingIssues
         ? Colors.red
         : hasLowStockIssues
@@ -783,7 +916,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                 if (hasBlockingIssues && branchIdsToCheck.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(
-                    'If you continue, this item will be marked out of stock for $branchContext.',
+                    'If you continue, POS will block this dish dynamically until the ingredient stock is refilled. This will not create a manual out-of-stock override for $branchContext.',
                     style: TextStyle(
                       fontSize: 12,
                       color: Colors.red.shade700,
@@ -932,7 +1065,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
             ),
             child: Text(
               hasBlockingIssues
-                  ? 'Save & Mark Out of Stock'
+                  ? 'Save Anyway'
                   : hasLowStockIssues
                       ? 'Save Anyway'
                       : 'Save Without Tracking',
@@ -942,30 +1075,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       ),
     );
 
-    if (confirmed == true && hasBlockingIssues && branchIdsToCheck.isNotEmpty) {
-      setState(() {
-        _isOutOfStock = true;
-        _branchesToMarkOutOfStock = branchIdsToCheck;
-      });
-    }
-
     return confirmed == true;
   }
 
   void _showError(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: Colors.red,
-        content: Row(
-          children: [
-            const Icon(Icons.error_outline, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-      ),
-    );
+    showAppErrorDialog(context, Exception(message));
   }
 
   void _showSuccess(String message) {
@@ -984,52 +1099,79 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     );
   }
 
+  void _applyImageFields(Map<String, dynamic> data) {
+    final imageUrl = _imageUrlController.text.trim();
+    if (_uploadedImageResult != null &&
+        imageUrl == _uploadedImageResult!.downloadUrl) {
+      data.addAll({
+        'imageUrl': _uploadedImageResult!.downloadUrl,
+        'imageStoragePath': _uploadedImageResult!.storagePath,
+        'imageContentType': _uploadedImageResult!.contentType,
+        'imageSizeBytes': _uploadedImageResult!.sizeBytes,
+        'imageOriginalSizeBytes': _uploadedImageResult!.originalSizeBytes,
+        'imageOriginalName': _uploadedImageResult!.originalName,
+        'imageCompressed': _uploadedImageResult!.compressed,
+        'imageMetadata': _uploadedImageResult!.toFirestore(),
+        'imageUpdatedAt': FieldValue.serverTimestamp(),
+      });
+      return;
+    }
+
+    final originalImageUrl = (_originalData['imageUrl'] ?? '').toString();
+    if (imageUrl.isEmpty || imageUrl != originalImageUrl) {
+      data.addAll({
+        'imageStoragePath': null,
+        'imageContentType': null,
+        'imageSizeBytes': null,
+        'imageOriginalSizeBytes': null,
+        'imageOriginalName': null,
+        'imageCompressed': null,
+        'imageMetadata': null,
+        'imageUpdatedAt':
+            imageUrl.isEmpty ? null : FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  Future<void> _deletePreviousUploadedImageIfReplaced(
+    String expectedPrefix,
+  ) async {
+    final uploaded = _uploadedImageResult;
+    if (uploaded == null) return;
+    final oldPath = (_originalData['imageStoragePath'] ?? '').toString().trim();
+    if (oldPath.isEmpty ||
+        oldPath == uploaded.storagePath ||
+        !oldPath.startsWith(expectedPrefix)) {
+      return;
+    }
+    await _imageUploadService.deleteImageByPath(oldPath);
+  }
+
   // â”€â”€ Image upload â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   Future<void> _uploadMenuImage() async {
-    try {
-      final ImagePicker picker = ImagePicker();
-      final XFile? image = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1200,
-        maxHeight: 1200,
-        imageQuality: 90,
-      );
-      if (image == null) return;
+    final result = await _imageUploadService.pickCompressAndUploadImage(
+      context: context,
+      storageFolder: 'menu_items',
+      filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
+      quality: 82,
+      maxWidth: 1400,
+      maxHeight: 1400,
+      maxFileSizeBytes: 1200 * 1024,
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _uploadedImageResult = result;
+      _imageUrlController.text = result.downloadUrl;
+    });
+    _showSuccess('Image compressed and uploaded successfully!');
+  }
 
-      if (!mounted) return;
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => const AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 16),
-              Text('Uploading image...'),
-            ],
-          ),
-        ),
-      );
-
-      final File imageFile = File(image.path);
-      final String fileName =
-          '${DateTime.now().millisecondsSinceEpoch}_${imageFile.uri.pathSegments.last}';
-      final Reference storageRef =
-          FirebaseStorage.instance.ref().child('menu_items/$fileName');
-      final TaskSnapshot snapshot = await storageRef.putFile(imageFile);
-      final String downloadUrl = await snapshot.ref.getDownloadURL();
-
-      if (mounted) {
-        Navigator.of(context).pop();
-        setState(() => _imageUrlController.text = downloadUrl);
-        _showSuccess('Image uploaded successfully!');
-      }
-    } catch (e) {
-      if (mounted) {
-        Navigator.of(context).pop();
-        _showError('Failed to upload image: $e');
-      }
+  void _handleImageUrlChanged(String value) {
+    if (_uploadedImageResult != null &&
+        value.trim() != _uploadedImageResult!.downloadUrl) {
+      _uploadedImageResult = null;
     }
+    setState(() {});
   }
 
   // â”€â”€ Variant helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1037,7 +1179,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     if (!mounted) return;
     setState(() {
       _variants.add({
-        'id': DateTime.now().millisecondsSinceEpoch.toString(),
+        'id': TimeUtils.nowQatar().millisecondsSinceEpoch.toString(),
         'name': '',
         'variantprice': 0.0,
       });
@@ -1084,7 +1226,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final userScope = context.watch<UserScopeService>();
     final filterService = context.watch<BranchFilterService>();
     final isSuperAdmin = userScope.isSuperAdmin;
-    final branchContext = filterService.selectedBranchId != null 
+    final branchContext = filterService.selectedBranchId != null
         ? filterService.getBranchName(filterService.selectedBranchId!)
         : 'All Branches';
 
@@ -1363,8 +1505,20 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Row(
             children: [
               Expanded(
+                // Prep options are static, but we still guard against old
+                // saved values after option changes.
                 child: DropdownButtonFormField<int>(
-                  value: _preparationTime,
+                  value: SafeDropdown.value(
+                    _preparationTime,
+                    SafeDropdown.uniqueItems(
+                      _prepTimeOptions.map(
+                        (t) => DropdownMenuItem<int>(
+                          value: t,
+                          child: Text('$t mins'),
+                        ),
+                      ),
+                    ),
+                  ),
                   dropdownColor: _surface,
                   style: TextStyle(color: _text),
                   decoration: InputDecoration(
@@ -1373,9 +1527,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     filled: true,
                     fillColor: _fieldSurface,
                   ),
-                  items: _prepTimeOptions.map((t) {
-                    return DropdownMenuItem(value: t, child: Text('$t mins'));
-                  }).toList(),
+                  items: SafeDropdown.uniqueItems(
+                    _prepTimeOptions.map(
+                      (t) => DropdownMenuItem<int>(
+                        value: t,
+                        child: Text('$t mins'),
+                      ),
+                    ),
+                  ),
                   onChanged: (v) {
                     if (v != null) setState(() => _preparationTime = v);
                   },
@@ -1453,9 +1612,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               final picked = await showDatePicker(
                 context: context,
                 initialDate: _discountExpiryDate ??
-                    DateTime.now().add(const Duration(days: 7)),
-                firstDate: DateTime.now(),
-                lastDate: DateTime.now().add(const Duration(days: 365)),
+                    TimeUtils.nowQatar().add(const Duration(days: 7)),
+                firstDate: TimeUtils.nowQatar(),
+                lastDate: TimeUtils.nowQatar().add(const Duration(days: 365)),
               );
               if (picked != null) {
                 setState(() => _discountExpiryDate = picked);
@@ -1687,6 +1846,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Container(
             height: 180,
             width: double.infinity,
+            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               color: _subtleSurface,
               borderRadius: BorderRadius.circular(10),
@@ -1694,15 +1854,26 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                 color: _border,
                 style: hasImage ? BorderStyle.solid : BorderStyle.none,
               ),
-              image: hasImage
-                  ? DecorationImage(
-                      image: NetworkImage(_imageUrlController.text),
-                      fit: BoxFit.cover,
-                    )
-                  : null,
             ),
             child: hasImage
-                ? null
+                ? Image.network(
+                    _imageUrlController.text,
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) => Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.broken_image_outlined,
+                              size: 34, color: _textMuted),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Image preview unavailable',
+                            style: TextStyle(color: _textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
                 : Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -1728,7 +1899,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                         EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   ),
                   style: const TextStyle(fontSize: 13),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: _handleImageUrlChanged,
                 ),
               ),
               const SizedBox(width: 8),
@@ -1754,7 +1925,17 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   //  AVAILABILITY (right column)
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   Widget _buildAvailabilityCard(String branchContext) {
-    final userScope = context.watch<UserScopeService>();
+    final effectiveOut = _effectiveOutOfStock;
+    final outColor = _isAutoOutOfStock ? Colors.red : Colors.orange;
+    final outSubtitle = _isAutoOutOfStock && _isOutOfStock
+        ? 'Manual override is on, and ingredients are also out for $branchContext'
+        : _isAutoOutOfStock
+            ? (_autoOutOfStockReason?.isNotEmpty == true
+                ? 'Auto: $_autoOutOfStockReason'
+                : 'Auto: ingredient stock is blocking this dish')
+            : _isOutOfStock
+                ? 'Manually hidden from $branchContext'
+                : 'Item is available';
 
     return _card(
       icon: Icons.storefront_rounded,
@@ -1771,20 +1952,18 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             decoration: BoxDecoration(
-              color: _isOutOfStock
-                  ? Colors.orange.withOpacity(_isDark ? 0.16 : 0.08)
+              color: effectiveOut
+                  ? outColor.withOpacity(_isDark ? 0.16 : 0.08)
                   : _subtleSurface,
               borderRadius: BorderRadius.circular(8),
-              border:
-                  Border.all(color: _isOutOfStock ? Colors.orange : _border),
+              border: Border.all(color: effectiveOut ? outColor : _border),
             ),
             child: SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               title: Row(
                 children: [
                   Icon(Icons.inventory_2,
-                      color: _isOutOfStock ? Colors.orange : _textMuted,
-                      size: 20),
+                      color: effectiveOut ? outColor : _textMuted, size: 20),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
@@ -1794,26 +1973,41 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                           'Out of Stock',
                           style: TextStyle(
                             fontWeight: FontWeight.w600,
-                            color: _isOutOfStock ? Colors.orange : _text,
+                            color: effectiveOut ? outColor : _text,
                           ),
                         ),
                         Text(
-                          _isOutOfStock
-                              ? 'Hidden from $branchContext'
-                              : 'Item is available',
+                          outSubtitle,
                           style: TextStyle(
                             fontSize: 12,
-                            color:
-                                _isOutOfStock ? Colors.orange[700] : _textMuted,
+                            color: effectiveOut ? outColor : _textMuted,
                           ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
                   ),
                 ],
               ),
-              value: _isOutOfStock,
-              onChanged: (val) => setState(() => _isOutOfStock = val),
+              value: effectiveOut,
+              onChanged: (val) {
+                if (!val && _isAutoOutOfStock) {
+                  final hadManualOverride = _isOutOfStock;
+                  setState(() => _isOutOfStock = false);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        hadManualOverride
+                            ? 'Manual override removed. This dish will stay out of stock until ingredients are restocked.'
+                            : 'This dish is controlled by ingredient stock. Restock the ingredient to make it available.',
+                      ),
+                    ),
+                  );
+                  return;
+                }
+                setState(() => _isOutOfStock = val);
+              },
               activeColor: _primary,
             ),
           ),
@@ -2266,11 +2460,44 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final parsedValue = double.tryParse(currentText) ?? 0.0;
 
     if (modelValue != parsedValue && !currentText.endsWith('.')) {
-      qtyCtrl.text = modelValue > 0 ? modelValue.toString() : '';
+      qtyCtrl.text = _formatRecipeQuantity(modelValue);
     }
 
     final selectedIngredient =
         _allIngredients.where((i) => i.id == line.ingredientId).firstOrNull;
+    final ingredientItems = SafeDropdown.uniqueItems(
+      _allIngredients.map(
+        (i) => DropdownMenuItem<String>(
+          value: i.id,
+          child: Text(i.name, overflow: TextOverflow.ellipsis),
+        ),
+      ),
+    );
+    final safeIngredientId = SafeDropdown.value(
+      line.ingredientId.isNotEmpty ? line.ingredientId : null,
+      ingredientItems,
+    );
+    final unitItems = SafeDropdown.uniqueItems(
+      _standardUnits.map(
+        (u) => DropdownMenuItem<String>(
+          value: u,
+          child: Text(u, style: const TextStyle(fontSize: 11)),
+        ),
+      ),
+    );
+    final lineUnit = line.unit.trim();
+    final ingredientUnit = selectedIngredient?.unit.trim() ?? '';
+    final unitToDisplay = lineUnit.isNotEmpty ? lineUnit : ingredientUnit;
+    final String? requestedUnit = unitToDisplay.isEmpty
+        ? null
+        : _standardUnits.where((u) {
+            return IngredientService.unitsAreEquivalent(u, unitToDisplay);
+          }).firstOrNull;
+    final safeUnit = SafeDropdown.value(
+      requestedUnit,
+      unitItems,
+      fallback: SafeDropdown.fallbackValue(unitItems),
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -2298,7 +2525,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           Expanded(
             flex: 3,
             child: DropdownButtonFormField<String>(
-              value: line.ingredientId.isNotEmpty ? line.ingredientId : null,
+              value: safeIngredientId,
               hint: const Text('Select Ingredient',
                   style: TextStyle(fontSize: 13)),
               isExpanded: true,
@@ -2311,23 +2538,26 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                 isDense: true,
               ),
-              items: _allIngredients
-                  .map((i) => DropdownMenuItem(
-                        value: i.id,
-                        child: Text(i.name, overflow: TextOverflow.ellipsis),
-                      ))
-                  .toList(),
+              items: ingredientItems,
               onChanged: (newId) {
                 if (newId == null) return;
                 final ing =
                     _allIngredients.where((i) => i.id == newId).firstOrNull;
                 if (ing == null) return;
+                final nextUnit = _preferredRecipeUnitForIngredient(
+                  ing,
+                  line.unit,
+                );
+                final nextQty =
+                    _quantityForUnitChange(line, nextUnit, selectedIngredient);
                 setState(() {
                   _ingredientLines[idx] = line.copyWith(
                     ingredientId: newId,
                     ingredientName: ing.name,
-                    unit: ing.unit,
+                    quantity: nextQty,
+                    unit: nextUnit,
                   );
+                  qtyCtrl.text = _formatRecipeQuantity(nextQty);
                   _recalcLiveRecipeCost();
                 });
               },
@@ -2365,9 +2595,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           SizedBox(
             width: 90,
             child: DropdownButtonFormField<String>(
-              value: _standardUnits.any((u) => u.toLowerCase() == line.unit.toLowerCase())
-                  ? _standardUnits.firstWhere((u) => u.toLowerCase() == line.unit.toLowerCase())
-                  : (line.unit.isEmpty ? _standardUnits[5] : null), // Default to Pcs if empty
+              value: safeUnit,
               dropdownColor: _surface,
               style: TextStyle(fontSize: 12, color: _text),
               decoration: InputDecoration(
@@ -2378,16 +2606,23 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                 isDense: true,
               ),
-              items: _standardUnits
-                  .map((u) => DropdownMenuItem(
-                        value: u,
-                        child: Text(u, style: const TextStyle(fontSize: 11)),
-                      ))
-                  .toList(),
+              items: unitItems,
               onChanged: (v) {
                 if (v == null) return;
+                if (selectedIngredient != null &&
+                    !_canConvertRecipeUnit(v, selectedIngredient.unit)) {
+                  _showError(
+                    '${selectedIngredient.name} is stocked in ${selectedIngredient.unit}. $v cannot be used for this recipe line because mass and volume cannot be converted safely.',
+                  );
+                  return;
+                }
+                final nextQty =
+                    _quantityForUnitChange(line, v, selectedIngredient);
                 setState(() {
-                  _ingredientLines[idx] = line.copyWith(unit: v);
+                  _ingredientLines[idx] =
+                      line.copyWith(unit: v, quantity: nextQty);
+                  qtyCtrl.text = _formatRecipeQuantity(nextQty);
+                  _recalcLiveRecipeCost();
                 });
               },
             ),
@@ -2676,8 +2911,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       linkedMenuItemId: widget.doc?.id,
       linkedMenuItemName: dishName,
       isActive: true,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
+      createdAt: TimeUtils.nowQatar(),
+      updatedAt: TimeUtils.nowQatar(),
     );
 
     try {
@@ -2995,6 +3230,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final List<Map<String, dynamic>> forecastRows = [];
 
     if (hasRecipe && _allIngredients.isNotEmpty) {
+      final forecastBranchIds = branchIds.isNotEmpty ? branchIds : <String>[];
       for (final line in _ingredientLines) {
         if (line.ingredientId.isEmpty || line.quantity <= 0) continue;
         final ingredient =
@@ -3002,6 +3238,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         if (ingredient == null) continue;
 
         double recipeQty = line.quantity;
+        var unitMismatch = false;
         // Convert units if needed
         if (line.unit.isNotEmpty &&
             ingredient.unit.isNotEmpty &&
@@ -3010,18 +3247,20 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               recipeQty, line.unit, ingredient.unit);
           if (converted != null) {
             recipeQty = converted;
+          } else {
+            unitMismatch = true;
           }
         }
 
-        final int possible = recipeQty > 0
-            ? (ingredient.getStock(
-                        branchIds.isNotEmpty ? branchIds.first : "default") /
-                    recipeQty)
-                .floor()
-            : 0;
+        final stock = ingredient.getAvailableForBranches(forecastBranchIds);
+        final int possible =
+            !unitMismatch && recipeQty > 0 ? (stock / recipeQty).floor() : 0;
         String status;
         Color statusColor;
-        if (possible <= 0) {
+        if (unitMismatch) {
+          status = 'Unit mismatch';
+          statusColor = Colors.red;
+        } else if (possible <= 0) {
           status = 'Out';
           statusColor = Colors.red;
         } else if (possible <= 5) {
@@ -3034,8 +3273,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
         forecastRows.add({
           'name': ingredient.name,
-          'stock': ingredient
-              .getStock(branchIds.isNotEmpty ? branchIds.first : "default"),
+          'stock': stock,
           'unit': ingredient.unit,
           'possible': possible,
           'status': status,
@@ -3044,7 +3282,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
         if (maxServings == null || possible < maxServings) {
           maxServings = possible;
-          bottleneckName = ingredient.name;
+          bottleneckName = unitMismatch
+              ? '${ingredient.name} (${line.unit} cannot convert to ${ingredient.unit})'
+              : ingredient.name;
         }
       }
     }
@@ -3179,7 +3419,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   Widget _buildWeeklySalesCard() {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final dayLabels = List.generate(7, (i) {
       final d = now.subtract(Duration(days: 6 - i));
       const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];

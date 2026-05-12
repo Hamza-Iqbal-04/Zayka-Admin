@@ -21,14 +21,16 @@ class BranchFilterSelector extends StatelessWidget {
     final branchFilter = context.watch<BranchFilterService>();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final primaryColor = color ?? (isDark ? theme.colorScheme.primary : theme.primaryColor);
+    final primaryColor =
+        color ?? (isDark ? theme.colorScheme.primary : theme.primaryColor);
 
-    final showSelector = userScope.isSuperAdmin && userScope.branchIds.length > 1;
+    final branchIds = userScope.branchIds.toSet().toList();
+    final showSelector = branchIds.length > 1;
 
     if (!showSelector) return const SizedBox.shrink();
 
     // Ensure branch names are loaded
-    branchFilter.loadBranchNames(userScope.branchIds);
+    branchFilter.loadBranchNames(branchIds);
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 4),
@@ -56,7 +58,8 @@ class BranchFilterSelector extends StatelessWidget {
                   child: Text(
                     branchFilter.selectedBranchId == null
                         ? 'All Branches'
-                        : branchFilter.getBranchName(branchFilter.selectedBranchId!),
+                        : branchFilter
+                            .getBranchName(branchFilter.selectedBranchId!),
                     style: TextStyle(
                       color: primaryColor,
                       fontWeight: FontWeight.bold,
@@ -86,12 +89,13 @@ class BranchFilterSelector extends StatelessWidget {
                       : theme.hintColor,
                 ),
                 const SizedBox(width: 10),
-                const Text('All Branches', style: TextStyle(fontWeight: FontWeight.w500)),
+                const Text('All Branches',
+                    style: TextStyle(fontWeight: FontWeight.w500)),
               ],
             ),
           ),
           const PopupMenuDivider(),
-          ...userScope.branchIds.map((branchId) => PopupMenuItem<String>(
+          ...branchIds.map((branchId) => PopupMenuItem<String>(
                 value: branchId,
                 child: Row(
                   children: [

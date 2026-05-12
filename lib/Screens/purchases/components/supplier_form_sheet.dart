@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../Models/inventory/supplier.dart';
 import '../../../Models/IngredientModel.dart';
+import '../../../Widgets/AppErrorDialog.dart';
 import '../../../services/ingredients/ingredient_service.dart';
 import '../../../services/inventory/purchase_order_service.dart';
 import 'package:provider/provider.dart';
@@ -29,7 +30,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
   late TextEditingController _emailCtrl;
   late TextEditingController _addressCtrl;
   late TextEditingController _notesCtrl;
-  
+
   late List<String> _selectedCategories;
   late String _paymentTerms;
   late bool _isActive;
@@ -51,13 +52,13 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
     _emailCtrl = TextEditingController(text: s?.email ?? '');
     _addressCtrl = TextEditingController(text: s?.address ?? '');
     _notesCtrl = TextEditingController(text: s?.notes ?? '');
-    
+
     _selectedCategories = List<String>.from(s?.supplierCategories ?? []);
     _paymentTerms = s?.paymentTerms ?? 'Net 30';
     _isActive = s?.isActive ?? true;
     _rating = s?.rating ?? 0;
     _selectedIngredientIds = List<String>.from(s?.ingredientIds ?? []);
-    
+
     _fetchIngredients();
   }
 
@@ -94,7 +95,8 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
 
     setState(() => _isSaving = true);
     try {
-      final poService = Provider.of<PurchaseOrderService>(context, listen: false);
+      final poService =
+          Provider.of<PurchaseOrderService>(context, listen: false);
       final supplier = Supplier(
         id: widget.existingSupplier?.id ?? '',
         companyName: _companyCtrl.text.trim(),
@@ -115,9 +117,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error saving supplier: $e'), backgroundColor: Colors.red),
-        );
+        showAppErrorDialog(context, Exception('Error saving supplier: $e'));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -135,10 +135,12 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
         top: 24,
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
       ),
-        decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       child: Form(
         key: _formKey,
         child: SingleChildScrollView(
@@ -217,33 +219,41 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: widget.availableCategories.map((cat) {
-                  final isSelected = _selectedCategories.contains(cat);
-                  return FilterChip(
-                    label: Text(cat),
-                    selected: isSelected,
-                    onSelected: (selected) {
-                      setState(() {
-                        if (selected) {
-                          _selectedCategories.add(cat);
-                        } else {
-                          _selectedCategories.remove(cat);
-                        }
-                      });
-                    },
-                    selectedColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
-                    checkmarkColor: Theme.of(context).colorScheme.primary,
-                    labelStyle: TextStyle(
-                      color: isSelected ? Theme.of(context).colorScheme.primary : Colors.grey.shade700,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      fontSize: 13,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(color: isSelected ? Theme.of(context).colorScheme.primary : Colors.grey.shade300),
-                    ),
-                  );
-                }).toList().cast<Widget>(),
+                children: widget.availableCategories
+                    .map((cat) {
+                      final isSelected = _selectedCategories.contains(cat);
+                      return FilterChip(
+                        label: Text(cat),
+                        selected: isSelected,
+                        onSelected: (selected) {
+                          setState(() {
+                            if (selected) {
+                              _selectedCategories.add(cat);
+                            } else {
+                              _selectedCategories.remove(cat);
+                            }
+                          });
+                        },
+                        selectedColor: Theme.of(context).colorScheme.primary,
+                        checkmarkColor: Colors.white,
+                        labelStyle: TextStyle(
+                          color:
+                              isSelected ? Colors.white : Colors.grey.shade700,
+                          fontWeight:
+                              isSelected ? FontWeight.bold : FontWeight.normal,
+                          fontSize: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                              color: isSelected
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Colors.grey.shade300),
+                        ),
+                      );
+                    })
+                    .toList()
+                    .cast<Widget>(),
               ),
               const SizedBox(height: 24),
               _buildIngredientSelector(),
@@ -251,7 +261,10 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
               Row(
                 children: [
                   Text('Rating',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Theme.of(context).primaryColor)),
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: Theme.of(context).primaryColor)),
                   const SizedBox(width: 16),
                   Wrap(
                     children: List.generate(5, (i) {
@@ -279,8 +292,10 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
               const SizedBox(height: 16),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Account Status', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(_isActive ? 'Supplier is active' : 'Supplier is inactive'),
+                title: const Text('Account Status',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(
+                    _isActive ? 'Supplier is active' : 'Supplier is inactive'),
                 value: _isActive,
                 onChanged: (val) => setState(() => _isActive = val),
                 activeColor: Theme.of(context).colorScheme.primary,
@@ -294,13 +309,15 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Theme.of(context).colorScheme.primary,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                     elevation: 0,
                   ),
                   child: _isSaving
                       ? const CircularProgressIndicator(color: Colors.white)
                       : Text(isEdit ? 'Update Supplier' : 'Create Supplier',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold)),
                 ),
               ),
             ],
@@ -337,10 +354,13 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Theme.of(context).primaryColor, width: 1.5),
+          borderSide:
+              BorderSide(color: Theme.of(context).primaryColor, width: 1.5),
         ),
       ),
-      validator: required ? (v) => (v == null || v.isEmpty) ? 'This field is required' : null : null,
+      validator: required
+          ? (v) => (v == null || v.isEmpty) ? 'This field is required' : null
+          : null,
     );
   }
 
@@ -349,27 +369,32 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Payment Terms', style: TextStyle(fontWeight: FontWeight.bold)),
+        const Text('Payment Terms',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Wrap(
           spacing: 12,
-          children: terms.map((t) {
-            final isSelected = _paymentTerms == t;
-            return ChoiceChip(
-              label: Text(t),
-              selected: isSelected,
-              onSelected: (selected) {
-                if (selected) setState(() => _paymentTerms = t);
-              },
-              selectedColor: Theme.of(context).colorScheme.primary.withOpacity(0.2),
-              labelStyle: TextStyle(
-                color: isSelected
-                    ? Theme.of(context).primaryColor
-                    : Theme.of(context).textTheme.bodyLarge?.color,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-              ),
-            );
-          }).toList().cast<Widget>(),
+          children: terms
+              .map((t) {
+                final isSelected = _paymentTerms == t;
+                return ChoiceChip(
+                  label: Text(t),
+                  selected: isSelected,
+                  onSelected: (selected) {
+                    if (selected) setState(() => _paymentTerms = t);
+                  },
+                  selectedColor: Theme.of(context).colorScheme.primary,
+                  labelStyle: TextStyle(
+                    color: isSelected
+                        ? Colors.white
+                        : Theme.of(context).textTheme.bodyLarge?.color,
+                    fontWeight:
+                        isSelected ? FontWeight.bold : FontWeight.normal,
+                  ),
+                );
+              })
+              .toList()
+              .cast<Widget>(),
         ),
       ],
     );
@@ -393,18 +418,21 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
             spacing: 8,
             runSpacing: 8,
             children: _selectedIngredientIds.map((id) {
-              final ing = _allIngredients.cast<IngredientModel?>().firstWhere(
-                  (i) => i?.id == id,
-                  orElse: () => null);
+              final ing = _allIngredients
+                  .cast<IngredientModel?>()
+                  .firstWhere((i) => i?.id == id, orElse: () => null);
               final name = ing?.name ?? 'Unknown ($id)';
               return InputChip(
                 label: Text(name),
                 onDeleted: () {
                   setState(() => _selectedIngredientIds.remove(id));
                 },
-                backgroundColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                backgroundColor:
+                    Theme.of(context).colorScheme.primary.withOpacity(0.1),
                 labelStyle: TextStyle(
-                    color: Theme.of(context).colorScheme.primary, fontSize: 13, fontWeight: FontWeight.bold),
+                    color: Theme.of(context).colorScheme.primary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold),
                 deleteIconColor: Theme.of(context).colorScheme.primary,
               );
             }).toList(),
@@ -417,7 +445,9 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
               return const Iterable<IngredientModel>.empty();
             }
             return _allIngredients.where((i) {
-              return i.name.toLowerCase().contains(textEditingValue.text.toLowerCase()) &&
+              return i.name
+                      .toLowerCase()
+                      .contains(textEditingValue.text.toLowerCase()) &&
                   !_selectedIngredientIds.contains(i.id);
             });
           },
@@ -429,14 +459,16 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
             });
             _autoCompleteCtrl?.clear();
           },
-          fieldViewBuilder: (context, textEditingController, focusNode, onFieldSubmitted) {
+          fieldViewBuilder:
+              (context, textEditingController, focusNode, onFieldSubmitted) {
             _autoCompleteCtrl = textEditingController;
             return TextField(
               controller: textEditingController,
               focusNode: focusNode,
               decoration: InputDecoration(
                 hintText: 'Search & assign ingredient...',
-                prefixIcon: const Icon(Icons.add_shopping_cart, size: 20, color: Colors.grey),
+                prefixIcon: const Icon(Icons.add_shopping_cart,
+                    size: 20, color: Colors.grey),
                 filled: true,
                 fillColor: Colors.grey.shade50,
                 border: OutlineInputBorder(
@@ -449,7 +481,8 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Theme.of(context).primaryColor, width: 1.5),
+                  borderSide: BorderSide(
+                      color: Theme.of(context).primaryColor, width: 1.5),
                 ),
                 contentPadding: const EdgeInsets.symmetric(vertical: 12),
               ),
