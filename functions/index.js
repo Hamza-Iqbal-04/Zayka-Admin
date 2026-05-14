@@ -12,7 +12,6 @@ const {
     evaluateBranchSchedule,
 } = require("./scheduleUtils");
 const {
-    RAFEEQ_CLIENT_ID,
     RAFEEQ_CLIENT_SECRET,
     RAFEEQ_QA_BASE_URL,
     RafeeqApiError,
@@ -1311,7 +1310,7 @@ exports.attachAggregatorMetadataOnCreate = onDocumentCreated(
 exports.rafeeqIntegrationHealthCheck = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         try {
@@ -1495,7 +1494,10 @@ function extractRafeeqExternalOrderId(response) {
     ];
     for (const candidate of candidates) {
         const clean = cleanRafeeqString(candidate);
-        if (clean) return clean;
+        if (clean) {
+            const numeric = Number(clean);
+            return Number.isSafeInteger(numeric) ? numeric : clean;
+        }
     }
     return "";
 }
@@ -1850,7 +1852,7 @@ async function syncRafeeqDeliveryForOrder({
 exports.rafeeqCreateDelivery = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         const orderId = cleanRafeeqString(request.data?.orderId);
@@ -1880,7 +1882,7 @@ exports.rafeeqCreateDelivery = onCall(
 exports.rafeeqSyncDeliveryStatus = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         const orderId = cleanRafeeqString(request.data?.orderId);
@@ -1911,7 +1913,7 @@ exports.rafeeqSyncDeliveryStatus = onCall(
 exports.rafeeqCancelDelivery = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         const orderId = cleanRafeeqString(request.data?.orderId);
@@ -2017,11 +2019,21 @@ exports.rafeeqWebhook = onRequest({ region: GCP_LOCATION }, async (req, res) => 
             return;
         }
 
-        const snapshot = await db.collection("Orders")
-            .where("externalDelivery.provider", "==", "rafeeq")
-            .where("externalDelivery.externalOrderId", "==", externalOrderId)
-            .limit(1)
-            .get();
+        const externalOrderIdCandidates = [externalOrderId];
+        const numericExternalOrderId = Number(externalOrderId);
+        if (Number.isSafeInteger(numericExternalOrderId)) {
+            externalOrderIdCandidates.push(numericExternalOrderId);
+        }
+
+        let snapshot = null;
+        for (const candidate of externalOrderIdCandidates) {
+            snapshot = await db.collection("Orders")
+                .where("externalDelivery.provider", "==", "rafeeq")
+                .where("externalDelivery.externalOrderId", "==", candidate)
+                .limit(1)
+                .get();
+            if (!snapshot.empty) break;
+        }
         if (snapshot.empty) {
             logger.warn(`[Rafeeq] Webhook order not found for external id ${externalOrderId}`);
             res.status(202).json({ ok: true, ignored: "order_not_found" });
@@ -2058,7 +2070,7 @@ exports.rafeeqActiveDeliverySync = onSchedule(
         region: GCP_LOCATION,
         schedule: "every 5 minutes",
         timeZone: "Asia/Qatar",
-        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_SECRET],
     },
     async () => {
         const snapshot = await db.collection("Orders")
@@ -2085,7 +2097,7 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
     {
         document: "Orders/{orderId}",
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_SECRET],
     },
     async (event) => {
         const beforeData = event.data?.before?.data() || {};

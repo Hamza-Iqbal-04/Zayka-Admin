@@ -4,8 +4,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+    RAFEEQ_CLIENT_ID,
     RAFEEQ_QA_BASE_URL,
     createRafeeqClient,
+    loadRafeeqCredentials,
     normalizeBaseUrl,
 } = require("./rafeeqClient");
 
@@ -17,7 +19,12 @@ test("normalizeBaseUrl keeps QA integration pinned to Rafeeq QA URL", () => {
     );
 });
 
-test("createRafeeqClient sends Rafeeq auth headers without exposing credentials", async () => {
+test("loadRafeeqCredentials uses the fixed Rafeeq client id", () => {
+    const credentials = loadRafeeqCredentials();
+    assert.equal(credentials.clientId, RAFEEQ_CLIENT_ID);
+});
+
+test("createRafeeqClient sends Rafeeq auth headers without bearer tokens", async () => {
     const calls = [];
     const client = createRafeeqClient({
         baseUrl: RAFEEQ_QA_BASE_URL,
@@ -41,4 +48,6 @@ test("createRafeeqClient sends Rafeeq auth headers without exposing credentials"
     assert.equal(calls[0].url, `${RAFEEQ_QA_BASE_URL}/api/v1/orders/`);
     assert.equal(calls[0].options.headers.r_client_id, "client-id");
     assert.equal(calls[0].options.headers.r_client_secret, "client-secret");
+    assert.equal(calls[0].options.headers.Authorization, undefined);
+    assert.equal(calls[0].options.headers.authorization, undefined);
 });
