@@ -10,7 +10,9 @@ import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
@@ -544,19 +546,15 @@ class _RecipeCard extends StatelessWidget {
   Widget _buildThumbnail(BuildContext context, RecipeModel r) {
     final url = r.photoUrls.firstOrNull;
     final primary = Theme.of(context).colorScheme.primary;
-    return Container(
+    return AppCachedImage(
+      imageUrl: url,
       width: 60,
       height: 60,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        color: primary.withValues(alpha: 0.08),
-        image: url != null
-            ? DecorationImage(image: NetworkImage(url), fit: BoxFit.cover)
-            : null,
-      ),
-      child: url == null
-          ? Icon(Icons.menu_book_outlined, color: primary, size: 28)
-          : null,
+      borderRadius: BorderRadius.circular(12),
+      fallbackIcon: Icons.menu_book_outlined,
+      fallbackColor: primary,
+      backgroundColor: primary.withValues(alpha: 0.08),
+      fallbackIconSize: 28,
     );
   }
 
@@ -725,16 +723,17 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
         }
         return;
       }
-      final snap = await FirebaseFirestore.instance
-          .collection('menu_items')
-          .where('branchIds',
-              arrayContainsAny: widget.branchIds.take(10).toList())
-          .orderBy('name')
-          .get();
+      final docs = await InventoryBranchQueryHelper.getBranchDocs(
+        baseQuery: FirebaseFirestore.instance.collection('menu_items'),
+        branchIds: widget.branchIds,
+      );
+      docs.sort((a, b) => (a.data()['name'] ?? '')
+          .toString()
+          .toLowerCase()
+          .compareTo((b.data()['name'] ?? '').toString().toLowerCase()));
       if (mounted) {
         setState(() {
-          _allMenuItems =
-              snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+          _allMenuItems = docs.map((d) => {'id': d.id, ...d.data()}).toList();
           _loadingMenuItems = false;
         });
       }
@@ -1715,6 +1714,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   // ─── PHOTOS ────────────────────────────────────────────────────────────────
 
   Widget _buildPhotoRow() {
+    final colors = context.appColors;
     return SizedBox(
       height: 90,
       child: ListView(
@@ -1757,14 +1757,16 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
           ..._existingPhotoUrls.asMap().entries.map((entry) {
             return Stack(
               children: [
-                Container(
-                  width: 80,
-                  height: 80,
-                  margin: const EdgeInsets.only(right: 10),
-                  decoration: BoxDecoration(
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: AppCachedImage(
+                    imageUrl: entry.value,
+                    width: 80,
+                    height: 80,
                     borderRadius: BorderRadius.circular(12),
-                    image: DecorationImage(
-                        image: NetworkImage(entry.value), fit: BoxFit.cover),
+                    fallbackIcon: Icons.broken_image_outlined,
+                    fallbackColor: colors.textMuted,
+                    backgroundColor: colors.surfaceSubtle,
                   ),
                 ),
                 Positioned(

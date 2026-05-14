@@ -1,16 +1,20 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import '../../../../main.dart';
-import '../../../../constants.dart';
+import '../../main.dart';
+import '../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/AppErrorDialog.dart';
-import '../../../../Widgets/BranchFilterService.dart';
-import '../../../../Widgets/TimeUtils.dart';
-import '../../../../services/pos/pos_service.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../services/pos/pos_service.dart';
+import '../../services/pos/reservation_model.dart';
+import '../../services/pos/reservation_service.dart';
 import '../../services/qr/qr_token_service.dart';
-import '../../../../Widgets/PrintingService.dart';
+import '../../Widgets/PrintingService.dart';
 import '../management/TableDialogHelper.dart';
 import 'TableReservationPanel.dart';
 import 'GenerateQrDialog.dart';
@@ -30,6 +34,10 @@ class DineInFloorPlanPanel extends StatefulWidget {
 
 class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   static final Map<String, String> _floorPreferences = {};
+  final ReservationService _reservationService = ReservationService();
+  String? _lastReservationHoldSyncBranchId;
+  bool _reservationHoldSyncQueued = false;
+  Timer? _reservationHoldTimer;
   String get _selectedFloor {
     final branchId = _currentBranchId;
     return _floorPreferences[branchId] ?? 'All';
@@ -40,6 +48,24 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     if (branchId.isNotEmpty) {
       _floorPreferences[branchId] = value;
     }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _reservationHoldTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (!mounted) return;
+      final branchId = _currentBranchId;
+      if (branchId.isEmpty) return;
+      _lastReservationHoldSyncBranchId = null;
+      _queueReservationHoldSync(branchId);
+    });
+  }
+
+  @override
+  void dispose() {
+    _reservationHoldTimer?.cancel();
+    super.dispose();
   }
 
   String get _currentBranchId {
@@ -81,6 +107,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     final Color cardBg = colors.surface;
     final Color glassBorder = colors.border;
     final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
+    _queueReservationHoldSync(currentBranchId);
 
     return Padding(
         padding: const EdgeInsets.all(24.0),
@@ -147,8 +174,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                             label: const Text('Requests'),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: pendingCount > 0
-                                  ? Colors.red.withOpacity(0.1)
-                                  : Colors.blue.withOpacity(0.1),
+                                  ? Colors.red.withValues(alpha: 0.1)
+                                  : Colors.blue.withValues(alpha: 0.1),
                               foregroundColor:
                                   pendingCount > 0 ? Colors.red : Colors.blue,
                               elevation: 0,
@@ -208,7 +235,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     icon: const Icon(Icons.event_available_rounded, size: 18),
                     label: const Text('Reservations'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: colors.primary.withOpacity(0.1),
+                      backgroundColor: colors.primary.withValues(alpha: 0.1),
                       foregroundColor: colors.primary,
                       elevation: 0,
                       side: BorderSide(color: colors.primary, width: 1),
@@ -300,196 +327,232 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                               .add({'id': doc.id, ...data});
                         }
 
-                        return StreamBuilder(
-                          stream: _getTablesStream(context, effectiveBranchIds),
-                          builder: (context, AsyncSnapshot snapshot) {
-                            if (snapshot.connectionState ==
-                                    ConnectionState.waiting &&
-                                !snapshot.hasData) {
-                              return const Center(
-                                  child: CircularProgressIndicator(
-                                      color: Color(0xFF8AB4F8)));
+                        return StreamBuilder<List<TableReservation>>(
+                          stream: _reservationService
+                              .streamFloorReservations(currentBranchId),
+                          builder: (context, reservationSnapshot) {
+                            final reservationsByTable =
+                                <String, List<TableReservation>>{};
+                            for (final reservation
+                                in reservationSnapshot.data ?? const []) {
+                              if (reservation.tableId.trim().isEmpty) continue;
+                              reservationsByTable
+                                  .putIfAbsent(reservation.tableId, () => [])
+                                  .add(reservation);
                             }
 
-                            if (!snapshot.hasData || snapshot.data == null) {
-                              return _buildEmptyState('No tables configured',
-                                  'Set up tables to start managing dine-in orders');
-                            }
+                            return StreamBuilder(
+                              stream:
+                                  _getTablesStream(context, effectiveBranchIds),
+                              builder: (context, AsyncSnapshot snapshot) {
+                                if (snapshot.connectionState ==
+                                        ConnectionState.waiting &&
+                                    !snapshot.hasData) {
+                                  return const Center(
+                                      child: CircularProgressIndicator(
+                                          color: Color(0xFF8AB4F8)));
+                                }
 
-                            final branchData =
-                                snapshot.data!.data() as Map<String, dynamic>?;
-                            final tables =
-                                (branchData?['Tables'] ?? branchData?['tables'])
+                                if (!snapshot.hasData ||
+                                    snapshot.data == null) {
+                                  return _buildEmptyState(
+                                      'No tables configured',
+                                      'Set up tables to start managing dine-in orders');
+                                }
+
+                                final branchData = snapshot.data!.data()
+                                    as Map<String, dynamic>?;
+                                final tables = (branchData?['Tables'] ??
+                                            branchData?['tables'])
                                         as Map<String, dynamic>? ??
                                     {};
 
-                            if (tables.isEmpty) {
-                              return _buildEmptyState('No tables found',
-                                  'Use the Edit Floor Plan button to add tables');
-                            }
+                                if (tables.isEmpty) {
+                                  return _buildEmptyState('No tables found',
+                                      'Use the Edit Floor Plan button to add tables');
+                                }
 
-                            final tableEntries = tables.entries.toList()
-                              ..sort((a, b) => (a.value['name'] ?? a.key)
-                                  .toString()
-                                  .compareTo(
-                                      (b.value['name'] ?? b.key).toString()));
+                                final tableEntries = tables.entries.toList()
+                                  ..sort((a, b) => (a.value['name'] ?? a.key)
+                                      .toString()
+                                      .compareTo((b.value['name'] ?? b.key)
+                                          .toString()));
 
-                            // Extract unique zones/floors
-                            final zones = <String>{'All'};
-                            for (final entry in tableEntries) {
-                              final zone = (entry.value
-                                          as Map<String, dynamic>)['zone']
-                                      ?.toString() ??
-                                  (entry.value as Map<String, dynamic>)['floor']
-                                      ?.toString() ??
-                                  '';
-                              if (zone.isNotEmpty) zones.add(zone);
-                            }
+                                // Extract unique zones/floors
+                                final zones = <String>{'All'};
+                                for (final entry in tableEntries) {
+                                  final zone = (entry.value
+                                              as Map<String, dynamic>)['zone']
+                                          ?.toString() ??
+                                      (entry.value
+                                              as Map<String, dynamic>)['floor']
+                                          ?.toString() ??
+                                      '';
+                                  if (zone.isNotEmpty) zones.add(zone);
+                                }
 
-                            // Filter by selected floor/zone
-                            final filtered = _selectedFloor == 'All'
-                                ? tableEntries
-                                : tableEntries.where((e) {
-                                    final data =
-                                        e.value as Map<String, dynamic>;
-                                    final zone = data['zone']?.toString() ??
-                                        data['floor']?.toString() ??
-                                        '';
-                                    return zone == _selectedFloor;
-                                  }).toList();
+                                // Filter by selected floor/zone
+                                final filtered = _selectedFloor == 'All'
+                                    ? tableEntries
+                                    : tableEntries.where((e) {
+                                        final data =
+                                            e.value as Map<String, dynamic>;
+                                        final zone = data['zone']?.toString() ??
+                                            data['floor']?.toString() ??
+                                            '';
+                                        return zone == _selectedFloor;
+                                      }).toList();
 
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                // Zone/Floor tabs
-                                if (zones.length > 1)
-                                  SizedBox(
-                                    height: 44,
-                                    child: ListView(
-                                      scrollDirection: Axis.horizontal,
-                                      children: zones.map((zone) {
-                                        final isSelected =
-                                            _selectedFloor == zone;
-                                        return Padding(
-                                          padding:
-                                              const EdgeInsets.only(right: 12),
-                                          child: FilterChip(
-                                            showCheckmark: false,
-                                            label: Text(zone),
-                                            selected: isSelected,
-                                            selectedColor:
-                                                const Color(0xFF8AB4F8),
-                                            backgroundColor: Theme.of(context)
-                                                        .brightness ==
-                                                    Brightness.dark
-                                                ? Colors.white.withOpacity(0.02)
-                                                : Theme.of(context)
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    // Zone/Floor tabs
+                                    if (zones.length > 1)
+                                      SizedBox(
+                                        height: 44,
+                                        child: ListView(
+                                          scrollDirection: Axis.horizontal,
+                                          children: zones.map((zone) {
+                                            final isSelected =
+                                                _selectedFloor == zone;
+                                            return Padding(
+                                              padding: const EdgeInsets.only(
+                                                  right: 12),
+                                              child: FilterChip(
+                                                showCheckmark: false,
+                                                label: Text(zone),
+                                                selected: isSelected,
+                                                selectedColor:
+                                                    const Color(0xFF8AB4F8),
+                                                backgroundColor: Theme.of(
+                                                                context)
                                                             .brightness ==
                                                         Brightness.dark
-                                                    ? const Color(0xFF303134)
-                                                    : Colors.white,
-                                            labelStyle: TextStyle(
-                                              color: isSelected
-                                                  ? Colors.white
-                                                  : Colors.grey[700],
-                                              fontWeight: isSelected
-                                                  ? FontWeight.bold
-                                                  : FontWeight.w500,
-                                              fontSize: 14,
-                                            ),
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 16, vertical: 10),
-                                            onSelected: (_) => setState(
-                                                () => _selectedFloor = zone),
-                                            shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(24),
-                                                side: BorderSide(
+                                                    ? Colors.white
+                                                        .withValues(alpha: 0.02)
+                                                    : Theme.of(context)
+                                                                .brightness ==
+                                                            Brightness.dark
+                                                        ? const Color(
+                                                            0xFF303134)
+                                                        : Colors.white,
+                                                labelStyle: TextStyle(
                                                   color: isSelected
-                                                      ? const Color(0xFF8AB4F8)
-                                                      : Colors.grey[300]!,
-                                                )),
-                                          ),
-                                        );
-                                      }).toList(),
-                                    ),
-                                  ),
-                                if (zones.length > 1)
-                                  const SizedBox(height: 20),
+                                                      ? Colors.white
+                                                      : Colors.grey[700],
+                                                  fontWeight: isSelected
+                                                      ? FontWeight.bold
+                                                      : FontWeight.w500,
+                                                  fontSize: 14,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 16,
+                                                        vertical: 10),
+                                                onSelected: (_) => setState(
+                                                    () =>
+                                                        _selectedFloor = zone),
+                                                shape: RoundedRectangleBorder(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            24),
+                                                    side: BorderSide(
+                                                      color: isSelected
+                                                          ? const Color(
+                                                              0xFF8AB4F8)
+                                                          : Colors.grey[300]!,
+                                                    )),
+                                              ),
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ),
+                                    if (zones.length > 1)
+                                      const SizedBox(height: 20),
 
-                                // Tables grid
-                                Expanded(
-                                  child: GridView.builder(
-                                    gridDelegate:
-                                        const SliverGridDelegateWithMaxCrossAxisExtent(
-                                      maxCrossAxisExtent: 180,
-                                      crossAxisSpacing: 20,
-                                      mainAxisSpacing: 20,
-                                      childAspectRatio: 1.0,
-                                    ),
-                                    itemCount: filtered.length,
-                                    itemBuilder: (context, index) {
-                                      final entry = filtered[index];
-                                      final tableData =
-                                          entry.value as Map<String, dynamic>;
-                                      return _FullScreenFloorPlanTable(
-                                        tableId: entry.key,
-                                        tableData: tableData,
-                                        occupiedTableIds: occupiedTableIds,
-                                        serviceRequests:
-                                            requestsByTable[entry.key] ??
+                                    // Tables grid
+                                    Expanded(
+                                      child: GridView.builder(
+                                        gridDelegate:
+                                            const SliverGridDelegateWithMaxCrossAxisExtent(
+                                          maxCrossAxisExtent: 180,
+                                          crossAxisSpacing: 20,
+                                          mainAxisSpacing: 20,
+                                          childAspectRatio: 1.0,
+                                        ),
+                                        itemCount: filtered.length,
+                                        itemBuilder: (context, index) {
+                                          final entry = filtered[index];
+                                          final tableData = entry.value
+                                              as Map<String, dynamic>;
+                                          return _FullScreenFloorPlanTable(
+                                            tableId: entry.key,
+                                            tableData: tableData,
+                                            occupiedTableIds: occupiedTableIds,
+                                            serviceRequests:
+                                                requestsByTable[entry.key] ??
+                                                    const [],
+                                            reservations: reservationsByTable[
+                                                    entry.key] ??
                                                 const [],
-                                        isEditMode: _isEditMode,
-                                        branchId: currentBranchId,
-                                        onSelect: (tableId, tableName) {
-                                          if (_isEditMode) {
-                                            _showEditTableDialog(
-                                                context,
-                                                currentBranchId,
-                                                tableId,
-                                                tableData,
-                                                tables);
-                                          } else {
-                                            _handleTableSelect(context, tableId,
-                                                tableName, currentBranchId,
-                                                maxSeats:
-                                                    tableData['seats'] != null
+                                            isEditMode: _isEditMode,
+                                            branchId: currentBranchId,
+                                            onSelect: (tableId, tableName) {
+                                              if (_isEditMode) {
+                                                _showEditTableDialog(
+                                                    context,
+                                                    currentBranchId,
+                                                    tableId,
+                                                    tableData,
+                                                    tables);
+                                              } else {
+                                                _handleTableSelect(
+                                                    context,
+                                                    tableId,
+                                                    tableName,
+                                                    currentBranchId,
+                                                    maxSeats: tableData[
+                                                                'seats'] !=
+                                                            null
                                                         ? int.tryParse(
                                                             tableData['seats']
                                                                 .toString())
                                                         : null);
-                                          }
+                                              }
+                                            },
+                                            onOccupiedTap:
+                                                (tableId, tableName) {
+                                              if (_isEditMode) {
+                                                _showEditTableDialog(
+                                                    context,
+                                                    currentBranchId,
+                                                    tableId,
+                                                    tableData,
+                                                    tables);
+                                              } else {
+                                                _handleOccupiedTableTap(
+                                                    context,
+                                                    tableId,
+                                                    tableName,
+                                                    currentBranchId);
+                                              }
+                                            },
+                                            onLongPress: (tableId, tableName) {
+                                              if (!_isEditMode) {
+                                                _showForceClearDialog(
+                                                    context,
+                                                    tableId,
+                                                    tableName,
+                                                    currentBranchId);
+                                              }
+                                            },
+                                          );
                                         },
-                                        onOccupiedTap: (tableId, tableName) {
-                                          if (_isEditMode) {
-                                            _showEditTableDialog(
-                                                context,
-                                                currentBranchId,
-                                                tableId,
-                                                tableData,
-                                                tables);
-                                          } else {
-                                            _handleOccupiedTableTap(
-                                                context,
-                                                tableId,
-                                                tableName,
-                                                currentBranchId);
-                                          }
-                                        },
-                                        onLongPress: (tableId, tableName) {
-                                          if (!_isEditMode) {
-                                            _showForceClearDialog(
-                                                context,
-                                                tableId,
-                                                tableName,
-                                                currentBranchId);
-                                          }
-                                        },
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ],
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
                             );
                           },
                         );
@@ -521,6 +584,25 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
         ],
       ),
     );
+  }
+
+  void _queueReservationHoldSync(String branchId) {
+    if (branchId.isEmpty ||
+        _reservationHoldSyncQueued ||
+        _lastReservationHoldSyncBranchId == branchId) {
+      return;
+    }
+    _reservationHoldSyncQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        await _reservationService.syncReservationHoldsForBranch(branchId);
+        _lastReservationHoldSyncBranchId = branchId;
+      } catch (e) {
+        debugPrint('DineInFloorPlanPanel: reservation hold sync skipped: $e');
+      } finally {
+        _reservationHoldSyncQueued = false;
+      }
+    });
   }
 
   Widget _buildLegendDot(Color color, String label) {
@@ -739,6 +821,21 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                           return const Center(
                               child: CircularProgressIndicator());
                         }
+                        if (snapshot.hasError) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 40),
+                            child: Center(
+                              child: Text(
+                                'Could not load service requests. Please try again.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
                         final docs = snapshot.data?.docs.toList() ?? [];
                         docs.sort((a, b) {
                           final ta = a.data()['createdAt'] as Timestamp?;
@@ -806,151 +903,204 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     final color = _serviceRequestColor(type);
     final userScope = dialogContext.read<UserScopeService>();
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
+    String? busyAction;
+    return StatefulBuilder(
+      builder: (cardContext, setCardState) {
+        Future<void> runAction(
+          String action,
+          Future<void> Function() task,
+        ) async {
+          if (busyAction != null) return;
+          setCardState(() => busyAction = action);
+          try {
+            await task();
+          } catch (e) {
+            if (!cardContext.mounted) return;
+            final message = e is QrRequestAlreadyHandledException
+                ? 'Already handled by ${e.handledBy}.'
+                : 'Could not update request: $e';
+            showAppErrorDialog(cardContext, Exception(message));
+          } finally {
+            if (cardContext.mounted) {
+              setCardState(() => busyAction = null);
+            }
+          }
+        }
+
+        Widget actionIcon(String action, IconData icon, {Color? spinnerColor}) {
+          if (busyAction == action) {
+            return SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  spinnerColor ?? Theme.of(cardContext).colorScheme.primary,
                 ),
-                child: Icon(_serviceRequestIcon(type), color: color, size: 20),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            );
+          }
+          return Icon(icon, size: 18);
+        }
+
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: color.withValues(alpha: 0.22)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child:
+                        Icon(_serviceRequestIcon(type), color: color, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$tableName - ${_serviceRequestLabel(type)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          [
+                            'Created ${_relativeAge(createdAt)}',
+                            if (sessionId.isNotEmpty) 'Session $sessionId',
+                          ].join('  |  '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(color: Colors.grey[600], fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _buildRequestStatusPill(status),
+                ],
+              ),
+              if (message.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(message, style: const TextStyle(fontSize: 13)),
+              ],
+              if (acknowledgedAt != null || resolvedAt != null) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
                   children: [
-                    Text(
-                      '$tableName - ${_serviceRequestLabel(type)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 15,
+                    if (acknowledgedAt != null)
+                      Text(
+                        'Acknowledged ${_relativeAge(acknowledgedAt)} by ${data['acknowledgedBy'] ?? 'staff'}',
+                        style: TextStyle(color: Colors.grey[600], fontSize: 12),
                       ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      [
-                        'Created ${_relativeAge(createdAt)}',
-                        if (sessionId.isNotEmpty) 'Session $sessionId',
-                      ].join('  |  '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: Colors.grey[600], fontSize: 12),
-                    ),
+                    if (resolvedAt != null)
+                      Text(
+                        'Resolved ${_relativeAge(resolvedAt)} by ${data['resolvedBy'] ?? 'staff'}',
+                        style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                      ),
                   ],
                 ),
-              ),
-              _buildRequestStatusPill(status),
-            ],
-          ),
-          if (message.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(message, style: const TextStyle(fontSize: 13)),
-          ],
-          if (acknowledgedAt != null || resolvedAt != null) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 12,
-              runSpacing: 6,
-              children: [
-                if (acknowledgedAt != null)
-                  Text(
-                    'Acknowledged ${_relativeAge(acknowledgedAt)} by ${data['acknowledgedBy'] ?? 'staff'}',
-                    style: TextStyle(color: Colors.grey[600], fontSize: 12),
-                  ),
-                if (resolvedAt != null)
-                  Text(
-                    'Resolved ${_relativeAge(resolvedAt)} by ${data['resolvedBy'] ?? 'staff'}',
-                    style: TextStyle(color: Colors.grey[600], fontSize: 12),
-                  ),
               ],
-            ),
-          ],
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.end,
-            children: [
-              if (status == 'pending')
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    try {
-                      await QrTokenService().acknowledgeServiceRequest(
-                        requestId: requestId,
-                        staffEmail: userScope.userEmail,
-                      );
-                    } catch (e) {
-                      if (dialogContext.mounted) {
-                        showAppErrorDialog(
-                          dialogContext,
-                          Exception('Could not acknowledge request: $e'),
-                        );
-                      }
-                    }
-                  },
-                  icon: const Icon(Icons.visibility_rounded, size: 18),
-                  label: const Text('Acknowledge'),
-                ),
-              ElevatedButton.icon(
-                onPressed: tableId.isEmpty
-                    ? null
-                    : () => _openRequestTable(
-                          dialogContext,
-                          tableId: tableId,
-                          tableName: tableName,
-                        ),
-                icon: Icon(
-                  type == 'request_bill'
-                      ? Icons.payments_rounded
-                      : Icons.table_bar_rounded,
-                  size: 18,
-                ),
-                label:
-                    Text(type == 'request_bill' ? 'Open Bill' : 'Open Table'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: color,
-                  foregroundColor: Colors.white,
-                ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  if (status == 'pending')
+                    OutlinedButton.icon(
+                      onPressed: busyAction == null
+                          ? () => runAction('acknowledge', () async {
+                                await _readActionableServiceRequest(requestId);
+                                await QrTokenService()
+                                    .acknowledgeServiceRequest(
+                                  requestId: requestId,
+                                  staffEmail: userScope.userEmail,
+                                );
+                              })
+                          : null,
+                      icon: actionIcon('acknowledge', Icons.visibility_rounded),
+                      label: const Text('Acknowledge'),
+                    ),
+                  ElevatedButton.icon(
+                    onPressed: tableId.isEmpty || busyAction != null
+                        ? null
+                        : () => runAction('open', () async {
+                              final latest =
+                                  await _readActionableServiceRequest(
+                                requestId,
+                                allowAcknowledged: true,
+                              );
+                              if ((latest['status'] ?? '').toString() ==
+                                  'pending') {
+                                await QrTokenService()
+                                    .acknowledgeServiceRequest(
+                                  requestId: requestId,
+                                  staffEmail: userScope.userEmail,
+                                );
+                              }
+                              if (!dialogContext.mounted) return;
+                              _openRequestTable(
+                                dialogContext,
+                                requestId: requestId,
+                                data: latest,
+                              );
+                            }),
+                    icon: actionIcon(
+                      'open',
+                      type == 'request_bill'
+                          ? Icons.payments_rounded
+                          : Icons.table_bar_rounded,
+                      spinnerColor: Colors.white,
+                    ),
+                    label: Text(
+                        type == 'request_bill' ? 'Open Bill' : 'Open Table'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: color,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                  if (status != 'resolved')
+                    TextButton.icon(
+                      onPressed: busyAction == null
+                          ? () => runAction('resolve', () async {
+                                await _readActionableServiceRequest(
+                                  requestId,
+                                  allowAcknowledged: true,
+                                );
+                                await QrTokenService().resolveServiceRequest(
+                                  requestId: requestId,
+                                  staffEmail: userScope.userEmail,
+                                  resolution: 'resolved_from_floor_plan',
+                                );
+                              })
+                          : null,
+                      icon: actionIcon('resolve', Icons.check_rounded),
+                      label: const Text('Resolve'),
+                    ),
+                ],
               ),
-              if (status != 'resolved')
-                TextButton.icon(
-                  onPressed: () async {
-                    try {
-                      await QrTokenService().resolveServiceRequest(
-                        requestId: requestId,
-                        staffEmail: userScope.userEmail,
-                        resolution: 'resolved_from_floor_plan',
-                      );
-                    } catch (e) {
-                      if (dialogContext.mounted) {
-                        showAppErrorDialog(
-                          dialogContext,
-                          Exception('Could not resolve request: $e'),
-                        );
-                      }
-                    }
-                  },
-                  icon: const Icon(Icons.check_rounded, size: 18),
-                  label: const Text('Resolve'),
-                ),
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -977,29 +1127,91 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     );
   }
 
+  Future<Map<String, dynamic>> _readActionableServiceRequest(
+    String requestId, {
+    bool allowAcknowledged = false,
+  }) async {
+    final snap = await FirebaseFirestore.instance
+        .collection('qr_service_requests')
+        .doc(requestId)
+        .get();
+    if (!snap.exists) throw StateError('Request not found.');
+    final data = snap.data() ?? <String, dynamic>{};
+    final status = (data['status'] ?? '').toString();
+    final isActionable =
+        status == 'pending' || (allowAcknowledged && status == 'acknowledged');
+    if (!isActionable) {
+      throw QrRequestAlreadyHandledException(_handledRequestByLabel(data));
+    }
+    return data;
+  }
+
+  String _handledRequestByLabel(Map<String, dynamic> data) {
+    return [
+      data['handledByName'],
+      data['handledBy'],
+      data['resolvedBy'],
+      data['acknowledgedBy'],
+    ]
+        .map((value) => value?.toString().trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
+  }
+
+  List<String> _serviceRequestBranchIds(Map<String, dynamic> data) {
+    final raw = data['branchIds'];
+    if (raw is Iterable) {
+      final ids = raw
+          .map((branchId) => branchId.toString().trim())
+          .where((branchId) => branchId.isNotEmpty)
+          .toList();
+      if (ids.isNotEmpty) return ids;
+    }
+    return _currentBranchId.trim().isEmpty
+        ? <String>[]
+        : <String>[_currentBranchId.trim()];
+  }
+
   void _openRequestTable(
     BuildContext dialogContext, {
-    required String tableId,
-    required String tableName,
+    required String requestId,
+    required Map<String, dynamic> data,
   }) {
+    final tableId = (data['tableId'] ?? '').toString();
+    final tableName = (data['tableName'] ?? tableId).toString();
+    final branchIds = _serviceRequestBranchIds(data);
+    final isBill = (data['type'] ?? '').toString() == 'request_bill';
+    if (tableId.isEmpty || branchIds.isEmpty) {
+      showAppErrorDialog(
+        dialogContext,
+        Exception('This request is missing table or branch details.'),
+      );
+      return;
+    }
+
     Navigator.pop(dialogContext);
     if (!mounted) return;
-    showDialog<void>(
-      context: context,
-      builder: (tableContext) => TableOrdersDialog(
-        tableId: tableId,
-        tableName: tableName,
-        branchIds: [_currentBranchId],
-        onAddItems: () {
-          final pos = tableContext.read<PosService>();
-          pos.clearCart();
-          pos.loadTableContext(tableId, tableName,
-              branchIds: [_currentBranchId]);
-          Navigator.pop(tableContext);
-          widget.onSwitchToPos();
-        },
-      ),
-    );
+    final rootContext = context;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !rootContext.mounted) return;
+      showDialog<void>(
+        context: rootContext,
+        builder: (tableContext) => TableOrdersDialog(
+          tableId: tableId,
+          tableName: tableName,
+          branchIds: branchIds,
+          initialAction: isBill
+              ? TableOrdersInitialAction.bill
+              : TableOrdersInitialAction.none,
+          sourceRequestId: requestId,
+          onAddItems: () {
+            final pos = rootContext.read<PosService>();
+            pos.clearCart();
+            pos.loadTableContext(tableId, tableName, branchIds: branchIds);
+            widget.onSwitchToPos();
+          },
+        ),
+      );
+    });
   }
 
   IconData _serviceRequestIcon(String type) {
@@ -1115,6 +1327,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final Map<String, dynamic> tableData;
   final Set<String> occupiedTableIds;
   final List<Map<String, dynamic>> serviceRequests;
+  final List<TableReservation> reservations;
   final bool isEditMode;
   final String branchId;
   final void Function(String tableId, String tableName) onSelect;
@@ -1126,6 +1339,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.tableData,
     required this.occupiedTableIds,
     required this.serviceRequests,
+    required this.reservations,
     required this.isEditMode,
     required this.branchId,
     required this.onSelect,
@@ -1144,7 +1358,15 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final String tableStatus =
         (tableData['status'] ?? 'available').toString().toLowerCase();
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
-    final bool isReserved = tableStatus == 'reserved';
+    final activeReservations = reservations
+        .where((reservation) => reservation.isUpcoming)
+        .toList()
+      ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
+    final bool isReservationHold = activeReservations.any(
+      (reservation) =>
+          ReservationService().shouldHoldTable(reservation.dateTime),
+    );
+    final bool isReserved = tableStatus == 'reserved' || isReservationHold;
     final bool isDirty = tableStatus == 'dirty';
     final bool isQrActive = tableData['qrSessionActive'] == true;
     final bool isStaleOccupied =
@@ -1275,6 +1497,15 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             } else if (isAvailable) {
               onSelect(tableId, tableName);
             } else if (isReserved) {
+              final hold = await ReservationService().getCurrentTableHold(
+                branchId: branchId,
+                tableId: tableId,
+              );
+              if (!context.mounted) return;
+              if (hold == null && !isOccupiedByOrder) {
+                onSelect(tableId, tableName);
+                return;
+              }
               final proceed = await showDialog<bool>(
                 context: context,
                 builder: (ctx) => AlertDialog(
@@ -1291,7 +1522,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     ],
                   ),
                   content: Text(
-                      'Table $tableName is currently marked as reserved.\n\nDo you want to use it anyway?',
+                      hold == null
+                          ? 'Table $tableName was marked reserved, but the reservation hold is no longer active.\n\nUse the table now?'
+                          : 'Table $tableName is held for ${hold.customerName} at ${hold.timeDisplay}.\n\nUse it anyway?',
                       style: GoogleFonts.inter()),
                   actions: [
                     TextButton(
@@ -1353,7 +1586,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             ),
             child: Stack(
               children: [
-                if (serviceRequests.isNotEmpty && !isEditMode)
+                if ((serviceRequests.isNotEmpty ||
+                        activeReservations.isNotEmpty) &&
+                    !isEditMode)
                   Positioned(
                     top: 8,
                     left: 8,
@@ -1361,7 +1596,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     child: Wrap(
                       spacing: 4,
                       runSpacing: 4,
-                      children: _buildRequestBadges(),
+                      children: [
+                        ..._buildReservationBadges(activeReservations),
+                        ..._buildRequestBadges(),
+                      ],
                     ),
                   ),
                 if (isEditMode)
@@ -1651,6 +1889,66 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  List<Widget> _buildReservationBadges(List<TableReservation> reservations) {
+    final visible = reservations.take(2).toList();
+    final badges = visible.map((reservation) {
+      final held = ReservationService().shouldHoldTable(reservation.dateTime);
+      final color = held ? Colors.orange.shade700 : Colors.blue.shade600;
+      final label = held ? 'Hold' : reservation.timeDisplay;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.event_available_rounded,
+                size: 11, color: Colors.white),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      );
+    }).toList();
+
+    if (reservations.length > visible.length) {
+      badges.add(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: Colors.blueGrey,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            '+${reservations.length - visible.length}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      );
+    }
+    return badges;
   }
 
   List<Widget> _buildRequestBadges() {

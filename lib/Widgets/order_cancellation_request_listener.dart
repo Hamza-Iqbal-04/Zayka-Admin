@@ -266,6 +266,28 @@ class _OrderCancellationRequestListenerState
     final alert = _queue.removeFirst();
     _queuedRequestKeys.remove(alert.requestKey);
     _seenRequestKeys.add(alert.requestKey);
+
+    final DocumentSnapshot<Map<String, dynamic>> freshSnap;
+    try {
+      freshSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(alert.orderId)
+          .get();
+    } catch (e) {
+      debugPrint('⚠️ Cancellation request refresh failed: $e');
+      _pumpQueue();
+      return;
+    }
+    final freshData = freshSnap.data();
+    if (!freshSnap.exists ||
+        freshData == null ||
+        !PosService.hasPendingCancellationRequest(freshData)) {
+      _showSnackBar(_alreadyHandledMessage(alert, freshData));
+      _pumpQueue();
+      return;
+    }
+    if (!mounted) return;
+
     _isDialogOpen = true;
 
     try {
@@ -301,7 +323,7 @@ class _OrderCancellationRequestListenerState
       _showSnackBar('Cancellation approved. Order ${alert.orderLabel} closed.');
     } catch (e) {
       if (_isAlreadyHandledError(e)) {
-        _showSnackBar('Cancellation request was already handled.');
+        _showSnackBar(await _latestAlreadyHandledMessage(alert));
         return;
       }
       if (mounted) {
@@ -346,7 +368,7 @@ class _OrderCancellationRequestListenerState
       _showSnackBar('Cancellation request rejected for ${alert.orderLabel}.');
     } catch (e) {
       if (_isAlreadyHandledError(e)) {
-        _showSnackBar('Cancellation request was already handled.');
+        _showSnackBar(await _latestAlreadyHandledMessage(alert));
         return;
       }
       if (mounted) {
@@ -378,6 +400,40 @@ class _OrderCancellationRequestListenerState
         message.contains('already cancelled') ||
         message.contains('already completed') ||
         message.contains('already closed');
+  }
+
+  String _alreadyHandledMessage(
+    _CancellationRequestAlert alert,
+    Map<String, dynamic>? data,
+  ) {
+    final nestedRaw = data?['cancellationRequest'];
+    final nested = nestedRaw is Map ? Map<String, dynamic>.from(nestedRaw) : {};
+    final handledBy = [
+      nested['handledByName'],
+      nested['handledBy'],
+      nested['approvedBy'],
+      nested['rejectedBy'],
+      data?['cancellationApprovedBy'],
+      data?['cancellationRejectedBy'],
+      data?['cancelledBy'],
+    ]
+        .map((value) => value?.toString().trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
+    return 'Cancellation request for ${alert.orderLabel} was already handled by $handledBy.';
+  }
+
+  Future<String> _latestAlreadyHandledMessage(
+    _CancellationRequestAlert alert,
+  ) async {
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(alert.orderId)
+          .get();
+      return _alreadyHandledMessage(alert, snap.data());
+    } catch (_) {
+      return 'Cancellation request for ${alert.orderLabel} was already handled by another user.';
+    }
   }
 
   void _cancelSubscriptions() {
@@ -428,6 +484,22 @@ class _CancellationRequestDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(alert.orderId)
+          .snapshots(),
+      builder: (context, snapshot) {
+        final data = snapshot.data?.data();
+        if (data != null && !PosService.hasPendingCancellationRequest(data)) {
+          return _buildHandledDialog(context, data);
+        }
+        return _buildPendingDialog(context);
+      },
+    );
+  }
+
+  Widget _buildPendingDialog(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -521,6 +593,59 @@ class _CancellationRequestDialog extends StatelessWidget {
           ),
           icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
           label: const Text('Approve & Cancel'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHandledDialog(
+    BuildContext context,
+    Map<String, dynamic> data,
+  ) {
+    final theme = Theme.of(context);
+    final nestedRaw = data['cancellationRequest'];
+    final nested = nestedRaw is Map ? Map<String, dynamic>.from(nestedRaw) : {};
+    final handledBy = [
+      nested['handledByName'],
+      nested['handledBy'],
+      nested['approvedBy'],
+      nested['rejectedBy'],
+      data['cancellationApprovedBy'],
+      data['cancellationRejectedBy'],
+      data['cancelledBy'],
+    ]
+        .map((value) => value?.toString().trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
+    final status =
+        PosService.cancellationRequestStatus(data).replaceAll('_', ' ').trim();
+
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      title: Row(
+        children: [
+          Icon(Icons.task_alt_rounded, color: Colors.green.shade600),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Request Already Handled',
+              style: theme.textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 460,
+        child: Text(
+          'Cancellation for ${alert.orderLabel} is already ${status.isEmpty ? 'handled' : status} by $handledBy.',
+          style: theme.textTheme.bodyMedium?.copyWith(height: 1.35),
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_CancellationAlertAction.later),
+          child: const Text('Close'),
         ),
       ],
     );

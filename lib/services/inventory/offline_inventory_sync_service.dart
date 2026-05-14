@@ -280,6 +280,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
           receivedItems: _mapList(payload['receivedItems']),
           fullReceipt: payload['fullReceipt'] == true,
           notes: _optionalStr(payload['notes']),
+          supplierRating: payload['supplierRating'] is Map
+              ? _map(payload['supplierRating'])
+              : null,
         );
         return;
       case 'purchase_order.direct_receive':

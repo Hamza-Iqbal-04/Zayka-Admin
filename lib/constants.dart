@@ -18,6 +18,8 @@ class AppConstants {
   static const String collectionIngredients = 'ingredients';
   static const String collectionRecipes = 'recipes';
   static const String collectionSuppliers = 'suppliers';
+  static const String collectionSupplierItemPrices = 'supplier_item_prices';
+  static const String collectionSupplierRatings = 'supplier_ratings';
   static const String collectionPurchaseOrders = 'purchase_orders';
   static const String collectionWasteEntries = 'waste_entries';
   static const String collectionStockMovements = 'stock_movements';

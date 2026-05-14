@@ -5,6 +5,7 @@ import '../../../Widgets/AppErrorDialog.dart';
 import '../../../services/inventory/purchase_order_service.dart';
 import '../../../theme/app_theme_tokens.dart';
 import 'package:provider/provider.dart';
+import 'supplier_price_list_panel.dart';
 import 'supplier_purchase_orders_list.dart';
 
 class SupplierCard extends StatefulWidget {
@@ -178,8 +179,8 @@ class _SupplierCardState extends State<SupplierCard> {
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   onPressed: () => setState(() => _isExpanded = true),
-                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
-                  label: const Text('View Purchase History'),
+                  icon: const Icon(Icons.price_check_rounded, size: 18),
+                  label: const Text('Price List & History'),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     foregroundColor: primary,
@@ -196,6 +197,14 @@ class _SupplierCardState extends State<SupplierCard> {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Divider(height: 32, color: colors.border),
             ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: SupplierPriceListPanel(
+                supplier: s,
+                branchIds: widget.branchIds,
+              ),
+            ),
+            const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Text(
@@ -226,7 +235,7 @@ class _SupplierCardState extends State<SupplierCard> {
               child: TextButton.icon(
                 onPressed: () => setState(() => _isExpanded = false),
                 icon: const Icon(Icons.keyboard_arrow_up, size: 18),
-                label: const Text('Close History'),
+                label: const Text('Close Details'),
                 style: TextButton.styleFrom(foregroundColor: colors.textMuted),
               ),
             ),
@@ -344,6 +353,12 @@ class _SupplierCardState extends State<SupplierCard> {
 
   Widget _buildMetricsSection(Supplier s) {
     final colors = context.appColors;
+    final ratingText = s.hasReceiptRatings
+        ? '${s.ratingAvg.toStringAsFixed(1)}/5'
+        : 'Not rated';
+    final ratingSubtext = s.hasReceiptRatings
+        ? '${s.ratingCount} receipt${s.ratingCount == 1 ? '' : 's'}'
+        : 'Receipts only';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       margin: const EdgeInsets.symmetric(horizontal: 20),
@@ -368,24 +383,48 @@ class _SupplierCardState extends State<SupplierCard> {
           ),
           Container(width: 1, height: 24, color: colors.border),
           Expanded(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.star, color: colors.warning, size: 16),
-                const SizedBox(width: 4),
-                Text(
-                  s.rating.toString(),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: colors.textPrimary,
-                  ),
-                ),
-              ],
-            ),
+            child: _buildRatingMetric(ratingText, ratingSubtext),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildRatingMetric(String value, String label) {
+    final colors = context.appColors;
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.star_rounded, color: colors.warning, size: 16),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                  color: colors.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label.toUpperCase(),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 9,
+            color: colors.textMuted,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ],
     );
   }
 
@@ -431,10 +470,12 @@ class _SupplierCardState extends State<SupplierCard> {
             )
           : Icon(Icons.more_vert, color: colors.textMuted),
       onSelected: (val) {
+        if (val == 'priceList') setState(() => _isExpanded = true);
         if (val == 'edit') widget.onEdit();
         if (val == 'status') _toggleStatus();
       },
       itemBuilder: (ctx) => [
+        const PopupMenuItem(value: 'priceList', child: Text('Price List')),
         const PopupMenuItem(value: 'edit', child: Text('Edit Profile')),
         PopupMenuItem(
           value: 'status',

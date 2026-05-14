@@ -4,10 +4,12 @@ import 'package:intl/intl.dart' as intl;
 import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/app_form_components.dart';
 import 'BranchManagement.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 
 extension StringExtension on String {
@@ -490,6 +492,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
   late bool _isActive;
   late List<String> _selectedBranchIds;
   bool _isLoading = false;
+  bool _isUploadingImage = false;
   final ImageUploadService _imageUploadService = ImageUploadService();
   UploadedImageResult? _uploadedImageResult;
 
@@ -519,26 +522,36 @@ class _CategoryDialogState extends State<CategoryDialog> {
   }
 
   Future<void> _uploadCategoryImage() async {
-    final result = await _imageUploadService.pickCompressAndUploadImage(
-      context: context,
-      storageFolder: 'menu_categories',
-      filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
-      quality: 80,
-      maxWidth: 1000,
-      maxHeight: 1000,
-      maxFileSizeBytes: 900 * 1024,
-    );
-    if (result == null || !mounted) return;
-    setState(() {
-      _uploadedImageResult = result;
-      _imageUrlController.text = result.downloadUrl;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Image compressed and uploaded successfully!'),
-        backgroundColor: Colors.green,
-      ),
-    );
+    if (_isUploadingImage || _isLoading) return;
+    setState(() => _isUploadingImage = true);
+    try {
+      final result = await _imageUploadService.pickCompressAndUploadImage(
+        context: context,
+        storageFolder: 'menu_categories',
+        filePrefix: _isEdit ? widget.doc!.id : _nameController.text.trim(),
+        quality: 80,
+        maxWidth: 1000,
+        maxHeight: 1000,
+        maxFileSizeBytes: 900 * 1024,
+      );
+      if (result == null || !mounted) return;
+      setState(() {
+        _uploadedImageResult = result;
+        _imageUrlController.text = result.downloadUrl;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Image compressed and uploaded successfully.'),
+          backgroundColor: context.appColors.success,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Image upload failed: $e'));
+      }
+    } finally {
+      if (mounted) setState(() => _isUploadingImage = false);
+    }
   }
 
   void _handleCategoryImageUrlChanged(String value) {
@@ -608,6 +621,12 @@ class _CategoryDialogState extends State<CategoryDialog> {
 
     final String name = _nameController.text.trim();
     final String nameAr = _nameArController.text.trim();
+    final sortOrder = int.tryParse(_sortOrderController.text.trim()) ?? 0;
+    if (sortOrder < 0) {
+      showAppErrorDialog(context, Exception('Sort order cannot be negative.'));
+      setState(() => _isLoading = false);
+      return;
+    }
     List<String> branchIdsToSave;
 
     if (userScope.isSuperAdmin) {
@@ -639,7 +658,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
       'imageUrl': _imageUrlController.text.trim(),
       'isActive': _isActive,
       'branchIds': branchIdsToSave,
-      'sortOrder': int.tryParse(_sortOrderController.text) ?? 0,
+      'sortOrder': sortOrder,
     };
     _applyCategoryImageFields(data);
 
@@ -672,10 +691,15 @@ class _CategoryDialogState extends State<CategoryDialog> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final isSuperAdmin = userScope.isSuperAdmin;
+    final colors = context.appColors;
 
     return Dialog(
       insetPadding: const EdgeInsets.all(20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.border),
+      ),
       child: SingleChildScrollView(
         child: Container(
           padding: const EdgeInsets.all(24),
@@ -686,10 +710,10 @@ class _CategoryDialogState extends State<CategoryDialog> {
             children: [
               Text(
                 _isEdit ? 'Edit Category' : 'Add Category',
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF8AB4F8)),
+                    color: colors.primary),
               ),
               const SizedBox(height: 20),
               Form(
@@ -698,18 +722,25 @@ class _CategoryDialogState extends State<CategoryDialog> {
                   children: [
                     TextFormField(
                       controller: _nameController,
-                      decoration: const InputDecoration(
-                          labelText: 'Category Name *',
-                          border: OutlineInputBorder()),
-                      validator: (val) =>
-                          val!.isEmpty ? 'Name is required' : null,
+                      style: TextStyle(color: colors.textPrimary),
+                      decoration: AppFormStyles.inputDecoration(
+                        context,
+                        label: 'Category Name *',
+                        icon: Icons.label_outline,
+                      ),
+                      validator: (val) => (val == null || val.trim().isEmpty)
+                          ? 'Name is required'
+                          : null,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _nameArController,
-                      decoration: const InputDecoration(
-                          labelText: 'Name (Arabic)',
-                          border: OutlineInputBorder()),
+                      style: TextStyle(color: colors.textPrimary),
+                      decoration: AppFormStyles.inputDecoration(
+                        context,
+                        label: 'Name (Arabic)',
+                        icon: Icons.translate,
+                      ),
                       textDirection: TextDirection.rtl,
                     ),
                     const SizedBox(height: 12),
@@ -718,34 +749,69 @@ class _CategoryDialogState extends State<CategoryDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _imageUrlController,
-                            decoration: const InputDecoration(
-                                labelText: 'Image URL',
-                                border: OutlineInputBorder()),
+                            style: TextStyle(color: colors.textPrimary),
+                            decoration: AppFormStyles.inputDecoration(
+                              context,
+                              label: 'Image URL',
+                              icon: Icons.image_outlined,
+                            ),
                             onChanged: _handleCategoryImageUrlChanged,
                           ),
                         ),
                         const SizedBox(width: 12),
                         ElevatedButton.icon(
-                          onPressed: _isLoading ? null : _uploadCategoryImage,
-                          icon: const Icon(Icons.cloud_upload, size: 18),
-                          label: const Text('Upload'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF8AB4F8),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 12),
-                          ),
+                          onPressed: (_isLoading || _isUploadingImage)
+                              ? null
+                              : _uploadCategoryImage,
+                          icon: _isUploadingImage
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.cloud_upload, size: 18),
+                          label: Text(
+                              _isUploadingImage ? 'Uploading...' : 'Upload'),
+                          style: AppFormStyles.primaryButton(context),
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _sortOrderController,
-                      decoration: const InputDecoration(
-                          labelText: 'Sort Order',
-                          helperText: 'Lower numbers appear first',
-                          border: OutlineInputBorder()),
+                      style: TextStyle(color: colors.textPrimary),
+                      decoration: AppFormStyles.inputDecoration(
+                        context,
+                        label: 'Sort Order',
+                        helperText: 'Lower numbers appear first',
+                        icon: Icons.sort,
+                      ),
                       keyboardType: TextInputType.number,
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Active Category',
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        _isActive
+                            ? 'Visible for menu ordering'
+                            : 'Hidden from menu ordering',
+                        style: TextStyle(color: colors.textSecondary),
+                      ),
+                      value: _isActive,
+                      activeColor: colors.primary,
+                      onChanged: _isLoading
+                          ? null
+                          : (value) => setState(() => _isActive = value),
                     ),
                     if (isSuperAdmin) ...[
                       const SizedBox(height: 12),
@@ -763,7 +829,9 @@ class _CategoryDialogState extends State<CategoryDialog> {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
+                      onPressed:
+                          _isLoading ? null : () => Navigator.pop(context),
+                      style: AppFormStyles.outlineButton(context),
                       child: const Text('Cancel'),
                     ),
                   ),
@@ -771,10 +839,17 @@ class _CategoryDialogState extends State<CategoryDialog> {
                   Expanded(
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _saveCategory,
-                      style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF8AB4F8),
-                          foregroundColor: Colors.white),
-                      child: Text(_isEdit ? 'Update' : 'Add'),
+                      style: AppFormStyles.primaryButton(context),
+                      child: _isLoading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Text(_isEdit ? 'Update' : 'Add'),
                     ),
                   ),
                 ],
@@ -1890,11 +1965,11 @@ class CategoryDropdown extends StatelessWidget {
           value: SafeDropdown.value(selectedId, dropdownItems),
           items: dropdownItems,
           onChanged: onChanged,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Category',
             border: OutlineInputBorder(),
             filled: true,
-            fillColor: Colors.white,
+            fillColor: context.appColors.surfaceSubtle,
           ),
         );
       },
@@ -2368,11 +2443,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
             const SizedBox(height: 12),
             TextFormField(
               controller: nameController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Variant Name *',
                 border: OutlineInputBorder(),
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: context.appColors.surfaceSubtle,
               ),
               validator: (value) {
                 if (value == null || value.isEmpty) {
@@ -2388,11 +2463,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
             const SizedBox(height: 12),
             TextFormField(
               controller: priceController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Additional Price *',
                 border: OutlineInputBorder(),
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: context.appColors.surfaceSubtle,
                 prefixText: 'QAR ',
               ),
               keyboardType: TextInputType.numberWithOptions(decimal: true),
@@ -2417,22 +2492,23 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   }
 
   Widget _buildSectionHeader(String title, IconData icon) {
+    final colors = context.appColors;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF8AB4F8).withOpacity(0.05),
+        color: colors.primary.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
+          Icon(icon, size: 18, color: colors.primary),
           const SizedBox(width: 8),
           Text(
             title,
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.w600,
-              color: Color(0xFF8AB4F8),
+              color: colors.primary,
               fontSize: 14,
             ),
           ),
@@ -2443,6 +2519,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
 
   Widget _buildToggleRow(
       String title, bool value, IconData icon, Function(bool) onChanged) {
+    final colors = context.appColors;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       child: SwitchListTile.adaptive(
@@ -2450,21 +2527,20 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
         title: Row(
           children: [
             Icon(icon,
-                size: 20,
-                color: value ? const Color(0xFF8AB4F8) : Colors.grey[600]),
+                size: 20, color: value ? colors.primary : colors.textMuted),
             const SizedBox(width: 8),
             Text(
               title,
               style: TextStyle(
                 fontWeight: FontWeight.w500,
-                color: value ? const Color(0xFF8AB4F8) : Colors.grey[800],
+                color: value ? colors.primary : colors.textPrimary,
               ),
             ),
           ],
         ),
         value: value,
         onChanged: onChanged,
-        activeColor: Theme.of(context).colorScheme.primary,
+        activeColor: colors.primary,
       ),
     );
   }
@@ -2473,10 +2549,15 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final isSuperAdmin = userScope.isSuperAdmin;
+    final colors = context.appColors;
 
     return Dialog(
       insetPadding: const EdgeInsets.all(20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.border),
+      ),
       child: SingleChildScrollView(
         child: Container(
           padding: const EdgeInsets.all(24),
@@ -2490,14 +2571,15 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                 children: [
                   Text(
                     _isEdit ? 'Edit Menu Item' : 'Add Menu Item',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
-                      color: Color(0xFF8AB4F8),
+                      color: colors.primary,
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close, size: 20),
+                    icon: Icon(Icons.close,
+                        size: 20, color: colors.textSecondary),
                     onPressed: () => Navigator.of(context).pop(),
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
@@ -2515,11 +2597,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _nameController,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Item Name *',
                         border: OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
+                        fillColor: context.appColors.surfaceSubtle,
                       ),
                       validator: (val) =>
                           val!.isEmpty ? 'Name is required' : null,
@@ -2527,11 +2609,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _nameArController,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Item Name (Arabic)',
                         border: OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
+                        fillColor: context.appColors.surfaceSubtle,
                       ),
                       textDirection: TextDirection.rtl,
                       keyboardType: TextInputType.text,
@@ -2540,22 +2622,22 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                     TextFormField(
                       controller: _descController,
                       maxLines: 2,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Description',
                         border: OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
+                        fillColor: context.appColors.surfaceSubtle,
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _descArController,
                       maxLines: 2,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Description (Arabic)',
                         border: OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
+                        fillColor: context.appColors.surfaceSubtle,
                       ),
                       textDirection: TextDirection.rtl,
                     ),
@@ -2564,11 +2646,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _priceController,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Price (QAR) *',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                               prefixText: 'QAR ',
                             ),
                             keyboardType:
@@ -2581,11 +2663,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _discountedPriceController,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Discounted Price',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                               prefixText: 'QAR ',
                               helperText: 'Optional',
                             ),
@@ -2675,11 +2757,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _caloriesController,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Calories',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                               suffixText: 'kcal',
                               helperText: 'Optional',
                             ),
@@ -2690,11 +2772,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             value: _preparationTime,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Prep Time *',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                             ),
                             items: _prepTimeOptions.map((time) {
                               return DropdownMenuItem<int>(
@@ -2717,11 +2799,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _estimatedTimeController,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Est. Delivery Time',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                               suffixText: 'mins',
                               helperText: 'e.g., 25-35',
                             ),
@@ -2732,11 +2814,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _sortOrderController,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Sort Order',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                               helperText: 'Lower = first',
                             ),
                             keyboardType: TextInputType.number,
@@ -2761,11 +2843,11 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                         Expanded(
                           child: TextFormField(
                             controller: _imageUrlController,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Image URL',
                               border: OutlineInputBorder(),
                               filled: true,
-                              fillColor: Colors.white,
+                              fillColor: context.appColors.surfaceSubtle,
                             ),
                             onChanged: _handleMenuImageUrlChanged,
                           ),

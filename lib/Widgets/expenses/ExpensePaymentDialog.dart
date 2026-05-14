@@ -46,8 +46,11 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
   @override
   void initState() {
     super.initState();
+    final balanceDue =
+        _doubleFromValue(widget.expense.extraFields['balanceDue']);
+    final defaultAmount = balanceDue > 0 ? balanceDue : widget.expense.amount;
     _amountController =
-        TextEditingController(text: widget.expense.amount.toString());
+        TextEditingController(text: defaultAmount.toStringAsFixed(2));
     _notesController = TextEditingController();
   }
 
@@ -129,6 +132,14 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
         setState(() => _isLoading = false);
       }
     }
+  }
+
+  double _doubleFromValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    }
+    return 0.0;
   }
 
   @override

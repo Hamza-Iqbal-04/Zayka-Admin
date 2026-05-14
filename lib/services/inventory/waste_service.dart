@@ -1,7 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../utils/perishable_batch_utils.dart';
 import 'offline_inventory_queue.dart';
+import 'inventory_branch_query_helper.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -21,31 +24,24 @@ class WasteService {
     bool isSuperAdmin = false,
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _wasteCol;
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        // Firestore limit: arrayContainsAny handles max 10
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    } else if (isSuperAdmin) {
-      // Super admin sees all if no specific branch filter is passed
-    }
-
-    return q
-        .orderBy('wasteDate', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map(
-          (snap) => snap.docs
-              .map((d) => {
-                    'id': d.id,
-                    ...d.data(),
-                  })
-              .toList(),
-        );
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: _wasteCol,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final rows = docs
+          .map((d) => {
+                'id': d.id,
+                ...d.data(),
+              })
+          .toList();
+      rows.sort((a, b) {
+        final da = (a['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final db = (b['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
+        return db.compareTo(da);
+      });
+      return rows.take(limit).toList();
+    });
   }
 
   Future<List<Map<String, dynamic>>> getWasteEntriesByRange(
@@ -55,69 +51,57 @@ class WasteService {
     bool isSuperAdmin = false,
   }) async {
     if (branchIds.isEmpty && !isSuperAdmin) return [];
-    Query<Map<String, dynamic>> q = _wasteCol;
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    final snap = await q
+    final q = _wasteCol
         .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
-        .orderBy('wasteDate', descending: true)
-        .get();
-    return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+        .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end));
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
+    final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    rows.sort((a, b) {
+      final da = (a['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final db = (b['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
+      return db.compareTo(da);
+    });
+    return rows;
   }
 
   Stream<List<Map<String, dynamic>>> streamIngredients(List<String> branchIds,
       {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q =
-        _ingredientsCol.where('isActive', isEqualTo: true);
+    final q = _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    return q.orderBy('name').snapshots().map(
-          (snap) => snap.docs
-              .map((d) => {
-                    'id': d.id,
-                    ...d.data(),
-                  })
-              .toList(),
-        );
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      rows.sort((a, b) => (a['name'] ?? '')
+          .toString()
+          .toLowerCase()
+          .compareTo((b['name'] ?? '').toString().toLowerCase()));
+      return rows;
+    });
   }
 
   Stream<List<Map<String, dynamic>>> streamMenuItems(List<String> branchIds,
       {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _menuItemsCol;
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    return q.orderBy('name').snapshots().map(
-          (snap) => snap.docs
-              .map((d) => {
-                    'id': d.id,
-                    ...d.data(),
-                  })
-              .toList(),
-        );
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: _menuItemsCol,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      rows.sort((a, b) => (a['name'] ?? '')
+          .toString()
+          .toLowerCase()
+          .compareTo((b['name'] ?? '').toString().toLowerCase()));
+      return rows;
+    });
   }
 
   Future<String> addWasteEntry({
@@ -135,16 +119,27 @@ class WasteService {
     String? notes,
     List<String> photoUrls = const [],
   }) async {
+    final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+      branchIds,
+      action: 'logging waste',
+    );
+    final scopedBranchIds = [targetBranch];
+    if (!quantity.isFinite || quantity <= 0) {
+      throw ArgumentError('Waste quantity must be greater than zero.');
+    }
+    if (!estimatedLoss.isFinite || estimatedLoss < 0) {
+      throw ArgumentError('Estimated loss cannot be negative.');
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       return OfflineInventoryQueue.queueOperation(
         type: 'waste.add',
-        branchIds: branchIds,
+        branchIds: scopedBranchIds,
         createdBy: recordedBy,
         description: 'Add waste entry for $itemName',
         idempotencyKey:
             'waste_add_${itemId}_${DateTime.now().millisecondsSinceEpoch}',
         payload: {
-          'branchIds': branchIds,
+          'branchIds': scopedBranchIds,
           'itemType': itemType,
           'itemId': itemId,
           'itemName': itemName,
@@ -167,6 +162,7 @@ class WasteService {
       double actualDeducted = 0.0;
       bool inventoryDeducted = false;
       String? warningMessage;
+      var batchAllocations = <Map<String, dynamic>>[];
 
       if (itemType == 'ingredient') {
         final ingRef = _ingredientsCol.doc(itemId);
@@ -174,8 +170,6 @@ class WasteService {
 
         if (ingSnap.exists) {
           final ingData = ingSnap.data()!;
-          final targetBranch =
-              branchIds.isNotEmpty ? branchIds.first : 'default';
           final branchStocks =
               ingData['branchStocks'] as Map<String, dynamic>? ?? {};
           final currentStock =
@@ -192,25 +186,41 @@ class WasteService {
                 'Deduction clamped: requested $quantity but only $currentStock available';
           }
 
-          tx.update(ingRef, {
+          final updateData = <String, dynamic>{
             'branchStocks.$targetBranch': newStock,
             'updatedAt': now,
-          });
+          };
+          if (ingData['isPerishable'] == true) {
+            final mutation = PerishableBatchUtils.consumeFifo(
+              PerishableBatchUtils.batchesForBranch(ingData, targetBranch),
+              quantity: actualDeducted,
+              includeExpired: true,
+              includeUnknown: true,
+            );
+            batchAllocations = mutation.allocations;
+            updateData['branchExpiryBatches.$targetBranch'] = mutation.batches;
+          }
+          tx.update(ingRef, updateData);
 
           // Stock Movement Log
           final movRef =
               _db.collection(AppConstants.collectionStockMovements).doc();
           tx.set(movRef, {
-            'branchIds': branchIds,
+            'branchIds': scopedBranchIds,
             'ingredientId': itemId,
             'ingredientName': itemName,
             'movementType': 'waste',
+            'operationId': doc.id,
+            'sourceType': 'waste_entry',
+            'sourceScreen': 'inventory_waste',
             'quantity': -actualDeducted,
             'balanceBefore': currentStock,
             'balanceAfter': newStock,
             'referenceId': doc.id,
             'reason': 'Waste entry: $reason',
             if (warningMessage != null) 'warning': warningMessage,
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
             'recordedBy': recordedBy,
             'createdAt': now,
           });
@@ -221,13 +231,14 @@ class WasteService {
 
       // Create Waste Entry atomically
       tx.set(doc, {
-        'branchIds': branchIds,
+        'branchIds': scopedBranchIds,
         'itemType': itemType,
         'itemId': itemId,
         'itemName': itemName,
         'unit': unit,
         'quantity': quantity,
         'actualDeducted': actualDeducted,
+        if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         'reason': reason,
         'reasonNote': reasonNote,
         'estimatedLoss': estimatedLoss,
@@ -239,6 +250,9 @@ class WasteService {
         'createdAt': now,
         'updatedAt': now,
         'inventoryDeducted': inventoryDeducted,
+        'operationId': doc.id,
+        'sourceType': 'waste_entry',
+        'sourceScreen': 'inventory_waste',
       });
     });
 
@@ -267,7 +281,7 @@ class WasteService {
       final branchId = branchIdsRaw is List
           ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
           : '';
-      final qty = (data['quantity'] as num?)?.toDouble() ?? 0.0;
+      final qty = _safeDouble(data['actualDeducted'] ?? data['quantity']);
 
       tx.delete(ref);
 
@@ -281,14 +295,35 @@ class WasteService {
           final ing = ingSnap.data()!;
           final branchStocks =
               ing['branchStocks'] as Map<String, dynamic>? ?? {};
-          final targetBranch = branchId.isNotEmpty ? branchId : 'default';
+          if (branchId.isEmpty) return;
+          final targetBranch = branchId;
           final before =
               (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
           final after = before + qty;
-          tx.update(ingRef, {
+          final updateData = <String, dynamic>{
             'branchStocks.$targetBranch': after,
             'updatedAt': Timestamp.fromDate(DateTime.now()),
-          });
+          };
+          var batchAllocations = <Map<String, dynamic>>[];
+          if (ing['isPerishable'] == true) {
+            final restored = PerishableBatchUtils.restoreAllocations(
+              PerishableBatchUtils.batchesForBranch(ing, targetBranch),
+              allocations: (data['batchAllocations'] as List? ?? const [])
+                  .whereType<Map>()
+                  .map((entry) => Map<String, dynamic>.from(entry))
+                  .toList(),
+              fallbackQuantity: qty,
+              branchId: targetBranch,
+              unit: (ing['unit'] ?? data['unit'] ?? '').toString(),
+              costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              receivedAt: TimeUtils.nowQatar(),
+              sourceType: 'waste_rollback',
+              sourceId: wasteEntryId,
+            );
+            updateData['branchExpiryBatches.$targetBranch'] = restored.batches;
+            batchAllocations = restored.allocations;
+          }
+          tx.update(ingRef, updateData);
           final movRef =
               _db.collection(AppConstants.collectionStockMovements).doc();
           tx.set(movRef, {
@@ -301,6 +336,8 @@ class WasteService {
             'balanceAfter': after,
             'referenceId': wasteEntryId,
             'reason': 'Waste entry deletion rollback',
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
             'recordedBy': 'system',
             'createdAt': Timestamp.fromDate(DateTime.now()),
           });
@@ -308,4 +345,16 @@ class WasteService {
       }
     });
   }
+}
+
+double _safeDouble(dynamic value) {
+  if (value is num) {
+    final parsed = value.toDouble();
+    return parsed.isFinite ? parsed : 0.0;
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) return parsed;
+  }
+  return 0.0;
 }

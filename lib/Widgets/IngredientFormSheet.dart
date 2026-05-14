@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../Models/IngredientModel.dart';
 import 'AppErrorDialog.dart';
+import 'TimeUtils.dart';
 import '../services/ingredients/ingredient_service.dart';
 import 'package:provider/provider.dart';
 import '../Models/inventory/supplier.dart';
@@ -13,6 +14,7 @@ import '../services/inventory/purchase_order_service.dart';
 import 'BarcodeScannerListener.dart';
 import 'SafeDropdown.dart';
 import '../theme/app_theme_tokens.dart';
+import '../utils/perishable_batch_utils.dart';
 
 class IngredientFormSheet extends StatefulWidget {
   final IngredientModel? existing;
@@ -212,6 +214,51 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           Map<String, double>.from(baseIngredient?.branchMinThresholds ?? {});
       existingMins[targetBranch] = parsedMin;
 
+      final existingBatchSource = baseIngredient ?? widget.existing;
+      var branchExpiryBatches = <String, List<Map<String, dynamic>>>{
+        for (final entry
+            in (existingBatchSource?.branchExpiryBatches ?? const {}).entries)
+          entry.key: entry.value
+              .map((batch) => Map<String, dynamic>.from(batch))
+              .toList(),
+      };
+      if (_isPerishable) {
+        final previousStock =
+            existingBatchSource?.getStock(targetBranch) ?? 0.0;
+        final stockDelta = parsedStock - previousStock;
+        final currentBatches = branchExpiryBatches[targetBranch] ?? const [];
+        if (stockDelta > 0.0001) {
+          final mutation = PerishableBatchUtils.addBatch(
+            currentBatches,
+            quantity: stockDelta,
+            branchId: targetBranch,
+            unit: _unit,
+            costPerUnit: parsedCost,
+            receivedAt: TimeUtils.nowQatar(),
+            sourceType: widget.existing == null
+                ? 'ingredient_initial_stock'
+                : 'ingredient_edit_stock_in',
+            sourceId: docId,
+            shelfLifeDaysSnapshot: parsedShelfLife,
+          );
+          branchExpiryBatches[targetBranch] = mutation.batches;
+        } else if (stockDelta < -0.0001) {
+          final mutation = PerishableBatchUtils.consumeFifo(
+            currentBatches,
+            quantity: stockDelta.abs(),
+            includeExpired: true,
+            includeUnknown: true,
+          );
+          branchExpiryBatches[targetBranch] = mutation.batches;
+        } else if (currentBatches.isNotEmpty) {
+          branchExpiryBatches[targetBranch] = currentBatches
+              .map((batch) => Map<String, dynamic>.from(batch))
+              .toList();
+        }
+      } else {
+        branchExpiryBatches = {};
+      }
+
       final Set<String> allBranchIds =
           Set.from(baseIngredient?.branchIds ?? []);
       allBranchIds.addAll(widget.branchIds);
@@ -224,6 +271,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         costPerUnit: parsedCost,
         branchStocks: existingStocks,
         branchMinThresholds: existingMins,
+        branchExpiryBatches: branchExpiryBatches,
         isPerishable: _isPerishable,
         shelfLifeDays: parsedShelfLife,
         allergenTags: _allergenTags,
@@ -251,8 +299,8 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       } else {
         await widget.service.updateIngredient(i, _previousSupplierIds);
         // Propagate unit change to all linked recipes
-        final oldUnit = widget.existing!.unit;
-        if (oldUnit != _unit) {
+        final oldUnit = widget.existing?.unit;
+        if (oldUnit != null && oldUnit != _unit) {
           await widget.service.propagateUnitChange(
             ingredientId: widget.existing!.id,
             oldUnit: oldUnit,
@@ -694,6 +742,45 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       }
                       return null;
                     },
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.18),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Changing shelf life affects future stock batches only. Existing batches keep the expiry date they had when received.',
+                            style: TextStyle(
+                              color:
+                                  Theme.of(context).textTheme.bodyMedium?.color,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
                 const SizedBox(height: 24),

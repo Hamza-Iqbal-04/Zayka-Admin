@@ -6,8 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../../../services/pos/pos_register_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/app_form_components.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../theme/app_theme_tokens.dart';
 
 /// Dialog shown when POS starts for the day — cashier enters opening balance
 class PosRegisterOpeningDialog extends StatefulWidget {
@@ -64,21 +66,16 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     // ── Success state: show brief checkmark then auto-dismiss ──
     if (_succeeded) {
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+          backgroundColor: colors.surface,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
-              side: BorderSide(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF3C4043).withOpacity(0.15)
-                    : Colors.black.withOpacity(0.06),
-              )),
+              side: BorderSide(color: colors.border)),
           child: Container(
             width: 400,
             padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 32),
@@ -101,13 +98,8 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                       ),
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(Icons.check_rounded,
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.white.withOpacity(0.02)
-                            : Theme.of(context).brightness == Brightness.dark
-                                ? const Color(0xFF303134)
-                                : Colors.white,
-                        size: 48),
+                    child: const Icon(Icons.check_rounded,
+                        color: Colors.white, size: 48),
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -116,16 +108,12 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                   style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w900,
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyLarge
-                          ?.color
-                          ?.withOpacity(0.87)),
+                      color: colors.textPrimary),
                 ),
                 const SizedBox(height: 8),
                 Text(
                   'POS is ready for business.',
-                  style: TextStyle(fontSize: 14, color: Colors.grey[600]),
+                  style: TextStyle(fontSize: 14, color: colors.textSecondary),
                 ),
               ],
             ),
@@ -135,375 +123,152 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     }
 
     return PopScope(
-      canPop: true, // Allow dismissal to return to branch selection
-      child: Dialog(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-            side: BorderSide(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF3C4043).withOpacity(0.15)
-                  : Colors.black.withOpacity(0.06),
-            )),
-        child: Container(
-          width: 460,
-          padding: const EdgeInsets.all(32),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Header
-                Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [
-                            Colors.deepPurple.shade400,
-                            Colors.deepPurple.shade700
-                          ],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Icon(Icons.point_of_sale,
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white.withOpacity(0.02)
-                              : Theme.of(context).brightness == Brightness.dark
-                                  ? const Color(0xFF303134)
-                                  : Colors.white,
-                          size: 24),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Open Register',
-                            style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w900,
-                                color: Theme.of(context)
-                                    .textTheme
-                                    .bodyLarge
-                                    ?.color
-                                    ?.withOpacity(0.87)),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.branchName,
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey[500],
-                                fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-                // Info banner (or Stale Session banner)
-                if (_staleSession != null)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border:
-                          Border.all(color: Colors.red.withValues(alpha: 0.3)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(Icons.warning_amber_rounded,
-                                size: 20, color: Colors.red[800]),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                'A register from ${DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(_staleSession!.openedAt))} was never closed. Force-close it now to ensure session analytics remain accurate.',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.red[900],
-                                    height: 1.3),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            onPressed:
-                                _isForceClosingStale ? null : _forceCloseStale,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.red[700],
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10)),
-                              elevation: 0,
-                            ),
-                            icon: _isForceClosingStale
-                                ? SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Theme.of(context).brightness ==
-                                                Brightness.dark
-                                            ? const Color(0xFF303134)
-                                            : Colors.white))
-                                : const Icon(Icons.close, size: 16),
-                            label: Text(
-                                _isForceClosingStale
-                                    ? 'Force Closing...'
-                                    : 'FORCE CLOSE PREVIOUS REGISTER',
-                                style: const TextStyle(
-                                    fontSize: 12, fontWeight: FontWeight.bold)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.blue.withValues(alpha: 0.06),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                          color: Colors.blue.withValues(alpha: 0.15)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.info_outline,
-                            size: 18, color: Colors.blue[600]),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Count the cash in your register and enter the opening balance to start the day.',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.blue[800],
-                                fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 24),
-                // Cashier
-                _buildReadonlyField(
-                    'Cashier', widget.userEmail, Icons.person_outline),
-                const SizedBox(height: 16),
-                // Opening Balance
-                Text(
-                  'OPENING CASH BALANCE',
-                  style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.grey[500],
-                      letterSpacing: 1),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: _balanceController,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(
-                        RegExp(r'^\d+\.?\d{0,2}')),
-                  ],
-                  style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyLarge
-                          ?.color
-                          ?.withOpacity(0.87)),
-                  decoration: InputDecoration(
-                    prefixText: 'QAR ',
-                    prefixStyle: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.grey[600]),
-                    filled: true,
-                    fillColor: Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white.withOpacity(0.05)
-                        : Colors.grey[50],
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? Colors.white.withOpacity(0.08)
-                                    : Colors.grey[300]!)),
-                    enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? Colors.white.withOpacity(0.08)
-                                    : Colors.grey[300]!)),
-                    focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(
-                            color: Color(0xFF8AB4F8), width: 2)),
-                  ),
-                  validator: (v) {
-                    if (v == null || v.isEmpty) return 'Enter opening balance';
-                    final amount = double.tryParse(v);
-                    if (amount == null || amount < 0)
-                      return 'Amount cannot be negative';
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-                // Notes
-                TextFormField(
-                  controller: _notesController,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: 'Notes (optional)',
-                    hintText: 'Any observations about the register...',
-                    filled: true,
-                    fillColor: Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white.withOpacity(0.05)
-                        : Colors.grey[50],
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? Colors.white.withOpacity(0.08)
-                                    : Colors.grey[300]!)),
-                    enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? Colors.white.withOpacity(0.08)
-                                    : Colors.grey[300]!)),
-                    focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(
-                            color: Color(0xFF8AB4F8), width: 2)),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                // Actions
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: (_isOpening || _isForceClosingStale)
-                            ? null
-                            : () => Navigator.pop(context, 'cancel'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.grey[700],
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          side: BorderSide(color: Colors.grey[300]!),
-                        ),
-                        icon: const Icon(Icons.arrow_back, size: 18),
-                        label: const Text('Cancel',
-                            style: TextStyle(fontWeight: FontWeight.bold)),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: (_isOpening ||
-                                _isForceClosingStale ||
-                                _staleSession != null)
-                            ? null
-                            : _openRegister,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF8AB4F8),
-                          disabledBackgroundColor: Colors.grey[300],
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          elevation: 0,
-                        ),
-                        icon: _isOpening
-                            ? SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF303134)
-                                        : Colors.white))
-                            : const Icon(Icons.lock_open, size: 18),
-                        label: Text(
-                          _isOpening ? 'Opening...' : 'OPEN REGISTER',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w900, letterSpacing: 1),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ), // PopScope
-    );
-  }
-
-  Widget _buildReadonlyField(String label, String value, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: Colors.grey[500]),
-          const SizedBox(width: 12),
-          Column(
+      canPop: !_isOpening && !_isForceClosingStale,
+      child: AppFormDialogScaffold(
+        title: 'Open Register',
+        subtitle: widget.branchName,
+        icon: Icons.point_of_sale,
+        maxWidth: 520,
+        maxHeight: 760,
+        onClose: (_isOpening || _isForceClosingStale)
+            ? null
+            : () => Navigator.pop(context, 'cancel'),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.grey[400],
-                      letterSpacing: 1)),
-              const SizedBox(height: 2),
-              Text(value,
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyLarge
-                          ?.color
-                          ?.withOpacity(0.87))),
+              // Info banner (or Stale Session banner)
+              if (_staleSession != null)
+                AppFormInfoBanner(
+                  icon: Icons.warning_amber_rounded,
+                  color: colors.danger,
+                  message:
+                      'A register from ${DateFormat('yyyy-MM-dd').format(TimeUtils.getRestaurantTime(_staleSession!.openedAt))} was never closed. Force-close it now to ensure session analytics remain accurate.',
+                  action: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: _isForceClosingStale ? null : _forceCloseStale,
+                      style: AppFormStyles.dangerButton(context),
+                      icon: _isForceClosingStale
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.close, size: 16),
+                      label: Text(
+                        _isForceClosingStale
+                            ? 'Force Closing...'
+                            : 'Force Close Previous Register',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                AppFormInfoBanner(
+                  color: colors.info,
+                  message:
+                      'Count the cash in your register and enter the opening balance to start the day.',
+                ),
+              const SizedBox(height: 24),
+              // Cashier
+              AppFormReadonlyTile(
+                label: 'Cashier',
+                value: widget.userEmail,
+                icon: Icons.person_outline,
+              ),
+              const SizedBox(height: 16),
+              // Opening Balance
+              Text(
+                'OPENING CASH BALANCE',
+                style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    color: colors.textMuted,
+                    letterSpacing: 1),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _balanceController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
+                ],
+                style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: colors.textPrimary),
+                decoration: AppFormStyles.inputDecoration(
+                  context,
+                  label: 'Opening Cash Balance',
+                  prefixText: 'QAR ',
+                ),
+                validator: (v) {
+                  if (v == null || v.isEmpty) return 'Enter opening balance';
+                  final amount = double.tryParse(v);
+                  if (amount == null || amount < 0) {
+                    return 'Amount cannot be negative';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              // Notes
+              TextFormField(
+                controller: _notesController,
+                maxLines: 2,
+                style: TextStyle(color: colors.textPrimary),
+                decoration: AppFormStyles.inputDecoration(
+                  context,
+                  label: 'Notes (optional)',
+                  hint: 'Any observations about the register...',
+                ),
+              ),
             ],
+          ),
+        ),
+        actions: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: (_isOpening || _isForceClosingStale)
+                  ? null
+                  : () => Navigator.pop(context, 'cancel'),
+              style: AppFormStyles.outlineButton(context),
+              icon: const Icon(Icons.arrow_back, size: 18),
+              label: const Text('Cancel',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: ElevatedButton.icon(
+              onPressed:
+                  (_isOpening || _isForceClosingStale || _staleSession != null)
+                      ? null
+                      : _openRegister,
+              style: AppFormStyles.primaryButton(context),
+              icon: _isOpening
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.lock_open, size: 18),
+              label: Text(
+                _isOpening ? 'Opening...' : 'Open Register',
+                style: const TextStyle(fontWeight: FontWeight.w900),
+              ),
+            ),
           ),
         ],
       ),
@@ -551,34 +316,38 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
     if (balance == 0.0 && _staleSession == null) {
       final confirm = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.orange),
-              SizedBox(width: 8),
-              Text('Confirm Zero Balance'),
+        builder: (ctx) {
+          final dialogColors = ctx.appColors;
+          return AlertDialog(
+            backgroundColor: dialogColors.surface,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: dialogColors.warning),
+                const SizedBox(width: 8),
+                Text('Confirm Zero Balance',
+                    style: TextStyle(color: dialogColors.textPrimary)),
+              ],
+            ),
+            content: Text(
+              'Are you sure the starting cash balance is exactly QAR 0.00?\n\n'
+              'Usually a register has a starting float for making change.',
+              style: TextStyle(color: dialogColors.textSecondary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Go Back'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: AppFormStyles.warningButton(ctx),
+                child: const Text('Yes, start with 0.00'),
+              ),
             ],
-          ),
-          content: const Text(
-            'Are you sure the starting cash balance is exactly QAR 0.00?\n\n'
-            'Usually a register has a starting float for making change.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Go Back'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.orange,
-                  foregroundColor: Colors.white),
-              child: const Text('Yes, start with 0.00'),
-            ),
-          ],
-        ),
+          );
+        },
       );
       if (confirm != true) return;
     }
@@ -695,21 +464,16 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     // ── Success state: show brief confirmation then auto-dismiss ──
     if (_succeeded) {
       return PopScope(
         canPop: false,
         child: Dialog(
-          backgroundColor: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+          backgroundColor: colors.surface,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
-              side: BorderSide(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF3C4043).withOpacity(0.15)
-                    : Colors.black.withOpacity(0.06),
-              )),
+              side: BorderSide(color: colors.border)),
           child: Container(
             width: 400,
             padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 32),
@@ -738,11 +502,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       widget.isForceClosed
                           ? Icons.warning_amber_rounded
                           : Icons.lock_rounded,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white.withOpacity(0.02)
-                          : Theme.of(context).brightness == Brightness.dark
-                              ? const Color(0xFF303134)
-                              : Colors.white,
+                      color: Colors.white,
                       size: 48,
                     ),
                   ),
@@ -755,16 +515,12 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w900,
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyLarge
-                          ?.color
-                          ?.withOpacity(0.87)),
+                      color: colors.textPrimary),
                 ),
                 const SizedBox(height: 8),
                 Text(
                   'Session ended. Have a good day!',
-                  style: TextStyle(fontSize: 14, color: Colors.grey[600]),
+                  style: TextStyle(fontSize: 14, color: colors.textSecondary),
                 ),
               ],
             ),
@@ -780,16 +536,10 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
     final m = widget.metrics ?? RegisterSessionMetrics.empty();
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF303134)
-          : Colors.white,
+      backgroundColor: colors.surface,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
-          side: BorderSide(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF3C4043).withOpacity(0.15)
-                : Colors.black.withOpacity(0.06),
-          )),
+          side: BorderSide(color: colors.border)),
       child: Container(
         width: 520,
         constraints: const BoxConstraints(maxHeight: 700),
@@ -821,11 +571,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         widget.isForceClosed
                             ? Icons.warning_amber_rounded
                             : Icons.lock,
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.white.withOpacity(0.02)
-                            : Theme.of(context).brightness == Brightness.dark
-                                ? const Color(0xFF303134)
-                                : Colors.white,
+                        color: Colors.white,
                         size: 24,
                       ),
                     ),
@@ -841,16 +587,12 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                             style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.w900,
-                                color: Theme.of(context)
-                                    .textTheme
-                                    .bodyLarge
-                                    ?.color
-                                    ?.withOpacity(0.87)),
+                                color: colors.textPrimary),
                           ),
                           const SizedBox(height: 2),
-                          const Text('End of day cash reconciliation',
-                              style:
-                                  TextStyle(fontSize: 12, color: Colors.grey)),
+                          Text('End of day cash reconciliation',
+                              style: TextStyle(
+                                  fontSize: 12, color: colors.textSecondary)),
                         ],
                       ),
                     ),
@@ -860,31 +602,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
                 // Force close warning
                 if (widget.isForceClosed) ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                          color: Colors.orange.withValues(alpha: 0.3)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.warning_amber_rounded,
-                            size: 20, color: Colors.orange[800]),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            '${widget.activeOrderCount} active order(s) found. Force closing will NOT cancel them — they will carry over to the next session.',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.orange[900]),
-                          ),
-                        ),
-                      ],
-                    ),
+                  AppFormInfoBanner(
+                    icon: Icons.warning_amber_rounded,
+                    color: colors.warning,
+                    message:
+                        '${widget.activeOrderCount} active order(s) found. Force closing will NOT cancel them - they will carry over to the next session.',
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -952,10 +674,10 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.06),
+                    color: colors.success.withValues(alpha: 0.10),
                     borderRadius: BorderRadius.circular(12),
-                    border:
-                        Border.all(color: Colors.green.withValues(alpha: 0.2)),
+                    border: Border.all(
+                        color: colors.success.withValues(alpha: 0.24)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -963,18 +685,18 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       Row(
                         children: [
                           Icon(Icons.calculate,
-                              size: 18, color: Colors.green[700]),
+                              size: 18, color: colors.success),
                           const SizedBox(width: 10),
                           Text('Expected Cash in Drawer: ',
                               style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
-                                  color: Colors.grey[700])),
+                                  color: colors.textSecondary)),
                           Text(CurrencyFormatter.format(_expectedCashBalance),
                               style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w900,
-                                  color: Colors.green[700])),
+                                  color: colors.success)),
                         ],
                       ),
                       if ((widget.metrics?.totalCardSales ?? 0) > 0 ||
@@ -986,7 +708,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                           ' (not included — these don\'t enter the till)',
                           style: TextStyle(
                               fontSize: 11,
-                              color: Colors.grey[500],
+                              color: colors.textMuted,
                               fontStyle: FontStyle.italic),
                         ),
                       ],
@@ -1001,7 +723,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w900,
-                      color: Colors.grey[500],
+                      color: colors.textMuted,
                       letterSpacing: 1),
                 ),
                 const SizedBox(height: 8),
@@ -1013,23 +735,14 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                     FilteringTextInputFormatter.allow(
                         RegExp(r'^\d+\.?\d{0,2}')),
                   ],
-                  style: const TextStyle(
-                      fontSize: 24, fontWeight: FontWeight.bold),
-                  decoration: InputDecoration(
+                  style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: colors.textPrimary),
+                  decoration: AppFormStyles.inputDecoration(
+                    context,
+                    label: 'Actual Closing Balance',
                     prefixText: 'QAR ',
-                    prefixStyle: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.grey[600]),
-                    filled: true,
-                    fillColor: Colors.grey[50],
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.grey[300]!)),
-                    focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(
-                            color: Color(0xFF8AB4F8), width: 2)),
                   ),
                   validator: (v) {
                     if (v == null || v.isEmpty) return 'Enter closing balance';
@@ -1041,48 +754,13 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                 // Variance warning
                 if (_hasLargeVariance) ...[
                   const SizedBox(height: 12),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: _variance < 0
-                          ? Colors.red.withValues(alpha: 0.08)
-                          : Colors.amber.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _variance < 0
-                            ? Colors.red.withValues(alpha: 0.3)
-                            : Colors.amber.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _variance < 0
-                              ? Icons.trending_down
-                              : Icons.trending_up,
-                          size: 20,
-                          color: _variance < 0
-                              ? Colors.red[700]
-                              : Colors.amber[800],
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _variance < 0
-                                ? 'Cash short by QAR ${_variance.abs().toStringAsFixed(2)}. Please verify your count.'
-                                : 'Cash over by QAR ${_variance.abs().toStringAsFixed(2)}. Please verify your count.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: _variance < 0
-                                  ? Colors.red[900]
-                                  : Colors.amber[900],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                  AppFormInfoBanner(
+                    icon:
+                        _variance < 0 ? Icons.trending_down : Icons.trending_up,
+                    color: _variance < 0 ? colors.danger : colors.warning,
+                    message: _variance < 0
+                        ? 'Cash short by QAR ${_variance.abs().toStringAsFixed(2)}. Please verify your count.'
+                        : 'Cash over by QAR ${_variance.abs().toStringAsFixed(2)}. Please verify your count.',
                   ),
                 ],
 
@@ -1090,17 +768,10 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                 TextFormField(
                   controller: _notesController,
                   maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: 'Notes (optional)',
-                    filled: true,
-                    fillColor: Colors.grey[50],
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.grey[300]!)),
-                    focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(
-                            color: Color(0xFF8AB4F8), width: 2)),
+                  style: TextStyle(color: colors.textPrimary),
+                  decoration: AppFormStyles.inputDecoration(
+                    context,
+                    label: 'Notes (optional)',
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -1111,8 +782,11 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         onPressed: _isClosing
                             ? null
                             : () => Navigator.pop(context, false),
-                        child: const Text('Cancel',
-                            style: TextStyle(color: Colors.grey)),
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.textSecondary,
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                        child: const Text('Cancel'),
                       ),
                     ),
                     const SizedBox(width: 16),
@@ -1120,25 +794,17 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                       flex: 2,
                       child: ElevatedButton.icon(
                         onPressed: _isClosing ? null : _closeRegister,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor:
-                              widget.isForceClosed ? Colors.orange : Colors.red,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          elevation: 0,
-                        ),
+                        style: widget.isForceClosed
+                            ? AppFormStyles.warningButton(context)
+                            : AppFormStyles.dangerButton(context),
                         icon: _isClosing
-                            ? SizedBox(
+                            ? const SizedBox(
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF303134)
-                                        : Colors.white))
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ))
                             : const Icon(Icons.lock, size: 18),
                         label: Text(
                           _isClosing
@@ -1203,34 +869,37 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
 
       final proceed = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.orange[700]),
-              const SizedBox(width: 10),
-              const Text('Large Variance Detected'),
-            ],
-          ),
-          content: Text(
-            'The variance is QAR ${_variance.abs().toStringAsFixed(2)} (${_variance < 0 ? "short" : "over"}). Are you sure you want to close the register?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Go Back'),
+        builder: (ctx) {
+          final dialogColors = ctx.appColors;
+          return AlertDialog(
+            backgroundColor: dialogColors.surface,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: dialogColors.warning),
+                const SizedBox(width: 10),
+                Text('Large Variance Detected',
+                    style: TextStyle(color: dialogColors.textPrimary)),
+              ],
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.orange,
-                foregroundColor: Colors.white,
+            content: Text(
+              'The variance is QAR ${_variance.abs().toStringAsFixed(2)} (${_variance < 0 ? "short" : "over"}). Are you sure you want to close the register?',
+              style: TextStyle(color: dialogColors.textSecondary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Go Back'),
               ),
-              child: const Text('Close Anyway'),
-            ),
-          ],
-        ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: AppFormStyles.warningButton(ctx),
+                child: const Text('Close Anyway'),
+              ),
+            ],
+          );
+        },
       );
       if (proceed != true) return;
     }

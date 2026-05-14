@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:intl/intl.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/Permissions.dart';
@@ -122,11 +123,16 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         ...order.lineItems.map((item) => item.ingredientName),
       ].map((v) => v.toLowerCase()).join(' ');
 
-      if (search.isNotEmpty && !searchHaystack.contains(search)) return false;
-      if (_filters.status != 'all' && order.status != _filters.status)
+      if (search.isNotEmpty && !searchHaystack.contains(search)) {
         return false;
+      }
+      if (_filters.status != 'all' && order.status != _filters.status) {
+        return false;
+      }
       if ((_filters.supplierId ?? '').isNotEmpty &&
-          order.supplierId != _filters.supplierId) return false;
+          order.supplierId != _filters.supplierId) {
+        return false;
+      }
 
       if (_filters.dateRange != null) {
         final orderDate = order.orderDate;
@@ -347,6 +353,83 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     return haystack.contains(query);
   }
 
+  _RequestVendorSummary _requestVendorSummary(PurchaseOrder request) {
+    final vendorIds = <String>{};
+    var warningCount = 0;
+    var bestPriceSavings = 0.0;
+    for (final line in request.lineItems) {
+      if (line.supplierId.trim().isNotEmpty) vendorIds.add(line.supplierId);
+      if (line.priceWarning.trim().isNotEmpty ||
+          line.supplierId.trim().isEmpty) {
+        warningCount++;
+      }
+
+      double? cheapestValidUnitPrice;
+      for (final option in line.comparisonOptions) {
+        final warning = (option['warning'] ?? '').toString();
+        if (warning.isNotEmpty) continue;
+        final price = (option['pricePerPurchaseUnit'] as num?)?.toDouble() ??
+            (option['quotedUnitCost'] as num?)?.toDouble() ??
+            (option['unitCost'] as num?)?.toDouble();
+        if (price == null || price < 0) continue;
+        cheapestValidUnitPrice = cheapestValidUnitPrice == null
+            ? price
+            : (price < cheapestValidUnitPrice ? price : cheapestValidUnitPrice);
+      }
+
+      final selectedUnitPrice =
+          line.quotedUnitCost > 0 ? line.quotedUnitCost : line.unitCost;
+      if (cheapestValidUnitPrice != null &&
+          selectedUnitPrice > cheapestValidUnitPrice) {
+        bestPriceSavings +=
+            (selectedUnitPrice - cheapestValidUnitPrice) * line.orderedQty;
+      }
+    }
+
+    var vendorCount = vendorIds.length;
+    if (vendorCount == 0 &&
+        request.supplierId.isNotEmpty &&
+        request.supplierId != 'multiple_vendors') {
+      vendorCount = 1;
+    }
+    return _RequestVendorSummary(
+      vendorCount: vendorCount,
+      warningCount: warningCount,
+      bestPriceSavings: bestPriceSavings,
+    );
+  }
+
+  Widget _requestSummaryChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.2)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSuppliersGrid(List<String> branchIds, String searchQuery) {
     if (branchIds.isEmpty) return const SizedBox.shrink();
     return StreamBuilder<List<Supplier>>(
@@ -370,6 +453,13 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
               MaterialPageRoute(
                   builder: (_) =>
                       SuppliersScreen(initialSearchQuery: s.companyName))),
+          onPriceList: (s) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => SuppliersScreen(
+                        initialSearchQuery: s.companyName,
+                        initialExpandedSupplierId: s.id,
+                      ))),
           onCall: (s) => _launchSupplierCall(s.phone),
           onEmail: (s) => _launchSupplierEmail(s.email),
         );
@@ -427,81 +517,151 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
 
         return Column(
           children: requests.map((request) {
-            return Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: colors.border),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(Icons.assignment_outlined,
-                        color: theme.colorScheme.primary),
+            final summary = _requestVendorSummary(request);
+            final requestedBy = request.createdBy.isEmpty
+                ? request.requestedBy
+                : request.createdBy;
+            final vendorLabel = summary.vendorCount > 1
+                ? '${summary.vendorCount} vendors'
+                : request.supplierName;
+            final chips = Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                _requestSummaryChip(
+                  icon: Icons.payments_outlined,
+                  label: 'Est. QAR ${request.totalAmount.toStringAsFixed(2)}',
+                  color: colors.primary,
+                ),
+                _requestSummaryChip(
+                  icon: Icons.storefront_outlined,
+                  label: '${summary.vendorCount} vendor(s)',
+                  color: colors.info,
+                ),
+                if (summary.bestPriceSavings > 0.01)
+                  _requestSummaryChip(
+                    icon: Icons.savings_outlined,
+                    label:
+                        'Savings QAR ${summary.bestPriceSavings.toStringAsFixed(2)}',
+                    color: colors.success,
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${request.poNumber} • ${request.supplierName}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: colors.textPrimary,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${request.itemsCount} item(s) • ${request.createdBy.isEmpty ? request.requestedBy : request.createdBy}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.textMuted,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
+                if (summary.warningCount > 0)
+                  _requestSummaryChip(
+                    icon: Icons.warning_amber_rounded,
+                    label: '${summary.warningCount} warning(s)',
+                    color: colors.warning,
                   ),
-                  const SizedBox(width: 12),
-                  Text(
-                    'QAR ${request.totalAmount.toStringAsFixed(2)}',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: colors.textPrimary,
-                    ),
+              ],
+            );
+            final title = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${request.poNumber} • $vendorLabel',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: colors.textPrimary,
                   ),
-                  const SizedBox(width: 12),
-                  if (_canApproveProcurement) ...[
-                    TextButton(
-                      onPressed: () => _rejectRequest(request),
-                      child: const Text('Reject',
-                          style: TextStyle(color: Colors.red)),
-                    ),
-                    ElevatedButton.icon(
-                      onPressed: () => _approveRequest(request),
-                      icon: const Icon(Icons.check, size: 18),
-                      label: const Text('Approve'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: colors.success,
-                        foregroundColor: Colors.white,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${request.itemsCount} item(s) • ${requestedBy.isEmpty ? 'Staff' : requestedBy}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.textMuted,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 8),
+                chips,
+              ],
+            );
+            final actions = _canApproveProcurement
+                ? Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      TextButton(
+                        onPressed: () => _rejectRequest(request),
+                        child: const Text('Reject',
+                            style: TextStyle(color: Colors.red)),
                       ),
-                    ),
-                  ] else
-                    _StatusPill(
-                        status: request.status, color: request.statusColor),
-                ],
+                      ElevatedButton.icon(
+                        onPressed: () => _approveRequest(request),
+                        icon: const Icon(Icons.check, size: 18),
+                        label: const Text('Approve'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: colors.success,
+                          foregroundColor: Colors.white,
+                        ),
+                      ),
+                    ],
+                  )
+                : _StatusPill(
+                    status: request.status, color: request.statusColor);
+
+            return Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => _showPurchaseRequestDetails(request),
+                borderRadius: BorderRadius.circular(16),
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final leading = Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color:
+                              theme.colorScheme.primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.assignment_outlined,
+                            color: theme.colorScheme.primary),
+                      );
+                      if (constraints.maxWidth < 720) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                leading,
+                                const SizedBox(width: 12),
+                                Expanded(child: title),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: actions,
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          leading,
+                          const SizedBox(width: 14),
+                          Expanded(child: title),
+                          const SizedBox(width: 12),
+                          actions,
+                        ],
+                      );
+                    },
+                  ),
+                ),
               ),
             );
           }).toList(),
@@ -510,9 +670,474 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     );
   }
 
+  Future<void> _showPurchaseRequestDetails(PurchaseOrder request) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final colors = dialogContext.appColors;
+        final summary = _requestVendorSummary(request);
+        final requestedBy = request.requestedBy.isNotEmpty
+            ? request.requestedBy
+            : (request.createdBy.isEmpty ? 'Staff' : request.createdBy);
+        return Dialog(
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 900, maxHeight: 760),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 20, 14, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.assignment_outlined,
+                            color: colors.primary),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              request.poNumber,
+                              style: TextStyle(
+                                color: colors.textPrimary,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            Text(
+                              'Purchase request from $requestedBy',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.textMuted,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: colors.border),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          _requestSummaryChip(
+                            icon: Icons.info_outline,
+                            label: _prettyStatus(request.status),
+                            color: request.statusColor,
+                          ),
+                          _requestSummaryChip(
+                            icon: Icons.payments_outlined,
+                            label:
+                                'Est. QAR ${request.totalAmount.toStringAsFixed(2)}',
+                            color: colors.primary,
+                          ),
+                          _requestSummaryChip(
+                            icon: Icons.storefront_outlined,
+                            label: '${summary.vendorCount} vendor(s)',
+                            color: colors.info,
+                          ),
+                          if (summary.warningCount > 0)
+                            _requestSummaryChip(
+                              icon: Icons.warning_amber_rounded,
+                              label: '${summary.warningCount} warning(s)',
+                              color: colors.warning,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      _requestDetailPanel(
+                        title: 'Request Details',
+                        rows: [
+                          ['Requested By', requestedBy],
+                          ['Created By', request.createdBy],
+                          ['Created At', _formatDateTime(request.createdAt)],
+                          [
+                            'Expected Date',
+                            request.expectedDeliveryDate == null
+                                ? '-'
+                                : _formatDateTime(request.expectedDeliveryDate!)
+                          ],
+                          [
+                            'Branch IDs',
+                            request.branchIds.isEmpty
+                                ? '-'
+                                : request.branchIds.join(', ')
+                          ],
+                          [
+                            'Notes',
+                            request.notes.isEmpty ? '-' : request.notes
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Line Items',
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (request.lineItems.isEmpty)
+                        _emptyRequestLineState()
+                      else
+                        ...request.lineItems.asMap().entries.map(
+                              (entry) => _requestLineCard(
+                                index: entry.key,
+                                line: entry.value,
+                              ),
+                            ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: colors.border),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Row(
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: const Text('Close'),
+                      ),
+                      const Spacer(),
+                      if (_canApproveProcurement) ...[
+                        TextButton(
+                          onPressed: () {
+                            Navigator.pop(dialogContext);
+                            _rejectRequest(request);
+                          },
+                          child: const Text(
+                            'Reject',
+                            style: TextStyle(color: Colors.red),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(dialogContext);
+                            _approveRequest(request);
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('Approve'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: colors.success,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _requestDetailPanel({
+    required String title,
+    required List<List<String>> rows,
+  }) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ...rows.map((row) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 120,
+                    child: Text(
+                      row.first,
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      row.length > 1 && row[1].trim().isNotEmpty ? row[1] : '-',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _requestLineCard({
+    required int index,
+    required PurchaseOrderLineItem line,
+  }) {
+    final colors = context.appColors;
+    final selectedCost =
+        line.quotedUnitCost > 0 ? line.quotedUnitCost : line.unitCost;
+    final comparison = line.comparisonOptions.take(3).toList();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: line.priceWarning.isNotEmpty || line.supplierId.isEmpty
+              ? colors.warning.withValues(alpha: 0.45)
+              : colors.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                radius: 15,
+                backgroundColor: colors.primary.withValues(alpha: 0.12),
+                child: Text(
+                  '${index + 1}',
+                  style: TextStyle(
+                    color: colors.primary,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      line.ingredientName.isEmpty
+                          ? 'Unnamed ingredient'
+                          : line.ingredientName,
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${_formatQty(line.orderedQty)} ${line.unit} • ${line.supplierName.isEmpty ? 'Supplier not selected' : line.supplierName}',
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                'QAR ${line.lineTotal.toStringAsFixed(2)}',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _requestSummaryChip(
+                icon: Icons.sell_outlined,
+                label: 'Unit QAR ${selectedCost.toStringAsFixed(2)}',
+                color: colors.primary,
+              ),
+              _requestSummaryChip(
+                icon: Icons.source_outlined,
+                label: _prettyPriceSource(line.priceSource),
+                color: colors.info,
+              ),
+              if (line.selectedReason.isNotEmpty)
+                _requestSummaryChip(
+                  icon: Icons.check_circle_outline,
+                  label: line.selectedReason,
+                  color: colors.success,
+                ),
+              if (line.priceWarning.isNotEmpty)
+                _requestSummaryChip(
+                  icon: Icons.warning_amber_rounded,
+                  label: line.priceWarning,
+                  color: colors.warning,
+                ),
+              if (line.overrideReason.isNotEmpty)
+                _requestSummaryChip(
+                  icon: Icons.edit_note,
+                  label: line.overrideReason,
+                  color: colors.warning,
+                ),
+            ],
+          ),
+          if (comparison.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Vendor comparison snapshot',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ...comparison.map((option) {
+              final supplier = (option['supplierName'] ?? 'Vendor').toString();
+              final price = _safeOptionDouble(option['pricePerPurchaseUnit']);
+              final unit = (option['purchaseUnit'] ?? line.unit).toString();
+              final warning = (option['warning'] ?? '').toString();
+              final recommended = option['recommended'] == true;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        supplier,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (recommended)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Icon(Icons.star_rounded,
+                            color: colors.success, size: 15),
+                      ),
+                    Text(
+                      'QAR ${price.toStringAsFixed(2)} / $unit',
+                      style: TextStyle(
+                        color: warning.isEmpty
+                            ? colors.textSecondary
+                            : colors.warning,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _emptyRequestLineState() {
+    final colors = context.appColors;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Text(
+        'This request has no line items.',
+        style: TextStyle(color: colors.textMuted, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+
+  String _formatDateTime(DateTime date) =>
+      DateFormat('MMM dd, yyyy HH:mm').format(date);
+
+  String _prettyStatus(String status) {
+    return status
+        .replaceAll('_', ' ')
+        .split(' ')
+        .where((part) => part.isNotEmpty)
+        .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+        .join(' ');
+  }
+
+  String _prettyPriceSource(String source) {
+    if (source.trim().isEmpty) return 'Manual / not set';
+    return _prettyStatus(source);
+  }
+
+  String _formatQty(double value) {
+    if (value == value.truncateToDouble()) return value.toStringAsFixed(0);
+    return value.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  double _safeOptionDouble(dynamic value) {
+    if (value is num && value.isFinite) return value.toDouble();
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return 0;
+  }
+
   Widget _buildOrdersTable(List<String> branchIds, String currentSearchQuery) {
-    if (branchIds.isEmpty)
+    if (branchIds.isEmpty) {
       return _buildNoBranchState('Please select a branch to view orders.');
+    }
     return StreamBuilder<List<PurchaseOrder>>(
       stream: _service.streamPurchaseOrders(branchIds),
       builder: (context, snapshot) {
@@ -552,13 +1177,16 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
 
   Future<void> _approveRequest(PurchaseOrder request) async {
     try {
-      await _service.approvePurchaseRequest(
+      final generatedPurchaseOrderIds = await _service.approvePurchaseRequest(
         id: request.id,
         userId: userScope.userIdentifier,
         userName: userScope.userEmail,
       );
+      final createdCount = generatedPurchaseOrderIds.isEmpty
+          ? 'queued'
+          : '${generatedPurchaseOrderIds.length}';
       _showSnackBar(
-        '${request.poNumber} approved and converted to purchase order',
+        '${request.poNumber} approved and $createdCount purchase order(s) created',
         backgroundColor: Colors.green,
       );
     } catch (e) {
@@ -640,12 +1268,16 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   }
 
   void _launchSupplierCall(String phone) {
-    if (phone.isEmpty) return _showSnackBar('No phone number available.');
+    if (phone.isEmpty) {
+      return _showSnackBar('No phone number available.');
+    }
     launchUrl(Uri.parse('tel:$phone'));
   }
 
   void _launchSupplierEmail(String email) {
-    if (email.isEmpty) return _showSnackBar('No email available.');
+    if (email.isEmpty) {
+      return _showSnackBar('No email available.');
+    }
     launchUrl(Uri.parse('mailto:$email'));
   }
 
@@ -654,8 +1286,9 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     final seen = <String>{};
     final options = <Map<String, String>>[];
     for (final order in orders) {
-      if (seen.add(order.supplierId))
+      if (seen.add(order.supplierId)) {
         options.add({'id': order.supplierId, 'name': order.supplierName});
+      }
     }
     return options;
   }
@@ -664,9 +1297,10 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     final query =
         context.read<GlobalSearchService>().query.trim().toLowerCase();
     final filtered = _applyOrderFilters(_latestPurchaseOrders, query);
-    if (filtered.isEmpty)
+    if (filtered.isEmpty) {
       return _showSnackBar('Nothing to export.',
           backgroundColor: Colors.orange);
+    }
 
     final format = await showDialog<String>(
       context: context,
@@ -688,9 +1322,11 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         ],
       ),
     );
-    if (format != null)
+    if (!mounted) return;
+    if (format != null) {
       await PurchaseOrderExportService.exportOrders(context,
           orders: filtered, format: format);
+    }
   }
 }
 
@@ -733,6 +1369,18 @@ class _RequestModeChip extends StatelessWidget {
       ),
     );
   }
+}
+
+class _RequestVendorSummary {
+  final int vendorCount;
+  final int warningCount;
+  final double bestPriceSavings;
+
+  const _RequestVendorSummary({
+    required this.vendorCount,
+    required this.warningCount,
+    required this.bestPriceSavings,
+  });
 }
 
 class _StatusPill extends StatelessWidget {

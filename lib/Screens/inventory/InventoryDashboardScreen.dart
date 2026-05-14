@@ -8,6 +8,7 @@ import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/inventory_service.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../utils/responsive_helper.dart';
 import '../management/MenuManagementWidgets.dart';
@@ -1924,7 +1925,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
         branchFilter.getFilterBranchIds(userScope.branchIds);
     Query<Map<String, dynamic>> query;
 
-    if (filterBranchIds.isNotEmpty) {
+    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
       if (filterBranchIds.length == 1) {
         query = db
             .collection('menu_categories')
@@ -1985,6 +1986,15 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
               final docs = snapshot.data?.docs ?? [];
               final filtered = docs.where((doc) {
                 final data = doc.data() as Map<String, dynamic>;
+                if (filterBranchIds.length > 10 &&
+                    !InventoryBranchQueryHelper.branchMatches(
+                      data['branchIds'] is Iterable
+                          ? data['branchIds'] as Iterable
+                          : const [],
+                      filterBranchIds,
+                    )) {
+                  return false;
+                }
                 final name = (data['name'] ?? '').toString().toLowerCase();
                 final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
                 return name.contains(widget.searchQuery) ||
@@ -2328,6 +2338,59 @@ class _MenuItemsManagementTab extends StatefulWidget {
 }
 
 class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
+  int? _menuSortOrder(Map<String, dynamic> data) {
+    final raw = data['sortOrder'];
+    if (raw is num && raw.isFinite) return raw.round();
+    if (raw is String) {
+      final parsed = num.tryParse(raw.trim());
+      if (parsed != null && parsed.isFinite) return parsed.round();
+    }
+    return null;
+  }
+
+  int _compareMenuItems(QueryDocumentSnapshot a, QueryDocumentSnapshot b) {
+    final dataA = a.data() as Map<String, dynamic>;
+    final dataB = b.data() as Map<String, dynamic>;
+    final sortA = _menuSortOrder(dataA);
+    final sortB = _menuSortOrder(dataB);
+
+    if (sortA != null && sortB != null && sortA != sortB) {
+      return sortA.compareTo(sortB);
+    }
+    if (sortA != null && sortB == null) return -1;
+    if (sortA == null && sortB != null) return 1;
+
+    final nameA = (dataA['name'] ?? '').toString().toLowerCase();
+    final nameB = (dataB['name'] ?? '').toString().toLowerCase();
+    final nameCompare = nameA.compareTo(nameB);
+    if (nameCompare != 0) return nameCompare;
+    return a.id.compareTo(b.id);
+  }
+
+  bool _matchesMenuSearch(
+    QueryDocumentSnapshot doc,
+    Map<String, dynamic> data,
+    Map<String, String> catMap,
+  ) {
+    final query = widget.searchQuery.trim().toLowerCase();
+    if (query.isEmpty) return true;
+    final categoryId = data['categoryId']?.toString();
+    final categoryName =
+        (catMap[categoryId] ?? data['categoryName'] ?? '').toString();
+    final values = <String>[
+      doc.id,
+      data['name']?.toString() ?? '',
+      data['name_ar']?.toString() ?? '',
+      data['nameAr']?.toString() ?? '',
+      categoryName,
+      data['sku']?.toString() ?? '',
+      data['barcode']?.toString() ?? '',
+      data['itemCode']?.toString() ?? '',
+      data['productCode']?.toString() ?? '',
+    ];
+    return values.any((value) => value.toLowerCase().contains(query));
+  }
+
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
@@ -2338,20 +2401,18 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
         branchFilter.getFilterBranchIds(userScope.branchIds);
     Query<Map<String, dynamic>> query;
 
-    if (filterBranchIds.isNotEmpty) {
+    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
       if (filterBranchIds.length == 1) {
         query = db
             .collection('menu_items')
-            .where('branchIds', arrayContains: filterBranchIds.first)
-            .orderBy('sortOrder');
+            .where('branchIds', arrayContains: filterBranchIds.first);
       } else {
         query = db
             .collection('menu_items')
-            .where('branchIds', arrayContainsAny: filterBranchIds)
-            .orderBy('sortOrder');
+            .where('branchIds', arrayContainsAny: filterBranchIds);
       }
     } else {
-      query = db.collection('menu_items').orderBy('sortOrder');
+      query = db.collection('menu_items');
     }
 
     return Scaffold(
@@ -2399,11 +2460,18 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
               final docs = snapshot.data?.docs ?? [];
               final filtered = docs.where((doc) {
                 final data = doc.data() as Map<String, dynamic>;
-                final name = (data['name'] ?? '').toString().toLowerCase();
-                final nameAr = (data['name_ar'] ?? '').toString().toLowerCase();
-                return name.contains(widget.searchQuery) ||
-                    nameAr.contains(widget.searchQuery);
-              }).toList();
+                if (filterBranchIds.length > 10 &&
+                    !InventoryBranchQueryHelper.branchMatches(
+                      data['branchIds'] is Iterable
+                          ? data['branchIds'] as Iterable
+                          : const [],
+                      filterBranchIds,
+                    )) {
+                  return false;
+                }
+                return _matchesMenuSearch(doc, data, catMap);
+              }).toList()
+                ..sort(_compareMenuItems);
 
               if (filtered.isEmpty) {
                 return Center(
@@ -2463,6 +2531,18 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                         ),
                         child: Row(children: [
                           SizedBox(width: 52), // image col
+                          SizedBox(
+                              width: 58,
+                              child: Text('SORT',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.color
+                                          ?.withOpacity(0.6),
+                                      letterSpacing: 0.8))),
                           Expanded(
                               flex: 3,
                               child: Text('ITEM NAME',
@@ -2533,6 +2613,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                         final imageUrl = data['imageUrl'] as String? ?? '';
                         final name = data['name'] ?? 'Unnamed';
                         final nameAr = data['name_ar'] as String? ?? '';
+                        final sortOrder = _menuSortOrder(data);
                         final categoryName =
                             catMap[data['categoryId']] ?? 'Uncategorized';
                         final price = (data['price'] ?? 0).toDouble();
@@ -2630,6 +2711,12 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                                         : Icon(Icons.fastfood_rounded,
                                             color: Colors.amber.shade600,
                                             size: 20),
+                                  ),
+                                  SizedBox(
+                                    width: 58,
+                                    child: _MenuSortOrderBadge(
+                                      sortOrder: sortOrder,
+                                    ),
                                   ),
                                   // Name
                                   Expanded(
@@ -2911,6 +2998,50 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
   }
 }
 
+class _MenuSortOrderBadge extends StatelessWidget {
+  final int? sortOrder;
+
+  const _MenuSortOrderBadge({required this.sortOrder});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final mutedColor =
+        Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.55);
+    final hasOrder = sortOrder != null;
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 46),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+        decoration: BoxDecoration(
+          color: hasOrder
+              ? colorScheme.primary.withOpacity(0.1)
+              : Theme.of(context).dividerColor.withOpacity(0.18),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: hasOrder
+                ? colorScheme.primary.withOpacity(0.18)
+                : Theme.of(context).dividerColor.withOpacity(0.35),
+          ),
+        ),
+        child: Text(
+          hasOrder ? '$sortOrder' : '—',
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            color: hasOrder ? colorScheme.primary : mutedColor,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // SHARED HELPERS
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2922,8 +3053,10 @@ Future<void> _deleteDoc(
   final confirm = await showDialog<bool>(
         context: context,
         builder: (_) => AlertDialog(
-          title: Text('Delete $itemType?'),
-          content: Text('This will permanently delete this $itemType.'),
+          title: Text('Deactivate $itemType?'),
+          content: Text(
+            'This keeps existing orders, recipes, and reports safe while hiding this $itemType from active lists.',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -2932,7 +3065,7 @@ Future<void> _deleteDoc(
             ElevatedButton(
               onPressed: () => Navigator.pop(context, true),
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-              child: const Text('Delete'),
+              child: const Text('Deactivate'),
             ),
           ],
         ),
@@ -2941,11 +3074,17 @@ Future<void> _deleteDoc(
 
   if (!confirm) return;
   try {
-    await doc.reference.delete();
+    final normalizedType = itemType.toLowerCase();
+    await doc.reference.set({
+      'isActive': false,
+      if (normalizedType.contains('menu')) 'isAvailable': false,
+      'deactivatedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('$itemType deleted successfully.'),
+          content: Text('$itemType deactivated successfully.'),
           backgroundColor: Colors.green,
         ),
       );

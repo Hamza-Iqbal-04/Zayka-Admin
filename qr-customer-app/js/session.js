@@ -411,9 +411,14 @@ async function requestService(type) {
         const result = await functions.httpsCallable('createServiceRequest')({
             sessionId: window.AppState.session.id,
             type,
-            message: ''
+            message: '',
+            deviceId: localStorage.getItem('qr_device_id') || ''
         });
         console.log('[QR] createServiceRequest success:', result?.data);
+
+        if (type === 'request_bill') {
+            window.AppState.session.status = 'waiting_payment';
+        }
 
         state.lastSentAt = Date.now();
         showToast(
@@ -442,11 +447,16 @@ async function requestService(type) {
             userMsg = 'Too many requests. Please wait a moment.';
         } else if (code === 'functions/not-found' || code === 'not-found') {
             userMsg = 'Session not found. Please refresh the page.';
+        } else if (code === 'functions/failed-precondition' || code === 'failed-precondition') {
+            userMsg = err?.message || 'This request cannot be sent yet.';
+        } else if (code === 'functions/invalid-argument' || code === 'invalid-argument') {
+            userMsg = 'Please refresh the QR page and try again.';
+        } else if (code === 'functions/unavailable' || code === 'unavailable') {
+            userMsg = 'Could not send the request right now. Please try again.';
         } else if (code === 'functions/unauthenticated' || code === 'unauthenticated') {
             userMsg = 'Authentication error. Please refresh the page.';
-        } else if (err.message) {
-            // Show the actual error message to the user for better debugging
-            userMsg = `Error: ${err.message}`;
+        } else if (err?.message && !/internal/i.test(err.message)) {
+            userMsg = err.message;
         }
         
         showToast(userMsg, 'error', 5000);

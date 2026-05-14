@@ -1,70 +1,92 @@
 // lib/services/pos/reservation_service.dart
-// Firestore CRUD service for table reservations
+// Firestore CRUD service for table reservations.
 
 import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+
+import '../../Widgets/TimeUtils.dart';
 import 'reservation_model.dart';
 
 class ReservationService {
   static const String _reservationsSubcollection = 'reservations';
   static const String _branchCollection = 'Branch';
+  static const Duration holdBeforeReservation = Duration(minutes: 30);
+  static const Duration holdAfterReservation = Duration(minutes: 15);
+  static const int defaultDurationMinutes = 90;
 
-  // ── Stream: Today's reservations for a branch ─────────────────────────
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
+
+  CollectionReference<Map<String, dynamic>> _reservations(String branchId) =>
+      _db.collection(_branchCollection).doc(branchId).collection(
+            _reservationsSubcollection,
+          );
+
   Stream<List<TableReservation>> streamTodayReservations(String branchId) {
     if (branchId.trim().isEmpty) return Stream.value(const []);
-    final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day);
-    final todayEnd = todayStart.add(const Duration(days: 1));
+    final now = TimeUtils.nowQatar();
+    final start = TimeUtils.startOfRestaurantDay(now);
+    final end = TimeUtils.endOfRestaurantDay(now);
 
-    return FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
-        .where('dateTime',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(todayStart))
-        .where('dateTime', isLessThan: Timestamp.fromDate(todayEnd))
+    return _reservations(branchId)
+        .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+        .where('dateTime', isLessThanOrEqualTo: Timestamp.fromDate(end))
         .orderBy('dateTime')
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => TableReservation.fromFirestore(d)).toList());
+        .map(_fromSnapshot)
+        .handleError((Object e) {
+      debugPrint('ReservationService: today stream error: $e');
+    });
   }
 
-  // ── Stream: Upcoming reservations (today + future) ────────────────────
   Stream<List<TableReservation>> streamUpcomingReservations(String branchId) {
     if (branchId.trim().isEmpty) return Stream.value(const []);
-    final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day);
+    final start = TimeUtils.startOfRestaurantDay(TimeUtils.nowQatar());
 
-    return FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
+    return _reservations(branchId)
         .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
-        .where('dateTime',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(todayStart))
+        .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
         .orderBy('dateTime')
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => TableReservation.fromFirestore(d)).toList());
+        .map(_fromSnapshot)
+        .handleError((Object e) {
+      debugPrint('ReservationService: upcoming stream error: $e');
+    });
   }
 
-  // ── Stream: All reservations (paginated, most recent first) ───────────
   Stream<List<TableReservation>> streamAllReservations(String branchId) {
     if (branchId.trim().isEmpty) return Stream.value(const []);
-    return FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
+    return _reservations(branchId)
         .orderBy('dateTime', descending: true)
-        .limit(50)
+        .limit(75)
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => TableReservation.fromFirestore(d)).toList());
+        .map(_fromSnapshot)
+        .handleError((Object e) {
+      debugPrint('ReservationService: all stream error: $e');
+    });
   }
 
-  // ── Create Reservation ──────────────────────────────────────────────────
-  /// Creates a reservation and marks the table as "reserved" in the floor plan
+  Stream<List<TableReservation>> streamFloorReservations(String branchId) {
+    if (branchId.trim().isEmpty) return Stream.value(const []);
+    final now = TimeUtils.nowQatar();
+    final start = TimeUtils.startOfRestaurantDay(now);
+    final end = start.add(const Duration(days: 2));
+
+    return _reservations(branchId)
+        .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
+        .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+        .where('dateTime', isLessThan: Timestamp.fromDate(end))
+        .orderBy('dateTime')
+        .snapshots()
+        .map((snap) => _fromSnapshot(snap)
+            .where((reservation) => reservation.tableId.trim().isNotEmpty)
+            .toList())
+        .handleError((Object e) {
+      debugPrint('ReservationService: floor stream error: $e');
+    });
+  }
+
   Future<String> createReservation({
     required String branchId,
     required String tableId,
@@ -75,192 +97,327 @@ class ReservationService {
     required DateTime dateTime,
     String? notes,
     required String createdBy,
+    int durationMinutes = defaultDurationMinutes,
   }) async {
+    final normalizedDate = TimeUtils.getRestaurantTime(dateTime);
+    final normalizedDuration = durationMinutes.clamp(15, 720).toInt();
     _validateReservationInput(
       branchId: branchId,
       tableId: tableId,
       customerName: customerName,
       partySize: partySize,
-      dateTime: dateTime,
+      dateTime: normalizedDate,
+      durationMinutes: normalizedDuration,
     );
+
     await _ensureNoReservationConflict(
       branchId: branchId,
       tableId: tableId,
-      dateTime: dateTime,
+      dateTime: normalizedDate,
+      durationMinutes: normalizedDuration,
     );
 
     final reservation = TableReservation(
-      id: '', // will be set by Firestore
+      id: '',
+      branchIds: [branchId],
       tableId: tableId,
-      tableName: tableName,
-      customerName: customerName,
-      customerPhone: customerPhone,
+      tableName: tableName.trim().isEmpty ? 'Table $tableId' : tableName.trim(),
+      customerName: customerName.trim(),
+      customerPhone: _cleanOptional(customerPhone),
       partySize: partySize,
-      dateTime: dateTime,
-      notes: notes,
+      dateTime: normalizedDate,
+      durationMinutes: normalizedDuration,
+      notes: _cleanOptional(notes),
       status: ReservationStatus.upcoming,
-      createdBy: createdBy,
-      createdAt: DateTime.now(),
+      createdBy: createdBy.trim().isEmpty ? 'Staff' : createdBy.trim(),
+      createdAt: TimeUtils.nowQatar(),
     );
 
-    final resRef = FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
-        .doc();
-    final branchRef =
-        FirebaseFirestore.instance.collection(_branchCollection).doc(branchId);
+    final reservationRef = _reservations(branchId).doc();
+    final branchRef = _db.collection(_branchCollection).doc(branchId);
+    final now = TimeUtils.nowQatar();
 
-    await FirebaseFirestore.instance.runTransaction((txn) async {
+    await _db.runTransaction((txn) async {
       final branchSnap = await txn.get(branchRef);
       if (!branchSnap.exists) {
         throw StateError('Selected branch no longer exists.');
       }
       final branchData = branchSnap.data() ?? {};
-      final tables = (branchData['Tables'] as Map?) ??
-          (branchData['tables'] as Map?) ??
-          const {};
-      if (!tables.containsKey(tableId)) {
+      final tableRoot = _tablesRootKey(branchData);
+      final tables = _readTables(branchData);
+      final table = _readTable(tables[tableId]);
+      if (table == null) {
         throw StateError('Selected table no longer exists.');
       }
 
-      txn.set(resRef, reservation.toMap());
+      _validateTableCapacity(table, partySize);
+      final shouldHold = shouldHoldTable(normalizedDate, now: now);
+      if (shouldHold) {
+        _validateTableCanBeHeld(table);
+      }
 
-      final now = DateTime.now();
-      final isToday = dateTime.year == now.year &&
-          dateTime.month == now.month &&
-          dateTime.day == now.day;
-
-      if (isToday) {
+      txn.set(reservationRef, reservation.toMap(branchId: branchId));
+      if (shouldHold) {
         txn.update(branchRef, {
-          'Tables.$tableId.status': 'reserved',
-          'Tables.$tableId.reservationId': resRef.id,
-          'Tables.$tableId.reservationCustomer': customerName.trim(),
-          'Tables.$tableId.reservationTime': Timestamp.fromDate(dateTime),
+          '$tableRoot.$tableId.status': 'reserved',
+          '$tableRoot.$tableId.reservationId': reservationRef.id,
+          '$tableRoot.$tableId.reservationCustomer': reservation.customerName,
+          '$tableRoot.$tableId.reservationTime':
+              Timestamp.fromDate(normalizedDate),
         });
       }
     });
 
-    return resRef.id;
+    return reservationRef.id;
   }
 
-  // ── Seat a Reservation ──────────────────────────────────────────────────
-  /// Marks reservation as seated and sets table to occupied
   Future<void> seatReservation({
     required String branchId,
     required String reservationId,
     required String tableId,
+    String? handledBy,
   }) async {
-    final resRef = FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
-        .doc(reservationId);
-    final branchRef =
-        FirebaseFirestore.instance.collection(_branchCollection).doc(branchId);
-
-    await FirebaseFirestore.instance.runTransaction((txn) async {
-      final resSnap = await txn.get(resRef);
-      if (!resSnap.exists) throw StateError('Reservation no longer exists.');
-      final reservation = TableReservation.fromFirestore(resSnap);
-      if (!reservation.isUpcoming) {
-        throw StateError('Only upcoming reservations can be seated.');
-      }
-      await txn.get(branchRef);
-
-      txn.update(resRef, {
-        'status': ReservationStatus.seated.firestoreValue,
-        'seatedAt': FieldValue.serverTimestamp(),
-      });
-      // Table status will be set to 'occupied' by PosService when order is created.
-      txn.update(branchRef, {
-        'Tables.$tableId.status': 'available',
-        'Tables.$tableId.reservationId': FieldValue.delete(),
-        'Tables.$tableId.reservationCustomer': FieldValue.delete(),
-        'Tables.$tableId.reservationTime': FieldValue.delete(),
-      });
-    });
+    await _transitionReservation(
+      branchId: branchId,
+      reservationId: reservationId,
+      tableId: tableId,
+      targetStatus: ReservationStatus.seated,
+      timestampField: 'seatedAt',
+      handledBy: handledBy,
+    );
   }
 
-  // ── Cancel Reservation ──────────────────────────────────────────────────
   Future<void> cancelReservation({
     required String branchId,
     required String reservationId,
     required String tableId,
+    String? handledBy,
   }) async {
-    final batch = FirebaseFirestore.instance.batch();
-
-    final resRef = FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
-        .doc(reservationId);
-
-    batch.update(resRef, {
-      'status': ReservationStatus.cancelled.firestoreValue,
-      'cancelledAt': FieldValue.serverTimestamp(),
-    });
-
-    // Free the table if it was marked reserved
-    final branchRef =
-        FirebaseFirestore.instance.collection(_branchCollection).doc(branchId);
-    batch.update(branchRef, {
-      'Tables.$tableId.status': 'available',
-      'Tables.$tableId.reservationId': FieldValue.delete(),
-      'Tables.$tableId.reservationCustomer': FieldValue.delete(),
-      'Tables.$tableId.reservationTime': FieldValue.delete(),
-    });
-
-    await batch.commit();
+    await _transitionReservation(
+      branchId: branchId,
+      reservationId: reservationId,
+      tableId: tableId,
+      targetStatus: ReservationStatus.cancelled,
+      timestampField: 'cancelledAt',
+      handledBy: handledBy,
+    );
   }
 
-  // ── Mark No Show ────────────────────────────────────────────────────────
   Future<void> markNoShow({
     required String branchId,
     required String reservationId,
     required String tableId,
+    String? handledBy,
   }) async {
-    final batch = FirebaseFirestore.instance.batch();
-
-    final resRef = FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection)
-        .doc(reservationId);
-
-    batch.update(resRef, {
-      'status': ReservationStatus.noShow.firestoreValue,
-      'noShowAt': FieldValue.serverTimestamp(),
-    });
-
-    final branchRef =
-        FirebaseFirestore.instance.collection(_branchCollection).doc(branchId);
-    batch.update(branchRef, {
-      'Tables.$tableId.status': 'available',
-      'Tables.$tableId.reservationId': FieldValue.delete(),
-      'Tables.$tableId.reservationCustomer': FieldValue.delete(),
-      'Tables.$tableId.reservationTime': FieldValue.delete(),
-    });
-
-    await batch.commit();
+    await _transitionReservation(
+      branchId: branchId,
+      reservationId: reservationId,
+      tableId: tableId,
+      targetStatus: ReservationStatus.noShow,
+      timestampField: 'noShowAt',
+      handledBy: handledBy,
+    );
   }
 
-  // ── Fetch available tables for a branch ─────────────────────────────────
   Future<Map<String, dynamic>> getAvailableTables(String branchId) async {
     try {
-      final snap = await FirebaseFirestore.instance
-          .collection(_branchCollection)
-          .doc(branchId)
-          .get();
+      await syncReservationHoldsForBranch(branchId);
+      final snap = await _db.collection(_branchCollection).doc(branchId).get();
       final data = snap.data() ?? {};
-      final tables = (data['Tables'] as Map?)?.cast<String, dynamic>() ??
-          (data['tables'] as Map?)?.cast<String, dynamic>() ??
-          <String, dynamic>{};
-      return tables;
+      return _readTables(data);
     } catch (e) {
       debugPrint('ReservationService: Error fetching tables: $e');
       return {};
     }
+  }
+
+  Future<TableReservation?> getCurrentTableHold({
+    required String branchId,
+    required String tableId,
+  }) async {
+    if (branchId.trim().isEmpty || tableId.trim().isEmpty) return null;
+    await syncReservationHoldsForBranch(branchId);
+    final branchSnap =
+        await _db.collection(_branchCollection).doc(branchId).get();
+    final branchData = branchSnap.data() ?? {};
+    final table = _readTable(_readTables(branchData)[tableId]);
+    if (table == null) return null;
+    if ((table['status'] ?? '').toString().toLowerCase() != 'reserved') {
+      return null;
+    }
+    final reservationId = table['reservationId']?.toString();
+    if (reservationId == null || reservationId.isEmpty) return null;
+    final resSnap = await _reservations(branchId).doc(reservationId).get();
+    if (!resSnap.exists) return null;
+    final reservation = TableReservation.fromFirestore(resSnap);
+    if (!reservation.isUpcoming) return null;
+    if (!shouldHoldTable(reservation.dateTime)) return null;
+    return reservation;
+  }
+
+  Future<void> syncReservationHoldsForBranch(String branchId) async {
+    if (branchId.trim().isEmpty) return;
+    try {
+      final now = TimeUtils.nowQatar();
+      final dayStart = TimeUtils.startOfRestaurantDay(now);
+      final dayEnd = dayStart.add(const Duration(days: 2));
+      final reservations = await _fetchUpcomingReservationsForWindow(
+        branchId: branchId,
+        start: dayStart,
+        end: dayEnd,
+      );
+      final activeById = {
+        for (final reservation in reservations)
+          if (reservation.id.isNotEmpty) reservation.id: reservation,
+      };
+
+      final branchRef = _db.collection(_branchCollection).doc(branchId);
+      final branchSnap = await branchRef.get();
+      if (!branchSnap.exists) return;
+      final branchData = branchSnap.data() ?? {};
+      final tableRoot = _tablesRootKey(branchData);
+      final tables = _readTables(branchData);
+      final updates = <String, Object?>{};
+
+      for (final entry in tables.entries) {
+        final tableId = entry.key;
+        final table = _readTable(entry.value);
+        if (table == null) continue;
+        final status = (table['status'] ?? '').toString().toLowerCase();
+        final reservationId = table['reservationId']?.toString();
+        if (status != 'reserved' || reservationId == null) continue;
+        final reservation = activeById[reservationId];
+        final stillHeld = reservation != null &&
+            reservation.tableId == tableId &&
+            shouldHoldTable(reservation.dateTime, now: now);
+        if (!stillHeld) {
+          updates['$tableRoot.$tableId.status'] = 'available';
+          updates['$tableRoot.$tableId.reservationId'] = FieldValue.delete();
+          updates['$tableRoot.$tableId.reservationCustomer'] =
+              FieldValue.delete();
+          updates['$tableRoot.$tableId.reservationTime'] = FieldValue.delete();
+        }
+      }
+
+      for (final reservation in reservations) {
+        if (!shouldHoldTable(reservation.dateTime, now: now)) continue;
+        final table = _readTable(tables[reservation.tableId]);
+        if (table == null) continue;
+        final status =
+            (table['status'] ?? 'available').toString().toLowerCase();
+        final reservationId = table['reservationId']?.toString();
+        if (status == 'occupied' || status == 'dirty') continue;
+        if (status == 'reserved' &&
+            reservationId != null &&
+            reservationId.isNotEmpty &&
+            reservationId != reservation.id) {
+          continue;
+        }
+        updates['$tableRoot.${reservation.tableId}.status'] = 'reserved';
+        updates['$tableRoot.${reservation.tableId}.reservationId'] =
+            reservation.id;
+        updates['$tableRoot.${reservation.tableId}.reservationCustomer'] =
+            reservation.customerName;
+        updates['$tableRoot.${reservation.tableId}.reservationTime'] =
+            Timestamp.fromDate(reservation.dateTime);
+      }
+
+      if (updates.isNotEmpty) {
+        await branchRef.update(updates);
+      }
+    } catch (e) {
+      debugPrint('ReservationService: hold sync skipped: $e');
+    }
+  }
+
+  bool shouldHoldTable(DateTime reservationTime, {DateTime? now}) {
+    final current = now ?? TimeUtils.nowQatar();
+    final start = reservationTime.subtract(holdBeforeReservation);
+    final end = reservationTime.add(holdAfterReservation);
+    return !current.isBefore(start) && !current.isAfter(end);
+  }
+
+  List<TableReservation> _fromSnapshot(
+    QuerySnapshot<Map<String, dynamic>> snap,
+  ) {
+    return snap.docs.map((doc) => TableReservation.fromFirestore(doc)).toList()
+      ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
+  }
+
+  Future<void> _transitionReservation({
+    required String branchId,
+    required String reservationId,
+    required String tableId,
+    required ReservationStatus targetStatus,
+    required String timestampField,
+    String? handledBy,
+  }) async {
+    final resRef = _reservations(branchId).doc(reservationId);
+    final branchRef = _db.collection(_branchCollection).doc(branchId);
+    final actor = _cleanOptional(handledBy) ?? 'Staff';
+    final now = TimeUtils.nowQatar();
+
+    await _db.runTransaction((txn) async {
+      final resSnap = await txn.get(resRef);
+      if (!resSnap.exists) throw StateError('Reservation no longer exists.');
+      final reservation = TableReservation.fromFirestore(resSnap);
+      if (!reservation.isUpcoming) {
+        throw StateError(
+          'This reservation was already handled as ${reservation.status.displayLabel}.',
+        );
+      }
+      if (reservation.tableId.isNotEmpty && reservation.tableId != tableId) {
+        throw StateError(
+            'Reservation table changed. Please refresh and retry.');
+      }
+
+      final branchSnap = await txn.get(branchRef);
+      if (!branchSnap.exists) {
+        throw StateError('Selected branch no longer exists.');
+      }
+      final branchData = branchSnap.data() ?? {};
+      final tableRoot = _tablesRootKey(branchData);
+      final table = _readTable(_readTables(branchData)[tableId]);
+      if (table == null) {
+        throw StateError('Selected table no longer exists.');
+      }
+
+      final status = (table['status'] ?? '').toString().toLowerCase();
+      final tableReservationId = table['reservationId']?.toString();
+      if (targetStatus == ReservationStatus.seated &&
+          status == 'occupied' &&
+          tableReservationId != reservationId) {
+        throw StateError('This table is already occupied.');
+      }
+
+      txn.update(resRef, {
+        'status': targetStatus.firestoreValue,
+        timestampField: FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+        'statusChangedAt': FieldValue.serverTimestamp(),
+        'statusChangedBy': actor,
+        'auditTrail': FieldValue.arrayUnion([
+          {
+            'action': targetStatus.firestoreValue,
+            'by': actor,
+            'at': Timestamp.fromDate(now),
+          }
+        ]),
+      });
+
+      if (tableReservationId == reservationId ||
+          (status == 'reserved' && tableReservationId == null)) {
+        final updates = <String, Object?>{
+          '$tableRoot.$tableId.reservationId': FieldValue.delete(),
+          '$tableRoot.$tableId.reservationCustomer': FieldValue.delete(),
+          '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
+        };
+        if (status == 'reserved') {
+          updates['$tableRoot.$tableId.status'] = 'available';
+        }
+        txn.update(branchRef, updates);
+      }
+    });
   }
 
   void _validateReservationInput({
@@ -269,16 +426,21 @@ class ReservationService {
     required String customerName,
     required int partySize,
     required DateTime dateTime,
+    required int durationMinutes,
   }) {
     if (branchId.trim().isEmpty) throw ArgumentError('Branch is required.');
     if (tableId.trim().isEmpty) throw ArgumentError('Table is required.');
     if (customerName.trim().isEmpty) {
       throw ArgumentError('Customer name is required.');
     }
-    if (partySize <= 0) {
-      throw ArgumentError('Party size must be greater than zero.');
+    if (partySize <= 0 || partySize > 500) {
+      throw ArgumentError('Party size must be between 1 and 500.');
     }
-    final now = DateTime.now();
+    if (durationMinutes < 15 || durationMinutes > 720) {
+      throw ArgumentError(
+          'Reservation duration must be between 15 minutes and 12 hours.');
+    }
+    final now = TimeUtils.nowQatar();
     if (dateTime.isBefore(now.subtract(const Duration(minutes: 5)))) {
       throw ArgumentError('Reservation time cannot be in the past.');
     }
@@ -288,40 +450,121 @@ class ReservationService {
     required String branchId,
     required String tableId,
     required DateTime dateTime,
+    required int durationMinutes,
   }) async {
-    final start = dateTime.subtract(const Duration(minutes: 90));
-    final end = dateTime.add(const Duration(minutes: 90));
-    final collection = FirebaseFirestore.instance
-        .collection(_branchCollection)
-        .doc(branchId)
-        .collection(_reservationsSubcollection);
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs;
+    final requestedEnd = dateTime.add(Duration(minutes: durationMinutes));
+    final fetchStart =
+        dateTime.subtract(const Duration(minutes: defaultDurationMinutes));
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs = const [];
     try {
-      final snap = await collection
+      final snap = await _reservations(branchId)
           .where('tableId', isEqualTo: tableId)
           .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
-          .where('dateTime', isGreaterThan: Timestamp.fromDate(start))
-          .where('dateTime', isLessThan: Timestamp.fromDate(end))
-          .limit(1)
+          .where('dateTime', isGreaterThan: Timestamp.fromDate(fetchStart))
+          .where('dateTime', isLessThan: Timestamp.fromDate(requestedEnd))
           .get();
       docs = snap.docs;
     } catch (e) {
-      debugPrint('ReservationService: conflict index fallback: $e');
-      final snap = await collection
-          .where('dateTime', isGreaterThan: Timestamp.fromDate(start))
-          .where('dateTime', isLessThan: Timestamp.fromDate(end))
+      debugPrint('ReservationService: conflict query fallback: $e');
+      final snap = await _reservations(branchId)
+          .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
           .get();
       docs = snap.docs.where((doc) {
         final data = doc.data();
-        return data['tableId']?.toString() == tableId &&
-            data['status']?.toString() ==
-                ReservationStatus.upcoming.firestoreValue;
+        final existingTime = data['dateTime'];
+        if (data['tableId']?.toString() != tableId ||
+            existingTime is! Timestamp) {
+          return false;
+        }
+        final dt = TimeUtils.getRestaurantTime(existingTime.toDate());
+        return dt.isAfter(fetchStart) && dt.isBefore(requestedEnd);
       }).toList();
     }
-    if (docs.isNotEmpty) {
-      throw StateError(
-        'This table already has an active reservation near that time.',
-      );
+
+    for (final doc in docs) {
+      final existing = TableReservation.fromFirestore(doc);
+      final existingEnd = existing.endTime;
+      final overlaps = dateTime.isBefore(existingEnd) &&
+          requestedEnd.isAfter(existing.dateTime);
+      if (overlaps) {
+        throw StateError(
+          'This table already has an active reservation during that time.',
+        );
+      }
     }
+  }
+
+  Future<List<TableReservation>> _fetchUpcomingReservationsForWindow({
+    required String branchId,
+    required DateTime start,
+    required DateTime end,
+  }) async {
+    try {
+      final snap = await _reservations(branchId)
+          .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
+          .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('dateTime', isLessThan: Timestamp.fromDate(end))
+          .get();
+      return _fromSnapshot(snap);
+    } catch (e) {
+      debugPrint('ReservationService: hold query fallback: $e');
+      final snap = await _reservations(branchId)
+          .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
+          .limit(200)
+          .get();
+      return _fromSnapshot(snap).where((reservation) {
+        return !reservation.dateTime.isBefore(start) &&
+            reservation.dateTime.isBefore(end);
+      }).toList();
+    }
+  }
+
+  String _tablesRootKey(Map<String, dynamic> branchData) {
+    return branchData.containsKey('Tables') ? 'Tables' : 'tables';
+  }
+
+  Map<String, dynamic> _readTables(Map<String, dynamic> branchData) {
+    final raw = branchData['Tables'] ?? branchData['tables'];
+    if (raw is Map) {
+      return raw.map((key, value) => MapEntry(key.toString(), value));
+    }
+    return <String, dynamic>{};
+  }
+
+  Map<String, dynamic>? _readTable(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) {
+      return value.map((key, value) => MapEntry(key.toString(), value));
+    }
+    return null;
+  }
+
+  void _validateTableCapacity(Map<String, dynamic> table, int partySize) {
+    final seats = int.tryParse(table['seats']?.toString() ?? '');
+    if (seats != null && seats > 0 && partySize > seats) {
+      throw StateError('Party size exceeds this table capacity.');
+    }
+  }
+
+  void _validateTableCanBeHeld(Map<String, dynamic> table) {
+    final status = (table['status'] ?? 'available').toString().toLowerCase();
+    final reservationId = table['reservationId']?.toString();
+    if (status == 'occupied') {
+      throw StateError('This table is occupied and cannot be reserved now.');
+    }
+    if (status == 'dirty') {
+      throw StateError('This table needs cleaning before it can be reserved.');
+    }
+    if (status == 'reserved' &&
+        reservationId != null &&
+        reservationId.isNotEmpty) {
+      throw StateError('This table is already held for another reservation.');
+    }
+  }
+
+  String? _cleanOptional(String? value) {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
   }
 }

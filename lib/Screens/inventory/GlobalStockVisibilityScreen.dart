@@ -762,6 +762,26 @@ class _GlobalStockVisibilityScreenState
                                 : b.available + 10,
                             Colors.green,
                             theme),
+                        if (b.expired > 0) ...[
+                          const SizedBox(height: 4),
+                          _stockBar(
+                            'Expired',
+                            b.expired,
+                            b.onHand > 0 ? b.onHand : b.expired + 10,
+                            Colors.red,
+                            theme,
+                          ),
+                        ],
+                        if (b.unknownExpiry > 0) ...[
+                          const SizedBox(height: 4),
+                          _stockBar(
+                            'Needs Expiry Review',
+                            b.unknownExpiry,
+                            b.onHand > 0 ? b.onHand : b.unknownExpiry + 10,
+                            Colors.amber,
+                            theme,
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         // PAR & Reorder
                         Row(

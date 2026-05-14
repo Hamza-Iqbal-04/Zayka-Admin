@@ -4,6 +4,7 @@
 // banquets, corporate) and automatically lock the required ingredient stock.
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../Widgets/TimeUtils.dart';
 
 // ─── Status ───────────────────────────────────────────────────────────────────
 
@@ -146,7 +147,7 @@ class BulkIngredientReservation {
   /// Whether procurement is due now or overdue.
   bool get isProcurementDue {
     if (!isDeferred || procureByDate == null) return false;
-    return DateTime.now().isAfter(
+    return TimeUtils.nowQatar().isAfter(
       procureByDate!.subtract(const Duration(days: 1)),
     );
   }
@@ -155,8 +156,8 @@ class BulkIngredientReservation {
   String get procurementLabel {
     if (!isDeferred || procureByDate == null) return 'Reserved';
     final daysUntil = procureByDate!
-        .difference(DateTime(
-            DateTime.now().year, DateTime.now().month, DateTime.now().day))
+        .difference(DateTime(TimeUtils.nowQatar().year,
+            TimeUtils.nowQatar().month, TimeUtils.nowQatar().day))
         .inDays;
     if (daysUntil <= 0) return 'Procure NOW';
     if (daysUntil == 1) return 'Procure tomorrow';
@@ -208,7 +209,7 @@ class BulkProcurementItem {
         ingredientName: m['ingredientName']?.toString() ?? '',
         totalQty: _safeDouble(m['totalQty']),
         unit: m['unit']?.toString() ?? '',
-        procureByDate: _safeDate(m['procureByDate']) ?? DateTime.now(),
+        procureByDate: _safeDate(m['procureByDate']) ?? TimeUtils.nowQatar(),
         shelfLifeDays: _safeInt(m['shelfLifeDays']),
         isProcured: _safeBool(m['isProcured']),
         procuredAt: _safeDate(m['procuredAt']),
@@ -216,14 +217,15 @@ class BulkProcurementItem {
       );
 
   /// Whether this procurement is overdue.
-  bool get isOverdue => !isProcured && DateTime.now().isAfter(procureByDate);
+  bool get isOverdue =>
+      !isProcured && TimeUtils.nowQatar().isAfter(procureByDate);
 
   /// Whether this procurement is due within 1 day.
   bool get isDueSoon =>
       !isProcured &&
       procureByDate
-              .difference(DateTime(DateTime.now().year, DateTime.now().month,
-                  DateTime.now().day))
+              .difference(DateTime(TimeUtils.nowQatar().year,
+                  TimeUtils.nowQatar().month, TimeUtils.nowQatar().day))
               .inDays <=
           1;
 }
@@ -253,6 +255,7 @@ class BulkOrder {
   final DateTime? cancelledAt;
   final DateTime? fulfilledAt;
   final String? fulfilledOrderId;
+  final List<Map<String, dynamic>> paymentHistory;
 
   const BulkOrder({
     required this.id,
@@ -277,6 +280,7 @@ class BulkOrder {
     this.cancelledAt,
     this.fulfilledAt,
     this.fulfilledOrderId,
+    this.paymentHistory = const [],
   });
 
   bool get isDraft => status == BulkOrderStatus.draft;
@@ -297,14 +301,34 @@ class BulkOrder {
   /// All deferred (perishable, far-event) reservations.
   List<BulkIngredientReservation> get deferredReservations =>
       ingredientReservations.where((r) => r.isDeferred).toList();
-  double get remainingBalance => totalAmount - advanceDeposit;
+  double get paidAmount {
+    final historyTotal = paymentHistory.fold<double>(
+      0,
+      (sum, payment) =>
+          sum +
+          _safeDouble(
+            payment['appliedAmount'] ?? payment['amount'] ?? payment['total'],
+          ),
+    );
+    return historyTotal > advanceDeposit ? historyTotal : advanceDeposit;
+  }
+
+  double get remainingBalance {
+    final balance = totalAmount - paidAmount;
+    return balance <= 0 ? 0 : double.parse(balance.toStringAsFixed(2));
+  }
 
   static DateTime _parseTs(dynamic v) {
-    return _safeDate(v) ?? DateTime.now();
+    return _safeDate(v) ?? TimeUtils.nowQatar();
   }
 
   factory BulkOrder.fromFirestore(DocumentSnapshot doc) {
-    final m = (doc.data() as Map<String, dynamic>?) ?? {};
+    final raw = doc.data();
+    final m = raw is Map<String, dynamic>
+        ? raw
+        : raw is Map
+            ? Map<String, dynamic>.from(raw)
+            : <String, dynamic>{};
 
     final rawItems = m['lineItems'];
     final lineItems = rawItems is List
@@ -329,6 +353,13 @@ class BulkOrder {
                 e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{}))
             .toList()
         : <BulkProcurementItem>[];
+    final rawPayments = m['paymentHistory'];
+    final payments = rawPayments is List
+        ? rawPayments
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : <Map<String, dynamic>>[];
 
     return BulkOrder(
       id: doc.id,
@@ -355,6 +386,7 @@ class BulkOrder {
       cancelledAt: _safeDate(m['cancelledAt']),
       fulfilledAt: _safeDate(m['fulfilledAt']),
       fulfilledOrderId: m['fulfilledOrderId']?.toString(),
+      paymentHistory: payments,
     );
   }
 
@@ -377,6 +409,15 @@ class BulkOrder {
             procurementSchedule.map((e) => e.toMap()).toList(),
         'totalAmount': totalAmount,
         'advanceDeposit': advanceDeposit,
+        'paidAmount': paidAmount,
+        'balanceDue': remainingBalance,
+        'paymentStatus': remainingBalance <= 0
+            ? 'paid'
+            : paidAmount > 0
+                ? 'partial'
+                : 'unpaid',
+        'paymentHistory':
+            paymentHistory.map((e) => Map<String, dynamic>.from(e)).toList(),
         'createdBy': createdBy,
         'createdAt': FieldValue.serverTimestamp(),
       };
@@ -410,7 +451,7 @@ class BulkOrder {
   }
 
   int get daysUntilEvent {
-    final today = DateTime.now();
+    final today = TimeUtils.nowQatar();
     final d = DateTime(eventDate.year, eventDate.month, eventDate.day)
         .difference(DateTime(today.year, today.month, today.day))
         .inDays;

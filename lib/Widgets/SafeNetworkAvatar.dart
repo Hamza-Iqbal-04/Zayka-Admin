@@ -6,6 +6,7 @@ class SafeNetworkAvatar extends StatelessWidget {
   final IconData icon;
   final Color? iconColor;
   final Color? backgroundColor;
+  final String? fallbackText;
 
   const SafeNetworkAvatar({
     super.key,
@@ -14,20 +15,36 @@ class SafeNetworkAvatar extends StatelessWidget {
     this.icon = Icons.person,
     this.iconColor,
     this.backgroundColor,
+    this.fallbackText,
   });
 
   @override
   Widget build(BuildContext context) {
     final url = imageUrl?.trim() ?? '';
-    final bg = backgroundColor ?? Theme.of(context).colorScheme.surfaceVariant;
+    final bg = backgroundColor ??
+        Theme.of(context).colorScheme.surfaceContainerHighest;
+    final initials = (fallbackText ?? '').trim();
+    final initialsText =
+        initials.runes.take(2).map(String.fromCharCode).join().toUpperCase();
     final fallback = Container(
       width: radius * 2,
       height: radius * 2,
       decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-      child: Icon(
-        icon,
-        size: radius * 0.95,
-        color: iconColor ?? Theme.of(context).dividerColor,
+      child: Center(
+        child: initialsText.isNotEmpty
+            ? Text(
+                initialsText,
+                style: TextStyle(
+                  color: iconColor ?? Theme.of(context).colorScheme.primary,
+                  fontSize: radius * 0.62,
+                  fontWeight: FontWeight.w800,
+                ),
+              )
+            : Icon(
+                icon,
+                size: radius * 0.95,
+                color: iconColor ?? Theme.of(context).dividerColor,
+              ),
       ),
     );
 

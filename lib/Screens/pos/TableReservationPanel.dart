@@ -1,26 +1,32 @@
 // lib/Screens/pos/TableReservationPanel.dart
-// Industry-grade Table Reservation Management Panel for POS
+// Table reservation management for POS.
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import '../../main.dart';
+
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../main.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/reservation_model.dart';
 import '../../services/pos/reservation_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 enum _ReservationTab { today, upcoming, all }
 
 class TableReservationPanel extends StatefulWidget {
-  /// Called after seating a reservation so POS can navigate to Floor Plan → POS
   final void Function(String tableId, String tableName, int partySize)?
       onSeatReservation;
+  final VoidCallback? onClose;
 
-  const TableReservationPanel({super.key, this.onSeatReservation});
+  const TableReservationPanel({
+    super.key,
+    this.onSeatReservation,
+    this.onClose,
+  });
 
   @override
   State<TableReservationPanel> createState() => _TableReservationPanelState();
@@ -28,73 +34,89 @@ class TableReservationPanel extends StatefulWidget {
 
 class _TableReservationPanelState extends State<TableReservationPanel>
     with SingleTickerProviderStateMixin {
-  final _service = ReservationService();
-  late TabController _tabController;
-  _ReservationTab _activeTab = _ReservationTab.today;
+  final ReservationService _service = ReservationService();
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _phoneCtrl = TextEditingController();
+  final TextEditingController _notesCtrl = TextEditingController();
 
-  // Form state
-  final _formKey = GlobalKey<FormState>();
-  final _nameCtrl = TextEditingController();
-  final _phoneCtrl = TextEditingController();
-  final _notesCtrl = TextEditingController();
-  int _partySize = 2;
+  late final TabController _tabController;
+  _ReservationTab _activeTab = _ReservationTab.today;
   DateTime _selectedDate = TimeUtils.nowQatar();
   DateTime? _selectedTimeSlot;
+  int _partySize = 2;
   String? _selectedTableId;
   String? _selectedTableName;
-  Map<String, dynamic> _availableTables = {};
-  bool _isCreating = false;
-  bool _isLoadingTables = true;
-
   String? _activeBranchId;
   Stream<List<TableReservation>>? _currentStream;
+  Map<String, dynamic> _availableTables = <String, dynamic>{};
+  bool _isCreating = false;
+  bool _isLoadingTables = true;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      final newTab = _ReservationTab.values[_tabController.index];
-      if (_activeTab != newTab) {
-        setState(() {
-          _activeTab = newTab;
-          _updateStream();
-        });
-      }
-    });
-    // Set default time slot to next full hour
-    final now = TimeUtils.nowQatar();
-    _selectedTimeSlot = DateTime(
-        now.year, now.month, now.day, now.hour + 1 > 23 ? 11 : now.hour + 1, 0);
+    _tabController = TabController(length: 3, vsync: this)
+      ..addListener(_handleTabChange);
+    _selectedTimeSlot = _firstUsableSlot(_selectedDate);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: false);
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final pos = Provider.of<PosService>(context, listen: false);
+    final pos = context.read<PosService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final branchId = pos.activeBranchId ??
-        branchFilter.getFilterBranchIds(userScope.branchIds).firstOrNull;
-    if (branchId != null && branchId != _activeBranchId) {
+        branchFilter.selectedBranchId ??
+        (branchIds.isNotEmpty ? branchIds.first : null);
+
+    if (branchId != null &&
+        branchId.isNotEmpty &&
+        branchId != _activeBranchId) {
       _activeBranchId = branchId;
       _updateStream();
       _loadTables(branchId);
     }
   }
 
+  @override
+  void dispose() {
+    _tabController
+      ..removeListener(_handleTabChange)
+      ..dispose();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  void _handleTabChange() {
+    if (!_tabController.indexIsChanging &&
+        _activeTab == _ReservationTab.values[_tabController.index]) {
+      return;
+    }
+    final tab = _ReservationTab.values[_tabController.index];
+    if (tab == _activeTab) return;
+    setState(() {
+      _activeTab = tab;
+      _updateStream();
+    });
+  }
+
   void _updateStream() {
-    if (_activeBranchId == null) return;
+    final branchId = _activeBranchId;
+    if (branchId == null || branchId.isEmpty) return;
     switch (_activeTab) {
       case _ReservationTab.today:
-        _currentStream = _service.streamTodayReservations(_activeBranchId!);
+        _currentStream = _service.streamTodayReservations(branchId);
         break;
       case _ReservationTab.upcoming:
-        _currentStream = _service.streamUpcomingReservations(_activeBranchId!);
+        _currentStream = _service.streamUpcomingReservations(branchId);
         break;
       case _ReservationTab.all:
-        _currentStream = _service.streamAllReservations(_activeBranchId!);
+        _currentStream = _service.streamAllReservations(branchId);
         break;
     }
   }
@@ -102,88 +124,80 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   Future<void> _loadTables(String branchId) async {
     if (!mounted) return;
     setState(() => _isLoadingTables = true);
-    try {
-      final tables = await _service.getAvailableTables(branchId);
-      if (mounted) {
-        setState(() {
-          _availableTables = tables;
-          _isLoadingTables = false;
-        });
+    final tables = await _service.getAvailableTables(branchId);
+    if (!mounted) return;
+    setState(() {
+      _availableTables = tables;
+      _isLoadingTables = false;
+      if (_selectedTableId != null && !tables.containsKey(_selectedTableId)) {
+        _selectedTableId = null;
+        _selectedTableName = null;
       }
-    } catch (_) {
-      if (mounted) setState(() => _isLoadingTables = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _tabController.dispose();
-    _nameCtrl.dispose();
-    _phoneCtrl.dispose();
-    _notesCtrl.dispose();
-    super.dispose();
+    });
   }
 
   Future<void> _createReservation() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_selectedTableId == null) {
-      _showError('Please select a table.');
+    final form = _formKey.currentState;
+    if (form == null || !form.validate()) return;
+    final branchId = _activeBranchId;
+    final tableId = _selectedTableId;
+    final timeSlot = _selectedTimeSlot;
+    if (branchId == null || branchId.isEmpty) {
+      _showNotice('Please select a branch first.');
       return;
     }
-    if (_selectedTimeSlot == null) {
-      _showError('Please select a time slot.');
+    if (tableId == null || tableId.isEmpty) {
+      _showNotice('Please select a table.');
       return;
     }
-    if (_activeBranchId == null) {
-      _showError('No branch selected.');
+    if (timeSlot == null) {
+      _showNotice('Please select a time slot.');
       return;
     }
 
-    final userScope = context.read<UserScopeService>();
-    final reservationDateTime = DateTime(
+    final reservationDateTime = TimeUtils.restaurantDateTime(
       _selectedDate.year,
       _selectedDate.month,
       _selectedDate.day,
-      _selectedTimeSlot!.hour,
-      _selectedTimeSlot!.minute,
+      timeSlot.hour,
+      timeSlot.minute,
     );
+    final userScope = context.read<UserScopeService>();
+    final actor = userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : userScope.userEmail;
+    final customerName = _nameCtrl.text.trim();
+    final tableName = _selectedTableName ?? 'Table $tableId';
+    final timeLabel = ReservationTimeSlots.formatSlot(reservationDateTime);
 
     setState(() => _isCreating = true);
     try {
       await _service.createReservation(
-        branchId: _activeBranchId!,
-        tableId: _selectedTableId!,
-        tableName: _selectedTableName!,
-        customerName: _nameCtrl.text.trim(),
+        branchId: branchId,
+        tableId: tableId,
+        tableName: tableName,
+        customerName: customerName,
         customerPhone:
             _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
         partySize: _partySize,
         dateTime: reservationDateTime,
         notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-        createdBy: userScope.userIdentifier.isNotEmpty
-            ? userScope.userIdentifier
-            : userScope.userEmail,
+        createdBy: actor,
       );
       if (!mounted) return;
       _resetForm();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Row(children: [
-          const Icon(Icons.check_circle_rounded, color: Colors.white),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Reservation created for ${_nameCtrl.text.isEmpty ? 'Guest' : ''} at ${ReservationTimeSlots.formatSlot(_selectedTimeSlot!)}',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ]),
-        backgroundColor: Colors.green[700],
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        duration: const Duration(seconds: 3),
-      ));
+      await _loadTables(branchId);
+      if (!mounted) return;
+      final successColor = context.appColors.success;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Reservation created for $customerName at $timeLabel.'),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: successColor,
+        ),
+      );
     } catch (e) {
-      if (mounted) _showError('Failed to create reservation: $e');
+      if (mounted) showAppErrorDialog(context, e, title: 'Notice');
     } finally {
       if (mounted) setState(() => _isCreating = false);
     }
@@ -193,324 +207,266 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     _nameCtrl.clear();
     _phoneCtrl.clear();
     _notesCtrl.clear();
+    final now = TimeUtils.nowQatar();
     setState(() {
       _partySize = 2;
+      _selectedDate = now;
+      _selectedTimeSlot = _firstUsableSlot(now);
       _selectedTableId = null;
       _selectedTableName = null;
-      _selectedDate = TimeUtils.nowQatar();
     });
   }
 
-  void _showError(String msg) {
+  void _showNotice(String message) {
     if (!mounted) return;
-    showAppErrorDialog(context, Exception(msg));
+    showAppErrorDialog(context, Exception(message), title: 'Notice');
   }
-
-  // ── Build ─────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
+    final colors = context.appColors;
     return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Column(
-        children: [
-          _buildHeader(isDark),
-          Expanded(
-            child: _activeBranchId == null
-                ? _buildNoBranchState()
-                : Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // ── Left: Reservation Form ──
-                      SizedBox(
-                        width: 380,
-                        child: _buildReservationForm(isDark),
-                      ),
-                      const VerticalDivider(width: 1),
-                      // ── Right: Reservations List ──
-                      Expanded(child: _buildReservationList(isDark)),
-                    ],
-                  ),
-          ),
-        ],
+      backgroundColor: colors.pageBackground,
+      body: SafeArea(
+        child: Column(
+          children: [
+            _buildHeader(colors),
+            Expanded(
+              child: _activeBranchId == null
+                  ? _buildNoBranchState(colors)
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        final compact = constraints.maxWidth < 900;
+                        if (compact) {
+                          return ListView(
+                            padding: const EdgeInsets.all(16),
+                            children: [
+                              _buildReservationForm(colors),
+                              const SizedBox(height: 16),
+                              SizedBox(
+                                height: 620,
+                                child: _buildReservationList(colors),
+                              ),
+                            ],
+                          );
+                        }
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SizedBox(
+                              width: constraints.maxWidth < 1180 ? 360 : 410,
+                              child: _buildReservationForm(colors),
+                            ),
+                            VerticalDivider(width: 1, color: colors.border),
+                            Expanded(child: _buildReservationList(colors)),
+                          ],
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildHeader(bool isDark) {
+  Widget _buildHeader(AppThemeColors colors) {
+    final onPrimary = AppThemeColors.readableOn(colors.primary);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isDark
-              ? [const Color(0xFF1A0533), const Color(0xFF2D1B69)]
-              : [const Color(0xFF8AB4F8), const Color(0xFF7C3AED)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF8AB4F8).withOpacity(0.3),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          )
-        ],
+        color: colors.primary,
+        boxShadow: colors.panelShadow(blur: 16, y: 6),
       ),
       child: Row(
         children: [
-          GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.15),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.arrow_back_ios_new_rounded,
-                  color: Colors.white, size: 18),
-            ),
+          IconButton(
+            tooltip: 'Back',
+            onPressed: () {
+              if (widget.onClose != null) {
+                widget.onClose!();
+              } else if (Navigator.canPop(context)) {
+                Navigator.pop(context);
+              }
+            },
+            icon: Icon(Icons.arrow_back_ios_new_rounded, color: onPrimary),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 8),
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(14),
+              color: onPrimary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(Icons.event_available_rounded,
-                color: Colors.white, size: 24),
+            child: Icon(Icons.event_available_rounded, color: onPrimary),
           ),
           const SizedBox(width: 14),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Table Reservations',
-                style: GoogleFonts.outfit(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-              Text(
-                'Manually book tables for customers',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: Colors.white.withOpacity(0.75),
-                ),
-              ),
-            ],
-          ),
-          const Spacer(),
-          // Date badge
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white.withOpacity(0.2)),
-            ),
-            child: Row(
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.calendar_today_rounded,
-                    color: Colors.white, size: 14),
-                const SizedBox(width: 8),
                 Text(
-                  _todayDateString(),
+                  'Table Reservations',
                   style: GoogleFonts.outfit(
-                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: onPrimary,
+                  ),
+                ),
+                Text(
+                  'Book, hold, seat, cancel, and track guest arrivals',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
                     fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                    color: onPrimary.withValues(alpha: 0.78),
                   ),
                 ),
               ],
             ),
           ),
+          _HeaderBadge(
+            icon: Icons.schedule_rounded,
+            label: _todayDateString(),
+            color: onPrimary,
+          ),
         ],
       ),
     );
   }
 
-  String _todayDateString() {
-    final now = TimeUtils.nowQatar();
-    const months = [
-      '',
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec'
-    ];
-    return '${months[now.month]} ${now.day}, ${now.year}';
-  }
-
-  Widget _buildNoBranchState() {
+  Widget _buildNoBranchState(AppThemeColors colors) {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.storefront_outlined, size: 64, color: Colors.grey[300]),
-          const SizedBox(height: 16),
-          Text(
-            'No branch selected',
-            style: GoogleFonts.outfit(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.storefront_outlined, size: 64, color: colors.textMuted),
+            const SizedBox(height: 16),
+            Text(
+              'No branch selected',
+              style: GoogleFonts.outfit(
                 fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: Colors.grey[600]),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Please select a branch from the top filter to manage reservations.',
-            style: GoogleFonts.inter(fontSize: 14, color: Colors.grey[500]),
-            textAlign: TextAlign.center,
-          ),
-        ],
+                fontWeight: FontWeight.w800,
+                color: colors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Please select a branch from the appbar before managing reservations.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(color: colors.textSecondary),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  // ── Form ──────────────────────────────────────────────────────────────
-
-  Widget _buildReservationForm(bool isDark) {
+  Widget _buildReservationForm(AppThemeColors colors) {
     return Container(
-      color: isDark
-          ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+      color: colors.surface,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(22),
         child: Form(
           key: _formKey,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.add_circle_outline_rounded,
-                        color: Color(0xFF8AB4F8), size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    'New Reservation',
-                    style: GoogleFonts.outfit(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                    ),
-                  ),
-                ],
+              _SectionTitle(
+                icon: Icons.add_circle_outline_rounded,
+                title: 'New Reservation',
+                subtitle: 'Default hold: 30 min before, 15 min after.',
+                colors: colors,
               ),
-              const SizedBox(height: 24),
-
-              // Customer name
-              _buildFieldLabel('Customer Name *'),
+              const SizedBox(height: 22),
+              _buildFieldLabel('Customer Name *', colors),
               const SizedBox(height: 6),
               TextFormField(
                 controller: _nameCtrl,
                 decoration: _inputDecoration(
+                  colors,
                   hint: 'e.g. John Smith',
                   icon: Icons.person_outline_rounded,
                 ),
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Required' : null,
+                validator: (value) =>
+                    value == null || value.trim().isEmpty ? 'Required' : null,
                 textCapitalization: TextCapitalization.words,
               ),
               const SizedBox(height: 16),
-
-              // Phone
-              _buildFieldLabel('Phone Number'),
+              _buildFieldLabel('Phone Number', colors),
               const SizedBox(height: 6),
               TextFormField(
                 controller: _phoneCtrl,
                 decoration: _inputDecoration(
+                  colors,
                   hint: 'Optional',
                   icon: Icons.phone_outlined,
                 ),
                 keyboardType: TextInputType.phone,
               ),
               const SizedBox(height: 16),
-
-              // Party size
-              _buildFieldLabel('Party Size *'),
+              _buildFieldLabel('Party Size *', colors),
               const SizedBox(height: 6),
-              _buildPartySizePicker(),
+              _buildPartySizePicker(colors),
               const SizedBox(height: 16),
-
-              // Date
-              _buildFieldLabel('Date *'),
+              _buildFieldLabel('Date *', colors),
               const SizedBox(height: 6),
-              _buildDatePicker(isDark),
+              _buildDatePicker(colors),
               const SizedBox(height: 16),
-
-              // Time
-              _buildFieldLabel('Time Slot *'),
+              _buildFieldLabel('Time Slot *', colors),
               const SizedBox(height: 6),
-              _buildTimeSlotPicker(isDark),
+              _buildTimeSlotPicker(colors),
               const SizedBox(height: 16),
-
-              // Table selector
-              _buildFieldLabel('Table *'),
+              _buildFieldLabel('Table *', colors),
               const SizedBox(height: 6),
-              _buildTableSelector(isDark),
+              _buildTableSelector(colors),
               const SizedBox(height: 16),
-
-              // Notes
-              _buildFieldLabel('Notes'),
+              _buildFieldLabel('Notes', colors),
               const SizedBox(height: 6),
               TextFormField(
                 controller: _notesCtrl,
                 decoration: _inputDecoration(
+                  colors,
                   hint: 'Special requests, dietary needs...',
                   icon: Icons.notes_rounded,
                 ),
                 maxLines: 2,
                 maxLength: 200,
               ),
-              const SizedBox(height: 24),
-
-              // Create button
+              const SizedBox(height: 22),
               SizedBox(
                 width: double.infinity,
                 height: 52,
-                child: ElevatedButton.icon(
+                child: FilledButton.icon(
                   onPressed: _isCreating ? null : _createReservation,
                   icon: _isCreating
                       ? const SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white),
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
                       : const Icon(Icons.event_available_rounded, size: 20),
                   label: Text(
                     _isCreating ? 'Creating...' : 'Create Reservation',
                     style: GoogleFonts.outfit(
-                        fontSize: 15, fontWeight: FontWeight.bold),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF8AB4F8),
-                    foregroundColor: Colors.white,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: colors.primary,
+                    foregroundColor: AppThemeColors.readableOn(colors.primary),
                     disabledBackgroundColor:
-                        const Color(0xFF8AB4F8).withOpacity(0.5),
+                        colors.primary.withValues(alpha: 0.45),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
-                    elevation: 2,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                 ),
               ),
@@ -521,135 +477,219 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     );
   }
 
-  Widget _buildFieldLabel(String text) {
-    return Text(
-      text,
-      style: GoogleFonts.inter(
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
-        color: Colors.grey[600],
-        letterSpacing: 0.5,
-      ),
-    );
-  }
-
-  InputDecoration _inputDecoration({
-    required String hint,
-    required IconData icon,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return InputDecoration(
-      hintText: hint,
-      hintStyle: TextStyle(color: Colors.grey[400], fontSize: 14),
-      prefixIcon: Icon(icon, size: 18, color: Colors.grey[500]),
-      filled: true,
-      fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(
-            color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(
-            color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey[200]!),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 1.5),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.red),
-      ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    );
-  }
-
-  Widget _buildPartySizePicker() {
+  Widget _buildReservationList(AppThemeColors colors) {
+    final stream = _currentStream;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: Row(
+      color: colors.pageBackground,
+      child: Column(
         children: [
-          Icon(Icons.group_outlined, size: 18, color: Colors.grey[500]),
-          const SizedBox(width: 10),
-          Text(
-            '$_partySize ${_partySize == 1 ? 'guest' : 'guests'}',
-            style: GoogleFonts.outfit(
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.bodyLarge?.color,
+          Container(
+            color: colors.surface,
+            child: TabBar(
+              controller: _tabController,
+              indicatorColor: colors.primary,
+              labelColor: colors.primary,
+              unselectedLabelColor: colors.textMuted,
+              labelStyle: GoogleFonts.outfit(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+              tabs: const [
+                Tab(text: 'Today'),
+                Tab(text: 'Upcoming'),
+                Tab(text: 'All'),
+              ],
             ),
           ),
-          const Spacer(),
-          _SmallButton(
-            icon: Icons.remove_rounded,
-            onTap: _partySize > 1 ? () => setState(() => _partySize--) : null,
-            color: Colors.red,
-          ),
-          const SizedBox(width: 8),
-          _SmallButton(
-            icon: Icons.add_rounded,
-            onTap: _partySize < 50 ? () => setState(() => _partySize++) : null,
-            color: Colors.green,
+          Expanded(
+            child: stream == null
+                ? _buildEmptyState(colors, 'No branch selected',
+                    'Select a branch to load reservations.')
+                : StreamBuilder<List<TableReservation>>(
+                    stream: stream,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting &&
+                          !snapshot.hasData) {
+                        return Center(
+                          child: CircularProgressIndicator(
+                            color: colors.primary,
+                          ),
+                        );
+                      }
+                      if (snapshot.hasError) {
+                        return _buildErrorState(colors, snapshot.error);
+                      }
+                      final reservations = snapshot.data ?? const [];
+                      if (reservations.isEmpty) {
+                        return _buildEmptyState(
+                          colors,
+                          'No reservations',
+                          'Create a reservation from the form.',
+                        );
+                      }
+                      return RefreshIndicator(
+                        color: colors.primary,
+                        onRefresh: () async {
+                          final branchId = _activeBranchId;
+                          if (branchId != null) await _loadTables(branchId);
+                        },
+                        child: ListView.separated(
+                          padding: const EdgeInsets.all(18),
+                          itemCount: reservations.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (context, index) => _ReservationCard(
+                            reservation: reservations[index],
+                            branchId: _activeBranchId!,
+                            service: _service,
+                            onSeatReservation: (reservation) {
+                              widget.onSeatReservation?.call(
+                                reservation.tableId,
+                                reservation.tableName,
+                                reservation.partySize,
+                              );
+                              if (widget.onSeatReservation != null &&
+                                  widget.onClose == null &&
+                                  Navigator.canPop(context)) {
+                                Navigator.pop(context);
+                              }
+                            },
+                            onRefreshTables: () {
+                              final branchId = _activeBranchId;
+                              if (branchId != null) _loadTables(branchId);
+                            },
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDatePicker(bool isDark) {
+  Widget _buildFieldLabel(String text, AppThemeColors colors) {
+    return Text(
+      text,
+      style: GoogleFonts.inter(
+        fontSize: 12,
+        fontWeight: FontWeight.w800,
+        color: colors.textSecondary,
+      ),
+    );
+  }
+
+  InputDecoration _inputDecoration(
+    AppThemeColors colors, {
+    required String hint,
+    required IconData icon,
+  }) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: TextStyle(color: colors.textMuted, fontSize: 14),
+      prefixIcon: Icon(icon, size: 18, color: colors.textMuted),
+      filled: true,
+      fillColor: colors.surfaceSubtle,
+      counterStyle: TextStyle(color: colors.textMuted),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.primary, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: colors.danger),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    );
+  }
+
+  Widget _buildPartySizePicker(AppThemeColors colors) {
+    return _FormShell(
+      colors: colors,
+      child: Row(
+        children: [
+          Icon(Icons.group_outlined, size: 18, color: colors.textMuted),
+          const SizedBox(width: 10),
+          Text(
+            '$_partySize ${_partySize == 1 ? 'guest' : 'guests'}',
+            style: GoogleFonts.outfit(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: colors.textPrimary,
+            ),
+          ),
+          const Spacer(),
+          _SmallIconButton(
+            icon: Icons.remove_rounded,
+            color: colors.danger,
+            onTap: _partySize > 1
+                ? () => setState(() => _partySize = _partySize - 1)
+                : null,
+          ),
+          const SizedBox(width: 8),
+          _SmallIconButton(
+            icon: Icons.add_rounded,
+            color: colors.success,
+            onTap: _partySize < 500
+                ? () => setState(() => _partySize = _partySize + 1)
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDatePicker(AppThemeColors colors) {
     final now = TimeUtils.nowQatar();
     return SizedBox(
       height: 44,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
         itemCount: 8,
-        itemBuilder: (_, i) {
-          final date = now.add(Duration(days: i));
-          final isSelected = date.year == _selectedDate.year &&
-              date.month == _selectedDate.month &&
-              date.day == _selectedDate.day;
-          final label = i == 0
+        itemBuilder: (context, index) {
+          final date = TimeUtils.restaurantDateTime(
+            now.year,
+            now.month,
+            now.day + index,
+          );
+          final selected = _sameDay(date, _selectedDate);
+          final label = index == 0
               ? 'Today'
-              : i == 1
+              : index == 1
                   ? 'Tomorrow'
                   : _shortDate(date);
-
-          return GestureDetector(
-            onTap: () => setState(() => _selectedDate = date),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              margin: const EdgeInsets.only(right: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? const Color(0xFF8AB4F8)
-                    : isDark
-                        ? Colors.white.withOpacity(0.05)
-                        : Colors.grey[100],
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: isSelected
-                      ? const Color(0xFF8AB4F8)
-                      : Theme.of(context).dividerColor,
-                ),
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              showCheckmark: false,
+              selected: selected,
+              label: Text(label),
+              selectedColor: colors.primary,
+              backgroundColor: colors.surfaceSubtle,
+              labelStyle: GoogleFonts.outfit(
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected
+                    ? AppThemeColors.readableOn(colors.primary)
+                    : colors.textSecondary,
               ),
-              child: Text(
-                label,
-                style: GoogleFonts.outfit(
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected
-                      ? Colors.white
-                      : Theme.of(context).textTheme.bodyMedium?.color,
-                ),
+              side: BorderSide(
+                color: selected ? colors.primary : colors.border,
               ),
+              onSelected: (_) {
+                setState(() {
+                  _selectedDate = date;
+                  _selectedTimeSlot = _firstUsableSlot(date);
+                });
+              },
             ),
           );
         },
@@ -657,7 +697,252 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     );
   }
 
-  String _shortDate(DateTime d) {
+  Widget _buildTimeSlotPicker(AppThemeColors colors) {
+    final slots = ReservationTimeSlots.getSlotsForDate(_selectedDate);
+    final now = TimeUtils.nowQatar();
+    return SizedBox(
+      height: 44,
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        itemCount: slots.length,
+        itemBuilder: (context, index) {
+          final slot = slots[index];
+          final concreteSlot = TimeUtils.restaurantDateTime(
+            _selectedDate.year,
+            _selectedDate.month,
+            _selectedDate.day,
+            slot.hour,
+            slot.minute,
+          );
+          final disabled =
+              concreteSlot.isBefore(now.subtract(const Duration(minutes: 5)));
+          final selected = _selectedTimeSlot != null &&
+              _selectedTimeSlot!.hour == slot.hour &&
+              _selectedTimeSlot!.minute == slot.minute;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              showCheckmark: false,
+              selected: selected,
+              label: Text(ReservationTimeSlots.formatSlot(slot)),
+              selectedColor: colors.primary,
+              backgroundColor: colors.surfaceSubtle,
+              disabledColor: colors.surfaceSubtle.withValues(alpha: 0.55),
+              labelStyle: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: disabled
+                    ? colors.textMuted.withValues(alpha: 0.55)
+                    : selected
+                        ? AppThemeColors.readableOn(colors.primary)
+                        : colors.textSecondary,
+              ),
+              side: BorderSide(
+                color: selected ? colors.primary : colors.border,
+              ),
+              onSelected: disabled
+                  ? null
+                  : (_) => setState(() => _selectedTimeSlot = slot),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildTableSelector(AppThemeColors colors) {
+    if (_isLoadingTables) {
+      return LinearProgressIndicator(color: colors.primary);
+    }
+    if (_availableTables.isEmpty) {
+      return _InlineNotice(
+        colors: colors,
+        icon: Icons.warning_amber_rounded,
+        text: 'No tables configured for this branch.',
+      );
+    }
+
+    final tableList = _availableTables.entries.toList()
+      ..sort((a, b) =>
+          _tableName(a.key, a.value).compareTo(_tableName(b.key, b.value)));
+    final tableItems = SafeDropdown.uniqueItems(
+      tableList.map((entry) {
+        final table = _tableMap(entry.value);
+        final name = _tableName(entry.key, table);
+        final seats = int.tryParse(table['seats']?.toString() ?? '');
+        final status =
+            (table['status'] ?? 'available').toString().toLowerCase();
+        final capacityBlocked =
+            seats != null && seats > 0 && _partySize > seats;
+        final unavailable = status == 'occupied' || status == 'dirty';
+        final enabled = !capacityBlocked && !unavailable;
+        return DropdownMenuItem<String>(
+          value: entry.key,
+          enabled: enabled,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.52,
+            child: Row(
+              children: [
+                Container(
+                  width: 9,
+                  height: 9,
+                  decoration: BoxDecoration(
+                    color: _statusColor(colors, status),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.outfit(
+                      color: colors.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (seats != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '$seats seats',
+                    style: TextStyle(
+                      color: capacityBlocked ? colors.danger : colors.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+                if (status != 'available') ...[
+                  const SizedBox(width: 8),
+                  _TinyPill(
+                    label: status == 'dirty' ? 'Cleaning' : status,
+                    color: _statusColor(colors, status),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      }),
+    );
+
+    final selectedTable = _selectedTableId == null
+        ? null
+        : _tableMap(_availableTables[_selectedTableId]);
+    final selectedStatus =
+        (selectedTable?['status'] ?? 'available').toString().toLowerCase();
+    final selectedSeats =
+        int.tryParse(selectedTable?['seats']?.toString() ?? '');
+    final hasCapacityWarning = selectedSeats != null &&
+        selectedSeats > 0 &&
+        _partySize > selectedSeats;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DropdownButtonFormField<String>(
+          value: SafeDropdown.value(_selectedTableId, tableItems),
+          decoration: _inputDecoration(
+            colors,
+            hint: 'Select a table',
+            icon: Icons.table_bar_rounded,
+          ),
+          dropdownColor: colors.surfaceRaised,
+          isExpanded: true,
+          borderRadius: BorderRadius.circular(12),
+          items: tableItems,
+          onChanged: (id) {
+            setState(() {
+              _selectedTableId = id;
+              _selectedTableName =
+                  id == null ? null : _tableName(id, _availableTables[id]);
+            });
+          },
+        ),
+        if (selectedTable != null &&
+            (hasCapacityWarning || selectedStatus == 'reserved')) ...[
+          const SizedBox(height: 8),
+          _InlineNotice(
+            colors: colors,
+            icon: hasCapacityWarning
+                ? Icons.group_off_rounded
+                : Icons.event_busy_rounded,
+            text: hasCapacityWarning
+                ? 'Party size exceeds selected table capacity.'
+                : 'This table is currently held for a reservation.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildEmptyState(
+    AppThemeColors colors,
+    String title,
+    String subtitle,
+  ) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.event_busy_rounded, size: 72, color: colors.textMuted),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              style: GoogleFonts.outfit(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: colors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(color: colors.textSecondary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorState(AppThemeColors colors, Object? error) {
+    return Center(
+      child: _InlineNotice(
+        colors: colors,
+        icon: Icons.error_outline_rounded,
+        text: 'Could not load reservations. ${error ?? ''}',
+      ),
+    );
+  }
+
+  DateTime? _firstUsableSlot(DateTime date) {
+    final now = TimeUtils.nowQatar();
+    for (final slot in ReservationTimeSlots.getSlotsForDate(date)) {
+      final concreteSlot = TimeUtils.restaurantDateTime(
+        date.year,
+        date.month,
+        date.day,
+        slot.hour,
+        slot.minute,
+      );
+      if (!concreteSlot.isBefore(now.add(const Duration(minutes: 20)))) {
+        return slot;
+      }
+    }
+    return ReservationTimeSlots.getSlotsForDate(date).firstOrNull;
+  }
+
+  String _todayDateString() {
+    final now = TimeUtils.nowQatar();
+    return '${_shortDate(now)}, ${now.year}';
+  }
+
+  String _shortDate(DateTime date) {
     const months = [
       '',
       'Jan',
@@ -673,635 +958,356 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       'Nov',
       'Dec'
     ];
-    return '${months[d.month]} ${d.day}';
+    return '${months[date.month]} ${date.day}';
   }
 
-  Widget _buildTimeSlotPicker(bool isDark) {
-    final slots = ReservationTimeSlots.getSlotsForDate(_selectedDate);
-    return SizedBox(
-      height: 44,
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount: slots.length,
-        itemBuilder: (_, i) {
-          final slot = slots[i];
-          final isSelected = _selectedTimeSlot != null &&
-              _selectedTimeSlot!.hour == slot.hour &&
-              _selectedTimeSlot!.minute == slot.minute;
+  bool _sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
 
-          return GestureDetector(
-            onTap: () => setState(() => _selectedTimeSlot = slot),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              margin: const EdgeInsets.only(right: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? const Color(0xFF8AB4F8)
-                    : isDark
-                        ? Colors.white.withOpacity(0.05)
-                        : Colors.grey[100],
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isSelected
-                      ? const Color(0xFF8AB4F8)
-                      : Theme.of(context).dividerColor,
-                ),
-              ),
-              child: Text(
-                ReservationTimeSlots.formatSlot(slot),
-                style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected
-                      ? Colors.white
-                      : Theme.of(context).textTheme.bodyMedium?.color,
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
+  Map<String, dynamic> _tableMap(dynamic raw) {
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) return raw.map((k, v) => MapEntry(k.toString(), v));
+    return const <String, dynamic>{};
   }
 
-  Widget _buildTableSelector(bool isDark) {
-    if (_isLoadingTables) {
-      return const LinearProgressIndicator(color: Color(0xFF8AB4F8));
-    }
-    if (_availableTables.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Colors.orange.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.orange.withOpacity(0.3)),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.orange[700]),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                'No tables configured for this branch.',
-                style: TextStyle(color: Colors.orange),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final tableList = _availableTables.entries.toList()
-      ..sort((a, b) => (a.value['name'] ?? a.key)
-          .toString()
-          .compareTo((b.value['name'] ?? b.key).toString()));
-    final tableItems = SafeDropdown.uniqueItems(
-      tableList.map((entry) {
-        final name = entry.value['name']?.toString() ?? 'Table ${entry.key}';
-        final seats = entry.value['seats']?.toString();
-        final status =
-            (entry.value['status'] ?? 'available').toString().toLowerCase();
-        final color = _statusColor(status);
-
-        return DropdownMenuItem<String>(
-          value: entry.key,
-          child: Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 8),
-              Text(name,
-                  style: GoogleFonts.outfit(fontWeight: FontWeight.w600)),
-              if (seats != null) ...[
-                const SizedBox(width: 6),
-                Text('($seats seats)',
-                    style: TextStyle(fontSize: 12, color: Colors.grey[500])),
-              ],
-              const SizedBox(width: 6),
-              if (status == 'reserved')
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text('Reserved',
-                      style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.orange[800])),
-                ),
-            ],
-          ),
-        );
-      }),
-    );
-
-    return DropdownButtonFormField<String>(
-      value: SafeDropdown.value(_selectedTableId, tableItems),
-      decoration: _inputDecoration(
-        hint: 'Select a table',
-        icon: Icons.table_bar_rounded,
-      ),
-      items: tableItems,
-      onChanged: (id) {
-        setState(() {
-          _selectedTableId = id;
-          _selectedTableName = id != null
-              ? (_availableTables[id]?['name']?.toString() ?? 'Table $id')
-              : null;
-        });
-      },
-      isExpanded: true,
-      borderRadius: BorderRadius.circular(12),
-      dropdownColor: isDark
-          ? const Color(0xFF1E1E2E)
-          : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
-    );
+  String _tableName(String tableId, dynamic raw) {
+    final table = _tableMap(raw);
+    return table['name']?.toString().trim().isNotEmpty == true
+        ? table['name'].toString().trim()
+        : 'Table $tableId';
   }
 
-  Color _statusColor(String status) {
+  Color _statusColor(AppThemeColors colors, String status) {
     switch (status) {
       case 'occupied':
-        return Colors.red;
+        return colors.danger;
       case 'reserved':
-        return Colors.orange;
+        return colors.warning;
       case 'dirty':
-        return Colors.brown;
+        return const Color(0xFF8B5E34);
       default:
-        return Colors.green;
+        return colors.success;
     }
-  }
-
-  // ── Reservation List ─────────────────────────────────────────────────────
-
-  Widget _buildReservationList(bool isDark) {
-    if (_activeBranchId == null) return const SizedBox.shrink();
-
-    return Column(
-      children: [
-        // Tab bar
-        Container(
-          color: isDark
-              ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF303134)
-                  : Colors.white,
-          child: TabBar(
-            controller: _tabController,
-            indicatorWeight: 2.5,
-            labelStyle:
-                GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.bold),
-            unselectedLabelStyle:
-                GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w500),
-            tabs: const [
-              Tab(text: 'Today'),
-              Tab(text: 'Upcoming'),
-              Tab(text: 'All'),
-            ],
-          ),
-        ),
-        // List
-        Expanded(
-          child: StreamBuilder<List<TableReservation>>(
-            stream: _currentStream,
-            builder: (context, snap) {
-              if (snap.connectionState == ConnectionState.waiting) {
-                return const Center(
-                    child: CircularProgressIndicator(color: Color(0xFF8AB4F8)));
-              }
-              if (snap.hasError) {
-                return Center(child: Text('Error: ${snap.error}'));
-              }
-              final reservations = snap.data ?? [];
-              if (reservations.isEmpty) {
-                return _buildEmptyReservationsState();
-              }
-              return ListView.separated(
-                padding: const EdgeInsets.all(20),
-                itemCount: reservations.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 12),
-                itemBuilder: (_, i) => _ReservationCard(
-                  reservation: reservations[i],
-                  branchId: _activeBranchId!,
-                  service: _service,
-                  onSeatReservation: (r) {
-                    widget.onSeatReservation
-                        ?.call(r.tableId, r.tableName, r.partySize);
-                    Navigator.pop(context);
-                  },
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildEmptyReservationsState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.event_busy_rounded, size: 72, color: Colors.grey[300]),
-          const SizedBox(height: 16),
-          Text(
-            'No reservations',
-            style: GoogleFonts.outfit(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: Colors.grey[500],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Create a reservation using the form on the left.',
-            style: GoogleFonts.inter(fontSize: 14, color: Colors.grey[400]),
-          ),
-        ],
-      ),
-    );
   }
 }
 
-// ── Reservation Card ─────────────────────────────────────────────────────────
-
-class _ReservationCard extends StatelessWidget {
+class _ReservationCard extends StatefulWidget {
   final TableReservation reservation;
   final String branchId;
   final ReservationService service;
-  final void Function(TableReservation) onSeatReservation;
+  final void Function(TableReservation reservation) onSeatReservation;
+  final VoidCallback onRefreshTables;
 
   const _ReservationCard({
     required this.reservation,
     required this.branchId,
     required this.service,
     required this.onSeatReservation,
+    required this.onRefreshTables,
+  });
+
+  @override
+  State<_ReservationCard> createState() => _ReservationCardState();
+}
+
+class _ReservationCardState extends State<_ReservationCard> {
+  String? _busyAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final reservation = widget.reservation;
+    final state = _arrivalState(reservation);
+    final stateColor = _arrivalColor(colors, state);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: stateColor.withValues(alpha: 0.35)),
+        boxShadow: colors.panelShadow(blur: 14, y: 5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _TimeBadge(
+                label: reservation.timeDisplay,
+                color: stateColor,
+              ),
+              const SizedBox(width: 8),
+              if (reservation.dateDisplay != 'Today')
+                _TinyPill(label: reservation.dateDisplay, color: colors.info),
+              const Spacer(),
+              _TinyPill(label: state.label, color: stateColor),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            reservation.customerName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.outfit(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              color: colors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            children: [
+              _InfoChip(
+                icon: Icons.people_outline_rounded,
+                label: '${reservation.partySize} guests',
+              ),
+              _InfoChip(
+                icon: Icons.table_bar_rounded,
+                label: reservation.tableName,
+              ),
+              if (reservation.customerPhone != null &&
+                  reservation.customerPhone!.trim().isNotEmpty)
+                _InfoChip(
+                  icon: Icons.phone_outlined,
+                  label: reservation.customerPhone!,
+                ),
+            ],
+          ),
+          if (reservation.notes != null &&
+              reservation.notes!.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              reservation.notes!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(
+                color: colors.textSecondary,
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ],
+          if (reservation.isUpcoming) ...[
+            const SizedBox(height: 14),
+            Divider(color: colors.border),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _ActionButton(
+                  label: 'Seat Now',
+                  icon: Icons.event_seat_rounded,
+                  color: colors.success,
+                  busy: _busyAction == 'seat',
+                  disabled: _busyAction != null,
+                  onTap: () => _runAction('seat'),
+                ),
+                _ActionButton(
+                  label: 'No Show',
+                  icon: Icons.person_off_rounded,
+                  color: colors.warning,
+                  busy: _busyAction == 'no_show',
+                  disabled: _busyAction != null,
+                  onTap: () => _runAction('no_show'),
+                ),
+                _ActionButton(
+                  label: 'Cancel',
+                  icon: Icons.cancel_outlined,
+                  color: colors.danger,
+                  busy: _busyAction == 'cancel',
+                  disabled: _busyAction != null,
+                  onTap: () => _runAction('cancel'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _runAction(String action) async {
+    final reservation = widget.reservation;
+    final userScope = context.read<UserScopeService>();
+    final actor = userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : userScope.userEmail;
+    final confirmed = await _confirmAction(action, reservation);
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _busyAction = action);
+    try {
+      if (action == 'seat') {
+        await widget.service.seatReservation(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          handledBy: actor,
+        );
+        if (mounted) widget.onSeatReservation(reservation);
+      } else if (action == 'no_show') {
+        await widget.service.markNoShow(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          handledBy: actor,
+        );
+      } else {
+        await widget.service.cancelReservation(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          handledBy: actor,
+        );
+      }
+      widget.onRefreshTables();
+    } catch (e) {
+      if (mounted) showAppErrorDialog(context, e, title: 'Notice');
+    } finally {
+      if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Future<bool?> _confirmAction(String action, TableReservation reservation) {
+    final colors = context.appColors;
+    final config = switch (action) {
+      'seat' => (
+          title: 'Seat ${reservation.customerName}?',
+          message:
+              'This will mark the reservation as seated and open ${reservation.tableName} for order taking.',
+          label: 'Seat Now',
+          color: colors.success,
+        ),
+      'no_show' => (
+          title: 'Mark as No Show?',
+          message:
+              'This will mark ${reservation.customerName} as a no-show without freeing an occupied table.',
+          label: 'Mark No Show',
+          color: colors.warning,
+        ),
+      _ => (
+          title: 'Cancel Reservation?',
+          message:
+              'This will cancel the reservation for ${reservation.customerName}. If the table is already occupied, it will not be freed.',
+          label: 'Cancel Reservation',
+          color: colors.danger,
+        ),
+    };
+
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surfaceRaised,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          config.title,
+          style: GoogleFonts.outfit(
+            fontWeight: FontWeight.w800,
+            color: colors.textPrimary,
+          ),
+        ),
+        content: Text(
+          config.message,
+          style: GoogleFonts.inter(color: colors.textSecondary, height: 1.35),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child:
+                Text('Cancel', style: TextStyle(color: colors.textSecondary)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: config.color,
+              foregroundColor: AppThemeColors.readableOn(config.color),
+            ),
+            child: Text(config.label),
+          ),
+        ],
+      ),
+    );
+  }
+
+  _ArrivalState _arrivalState(TableReservation reservation) {
+    if (reservation.isSeated) return _ArrivalState.seated;
+    if (reservation.isCancelled) return _ArrivalState.cancelled;
+    if (reservation.isNoShow) return _ArrivalState.noShow;
+    final minutes =
+        reservation.dateTime.difference(TimeUtils.nowQatar()).inMinutes;
+    if (minutes < -15) return _ArrivalState.late;
+    if (minutes <= 0) return _ArrivalState.dueNow;
+    if (minutes <= 30) return _ArrivalState.arrivingSoon;
+    return _ArrivalState.upcoming;
+  }
+
+  Color _arrivalColor(AppThemeColors colors, _ArrivalState state) {
+    switch (state) {
+      case _ArrivalState.arrivingSoon:
+      case _ArrivalState.dueNow:
+        return colors.warning;
+      case _ArrivalState.late:
+      case _ArrivalState.noShow:
+        return colors.danger;
+      case _ArrivalState.seated:
+        return colors.success;
+      case _ArrivalState.cancelled:
+        return colors.textMuted;
+      case _ArrivalState.upcoming:
+        return colors.info;
+    }
+  }
+}
+
+enum _ArrivalState {
+  upcoming('UPCOMING'),
+  arrivingSoon('ARRIVING SOON'),
+  dueNow('DUE NOW'),
+  late('LATE'),
+  seated('SEATED'),
+  cancelled('CANCELLED'),
+  noShow('NO SHOW');
+
+  const _ArrivalState(this.label);
+  final String label;
+}
+
+class _HeaderBadge extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _HeaderBadge({
+    required this.icon,
+    required this.label,
+    required this.color,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final status = reservation.status;
-    final statusColor = _statusColor(status);
-    final bgColor = isDark
-        ? Colors.white.withOpacity(0.03)
-        : Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white;
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 300),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: statusColor.withOpacity(status.isActive ? 0.4 : 0.15),
-          width: status.isActive ? 1.5 : 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: statusColor.withOpacity(status.isActive ? 0.06 : 0.02),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.2)),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Top row: time + status badge
-            Row(
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        statusColor.withOpacity(0.15),
-                        statusColor.withOpacity(0.05),
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: statusColor.withOpacity(0.3)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.access_time_rounded,
-                          size: 13, color: statusColor),
-                      const SizedBox(width: 5),
-                      Text(
-                        reservation.timeDisplay,
-                        style: GoogleFonts.outfit(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: statusColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Date if not today
-                if (reservation.dateDisplay != 'Today')
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      reservation.dateDisplay,
-                      style: GoogleFonts.inter(
-                          fontSize: 11,
-                          color: Colors.grey[600],
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                const Spacer(),
-                // Status badge
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: statusColor.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    status.displayLabel,
-                    style: GoogleFonts.inter(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: statusColor,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ),
-              ],
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 15),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            style: GoogleFonts.outfit(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
             ),
-            const SizedBox(height: 12),
-
-            // Customer info + table
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        reservation.customerName,
-                        style: GoogleFonts.outfit(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                        ),
-                      ),
-                      if (reservation.customerPhone != null) ...[
-                        const SizedBox(height: 2),
-                        Row(
-                          children: [
-                            Icon(Icons.phone_outlined,
-                                size: 12, color: Colors.grey[500]),
-                            const SizedBox(width: 4),
-                            Text(
-                              reservation.customerPhone!,
-                              style: GoogleFonts.inter(
-                                  fontSize: 13, color: Colors.grey[500]),
-                            ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Icon(Icons.people_outline_rounded,
-                              size: 14, color: Colors.grey[500]),
-                          const SizedBox(width: 4),
-                          Text(
-                            '${reservation.partySize} guests',
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              color: Colors.grey[600],
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Icon(Icons.table_bar_rounded,
-                              size: 14, color: Colors.grey[500]),
-                          const SizedBox(width: 4),
-                          Text(
-                            reservation.tableName,
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              color: Colors.grey[600],
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (reservation.notes != null &&
-                          reservation.notes!.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Icon(Icons.notes_rounded,
-                                size: 13, color: Colors.orange[400]),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                reservation.notes!,
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  color: Colors.orange[700],
-                                  fontStyle: FontStyle.italic,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-
-            // Action buttons (only for upcoming)
-            if (status == ReservationStatus.upcoming) ...[
-              const SizedBox(height: 14),
-              const Divider(height: 1),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  // Seat Now
-                  Expanded(
-                    flex: 2,
-                    child: _ActionButton(
-                      label: 'Seat Now',
-                      icon: Icons.event_seat_rounded,
-                      color: Colors.green,
-                      onTap: () => _handleSeat(context),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // No Show
-                  Expanded(
-                    child: _ActionButton(
-                      label: 'No Show',
-                      icon: Icons.person_off_rounded,
-                      color: Colors.orange,
-                      onTap: () => _handleNoShow(context),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // Cancel
-                  Expanded(
-                    child: _ActionButton(
-                      label: 'Cancel',
-                      icon: Icons.cancel_outlined,
-                      color: Colors.red,
-                      onTap: () => _handleCancel(context),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Color _statusColor(ReservationStatus status) {
-    switch (status) {
-      case ReservationStatus.upcoming:
-        return Colors.blue;
-      case ReservationStatus.seated:
-        return Colors.green;
-      case ReservationStatus.cancelled:
-        return Colors.grey;
-      case ReservationStatus.noShow:
-        return Colors.red;
-    }
-  }
-
-  Future<void> _handleSeat(BuildContext context) async {
-    final confirmed = await _confirmDialog(
-      context,
-      title: 'Seat ${reservation.customerName}?',
-      message:
-          'This will mark the reservation as seated and open ${reservation.tableName} for order taking.',
-      confirmLabel: 'Seat Now',
-      confirmColor: Colors.green,
-    );
-    if (confirmed != true || !context.mounted) return;
-
-    try {
-      await service.seatReservation(
-        branchId: branchId,
-        reservationId: reservation.id,
-        tableId: reservation.tableId,
-      );
-      if (context.mounted) {
-        onSeatReservation(reservation);
-      }
-    } catch (e) {
-      if (context.mounted) {
-        showAppErrorDialog(context, e);
-      }
-    }
-  }
-
-  Future<void> _handleNoShow(BuildContext context) async {
-    final confirmed = await _confirmDialog(
-      context,
-      title: 'Mark as No Show?',
-      message:
-          'This will mark ${reservation.customerName} as a no-show and free ${reservation.tableName}.',
-      confirmLabel: 'Mark No Show',
-      confirmColor: Colors.orange,
-    );
-    if (confirmed != true || !context.mounted) return;
-    try {
-      await service.markNoShow(
-        branchId: branchId,
-        reservationId: reservation.id,
-        tableId: reservation.tableId,
-      );
-    } catch (e) {
-      if (context.mounted) {
-        showAppErrorDialog(context, e);
-      }
-    }
-  }
-
-  Future<void> _handleCancel(BuildContext context) async {
-    final confirmed = await _confirmDialog(
-      context,
-      title: 'Cancel Reservation?',
-      message:
-          'This will cancel the reservation for ${reservation.customerName} and free ${reservation.tableName}.',
-      confirmLabel: 'Cancel Reservation',
-      confirmColor: Colors.red,
-    );
-    if (confirmed != true || !context.mounted) return;
-    try {
-      await service.cancelReservation(
-        branchId: branchId,
-        reservationId: reservation.id,
-        tableId: reservation.tableId,
-      );
-    } catch (e) {
-      if (context.mounted) {
-        showAppErrorDialog(context, e);
-      }
-    }
-  }
-
-  Future<bool?> _confirmDialog(
-    BuildContext context, {
-    required String title,
-    required String message,
-    required String confirmLabel,
-    required Color confirmColor,
-  }) {
-    return showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title:
-            Text(title, style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
-        content: Text(message, style: GoogleFonts.inter()),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancel', style: TextStyle(color: Colors.grey[600])),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: confirmColor,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
-            ),
-            child: Text(confirmLabel),
           ),
         ],
       ),
@@ -1309,30 +1315,106 @@ class _ReservationCard extends StatelessWidget {
   }
 }
 
-// ── Small helper widgets ───────────────────────────────────────────────────────
-
-class _SmallButton extends StatelessWidget {
+class _SectionTitle extends StatelessWidget {
   final IconData icon;
-  final VoidCallback? onTap;
-  final Color color;
+  final String title;
+  final String subtitle;
+  final AppThemeColors colors;
 
-  const _SmallButton(
-      {required this.icon, required this.onTap, required this.color});
+  const _SectionTitle({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.colors,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedOpacity(
-        opacity: onTap != null ? 1.0 : 0.35,
-        duration: const Duration(milliseconds: 150),
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, color: colors.primary, size: 20),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: GoogleFonts.outfit(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: colors.textPrimary,
+                ),
+              ),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  color: colors.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _FormShell extends StatelessWidget {
+  final AppThemeColors colors;
+  final Widget child;
+
+  const _FormShell({required this.colors, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _SmallIconButton extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onTap;
+
+  const _SmallIconButton({
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: onTap == null ? 0.4 : 1,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
         child: Container(
           width: 36,
           height: 36,
           decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
+            color: color.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: color.withOpacity(0.3)),
+            border: Border.all(color: color.withValues(alpha: 0.28)),
           ),
           child: Icon(icon, color: color, size: 20),
         ),
@@ -1341,45 +1423,191 @@ class _SmallButton extends StatelessWidget {
   }
 }
 
+class _InlineNotice extends StatelessWidget {
+  final AppThemeColors colors;
+  final IconData icon;
+  final String text;
+
+  const _InlineNotice({
+    required this.colors,
+    required this.icon,
+    required this.text,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.warning.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.warning.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: colors.warning, size: 18),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              text,
+              style: GoogleFonts.inter(
+                color: colors.textPrimary,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TinyPill extends StatelessWidget {
+  final String label;
+  final Color color;
+
+  const _TinyPill({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label.toUpperCase(),
+        style: GoogleFonts.inter(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+}
+
+class _TimeBadge extends StatelessWidget {
+  final String label;
+  final Color color;
+
+  const _TimeBadge({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.access_time_rounded, size: 13, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: GoogleFonts.outfit(
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _InfoChip({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: colors.textMuted),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            color: colors.textSecondary,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ActionButton extends StatelessWidget {
   final String label;
   final IconData icon;
   final Color color;
+  final bool busy;
+  final bool disabled;
   final VoidCallback onTap;
 
   const _ActionButton({
     required this.label,
     required this.icon,
     required this.color,
+    required this.busy,
+    required this.disabled,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      onTap: onTap,
+      onTap: disabled ? null : onTap,
       borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withOpacity(0.3)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: color,
+      child: Opacity(
+        opacity: disabled && !busy ? 0.5 : 1,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 92),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: color.withValues(alpha: 0.28)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (busy)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: color,
+                  ),
+                )
+              else
+                Icon(icon, color: color, size: 16),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  color: color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

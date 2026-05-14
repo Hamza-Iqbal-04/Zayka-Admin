@@ -66,3 +66,8 @@ enum AppTab {
   staffManagement,
   payroll,
 }
+
+typedef AppTabNavigator = void Function(
+  AppTab tab, {
+  bool rememberDashboardReturn,
+});

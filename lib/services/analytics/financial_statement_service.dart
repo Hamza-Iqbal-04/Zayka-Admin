@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../aggregators/aggregator_service.dart';
 import '../expenses/expense_service.dart';
@@ -200,8 +201,8 @@ class FinancialStatementService {
       if (end.isBefore(start)) return FinancialStatementSnapshot.empty();
 
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
-      final startOfDay = DateTime(start.year, start.month, start.day);
-      final endOfDay = DateTime(end.year, end.month, end.day, 23, 59, 59, 999);
+      final startOfDay = TimeUtils.startOfRestaurantDay(start);
+      final endOfDay = TimeUtils.endOfRestaurantDay(end);
 
       final configs = await AggregatorService().getConfigsOnce();
       final pnl = await ProfitLossService().getPnLSnapshot(
@@ -1075,20 +1076,31 @@ class FinancialStatementService {
     try {
       final normalized = ExpenseService.normalizeBranchIds(branchIds);
       final paidByPoId = <String, double>{};
+      double expenseOnlyPayables = 0;
+      int expenseOnlyCount = 0;
       for (final expense in expenses) {
+        if (!_isSupplierPurchaseExpense(expense)) continue;
+        if (expense.status == ExpenseStatus.cancelled) continue;
+        if (expense.startDate.isAfter(asOf)) continue;
         final poId = _stringFromDynamic(
             expense.id.startsWith('po_') ? expense.id.substring(3) : null);
         final linkedPoId = _stringFromDynamic(_expenseLinkedId(expense));
         final effectivePoId = linkedPoId.isNotEmpty ? linkedPoId : poId;
-        if (effectivePoId.isEmpty || !_isSupplierPurchaseExpense(expense)) {
-          continue;
-        }
         final proration = _expenseProrationForScope(expense, normalized);
         if (proration <= 0) continue;
         final paid = expense.paymentHistory
                 .where((payment) => !payment.paidAt.isAfter(asOf))
                 .fold<double>(0, (sum, payment) => sum + payment.amount) *
             proration;
+        if (effectivePoId.isEmpty) {
+          final obligation = expense.amount * proration;
+          final outstanding = _roundMoney(obligation - paid);
+          if (outstanding > 0) {
+            expenseOnlyPayables += outstanding;
+            expenseOnlyCount++;
+          }
+          continue;
+        }
         paidByPoId[effectivePoId] = (paidByPoId[effectivePoId] ?? 0) + paid;
       }
 
@@ -1124,6 +1136,8 @@ class FinancialStatementService {
         if (status == 'cancelled' ||
             status == 'deleted' ||
             status == 'draft' ||
+            status == 'submitted' ||
+            status == 'approved' ||
             status == 'request_pending' ||
             status == 'request_rejected') {
           continue;
@@ -1143,7 +1157,10 @@ class FinancialStatementService {
         payable += outstanding;
         count++;
       }
-      return _PayableResult(_roundMoney(payable), count);
+      return _PayableResult(
+        _roundMoney(payable + expenseOnlyPayables),
+        count + expenseOnlyCount,
+      );
     } catch (e) {
       debugPrint('FinancialStatementService supplier payable error: $e');
       return const _PayableResult(0, 0);
@@ -1467,24 +1484,52 @@ class FinancialStatementService {
       }
     }
     if (receivedTotal > 0) return _roundMoney(receivedTotal);
+    final status = _status(data);
+    if (status == 'partial') return 0;
     return _orderTotal(data);
   }
 
   bool _isPayrollExpense(ExpenseModel expense) {
-    return expense.category == ExpenseCategory.salaries ||
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+    return sourceType == 'payroll' ||
+        expense.category == ExpenseCategory.salaries ||
         expense.tags.any((tag) => tag.toLowerCase() == 'payroll') ||
+        (expense.extraFields['linkedPayrollRunId']?.toString().isNotEmpty ??
+            false) ||
         expense.id.startsWith('payroll_');
   }
 
   bool _isSupplierPurchaseExpense(ExpenseModel expense) {
     final tags = expense.tags.map((tag) => tag.toLowerCase()).toSet();
-    return tags.contains('purchase_order') ||
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+    final payableSource =
+        expense.extraFields['payableSource']?.toString().toLowerCase() ?? '';
+    return sourceType == 'purchase_order' ||
+        sourceType == 'direct_receive' ||
+        sourceType == 'supplier_direct_receive' ||
+        payableSource == 'procurement' ||
+        tags.contains('purchase_order') ||
         tags.contains('supplier') ||
+        tags.contains('direct_receive') ||
+        (expense.extraFields['linkedPurchaseOrderId']?.toString().isNotEmpty ??
+            false) ||
+        (expense.extraFields['linkedDirectReceiveId']?.toString().isNotEmpty ??
+            false) ||
         expense.id.startsWith('po_') ||
         expense.vendorName?.toLowerCase().contains('supplier') == true;
   }
 
   dynamic _expenseLinkedId(ExpenseModel expense) {
+    final linkedPayroll = expense.extraFields['linkedPayrollRunId'];
+    if (linkedPayroll != null && linkedPayroll.toString().trim().isNotEmpty) {
+      return linkedPayroll;
+    }
+    final linkedPo = expense.extraFields['linkedPurchaseOrderId'];
+    if (linkedPo != null && linkedPo.toString().trim().isNotEmpty) {
+      return linkedPo;
+    }
     if (expense.id.startsWith('payroll_')) return expense.id.substring(8);
     if (expense.id.startsWith('po_')) return expense.id.substring(3);
     return null;

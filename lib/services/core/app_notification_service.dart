@@ -21,6 +21,12 @@ class AppNotificationItem {
   final List<String> targetPermissions;
   final List<String> readBy;
   final List<String> dismissedBy;
+  final String status;
+  final DateTime? handledAt;
+  final String handledBy;
+  final String handledByName;
+  final String handledAction;
+  final Map<String, dynamic> metadata;
   final DateTime createdAt;
   final int createdAtMs;
 
@@ -39,19 +45,26 @@ class AppNotificationItem {
     required this.targetPermissions,
     required this.readBy,
     required this.dismissedBy,
+    required this.status,
+    required this.handledAt,
+    required this.handledBy,
+    required this.handledByName,
+    required this.handledAction,
+    required this.metadata,
     required this.createdAt,
     required this.createdAtMs,
   });
 
   factory AppNotificationItem.fromDoc(
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    DocumentSnapshot<Map<String, dynamic>> doc,
   ) {
-    final data = doc.data();
+    final data = doc.data() ?? <String, dynamic>{};
     final createdAtMs = _intValue(data['createdAtMs']);
     final createdAt = _dateValue(data['createdAt']) ??
         (createdAtMs > 0
             ? DateTime.fromMillisecondsSinceEpoch(createdAtMs)
             : DateTime.now());
+    final status = (data['status'] ?? 'active').toString().trim().toLowerCase();
     return AppNotificationItem(
       id: doc.id,
       branchIds: _stringList(data['branchIds']),
@@ -67,6 +80,14 @@ class AppNotificationItem {
       targetPermissions: _stringList(data['targetPermissions']),
       readBy: _stringList(data['readBy']),
       dismissedBy: _stringList(data['dismissedBy']),
+      status: status.isEmpty ? 'active' : status,
+      handledAt: _dateValue(data['handledAt']),
+      handledBy: data['handledBy']?.toString() ?? '',
+      handledByName: data['handledByName']?.toString() ?? '',
+      handledAction: data['handledAction']?.toString() ?? '',
+      metadata: data['metadata'] is Map
+          ? Map<String, dynamic>.from(data['metadata'] as Map)
+          : const <String, dynamic>{},
       createdAt: createdAt,
       createdAtMs:
           createdAtMs > 0 ? createdAtMs : createdAt.millisecondsSinceEpoch,
@@ -76,6 +97,43 @@ class AppNotificationItem {
   bool isReadBy(String userKey) => readBy.contains(userKey);
 
   bool isDismissedBy(String userKey) => dismissedBy.contains(userKey);
+
+  bool get isHandled => status == 'handled' || handledAt != null;
+
+  bool get isGloballyDismissed => status == 'dismissed';
+
+  bool get isActive => !isHandled && !isGloballyDismissed;
+
+  AppNotificationItem copyWith({
+    List<String>? readBy,
+    List<String>? dismissedBy,
+    String? status,
+  }) {
+    return AppNotificationItem(
+      id: id,
+      branchIds: branchIds,
+      type: type,
+      category: category,
+      severity: severity,
+      title: title,
+      body: body,
+      entityType: entityType,
+      entityId: entityId,
+      routeKey: routeKey,
+      targetRoles: targetRoles,
+      targetPermissions: targetPermissions,
+      readBy: readBy ?? this.readBy,
+      dismissedBy: dismissedBy ?? this.dismissedBy,
+      status: status ?? this.status,
+      handledAt: handledAt,
+      handledBy: handledBy,
+      handledByName: handledByName,
+      handledAction: handledAction,
+      metadata: metadata,
+      createdAt: createdAt,
+      createdAtMs: createdAtMs,
+    );
+  }
 
   static List<String> _stringList(dynamic value) {
     if (value is Iterable) {
@@ -114,15 +172,30 @@ class AppNotificationService extends ChangeNotifier {
   String _scopeKey = '';
   String _userKey = '';
   bool _notifyScheduled = false;
+  bool _isLoading = false;
+  String? _lastError;
 
   String get currentUserKey => _userKey;
+  bool get isLoading => _isLoading;
+  String? get lastError => _lastError;
 
   List<AppNotificationItem> get notifications {
+    return _visibleNotifications(includeHandled: false);
+  }
+
+  List<AppNotificationItem> get notificationHistory {
+    return _visibleNotifications(includeHandled: true);
+  }
+
+  List<AppNotificationItem> _visibleNotifications({
+    required bool includeHandled,
+  }) {
     final scope = _scope;
     if (scope == null || !scope.isLoaded) return const [];
     final items = _itemsById.values
         .where((item) => _isVisibleForScope(item, scope))
         .where((item) => !item.isDismissedBy(_userKey))
+        .where((item) => includeHandled || item.isActive)
         .toList()
       ..sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
     return List.unmodifiable(items);
@@ -147,13 +220,19 @@ class AppNotificationService extends ChangeNotifier {
 
   Future<void> markRead(String notificationId) async {
     if (_userKey.isEmpty) return;
-    await _db
-        .collection(AppConstants.collectionAppNotifications)
-        .doc(notificationId)
-        .set({
-      'readBy': FieldValue.arrayUnion([_userKey]),
-      'lastReadAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    try {
+      await _db
+          .collection(AppConstants.collectionAppNotifications)
+          .doc(notificationId)
+          .set({
+        'readBy': FieldValue.arrayUnion([_userKey]),
+        'lastReadAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (error) {
+      _lastError = 'Could not mark notification as read: $error';
+      _notifySafely();
+      rethrow;
+    }
   }
 
   Future<void> markAllRead() async {
@@ -172,18 +251,40 @@ class AppNotificationService extends ChangeNotifier {
         SetOptions(merge: true),
       );
     }
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error) {
+      _lastError = 'Could not mark notifications as read: $error';
+      _notifySafely();
+      rethrow;
+    }
   }
 
   Future<void> dismiss(String notificationId) async {
     if (_userKey.isEmpty) return;
-    await _db
-        .collection(AppConstants.collectionAppNotifications)
-        .doc(notificationId)
-        .set({
-      'dismissedBy': FieldValue.arrayUnion([_userKey]),
-      'lastDismissedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    final previous = _itemsById[notificationId];
+    if (previous != null && !previous.dismissedBy.contains(_userKey)) {
+      _itemsById[notificationId] = previous.copyWith(
+        dismissedBy: [...previous.dismissedBy, _userKey]..sort(),
+      );
+      _notifySafely();
+    }
+    try {
+      await _db
+          .collection(AppConstants.collectionAppNotifications)
+          .doc(notificationId)
+          .set({
+        'dismissedBy': FieldValue.arrayUnion([_userKey]),
+        'lastDismissedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (error) {
+      if (previous != null) {
+        _itemsById[notificationId] = previous;
+      }
+      _lastError = 'Could not dismiss notification: $error';
+      _notifySafely();
+      rethrow;
+    }
   }
 
   Future<void> recordLocalError({
@@ -209,6 +310,10 @@ class AppNotificationService extends ChangeNotifier {
       'createdAt': FieldValue.serverTimestamp(),
       'createdAtMs': nowMs,
       'status': 'active',
+      'handledAt': null,
+      'handledBy': '',
+      'handledByName': '',
+      'handledAction': '',
       'readBy': <String>[],
       'dismissedBy': <String>[],
       'dedupeKey': 'local_error:$_userKey:$nowMs',
@@ -225,11 +330,19 @@ class AppNotificationService extends ChangeNotifier {
     _scopeKey = nextScopeKey;
     _cancelSubscriptions();
     _itemsById.clear();
+    _lastError = null;
+    _isLoading = true;
     _notifySafely();
 
-    if (!scope.isSuperAdmin && branchIds.isEmpty) return;
+    if (!scope.isSuperAdmin && branchIds.isEmpty) {
+      _isLoading = false;
+      _notifySafely();
+      return;
+    }
 
-    final base = _db.collection(AppConstants.collectionAppNotifications);
+    final base = _db
+        .collection(AppConstants.collectionAppNotifications)
+        .orderBy('createdAtMs', descending: true);
     if (scope.isSuperAdmin && branchIds.isEmpty) {
       _listen(base.limit(200));
       return;
@@ -246,7 +359,14 @@ class AppNotificationService extends ChangeNotifier {
     _subscriptions.add(
       query.snapshots().listen(
         (snapshot) {
-          for (final doc in snapshot.docs) {
+          _isLoading = false;
+          _lastError = null;
+          for (final change in snapshot.docChanges) {
+            final doc = change.doc;
+            if (change.type == DocumentChangeType.removed) {
+              _itemsById.remove(doc.id);
+              continue;
+            }
             try {
               _itemsById[doc.id] = AppNotificationItem.fromDoc(doc);
             } catch (e) {
@@ -257,6 +377,9 @@ class AppNotificationService extends ChangeNotifier {
         },
         onError: (error) {
           debugPrint('App notification listener failed: $error');
+          _isLoading = false;
+          _lastError = error.toString();
+          _notifySafely();
         },
       ),
     );

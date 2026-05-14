@@ -3,7 +3,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../utils/perishable_batch_utils.dart';
 import '../inventory/offline_inventory_queue.dart';
+import '../inventory/inventory_branch_query_helper.dart';
 
 class IngredientService {
   final _db = FirebaseFirestore.instance;
@@ -15,31 +18,39 @@ class IngredientService {
 
   /// All active ingredients for a branch, ordered by name.
   Stream<List<IngredientModel>> streamIngredients(List<String> branchIds) {
-    if (branchIds.isEmpty) return const Stream.empty();
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
+    if (scopedBranchIds.isEmpty) return const Stream.empty();
 
     final q = _col.where('isActive', isEqualTo: true);
 
-    return q.orderBy('name').snapshots().map((snap) {
-      final all =
-          snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-      return all
-          .where((i) => i.branchIds.any((b) => branchIds.contains(b)))
-          .toList();
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: scopedBranchIds,
+    ).map((docs) {
+      final items = docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+      items
+          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return items;
     });
   }
 
   /// Including inactive (for admin management list).
   Stream<List<IngredientModel>> streamAllIngredients(List<String> branchIds) {
-    if (branchIds.isEmpty) return const Stream.empty();
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
+    if (scopedBranchIds.isEmpty) return const Stream.empty();
 
     final q = _col;
 
-    return q.orderBy('name').snapshots().map((snap) {
-      final all =
-          snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-      return all
-          .where((i) => i.branchIds.any((b) => branchIds.contains(b)))
-          .toList();
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: scopedBranchIds,
+    ).map((docs) {
+      final items = docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+      items
+          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return items;
     });
   }
 
@@ -264,17 +275,28 @@ class IngredientService {
     String? reason,
     DateTime? expiryDate,
   }) async {
+    final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+      branchIds,
+      action: 'adjusting ingredient stock',
+    );
+    final scopedBranchIds = [targetBranch];
+    if (!delta.isFinite) {
+      throw ArgumentError('Stock adjustment must be a valid number.');
+    }
+    if (delta == 0) {
+      return 0;
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'ingredient.adjust_stock',
-        branchIds: branchIds,
+        branchIds: scopedBranchIds,
         createdBy: recordedBy,
         description: 'Adjust stock for $ingredientId',
         idempotencyKey:
             'ingredient_adjust_${ingredientId}_${DateTime.now().millisecondsSinceEpoch}',
         payload: {
           'ingredientId': ingredientId,
-          'branchIds': branchIds,
+          'branchIds': scopedBranchIds,
           'delta': delta,
           'movementType': movementType,
           'recordedBy': recordedBy,
@@ -294,7 +316,6 @@ class IngredientService {
       if (!snap.exists) throw Exception('Ingredient not found');
 
       final ingData = snap.data() as Map<String, dynamic>;
-      final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
       final branchStocks =
           ingData['branchStocks'] as Map<String, dynamic>? ?? {};
       final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
@@ -312,56 +333,41 @@ class IngredientService {
         'branchStocks.$targetBranch': newStock,
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       };
+      var batchAllocations = <Map<String, dynamic>>[];
 
       final isPerishable = ingData['isPerishable'] == true;
       if (isPerishable) {
-        final branchBatchesMap =
-            ingData['branchExpiryBatches'] as Map<String, dynamic>? ?? {};
-        List<dynamic> targetBatchesRaw =
-            branchBatchesMap[targetBranch] as List<dynamic>? ?? [];
-        List<Map<String, dynamic>> targetBatches = targetBatchesRaw
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
+        final existingBatches =
+            PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
 
         if (actualDelta > 0) {
-          // Addition: append a new batch
-          targetBatches.add({
-            'quantity': actualDelta,
-            'expiryDate':
-                expiryDate != null ? Timestamp.fromDate(expiryDate) : null,
-            if (referenceId != null) 'poId': referenceId,
-          });
+          final receivedAt = TimeUtils.nowQatar();
+          final batchMutation = PerishableBatchUtils.addBatch(
+            existingBatches,
+            quantity: actualDelta,
+            branchId: targetBranch,
+            unit: (ingData['unit'] ?? '').toString(),
+            costPerUnit: _safeDouble(ingData['costPerUnit']),
+            receivedAt: receivedAt,
+            sourceType: movementType == 'manual_adjustment'
+                ? 'manual_stock_in'
+                : movementType,
+            sourceId: referenceId,
+            expiryDate: expiryDate,
+            shelfLifeDaysSnapshot: _safeInt(ingData['shelfLifeDays']),
+          );
+          updates['branchExpiryBatches.$targetBranch'] = batchMutation.batches;
+          batchAllocations = batchMutation.allocations;
         } else if (actualDelta < 0) {
-          // Deduction: FIFO
-          double remainingToDeduct = actualDelta.abs();
-          // Sort by expiry date ascending
-          targetBatches.sort((a, b) {
-            final dateA = (a['expiryDate'] as Timestamp?)?.toDate();
-            final dateB = (b['expiryDate'] as Timestamp?)?.toDate();
-            if (dateA == null && dateB == null) return 0;
-            if (dateA == null) return 1;
-            if (dateB == null) return -1;
-            return dateA.compareTo(dateB);
-          });
-
-          final newBatches = <Map<String, dynamic>>[];
-          for (final batch in targetBatches) {
-            if (remainingToDeduct <= 0) {
-              newBatches.add(batch);
-              continue;
-            }
-            double batchQty = (batch['quantity'] as num?)?.toDouble() ?? 0.0;
-            if (batchQty <= remainingToDeduct) {
-              remainingToDeduct -= batchQty;
-            } else {
-              batch['quantity'] = batchQty - remainingToDeduct;
-              remainingToDeduct = 0;
-              newBatches.add(batch);
-            }
-          }
-          targetBatches = newBatches;
+          final batchMutation = PerishableBatchUtils.consumeFifo(
+            existingBatches,
+            quantity: actualDelta.abs(),
+            includeExpired: true,
+            includeUnknown: true,
+          );
+          updates['branchExpiryBatches.$targetBranch'] = batchMutation.batches;
+          batchAllocations = batchMutation.allocations;
         }
-        updates['branchExpiryBatches.$targetBranch'] = targetBatches;
       }
 
       tx.update(docRef, updates);
@@ -371,16 +377,20 @@ class IngredientService {
           _db.collection(AppConstants.collectionStockMovements).doc();
       final ingredientName = snap.data()!['name'] as String? ?? '';
       tx.set(movDoc, {
-        'branchIds': branchIds,
+        'branchIds': scopedBranchIds,
         'ingredientId': ingredientId,
         'ingredientName': ingredientName,
         'movementType': movementType,
+        'operationId': movDoc.id,
+        'sourceType': referenceId == null ? 'manual_adjustment' : movementType,
+        'sourceScreen': 'inventory_stock',
         'quantity': actualDelta,
         'balanceBefore': current,
         'balanceAfter': newStock,
         'referenceId': referenceId,
         'reason': reason,
         if (warning != null) 'warning': warning,
+        if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         'recordedBy': recordedBy,
         'createdAt': Timestamp.fromDate(DateTime.now()),
       });
@@ -445,15 +455,15 @@ class IngredientService {
       'gms': 'g',
       'gram': 'g',
       'grams': 'g',
-      'l': 'l',
-      'ltr': 'l',
-      'litre': 'l',
-      'liter': 'l',
-      'litres': 'l',
-      'liters': 'l',
-      'ml': 'ml',
-      'millilitre': 'ml',
-      'milliliter': 'ml',
+      'l': 'L',
+      'ltr': 'L',
+      'litre': 'L',
+      'liter': 'L',
+      'litres': 'L',
+      'liters': 'L',
+      'ml': 'mL',
+      'millilitre': 'mL',
+      'milliliter': 'mL',
       'pieces': 'pieces',
       'pcs': 'pieces',
       'piece': 'pieces',
@@ -520,8 +530,8 @@ class IngredientService {
       'lb': {'kg': 0.453592, 'g': 453.592, 'oz': 16},
       'oz': {'kg': 0.0283495, 'g': 28.3495, 'lb': 0.0625},
       // ── Volume ──────────────────────────────────
-      'l': {
-        'ml': 1000,
+      'L': {
+        'mL': 1000,
         'gal': 0.264172,
         'quart': 1.05669,
         'pint': 2.11338,
@@ -529,19 +539,19 @@ class IngredientService {
         'tbsp': 67.628,
         'tsp': 202.884
       },
-      'ml': {'l': 0.001, 'tsp': 0.202884, 'tbsp': 0.067628, 'cup': 0.00416667},
-      'gal': {'l': 3.78541, 'ml': 3785.41, 'quart': 4, 'pint': 8, 'cup': 16},
-      'quart': {'l': 0.946353, 'ml': 946.353, 'gal': 0.25, 'pint': 2, 'cup': 4},
+      'mL': {'L': 0.001, 'tsp': 0.202884, 'tbsp': 0.067628, 'cup': 0.00416667},
+      'gal': {'L': 3.78541, 'mL': 3785.41, 'quart': 4, 'pint': 8, 'cup': 16},
+      'quart': {'L': 0.946353, 'mL': 946.353, 'gal': 0.25, 'pint': 2, 'cup': 4},
       'pint': {
-        'l': 0.473176,
-        'ml': 473.176,
+        'L': 0.473176,
+        'mL': 473.176,
         'gal': 0.125,
         'quart': 0.5,
         'cup': 2
       },
-      'cup': {'ml': 240, 'l': 0.24, 'tbsp': 16, 'tsp': 48},
-      'tbsp': {'ml': 14.787, 'l': 0.014787, 'tsp': 3, 'cup': 0.0625},
-      'tsp': {'ml': 4.929, 'l': 0.004929, 'tbsp': 0.333333, 'cup': 0.0208333},
+      'cup': {'mL': 240, 'L': 0.24, 'tbsp': 16, 'tsp': 48},
+      'tbsp': {'mL': 14.787, 'L': 0.014787, 'tsp': 3, 'cup': 0.0625},
+      'tsp': {'mL': 4.929, 'L': 0.004929, 'tbsp': 0.333333, 'cup': 0.0208333},
       // ── Count ───────────────────────────────────
       'dozen': {'pieces': 12},
       'pieces': {'dozen': 0.0833333},
@@ -681,5 +691,23 @@ class IngredientService {
     if (batchCount > 0) {
       await batch.commit();
     }
+  }
+
+  static double _safeDouble(dynamic value) {
+    if (value is num) {
+      final parsed = value.toDouble();
+      return parsed.isFinite ? parsed : 0.0;
+    }
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return 0.0;
+  }
+
+  static int? _safeInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
   }
 }

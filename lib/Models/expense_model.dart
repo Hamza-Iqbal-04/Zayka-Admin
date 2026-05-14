@@ -65,6 +65,7 @@ class ExpenseModel {
   // For reporting
   final List<String> tags; // Custom tags for filtering
   final bool isRecurring; // Computed from frequency
+  final Map<String, dynamic> extraFields;
 
   ExpenseModel({
     required this.id,
@@ -90,6 +91,7 @@ class ExpenseModel {
     this.vendorContact,
     this.tags = const [],
     required this.isRecurring,
+    this.extraFields = const {},
   });
 
   factory ExpenseModel.fromFirestore(DocumentSnapshot doc) {
@@ -120,6 +122,8 @@ class ExpenseModel {
                 lastPaidDate != null && frequency == ExpenseFrequency.oneTime
             ? ExpenseStatus.completed
             : ExpenseStatus.active);
+    final extraFields = Map<String, dynamic>.from(data)
+      ..removeWhere((key, _) => _standardFieldKeys.contains(key));
 
     return ExpenseModel(
       id: doc.id,
@@ -146,11 +150,13 @@ class ExpenseModel {
       tags: (data['tags'] as List? ?? []).map((e) => e.toString()).toList(),
       isRecurring: (data['isRecurring'] as bool?) ??
           frequency != ExpenseFrequency.oneTime,
+      extraFields: extraFields,
     );
   }
 
   Map<String, dynamic> toFirestore() {
     return {
+      ...extraFields,
       'title': title,
       'description': description,
       'category': category.name,
@@ -202,6 +208,7 @@ class ExpenseModel {
     String? vendorContact,
     List<String>? tags,
     bool? isRecurring,
+    Map<String, dynamic>? extraFields,
   }) {
     return ExpenseModel(
       id: id ?? this.id,
@@ -227,8 +234,34 @@ class ExpenseModel {
       vendorContact: vendorContact ?? this.vendorContact,
       tags: tags ?? this.tags,
       isRecurring: isRecurring ?? this.isRecurring,
+      extraFields: extraFields ?? this.extraFields,
     );
   }
+
+  static const Set<String> _standardFieldKeys = {
+    'title',
+    'description',
+    'category',
+    'frequency',
+    'amount',
+    'status',
+    'startDate',
+    'endDate',
+    'nextDueDate',
+    'lastPaidDate',
+    'branchIds',
+    'createdBy',
+    'createdByName',
+    'createdAt',
+    'updatedAt',
+    'paymentHistory',
+    'receiptUrl',
+    'attachments',
+    'vendorName',
+    'vendorContact',
+    'tags',
+    'isRecurring',
+  };
 
   static ExpenseCategory _categoryFromString(dynamic val) {
     if (val == null) return ExpenseCategory.other;

@@ -333,7 +333,9 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
         // ── COGS ────────────────────────────────────────────────────────────
         _waterfallRow(
           label: 'Cost of Goods Sold (COGS)',
-          subtitle: 'Dish costs × quantities sold',
+          subtitle: pnl.wasteLoss > 0
+              ? 'Dish costs × quantities sold + ${CurrencyFormatter.format(pnl.wasteLoss)} waste loss'
+              : 'Dish costs × quantities sold',
           emoji: '🍽️',
           amount: pnl.totalCogs,
           pct: pnl.foodCostPct,
@@ -422,8 +424,9 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
             const SizedBox(height: 8),
             _waterfallRow(
               label: 'Labour Cost (Salary, Prorated)',
-              subtitle:
-                  '${pnl.staffCount} staff × monthly salary ÷ 30 × ${pnl.rangeDays} days',
+              subtitle: pnl.labourCostFromSavedRun
+                  ? '${pnl.staffCount} staff from locked payroll snapshot'
+                  : '${pnl.staffCount} staff projected from attendance for ${pnl.rangeDays} days',
               emoji: '👷',
               amount: pnl.totalLabourCost,
               pct: pnl.totalRevenue > 0

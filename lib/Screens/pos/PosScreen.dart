@@ -27,7 +27,6 @@ import 'DineInFloorPlanPanel.dart';
 import 'components/VariantSelectionDialog.dart';
 import 'components/BulkOrderDialog.dart';
 import 'TableReservationPanel.dart';
-import 'BulkOrderPanel.dart';
 import '../../services/pos/pos_register_service.dart';
 
 enum PosViewMode { pos, delivery, dineIn, reservation }
@@ -270,7 +269,6 @@ class _PosScreenState extends State<PosScreen> {
         .collection(AppConstants.collectionOrders)
         .where('branchIds', arrayContains: activeBranchId)
         .where('source', isEqualTo: 'pos')
-        .orderBy('cancelledAt', descending: true)
         .limit(20)
         .snapshots()
         .listen(
@@ -290,7 +288,14 @@ class _PosScreenState extends State<PosScreen> {
           data['status'] == AppConstants.statusCancelled &&
           data['cancelledAt'] is Timestamp &&
           data['isAcknowledged'] != true;
-    }).toList();
+    }).toList()
+      ..sort((a, b) {
+        final aTs = a.data()['cancelledAt'];
+        final bTs = b.data()['cancelledAt'];
+        final aMs = aTs is Timestamp ? aTs.millisecondsSinceEpoch : 0;
+        final bMs = bTs is Timestamp ? bTs.millisecondsSinceEpoch : 0;
+        return bMs.compareTo(aMs);
+      });
 
     for (final doc in matchingDocs) {
       if (_shownKitchenCancellationAlertIds.contains(doc.id)) continue;
@@ -388,7 +393,20 @@ class _PosScreenState extends State<PosScreen> {
           },
         );
       case PosViewMode.reservation:
-        return const BulkOrderPanel(key: ValueKey('reservation'));
+        return TableReservationPanel(
+          key: const ValueKey('reservation'),
+          onClose: () => setState(() => _viewMode = PosViewMode.dineIn),
+          onSeatReservation: (tableId, tableName, partySize) {
+            setState(() => _viewMode = PosViewMode.pos);
+            final pos = context.read<PosService>();
+            pos.loadTableContext(
+              tableId,
+              tableName,
+              guestCount: partySize,
+              branchIds: [activeBranchId],
+            );
+          },
+        );
       case PosViewMode.pos:
         return _buildPosBody(context, activeBranchId);
     }
@@ -431,18 +449,25 @@ class _PosScreenState extends State<PosScreen> {
           // Sort client-side to avoid complex composite index requirements
           final categories = List<QueryDocumentSnapshot>.from(rawCategories);
           categories.sort((a, b) {
-            final nameA =
-                (a.data() as Map<String, dynamic>)['name']?.toString() ?? '';
-            final nameB =
-                (b.data() as Map<String, dynamic>)['name']?.toString() ?? '';
+            final rawA = a.data();
+            final rawB = b.data();
+            final dataA = rawA is Map<String, dynamic>
+                ? rawA
+                : rawA is Map
+                    ? Map<String, dynamic>.from(rawA)
+                    : <String, dynamic>{};
+            final dataB = rawB is Map<String, dynamic>
+                ? rawB
+                : rawB is Map
+                    ? Map<String, dynamic>.from(rawB)
+                    : <String, dynamic>{};
+            final nameA = dataA['name']?.toString() ?? '';
+            final nameB = dataB['name']?.toString() ?? '';
             return nameA.toLowerCase().compareTo(nameB.toLowerCase());
           });
 
           final Map<String, String> categoryMap = {
-            for (var doc in categories)
-              doc.id:
-                  (doc.data() as Map<String, dynamic>)['name']?.toString() ??
-                      'Category'
+            for (var doc in categories) doc.id: _categoryNameFromDoc(doc)
           };
 
           final colors = context.appColors;
@@ -467,15 +492,26 @@ class _PosScreenState extends State<PosScreen> {
                       boxShadow: premiumShadow,
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    child: Column(
                       children: [
-                        _buildCategorySidebar(
-                            context, categories, activeBranchId),
-                        VerticalDivider(width: 1, color: glassBorder),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                          child: _buildProductSearchBar(),
+                        ),
+                        Divider(height: 1, color: glassBorder),
                         Expanded(
-                            child: _buildProductGrid(
-                                context, categoryMap, activeBranchId)),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _buildCategorySidebar(
+                                  context, categories, activeBranchId),
+                              VerticalDivider(width: 1, color: glassBorder),
+                              Expanded(
+                                  child: _buildProductGrid(
+                                      context, categoryMap, activeBranchId)),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -857,61 +893,6 @@ class _PosScreenState extends State<PosScreen> {
             ),
 
           const Spacer(),
-
-          // ── Search Bar (POS mode only) ──
-          if (_viewMode == PosViewMode.pos)
-            SizedBox(
-              width: 300,
-              height: 42,
-              child: TextField(
-                controller: _searchController,
-                focusNode: _searchFocus,
-                onChanged: (value) {
-                  _searchDebounce?.cancel();
-                  final nextQuery = value.toLowerCase();
-                  _searchDebounce =
-                      Timer(const Duration(milliseconds: 120), () {
-                    if (mounted) setState(() => _searchQuery = nextQuery);
-                  });
-                },
-                decoration: InputDecoration(
-                  hintText: 'Search products...',
-                  hintStyle: TextStyle(color: Colors.grey[400], fontSize: 14),
-                  prefixIcon:
-                      Icon(Icons.search, color: Colors.grey[400], size: 20),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: Icon(Icons.close,
-                              color: Colors.grey[400], size: 18),
-                          onPressed: () {
-                            _searchDebounce?.cancel();
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                            _searchFocus.unfocus();
-                          },
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: Theme.of(context).brightness == Brightness.dark
-                      ? colors.surfaceSubtle
-                      : colors.surfaceSubtle,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide:
-                        BorderSide(color: Theme.of(context).dividerColor),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: colors.primary, width: 1.5),
-                  ),
-                ),
-              ),
-            ),
           // ── Table Reservation Button (Dine In mode) ──
           if (_viewMode == PosViewMode.dineIn && isSpecificBranchSelected) ...[
             const SizedBox(width: 12),
@@ -1229,8 +1210,8 @@ class _PosScreenState extends State<PosScreen> {
             onTap: () => setState(() => _viewMode = PosViewMode.dineIn),
           ),
           _buildToggleButton(
-            label: 'Events',
-            icon: Icons.celebration_rounded,
+            label: 'Reservations',
+            icon: Icons.event_available_rounded,
             isSelected: _viewMode == PosViewMode.reservation,
             color: const Color(0xFFAB47BC),
             onTap: () => setState(() => _viewMode = PosViewMode.reservation),
@@ -1286,6 +1267,123 @@ class _PosScreenState extends State<PosScreen> {
         ),
       ),
     );
+  }
+
+  void _handleSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    final nextQuery = value.trim().toLowerCase();
+    _searchDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (mounted) setState(() => _searchQuery = nextQuery);
+    });
+  }
+
+  void _clearProductSearch() {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    setState(() => _searchQuery = '');
+    _searchFocus.unfocus();
+  }
+
+  Widget _buildProductSearchBar() {
+    final colors = context.appColors;
+    return TextField(
+      controller: _searchController,
+      focusNode: _searchFocus,
+      onChanged: _handleSearchChanged,
+      decoration: InputDecoration(
+        hintText: 'Search menu items, category, SKU, or barcode',
+        hintStyle: TextStyle(color: colors.textMuted, fontSize: 14),
+        prefixIcon: Icon(Icons.search_rounded, color: colors.primary, size: 20),
+        suffixIcon: _searchQuery.isNotEmpty
+            ? IconButton(
+                tooltip: 'Clear search',
+                icon: Icon(Icons.close_rounded,
+                    color: colors.textMuted, size: 18),
+                onPressed: _clearProductSearch,
+              )
+            : null,
+        filled: true,
+        fillColor: colors.surfaceSubtle,
+        contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 12),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colors.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colors.primary, width: 1.5),
+        ),
+      ),
+    );
+  }
+
+  int? _menuSortOrder(Map<String, dynamic> data) {
+    final raw = data['sortOrder'];
+    if (raw is num && raw.isFinite) return raw.round();
+    if (raw is String) {
+      final parsed = num.tryParse(raw.trim());
+      if (parsed != null && parsed.isFinite) return parsed.round();
+    }
+    return null;
+  }
+
+  int _compareMenuDocs(QueryDocumentSnapshot a, QueryDocumentSnapshot b) {
+    final rawA = a.data();
+    final rawB = b.data();
+    final dataA = rawA is Map<String, dynamic>
+        ? rawA
+        : rawA is Map
+            ? Map<String, dynamic>.from(rawA)
+            : <String, dynamic>{};
+    final dataB = rawB is Map<String, dynamic>
+        ? rawB
+        : rawB is Map
+            ? Map<String, dynamic>.from(rawB)
+            : <String, dynamic>{};
+    final sortA = _menuSortOrder(dataA);
+    final sortB = _menuSortOrder(dataB);
+
+    if (sortA != null && sortB != null && sortA != sortB) {
+      return sortA.compareTo(sortB);
+    }
+    if (sortA != null && sortB == null) return -1;
+    if (sortA == null && sortB != null) return 1;
+
+    final nameA = (dataA['name'] ?? '').toString().toLowerCase();
+    final nameB = (dataB['name'] ?? '').toString().toLowerCase();
+    final nameCompare = nameA.compareTo(nameB);
+    if (nameCompare != 0) return nameCompare;
+    return a.id.compareTo(b.id);
+  }
+
+  bool _matchesProductSearch(
+    QueryDocumentSnapshot doc,
+    Map<String, dynamic> data,
+    Map<String, String> categoryMap,
+  ) {
+    if (_searchQuery.isEmpty) return true;
+    final categoryId = data['categoryId']?.toString();
+    final categoryName =
+        (categoryMap[categoryId] ?? data['categoryName'] ?? '').toString();
+    final sortOrder = _menuSortOrder(data);
+    final values = <String>[
+      doc.id,
+      if (sortOrder != null) sortOrder.toString(),
+      data['sortOrder']?.toString() ?? '',
+      data['name']?.toString() ?? '',
+      data['name_ar']?.toString() ?? '',
+      data['nameAr']?.toString() ?? '',
+      categoryName,
+      data['sku']?.toString() ?? '',
+      data['barcode']?.toString() ?? '',
+      data['itemCode']?.toString() ?? '',
+      data['productCode']?.toString() ?? '',
+    ];
+    return values.any((value) => value.toLowerCase().contains(_searchQuery));
   }
 
   // ── Category Sidebar ────────────────────────────────────────
@@ -1365,6 +1463,16 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
+  String _categoryNameFromDoc(QueryDocumentSnapshot doc) {
+    final raw = doc.data();
+    final data = raw is Map<String, dynamic>
+        ? raw
+        : raw is Map
+            ? Map<String, dynamic>.from(raw)
+            : <String, dynamic>{};
+    return data['name']?.toString() ?? 'Category';
+  }
+
   Widget _buildCategoryList(List<QueryDocumentSnapshot> categories) {
     return ListView.separated(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -1372,8 +1480,7 @@ class _PosScreenState extends State<PosScreen> {
       separatorBuilder: (_, __) => const SizedBox(height: 2),
       itemBuilder: (context, index) {
         final cat = categories[index];
-        final catData = cat.data() as Map<String, dynamic>;
-        final name = catData['name']?.toString() ?? 'Category';
+        final name = _categoryNameFromDoc(cat);
         final color = _getCategoryColor(name);
         return _buildCategoryItem(cat.id, name, Icons.restaurant_menu, color);
       },
@@ -1539,21 +1646,19 @@ class _PosScreenState extends State<PosScreen> {
 
             var docs = List<QueryDocumentSnapshot>.from(snapshot.data!.docs);
 
-            // Sort client-side consistently to avoid index-related query failures
-            docs.sort((a, b) {
-              final dataA = a.data() as Map<String, dynamic>;
-              final dataB = b.data() as Map<String, dynamic>;
-              final nameA = (dataA['name'] ?? '').toString().toLowerCase();
-              final nameB = (dataB['name'] ?? '').toString().toLowerCase();
-              return nameA.compareTo(nameB);
-            });
+            // Sort client-side consistently to avoid index-related query failures.
+            docs.sort(_compareMenuDocs);
 
             // Apply search filter client-side
             if (_searchQuery.isNotEmpty) {
               docs = docs.where((doc) {
-                final data = doc.data() as Map<String, dynamic>;
-                final name = (data['name'] ?? '').toString().toLowerCase();
-                return name.contains(_searchQuery);
+                final raw = doc.data();
+                final data = raw is Map<String, dynamic>
+                    ? raw
+                    : raw is Map
+                        ? Map<String, dynamic>.from(raw)
+                        : <String, dynamic>{};
+                return _matchesProductSearch(doc, data, categoryMap);
               }).toList();
             }
 
@@ -1584,11 +1689,19 @@ class _PosScreenState extends State<PosScreen> {
               itemCount: docs.length,
               itemBuilder: (context, index) {
                 final doc = docs[index];
-                final data = doc.data() as Map<String, dynamic>;
+                final raw = doc.data();
+                final data = raw is Map<String, dynamic>
+                    ? raw
+                    : raw is Map
+                        ? Map<String, dynamic>.from(raw)
+                        : <String, dynamic>{};
                 final name = data['name']?.toString() ?? 'Item';
-                final price = (data['price'] ?? 0).toDouble();
+                final price = data['price'] is num
+                    ? (data['price'] as num).toDouble()
+                    : double.tryParse(data['price']?.toString() ?? '') ?? 0.0;
                 final imageUrl = data['imageUrl']?.toString();
                 final isAvailable = data['isAvailable'] == true;
+                final sortOrder = _menuSortOrder(data);
                 final issues = ingredientStockIssues[doc.id] ??
                     const <MenuItemStockStatus>[];
                 // Low-stock warnings should not block sales. Only hard
@@ -1624,6 +1737,7 @@ class _PosScreenState extends State<PosScreen> {
                 return PosProductTile(
                   name: name,
                   price: price,
+                  sortOrder: sortOrder,
                   imageUrl: imageUrl,
                   isAvailable: isAvailable &&
                       !isMarkedOutOfStock &&
@@ -1771,8 +1885,10 @@ class _PosScreenState extends State<PosScreen> {
                       }
 
                       final pos = this.context.read<PosService>();
-                      final variants =
-                          data['variants'] as Map<String, dynamic>?;
+                      final rawVariants = data['variants'];
+                      final variants = rawVariants is Map
+                          ? Map<String, dynamic>.from(rawVariants)
+                          : null;
 
                       List<PosAddon> selectedAddons = [];
                       if (variants != null && variants.isNotEmpty) {
@@ -2174,9 +2290,42 @@ class _PosScreenState extends State<PosScreen> {
       return;
     }
 
-    // Use centralized state from PosService
-    double existingTableTotal = pos.ongoingTotal;
+    // Re-read active table orders immediately before payment so stale table
+    // totals cannot be paid from an old listener snapshot.
+    double existingTableTotal = 0.0;
     List<DocumentSnapshot> existingOrders = pos.ongoingOrders;
+    if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId != null) {
+      try {
+        final freshOrders = await pos.fetchActiveDineInOrdersForTable(
+          tableId: pos.selectedTableId!,
+          branchIds: [activeBranchId],
+        );
+        existingOrders = List<DocumentSnapshot>.from(freshOrders);
+      } catch (e) {
+        if (mounted) {
+          _showPosMessage(
+            'Could not refresh active table orders before payment: ${PosService.displayError(e)}',
+            isError: true,
+          );
+        }
+        return;
+      }
+    }
+    for (final order in existingOrders) {
+      final raw = order.data();
+      if (raw is Map<String, dynamic>) {
+        existingTableTotal += PosService.getOutstandingAmount(
+          PosService.normalizeOrderDataForPos(raw, fallbackOrderId: order.id),
+        );
+      } else if (raw is Map) {
+        existingTableTotal += PosService.getOutstandingAmount(
+          PosService.normalizeOrderDataForPos(
+            raw.cast<String, dynamic>(),
+            fallbackOrderId: order.id,
+          ),
+        );
+      }
+    }
 
     if ((pos.total + existingTableTotal) <= 0.001) {
       if (mounted) {

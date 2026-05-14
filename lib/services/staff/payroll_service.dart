@@ -842,29 +842,30 @@ class PayrollService {
         });
 
         if (expSnap != null && expSnap.exists && expRef != null) {
+          final expData = expSnap.data() as Map<String, dynamic>? ?? {};
+          final payments = expData['paymentHistory'] as List? ?? const [];
+          final paidAmount = payments.fold<double>(0.0, (sum, raw) {
+            if (raw is! Map) return sum;
+            return sum + _doubleFromValue(raw['amount']);
+          });
+          final balanceDue = (adjustedTotal - paidAmount)
+              .clamp(0.0, double.infinity)
+              .toDouble();
           tx.update(expRef, {
             'amount': adjustedTotal,
             'basePayrollAmount': _doubleFromValue(data['totalNetPay']),
             'payrollBreakdown.adjustedNetPay': adjustedTotal,
             'payrollBreakdown.netPay': _doubleFromValue(data['totalNetPay']),
-            'status': 'completed',
+            'status': balanceDue <= 0.01 ? 'completed' : 'active',
             'frequency': 'oneTime',
-            'lastPaidDate':
-                Timestamp.fromDate(_payrollPeriodEndFromRunData(data)),
+            'lastPaidDate': expData['lastPaidDate'],
             'nextDueDate': null,
+            'paidAmount': paidAmount,
+            'balanceDue': balanceDue,
+            'payableStatus': balanceDue <= 0.01
+                ? 'paid'
+                : (paidAmount > 0 ? 'partial' : 'payable'),
             'updatedAt': FieldValue.serverTimestamp(),
-            'paymentHistory': [
-              {
-                'id': 'payroll_$runId',
-                'amount': adjustedTotal,
-                'paidAt':
-                    Timestamp.fromDate(_payrollPeriodEndFromRunData(data)),
-                'method': 'auto_payroll',
-                'reference': runId,
-                'paidBy': addedBy,
-                'paidByName': addedBy,
-              }
-            ]
           });
         }
       } catch (e, st) {
@@ -936,29 +937,30 @@ class PayrollService {
         });
 
         if (expSnap != null && expSnap.exists && expRef != null) {
+          final expData = expSnap.data() as Map<String, dynamic>? ?? {};
+          final payments = expData['paymentHistory'] as List? ?? const [];
+          final paidAmount = payments.fold<double>(0.0, (sum, raw) {
+            if (raw is! Map) return sum;
+            return sum + _doubleFromValue(raw['amount']);
+          });
+          final balanceDue = (adjustedTotal - paidAmount)
+              .clamp(0.0, double.infinity)
+              .toDouble();
           tx.update(expRef, {
             'amount': adjustedTotal,
             'basePayrollAmount': _doubleFromValue(data['totalNetPay']),
             'payrollBreakdown.adjustedNetPay': adjustedTotal,
             'payrollBreakdown.netPay': _doubleFromValue(data['totalNetPay']),
-            'status': 'completed',
+            'status': balanceDue <= 0.01 ? 'completed' : 'active',
             'frequency': 'oneTime',
-            'lastPaidDate':
-                Timestamp.fromDate(_payrollPeriodEndFromRunData(data)),
+            'lastPaidDate': expData['lastPaidDate'],
             'nextDueDate': null,
+            'paidAmount': paidAmount,
+            'balanceDue': balanceDue,
+            'payableStatus': balanceDue <= 0.01
+                ? 'paid'
+                : (paidAmount > 0 ? 'partial' : 'payable'),
             'updatedAt': FieldValue.serverTimestamp(),
-            'paymentHistory': [
-              {
-                'id': 'payroll_$runId',
-                'amount': adjustedTotal,
-                'paidAt':
-                    Timestamp.fromDate(_payrollPeriodEndFromRunData(data)),
-                'method': 'auto_payroll',
-                'reference': runId,
-                'paidBy': data['runBy']?.toString() ?? 'system',
-                'paidByName': data['runBy']?.toString() ?? 'system',
-              }
-            ]
           });
         }
       } catch (e, st) {
@@ -1593,11 +1595,11 @@ class PayrollService {
         'overtimePay': overtimeAmount,
         'deductions': deductionsAmount,
       },
-      'status': 'completed',
+      'status': 'active',
       'startDate': Timestamp.fromDate(payrollPeriodEnd),
       'endDate': null,
-      'nextDueDate': null,
-      'lastPaidDate': Timestamp.fromDate(payrollPeriodEnd),
+      'nextDueDate': Timestamp.fromDate(payrollPeriodEnd),
+      'lastPaidDate': null,
       'branchIds': normalizedBranchIds,
       'createdBy': runBy,
       'createdByName': runBy,
@@ -1606,35 +1608,22 @@ class PayrollService {
       'tags': ['payroll', '$year-${month.toString().padLeft(2, '0')}'],
       'isRecurring': false,
       'isSystemGenerated': true,
+      'sourceType': 'payroll',
+      'payableSource': 'payroll',
+      'payableStatus': 'payable',
+      'paidAmount': 0.0,
+      'balanceDue': amount,
       'linkedPayrollRunId': runId,
       'payrollMonth': month,
       'payrollYear': year,
       'payrollScopeKey': scopeKey,
       'updatedAt': FieldValue.serverTimestamp(),
-      'paymentHistory': [
-        {
-          'id': 'payroll_$runId',
-          'amount': amount,
-          'paidAt': Timestamp.fromDate(payrollPeriodEnd),
-          'paidBy': runBy,
-          'paidByName': runBy,
-          'method': 'auto_payroll',
-          'reference': runId,
-          'notes':
-              'Payroll for ${DateFormat('MMMM yyyy').format(DateTime(year, month))}',
-        }
-      ],
+      'paymentHistory': <Map<String, dynamic>>[],
     };
     if (isNew) {
       data['createdAt'] = FieldValue.serverTimestamp();
     }
     return data;
-  }
-
-  static DateTime _payrollPeriodEndFromRunData(Map<String, dynamic> data) {
-    final month = (data['month'] as num?)?.toInt() ?? DateTime.now().month;
-    final year = (data['year'] as num?)?.toInt() ?? DateTime.now().year;
-    return DateTime(year, month + 1, 0, 12);
   }
 
   static DateTime _payrollPeriodEnd(int month, int year) {

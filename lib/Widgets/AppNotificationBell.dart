@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'AppErrorDialog.dart';
 import '../services/core/app_notification_service.dart';
 import '../theme/app_theme_tokens.dart';
 
@@ -83,12 +84,15 @@ class _NotificationCenterDialog extends StatefulWidget {
 
 class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
   String _filter = 'unread';
+  final Set<String> _busyIds = <String>{};
+  bool _markingAll = false;
 
   @override
   Widget build(BuildContext context) {
     final service = context.watch<AppNotificationService>();
     final colors = context.appColors;
-    final all = service.notifications;
+    final all =
+        _filter == 'all' ? service.notificationHistory : service.notifications;
     final visible = all.where((item) {
       if (_filter == 'critical') {
         return item.severity == 'critical' || item.severity == 'warning';
@@ -145,9 +149,16 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                     ),
                   ),
                   TextButton(
-                    onPressed:
-                        service.unreadCount == 0 ? null : service.markAllRead,
-                    child: const Text('Mark all read'),
+                    onPressed: service.unreadCount == 0 || _markingAll
+                        ? null
+                        : () => _markAllRead(service),
+                    child: _markingAll
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Mark all read'),
                   ),
                   IconButton(
                     tooltip: 'Close',
@@ -181,13 +192,39 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                 ],
               ),
             ),
+            if (service.lastError != null && service.lastError!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: colors.warning.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: colors.warning.withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Text(
+                    'Notifications are reconnecting. Latest actions will keep working.',
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
             const SizedBox(height: 10),
             Divider(height: 1, color: colors.border),
             Expanded(
               child: visible.isEmpty
                   ? Center(
                       child: Text(
-                        'No notifications here.',
+                        service.isLoading
+                            ? 'Loading notifications...'
+                            : 'No notifications here.',
                         style: TextStyle(
                           color: colors.textMuted,
                           fontWeight: FontWeight.w600,
@@ -200,12 +237,19 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                         final item = visible[index];
                         return _NotificationTile(
                           item: item,
-                          onOpen: () async {
+                          isBusy: _busyIds.contains(item.id),
+                          onOpen: () => _runItemAction(item.id, () async {
                             await service.markRead(item.id);
                             widget.onNavigate(item.routeKey, item.entityId);
-                          },
-                          onRead: () => service.markRead(item.id),
-                          onDismiss: () => service.dismiss(item.id),
+                          }),
+                          onRead: () => _runItemAction(
+                            item.id,
+                            () => service.markRead(item.id),
+                          ),
+                          onDismiss: () => _runItemAction(
+                            item.id,
+                            () => service.dismiss(item.id),
+                          ),
                         );
                       },
                       separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -216,6 +260,34 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
         ),
       ),
     );
+  }
+
+  Future<void> _markAllRead(AppNotificationService service) async {
+    setState(() => _markingAll = true);
+    try {
+      await service.markAllRead();
+    } catch (error) {
+      if (!mounted) return;
+      showAppErrorDialog(context, Exception('Could not update notifications.'));
+    } finally {
+      if (mounted) setState(() => _markingAll = false);
+    }
+  }
+
+  Future<void> _runItemAction(
+    String id,
+    Future<void> Function() action,
+  ) async {
+    if (_busyIds.contains(id)) return;
+    setState(() => _busyIds.add(id));
+    try {
+      await action();
+    } catch (error) {
+      if (!mounted) return;
+      showAppErrorDialog(context, Exception('Could not update notification.'));
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(id));
+    }
   }
 }
 
@@ -258,12 +330,14 @@ class _FilterChip extends StatelessWidget {
 
 class _NotificationTile extends StatelessWidget {
   final AppNotificationItem item;
-  final VoidCallback onOpen;
-  final VoidCallback onRead;
-  final VoidCallback onDismiss;
+  final bool isBusy;
+  final Future<void> Function() onOpen;
+  final Future<void> Function() onRead;
+  final Future<void> Function() onDismiss;
 
   const _NotificationTile({
     required this.item,
+    required this.isBusy,
     required this.onOpen,
     required this.onRead,
     required this.onDismiss,
@@ -346,9 +420,21 @@ class _NotificationTile extends StatelessWidget {
                   children: [
                     _MetaPill(label: item.category.replaceAll('_', ' ')),
                     _MetaPill(label: item.severity),
+                    if (isBusy)
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    if (item.isHandled)
+                      _MetaPill(
+                        label: item.handledByName.trim().isNotEmpty
+                            ? 'Handled by ${item.handledByName.trim()}'
+                            : 'Handled',
+                      ),
                     if (item.routeKey.isNotEmpty)
                       TextButton.icon(
-                        onPressed: onOpen,
+                        onPressed: isBusy ? null : onOpen,
                         icon: const Icon(Icons.open_in_new_rounded, size: 15),
                         label: const Text('Open'),
                         style: TextButton.styleFrom(
@@ -356,16 +442,18 @@ class _NotificationTile extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                         ),
                       ),
-                    TextButton(
-                      onPressed: onRead,
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                    if (!item.isReadBy(
+                        context.read<AppNotificationService>().currentUserKey))
+                      TextButton(
+                        onPressed: isBusy ? null : onRead,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text('Read'),
                       ),
-                      child: const Text('Read'),
-                    ),
                     TextButton(
-                      onPressed: onDismiss,
+                      onPressed: isBusy ? null : onDismiss,
                       style: TextButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -405,6 +493,8 @@ class _NotificationTile extends StatelessWidget {
         return Icons.factory_rounded;
       case 'orders':
         return Icons.receipt_long_rounded;
+      case 'procurement':
+        return Icons.shopping_cart_checkout_rounded;
       case 'pos':
         return Icons.table_restaurant_rounded;
       default:

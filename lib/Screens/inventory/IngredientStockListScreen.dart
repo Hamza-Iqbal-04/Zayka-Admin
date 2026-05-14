@@ -6,6 +6,7 @@ import 'package:rxdart/rxdart.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../main.dart';
@@ -1125,6 +1126,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 width: 130,
                 child: () {
                   final available = i.getAvailableForBranches(branchIds);
+                  final expired = i.getExpiredStockForBranches(branchIds);
+                  final unknown = i.getUnknownExpiryStockForBranches(branchIds);
                   final isOos = i.isOutOfStockForBranches(branchIds);
                   final isLow = i.isLowStockForBranches(branchIds);
                   final avColor = isOos
@@ -1155,6 +1158,24 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 color: Colors.orange.shade700,
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold)),
+                      if (i.isPerishable && expired > 0)
+                        Text(
+                          'Expired ${expired.toStringAsFixed(1)} ${i.unit}',
+                          style: TextStyle(
+                              color: Colors.red.shade600,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      if (i.isPerishable && unknown > 0)
+                        Text(
+                          'Review ${unknown.toStringAsFixed(1)} ${i.unit}',
+                          style: TextStyle(
+                              color: Colors.amber.shade800,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                     ],
                   );
                 }(),
@@ -1341,14 +1362,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         border: Border.all(color: catColor.withOpacity(0.2)),
       ),
       clipBehavior: Clip.antiAlias,
-      child: i.imageUrl != null && i.imageUrl!.isNotEmpty
-          ? Image.network(
-              i.imageUrl!,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) =>
-                  Icon(catIcon, color: catColor, size: 22),
-            )
-          : Icon(catIcon, color: catColor, size: 22),
+      child: AppCachedImage(
+        imageUrl: i.imageUrl,
+        fit: BoxFit.cover,
+        fallbackIcon: catIcon,
+        fallbackColor: catColor,
+        backgroundColor: catColor.withOpacity(0.08),
+      ),
     );
   }
 
@@ -2081,12 +2101,32 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                   color: Colors.grey[700],
                                   fontWeight: FontWeight.bold),
                             ),
-                            if (i.getReservedForBranches(branchIds) > 0)
+                            if (i.isPerishable ||
+                                i.getReservedForBranches(branchIds) > 0)
                               Text(
-                                'Available: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                'Usable: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: Colors.orange.shade800,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            if (i.isPerishable &&
+                                i.getExpiredStockForBranches(branchIds) > 0)
+                              Text(
+                                'Expired: ${i.getExpiredStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.red.shade700,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            if (i.isPerishable &&
+                                i.getUnknownExpiryStockForBranches(branchIds) >
+                                    0)
+                              Text(
+                                'Needs expiry review: ${i.getUnknownExpiryStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.amber.shade800,
                                     fontWeight: FontWeight.w600),
                               ),
                           ],

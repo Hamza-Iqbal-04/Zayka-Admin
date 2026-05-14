@@ -8,6 +8,16 @@ class PurchaseOrderLineItem {
   final double receivedQty;
   final String unit;
   final double unitCost;
+  final String supplierId;
+  final String supplierName;
+  final String supplierPriceListId;
+  final double quotedUnitCost;
+  final double normalizedUnitCost;
+  final String priceSource;
+  final List<Map<String, dynamic>> comparisonOptions;
+  final String selectedReason;
+  final String overrideReason;
+  final String priceWarning;
 
   PurchaseOrderLineItem({
     required this.ingredientId,
@@ -16,6 +26,16 @@ class PurchaseOrderLineItem {
     this.receivedQty = 0.0,
     required this.unit,
     required this.unitCost,
+    this.supplierId = '',
+    this.supplierName = '',
+    this.supplierPriceListId = '',
+    this.quotedUnitCost = 0.0,
+    this.normalizedUnitCost = 0.0,
+    this.priceSource = '',
+    this.comparisonOptions = const [],
+    this.selectedReason = '',
+    this.overrideReason = '',
+    this.priceWarning = '',
   });
 
   factory PurchaseOrderLineItem.fromMap(Map<String, dynamic> map) {
@@ -26,6 +46,20 @@ class PurchaseOrderLineItem {
       receivedQty: (map['receivedQty'] as num?)?.toDouble() ?? 0.0,
       unit: (map['unit'] ?? 'units').toString(),
       unitCost: (map['unitCost'] as num?)?.toDouble() ?? 0.0,
+      supplierId: (map['supplierId'] ?? '').toString(),
+      supplierName: (map['supplierName'] ?? '').toString(),
+      supplierPriceListId: (map['supplierPriceListId'] ?? '').toString(),
+      quotedUnitCost: (map['quotedUnitCost'] as num?)?.toDouble() ?? 0.0,
+      normalizedUnitCost:
+          (map['normalizedUnitCost'] as num?)?.toDouble() ?? 0.0,
+      priceSource: (map['priceSource'] ?? '').toString(),
+      comparisonOptions: (map['comparisonOptions'] as List? ?? const [])
+          .whereType<Map>()
+          .map((entry) => Map<String, dynamic>.from(entry))
+          .toList(),
+      selectedReason: (map['selectedReason'] ?? '').toString(),
+      overrideReason: (map['overrideReason'] ?? '').toString(),
+      priceWarning: (map['priceWarning'] ?? '').toString(),
     );
   }
 
@@ -38,6 +72,17 @@ class PurchaseOrderLineItem {
       'unit': unit,
       'unitCost': unitCost,
       'lineTotal': orderedQty * unitCost,
+      if (supplierId.isNotEmpty) 'supplierId': supplierId,
+      if (supplierName.isNotEmpty) 'supplierName': supplierName,
+      if (supplierPriceListId.isNotEmpty)
+        'supplierPriceListId': supplierPriceListId,
+      if (quotedUnitCost > 0) 'quotedUnitCost': quotedUnitCost,
+      if (normalizedUnitCost > 0) 'normalizedUnitCost': normalizedUnitCost,
+      if (priceSource.isNotEmpty) 'priceSource': priceSource,
+      if (comparisonOptions.isNotEmpty) 'comparisonOptions': comparisonOptions,
+      if (selectedReason.isNotEmpty) 'selectedReason': selectedReason,
+      if (overrideReason.isNotEmpty) 'overrideReason': overrideReason,
+      if (priceWarning.isNotEmpty) 'priceWarning': priceWarning,
     };
   }
 
@@ -67,6 +112,8 @@ class PurchaseOrder {
   final String rejectedBy;
   final DateTime? rejectedAt;
   final String rejectionReason;
+  final String sourceRequestId;
+  final String sourceRequestNumber;
   final DateTime createdAt;
   final List<Map<String, dynamic>> history;
 
@@ -92,6 +139,8 @@ class PurchaseOrder {
     this.rejectedBy = '',
     this.rejectedAt,
     this.rejectionReason = '',
+    this.sourceRequestId = '',
+    this.sourceRequestNumber = '',
     required this.createdAt,
     this.history = const [],
   });
@@ -125,6 +174,8 @@ class PurchaseOrder {
       rejectedBy: (map['rejectedBy'] ?? '').toString(),
       rejectedAt: (map['rejectedAt'] as Timestamp?)?.toDate(),
       rejectionReason: (map['rejectionReason'] ?? '').toString(),
+      sourceRequestId: (map['sourceRequestId'] ?? '').toString(),
+      sourceRequestNumber: (map['sourceRequestNumber'] ?? '').toString(),
       createdAt: (map['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       history: List<Map<String, dynamic>>.from(map['history'] ?? []),
     );
@@ -157,6 +208,9 @@ class PurchaseOrder {
       'rejectedBy': rejectedBy,
       'rejectedAt': rejectedAt != null ? Timestamp.fromDate(rejectedAt!) : null,
       'rejectionReason': rejectionReason,
+      if (sourceRequestId.isNotEmpty) 'sourceRequestId': sourceRequestId,
+      if (sourceRequestNumber.isNotEmpty)
+        'sourceRequestNumber': sourceRequestNumber,
       'createdAt': Timestamp.fromDate(createdAt),
       'history': history,
     };

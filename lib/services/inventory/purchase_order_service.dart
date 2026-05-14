@@ -1,9 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
+import '../../Models/inventory/supplier_item_price.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../utils/perishable_batch_utils.dart';
+import '../../utils/unit_utils.dart';
 import 'offline_inventory_queue.dart';
+import 'inventory_branch_query_helper.dart';
+import 'supplier_price_service.dart';
 
 class PurchaseOrderService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -13,6 +18,9 @@ class PurchaseOrderService {
 
   CollectionReference<Map<String, dynamic>> get _suppliersCol =>
       _db.collection(AppConstants.collectionSuppliers);
+
+  CollectionReference<Map<String, dynamic>> get _priceCol =>
+      _db.collection(AppConstants.collectionSupplierItemPrices);
 
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
       _db.collection(AppConstants.collectionIngredients);
@@ -79,11 +87,6 @@ class PurchaseOrderService {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
     if (normalizedBranchIds.isEmpty) return Stream.value([]);
     Query<Map<String, dynamic>> q = _poCol;
-    if (normalizedBranchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: normalizedBranchIds.first);
-    } else if (normalizedBranchIds.length <= 10) {
-      q = q.where('branchIds', arrayContainsAny: normalizedBranchIds);
-    }
     if (status != 'all') {
       q = q.where('status', isEqualTo: status);
     }
@@ -91,9 +94,12 @@ class PurchaseOrderService {
       q = q.where('supplierId', isEqualTo: supplierId);
     }
 
-    return q.limit(200).snapshots().map(
-      (snap) {
-        final orders = snap.docs
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: normalizedBranchIds,
+    ).map(
+      (docs) {
+        final orders = docs
             .map((d) => PurchaseOrder.fromMap(d.id, d.data()))
             .where(
                 (order) => _branchMatches(order.branchIds, normalizedBranchIds))
@@ -131,19 +137,17 @@ class PurchaseOrderService {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
     if (normalizedBranchIds.isEmpty) return [];
     Query<Map<String, dynamic>> q = _poCol;
-    if (normalizedBranchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: normalizedBranchIds.first);
-    } else if (normalizedBranchIds.length <= 10) {
-      q = q.where('branchIds', arrayContainsAny: normalizedBranchIds);
-    }
     q = q
         .where('orderDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
         .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(end));
     if (statuses != null && statuses.isNotEmpty) {
       q = q.where('status', whereIn: statuses.take(10).toList());
     }
-    final snap = await q.get();
-    final orders = snap.docs
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: q,
+      branchIds: normalizedBranchIds,
+    );
+    final orders = docs
         .map((d) => PurchaseOrder.fromMap(d.id, d.data()))
         .where((order) => _branchMatches(order.branchIds, normalizedBranchIds))
         .where((order) => !order.isRequest && order.status != 'deleted')
@@ -156,28 +160,38 @@ class PurchaseOrderService {
   }
 
   Future<String> generatePoNumber(List<String> branchIds) async {
+    return (await generatePoNumbers(branchIds, 1)).first;
+  }
+
+  Future<List<String>> generatePoNumbers(
+      List<String> branchIds, int count) async {
     final now = DateTime.now();
     final yyyyMm = '${now.year}${now.month.toString().padLeft(2, '0')}';
     final prefix = 'PO-$yyyyMm-';
 
-    Query<Map<String, dynamic>> query = _poCol;
-    if (branchIds.isNotEmpty) {
-      query = query.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final latest =
-        await query.orderBy('createdAt', descending: true).limit(50).get();
+    final latestDocs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: _poCol,
+      branchIds: _normalizeBranchIds(branchIds),
+      isSuperAdmin: branchIds.isEmpty,
+    );
+    latestDocs.sort((a, b) {
+      final da = (a.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final db = (b.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      return db.compareTo(da);
+    });
 
     int maxN = 0;
-    for (final d in latest.docs) {
+    for (final d in latestDocs.take(200)) {
       final po = (d.data()['poNumber'] ?? '').toString();
       if (po.startsWith(prefix)) {
         final n = int.tryParse(po.substring(prefix.length)) ?? 0;
         if (n > maxN) maxN = n;
       }
     }
-    return '$prefix${(maxN + 1).toString().padLeft(3, '0')}';
+    return List.generate(
+      count,
+      (index) => '$prefix${(maxN + index + 1).toString().padLeft(3, '0')}',
+    );
   }
 
   Future<String> generateRequestNumber(List<String> branchIds) async {
@@ -185,17 +199,19 @@ class PurchaseOrderService {
     final yyyyMm = '${now.year}${now.month.toString().padLeft(2, '0')}';
     final prefix = 'PR-$yyyyMm-';
 
-    Query<Map<String, dynamic>> query = _poCol;
-    if (branchIds.isNotEmpty) {
-      query = query.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final latest =
-        await query.orderBy('createdAt', descending: true).limit(50).get();
+    final latestDocs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: _poCol,
+      branchIds: _normalizeBranchIds(branchIds),
+      isSuperAdmin: branchIds.isEmpty,
+    );
+    latestDocs.sort((a, b) {
+      final da = (a.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final db = (b.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      return db.compareTo(da);
+    });
 
     int maxN = 0;
-    for (final d in latest.docs) {
+    for (final d in latestDocs.take(200)) {
       final requestNumber =
           (d.data()['requestNumber'] ?? d.data()['poNumber'] ?? '').toString();
       if (requestNumber.startsWith(prefix)) {
@@ -267,7 +283,7 @@ class PurchaseOrderService {
     return doc.id;
   }
 
-  Future<void> approvePurchaseRequest({
+  Future<List<String>> approvePurchaseRequest({
     required String id,
     required String? userId,
     required String? userName,
@@ -285,7 +301,7 @@ class PurchaseOrderService {
           'userName': userName,
         },
       );
-      return;
+      return const [];
     }
 
     final requestSnap = await _poCol.doc(id).get();
@@ -295,8 +311,17 @@ class PurchaseOrderService {
       (requestData['branchIds'] as List? ?? [])
           .map((branchId) => branchId.toString()),
     );
-    final poNumber = await generatePoNumber(branchIds);
+    if (branchIds.isEmpty) {
+      throw Exception('Purchase request is missing branchIds.');
+    }
+    final plan = await _prepareApprovalPlan(
+      requestData: requestData,
+      branchIds: branchIds,
+    );
+    final poNumbers = await generatePoNumbers(branchIds, plan.groups.length);
     final now = Timestamp.fromDate(DateTime.now());
+    final generatedIds = <String>[];
+
     await _db.runTransaction((tx) async {
       final ref = _poCol.doc(id);
       final snap = await tx.get(ref);
@@ -306,14 +331,87 @@ class PurchaseOrderService {
       if (status != 'request_pending') {
         throw Exception('Only pending purchase requests can be approved.');
       }
+
+      final transactionPlan = await _approvalPlanFromTransaction(
+        tx: tx,
+        requestData: data,
+        branchIds: branchIds,
+      );
+
+      final groupEntries = transactionPlan.groups.entries.toList();
+      if (groupEntries.length > poNumbers.length) {
+        throw Exception(
+          'Purchase request changed while approving. Please retry approval.',
+        );
+      }
+      final generatedNumbers = <String>[];
+      final supplierBreakdown = <Map<String, dynamic>>[];
+      for (var index = 0; index < groupEntries.length; index++) {
+        final entry = groupEntries[index];
+        final group = entry.value;
+        final poRef = _poCol.doc();
+        final poNumber = poNumbers[index];
+        generatedIds.add(poRef.id);
+        generatedNumbers.add(poNumber);
+        supplierBreakdown.add({
+          'supplierId': group.supplierId,
+          'supplierName': group.supplierName,
+          'poId': poRef.id,
+          'poNumber': poNumber,
+          'itemCount': group.lines.length,
+          'totalAmount': group.totalAmount,
+        });
+
+        tx.set(poRef, {
+          'poNumber': poNumber,
+          'supplierId': group.supplierId,
+          'supplierName': group.supplierName,
+          'lineItems': group.lines,
+          'totalAmount': group.totalAmount,
+          'status': 'submitted',
+          'isPurchaseRequest': false,
+          'sourceRequestId': id,
+          'sourceRequestNumber':
+              (data['requestNumber'] ?? data['poNumber'] ?? '').toString(),
+          'sourceRequestCreatedBy':
+              (data['requestedBy'] ?? data['createdBy'] ?? '').toString(),
+          'branchIds': branchIds,
+          'orderDate': now,
+          'expectedDeliveryDate': data['expectedDeliveryDate'],
+          'receivedDate': null,
+          'notes': data['notes'],
+          'createdAt': now,
+          'updatedAt': now,
+          'createdById': userId,
+          'createdBy': userName,
+          'approvedFromRequestAt': now,
+          'approvedFromRequestById': userId,
+          'approvedFromRequestBy': userName,
+          'history': [
+            {
+              'action': 'created_from_purchase_request',
+              'requestId': id,
+              'requestNumber':
+                  (data['requestNumber'] ?? data['poNumber'] ?? '').toString(),
+              'userId': userId,
+              'userName': userName,
+              'timestamp': now,
+            }
+          ],
+        });
+      }
+
       tx.update(ref, {
-        'status': 'submitted',
+        'status': 'request_approved',
         'requestStatus': 'approved',
-        'isPurchaseRequest': false,
-        'poNumber': poNumber,
+        'isPurchaseRequest': true,
         'approvedAt': now,
         'approvedById': userId,
         'approvedBy': userName,
+        'generatedPurchaseOrderIds': generatedIds,
+        'generatedPurchaseOrderNumbers': generatedNumbers,
+        'approvalSupplierBreakdown': supplierBreakdown,
+        'approvalCreatesSplitPurchaseOrders': true,
         'updatedAt': now,
         'updatedById': userId,
         'updatedBy': userName,
@@ -323,20 +421,263 @@ class PurchaseOrderService {
             'userId': userId,
             'userName': userName,
             'timestamp': now,
-            'poNumber': poNumber,
+            'generatedPurchaseOrderIds': generatedIds,
+            'generatedPurchaseOrderNumbers': generatedNumbers,
           }
         ]),
       });
     });
-    final approvedSnap = await _poCol.doc(id).get();
-    if (approvedSnap.exists) {
-      await _syncPurchaseOrderPayable(
-        poId: id,
-        po: approvedSnap.data()!,
-        userId: userId,
-        userName: userName,
-      );
+    return generatedIds;
+  }
+
+  Future<_ApprovalPlan> _prepareApprovalPlan({
+    required Map<String, dynamic> requestData,
+    required List<String> branchIds,
+  }) async {
+    final lines = (requestData['lineItems'] as List? ?? const [])
+        .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .toList();
+    if (lines.isEmpty) {
+      throw Exception('Purchase request has no line items.');
     }
+
+    final supplierIds = <String>{};
+    final priceIds = <String>{};
+    for (final line in lines) {
+      final supplierId = _lineSupplierId(line, requestData);
+      if (supplierId.isNotEmpty) supplierIds.add(supplierId);
+      final priceId = (line['supplierPriceListId'] ?? '').toString().trim();
+      if (priceId.isNotEmpty) priceIds.add(priceId);
+    }
+
+    final supplierSnaps = await Future.wait(
+      supplierIds.map((supplierId) => _suppliersCol.doc(supplierId).get()),
+    );
+    final suppliersById = <String, Supplier>{};
+    for (final snap in supplierSnaps) {
+      if (snap.exists) {
+        suppliersById[snap.id] = Supplier.fromMap(snap.id, snap.data()!);
+      }
+    }
+
+    final priceSnaps = await Future.wait(
+      priceIds.map((priceId) => _priceCol.doc(priceId).get()),
+    );
+    final pricesById = <String, SupplierItemPrice>{};
+    for (final snap in priceSnaps) {
+      if (snap.exists) {
+        pricesById[snap.id] = SupplierItemPrice.fromMap(snap.id, snap.data()!);
+      }
+    }
+
+    final groups = <String, _ApprovalSupplierGroup>{};
+    for (final line in lines) {
+      final approvedLine = _validatedApprovalLine(
+        line: line,
+        requestData: requestData,
+        branchIds: branchIds,
+        suppliersById: suppliersById,
+        pricesById: pricesById,
+      );
+      final supplierId = approvedLine['supplierId'].toString();
+      final supplierName = approvedLine['supplierName'].toString();
+      final group = groups.putIfAbsent(
+        supplierId,
+        () => _ApprovalSupplierGroup(
+          supplierId: supplierId,
+          supplierName: supplierName,
+        ),
+      );
+      group.lines.add(approvedLine);
+    }
+
+    if (groups.isEmpty) {
+      throw Exception('No supplier lines are ready to approve.');
+    }
+    return _ApprovalPlan(groups: groups);
+  }
+
+  Future<_ApprovalPlan> _approvalPlanFromTransaction({
+    required Transaction tx,
+    required Map<String, dynamic> requestData,
+    required List<String> branchIds,
+  }) async {
+    final lines = (requestData['lineItems'] as List? ?? const [])
+        .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .toList();
+    final supplierIds = <String>{};
+    final priceIds = <String>{};
+    for (final line in lines) {
+      final supplierId = _lineSupplierId(line, requestData);
+      if (supplierId.isNotEmpty) supplierIds.add(supplierId);
+      final priceId = (line['supplierPriceListId'] ?? '').toString().trim();
+      if (priceId.isNotEmpty) priceIds.add(priceId);
+    }
+    final suppliersById = <String, Supplier>{};
+    for (final supplierId in supplierIds) {
+      final snap = await tx.get(_suppliersCol.doc(supplierId));
+      if (snap.exists) {
+        suppliersById[snap.id] = Supplier.fromMap(snap.id, snap.data()!);
+      }
+    }
+    final pricesById = <String, SupplierItemPrice>{};
+    for (final priceId in priceIds) {
+      final snap = await tx.get(_priceCol.doc(priceId));
+      if (snap.exists) {
+        pricesById[snap.id] = SupplierItemPrice.fromMap(snap.id, snap.data()!);
+      }
+    }
+    final groups = <String, _ApprovalSupplierGroup>{};
+    for (final line in lines) {
+      final approvedLine = _validatedApprovalLine(
+        line: line,
+        requestData: requestData,
+        branchIds: branchIds,
+        suppliersById: suppliersById,
+        pricesById: pricesById,
+      );
+      final supplierId = approvedLine['supplierId'].toString();
+      final supplierName = approvedLine['supplierName'].toString();
+      groups
+          .putIfAbsent(
+            supplierId,
+            () => _ApprovalSupplierGroup(
+              supplierId: supplierId,
+              supplierName: supplierName,
+            ),
+          )
+          .lines
+          .add(approvedLine);
+    }
+    return _ApprovalPlan(groups: groups);
+  }
+
+  Map<String, dynamic> _validatedApprovalLine({
+    required Map<String, dynamic> line,
+    required Map<String, dynamic> requestData,
+    required List<String> branchIds,
+    required Map<String, Supplier> suppliersById,
+    required Map<String, SupplierItemPrice> pricesById,
+  }) {
+    final ingredientId = (line['ingredientId'] ?? '').toString().trim();
+    final ingredientName = (line['ingredientName'] ?? '').toString().trim();
+    final qty = _safeDouble(line['orderedQty']);
+    final unit = (line['unit'] ?? '').toString().trim();
+    final supplierId = _lineSupplierId(line, requestData);
+    final supplier = suppliersById[supplierId];
+    final priceId = (line['supplierPriceListId'] ?? '').toString().trim();
+    final price = priceId.isEmpty ? null : pricesById[priceId];
+    final priceSource = (line['priceSource'] ?? '').toString().trim();
+    final overrideReason = (line['overrideReason'] ?? '').toString().trim();
+    final selectedReason = (line['selectedReason'] ?? '').toString().trim();
+    final unitCost = _safeDouble(line['unitCost']);
+
+    if (ingredientId.isEmpty || ingredientName.isEmpty || qty <= 0) {
+      throw Exception('Every request line must have ingredient and quantity.');
+    }
+    if (supplierId.isEmpty) {
+      throw Exception(
+          '$ingredientName needs a selected supplier before approval.');
+    }
+    if (supplier == null) {
+      throw Exception('$ingredientName supplier was not found.');
+    }
+    if (!supplier.isActive) {
+      throw Exception(
+          '${supplier.companyName} is inactive for $ingredientName.');
+    }
+    if (unitCost < 0) {
+      throw Exception('$ingredientName has an invalid unit cost.');
+    }
+
+    var warning = (line['priceWarning'] ?? '').toString().trim();
+    var approvedUnitCost = unitCost;
+    var approvedQty = qty;
+    var approvedUnit = unit;
+    var normalizedUnitCost = _safeDouble(line['normalizedUnitCost']);
+    var quotedUnitCost = _safeDouble(line['quotedUnitCost']);
+    var approvedPriceSource =
+        priceSource.isEmpty ? 'manual_override' : priceSource;
+
+    if (priceId.isNotEmpty) {
+      if (price == null) {
+        throw Exception('$ingredientName vendor price no longer exists.');
+      }
+      final liveWarning = SupplierPriceService.comparisonWarning(
+        price: price,
+        supplier: supplier,
+        now: DateTime.now(),
+        requestedQty: qty,
+        requestedUnit: unit,
+        branchIds: branchIds,
+      );
+      final quoted = quotedUnitCost > 0 ? quotedUnitCost : approvedUnitCost;
+      final changed = (price.pricePerPurchaseUnit - quoted).abs() > 0.009 ||
+          (price.normalizedUnitCost - normalizedUnitCost).abs() > 0.009;
+      if ((liveWarning.isNotEmpty || changed) && overrideReason.isEmpty) {
+        final reason = changed
+            ? 'price changed from QAR ${quoted.toStringAsFixed(2)} to QAR ${price.pricePerPurchaseUnit.toStringAsFixed(2)}'
+            : liveWarning;
+        throw Exception(
+          '$ingredientName cannot be approved: $reason. Refresh the request price or add an override reason.',
+        );
+      }
+      warning = liveWarning.isNotEmpty
+          ? liveWarning
+          : changed
+              ? 'Price changed after request'
+              : '';
+      approvedQty = SupplierPriceService.purchaseQtyForRequest(
+        price: price,
+        requestedQty: qty,
+        requestedUnit: unit,
+      );
+      approvedUnit =
+          price.purchaseUnit.trim().isEmpty ? unit : price.purchaseUnit.trim();
+      approvedUnitCost = price.pricePerPurchaseUnit;
+      normalizedUnitCost = price.normalizedUnitCost;
+      quotedUnitCost = quoted > 0 ? quoted : price.pricePerPurchaseUnit;
+      approvedPriceSource = 'supplier_price_list';
+    } else if (overrideReason.isEmpty && selectedReason.isEmpty) {
+      warning = warning.isEmpty ? 'Manual vendor price' : warning;
+    }
+
+    return {
+      ...line,
+      'supplierId': supplierId,
+      'supplierName': supplier.companyName,
+      'supplierPriceListId': priceId,
+      'orderedQty': approvedQty,
+      'receivedQty': 0.0,
+      'unit': approvedUnit,
+      'unitCost': approvedUnitCost,
+      'quotedUnitCost': quotedUnitCost > 0 ? quotedUnitCost : approvedUnitCost,
+      'normalizedUnitCost':
+          normalizedUnitCost > 0 ? normalizedUnitCost : approvedUnitCost,
+      'priceSource': approvedPriceSource,
+      'selectedReason': selectedReason.isEmpty
+          ? (approvedPriceSource == 'supplier_price_list'
+              ? 'Selected from vendor price list'
+              : 'Manual price override')
+          : selectedReason,
+      'overrideReason': overrideReason,
+      'priceWarning': warning,
+      'lineTotal': approvedQty * approvedUnitCost,
+      'approvedPriceSnapshotAt': Timestamp.fromDate(DateTime.now()),
+    };
+  }
+
+  String _lineSupplierId(
+    Map<String, dynamic> line,
+    Map<String, dynamic> requestData,
+  ) {
+    final lineSupplier = (line['supplierId'] ?? '').toString().trim();
+    if (lineSupplier.isNotEmpty) return lineSupplier;
+    final documentSupplier =
+        (requestData['supplierId'] ?? '').toString().trim();
+    return documentSupplier == 'multiple_vendors' ? '' : documentSupplier;
   }
 
   Future<void> rejectPurchaseRequest({
@@ -363,26 +704,36 @@ class PurchaseOrderService {
     }
 
     final now = Timestamp.fromDate(DateTime.now());
-    await _poCol.doc(id).update({
-      'status': 'request_rejected',
-      'requestStatus': 'rejected',
-      'isPurchaseRequest': true,
-      'rejectedAt': now,
-      'rejectedById': userId,
-      'rejectedBy': userName,
-      'rejectionReason': reason.trim(),
-      'updatedAt': now,
-      'updatedById': userId,
-      'updatedBy': userName,
-      'history': FieldValue.arrayUnion([
-        {
-          'action': 'request_rejected',
-          'userId': userId,
-          'userName': userName,
-          'timestamp': now,
-          'reason': reason.trim(),
-        }
-      ]),
+    await _db.runTransaction((tx) async {
+      final ref = _poCol.doc(id);
+      final snap = await tx.get(ref);
+      if (!snap.exists) throw Exception('Purchase request not found');
+      final data = snap.data()!;
+      final status = (data['status'] ?? '').toString();
+      if (status != 'request_pending') {
+        throw Exception('Only pending purchase requests can be rejected.');
+      }
+      tx.update(ref, {
+        'status': 'request_rejected',
+        'requestStatus': 'rejected',
+        'isPurchaseRequest': true,
+        'rejectedAt': now,
+        'rejectedById': userId,
+        'rejectedBy': userName,
+        'rejectionReason': reason.trim(),
+        'updatedAt': now,
+        'updatedById': userId,
+        'updatedBy': userName,
+        'history': FieldValue.arrayUnion([
+          {
+            'action': 'request_rejected',
+            'userId': userId,
+            'userName': userName,
+            'timestamp': now,
+            'reason': reason.trim(),
+          }
+        ]),
+      });
     });
   }
 
@@ -538,6 +889,7 @@ class PurchaseOrderService {
     required List<Map<String, dynamic>> receivedItems,
     required bool fullReceipt,
     String? notes,
+    Map<String, dynamic>? supplierRating,
   }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
@@ -554,6 +906,7 @@ class PurchaseOrderService {
           'receivedItems': receivedItems,
           'fullReceipt': fullReceipt,
           'notes': notes,
+          'supplierRating': supplierRating,
         },
       );
       return;
@@ -569,26 +922,94 @@ class PurchaseOrderService {
       final branchIds = _normalizeBranchIds(
         (po['branchIds'] as List? ?? []).map((id) => id.toString()),
       );
-      final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+      final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'receiving this purchase order',
+      );
+      final expenseRef =
+          _db.collection(AppConstants.collectionExpenses).doc('po_$poId');
+      final existingExpense = (await tx.get(expenseRef)).data();
+      final previousReceivedByLine = <int, double>{};
       final previousReceivedByIngredient = <String, double>{};
-      for (final raw in po['lineItems'] as List? ?? const []) {
+      final existingLineItems = po['lineItems'] as List? ?? const [];
+      for (var i = 0; i < existingLineItems.length; i++) {
+        final raw = existingLineItems[i];
         if (raw is! Map) continue;
         final item = Map<String, dynamic>.from(raw);
         final ingredientId = (item['ingredientId'] ?? '').toString();
+        final received = _safeDouble(item['receivedQty']);
+        previousReceivedByLine[i] = received;
         if (ingredientId.isEmpty) continue;
         previousReceivedByIngredient[ingredientId] =
-            (item['receivedQty'] as num?)?.toDouble() ?? 0.0;
+            (previousReceivedByIngredient[ingredientId] ?? 0.0) + received;
+      }
+
+      final ratingSnapshot = _buildSupplierRatingSnapshot(
+        poId: poId,
+        po: po,
+        branchIds: branchIds,
+        supplierRating: supplierRating,
+        receivedDate: receivedDate,
+        receivedById: userId,
+        receivedByName: userName,
+        createdAt: operationTs,
+        createdAtMs: operationTime.millisecondsSinceEpoch,
+      );
+      DocumentReference<Map<String, dynamic>>? supplierRefForRating;
+      DocumentSnapshot<Map<String, dynamic>>? supplierSnapForRating;
+      if (ratingSnapshot != null) {
+        final supplierId = (ratingSnapshot['supplierId'] ?? '').toString();
+        supplierRefForRating = _suppliersCol.doc(supplierId);
+        supplierSnapForRating = await tx.get(supplierRefForRating);
+        if (!supplierSnapForRating.exists) {
+          throw Exception(
+            'Supplier was not found, so the vendor rating could not be saved.',
+          );
+        }
       }
 
       double receiptExpenseTotal = 0.0;
       final receiptExpenseLines = <Map<String, dynamic>>[];
+      final normalizedRows = <Map<String, dynamic>>[];
+      final ingredientRefs =
+          <String, DocumentReference<Map<String, dynamic>>>{};
 
       for (final row in receivedItems) {
-        final ingredientId = (row['ingredientId'] ?? '').toString();
+        final ingredientId = (row['ingredientId'] ?? '').toString().trim();
         if (ingredientId.isEmpty) continue;
-        final receivedQty = (row['receivedQty'] as num?)?.toDouble() ?? 0.0;
-        final previousReceived =
-            previousReceivedByIngredient[ingredientId] ?? 0.0;
+        final receivedQty = _safeDouble(row['receivedQty']);
+        if (!receivedQty.isFinite || receivedQty < 0) {
+          throw Exception(
+            'Received quantity for ${row['ingredientName'] ?? ingredientId} must be zero or greater.',
+          );
+        }
+        normalizedRows.add({
+          ...row,
+          'ingredientId': ingredientId,
+          'receivedQty': receivedQty,
+          'unit': UnitUtils.normalize((row['unit'] ?? '').toString()).isEmpty
+              ? (row['unit'] ?? '').toString()
+              : UnitUtils.normalize((row['unit'] ?? '').toString()),
+        });
+        ingredientRefs.putIfAbsent(
+          ingredientId,
+          () => _ingredientsCol.doc(ingredientId),
+        );
+      }
+
+      final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final entry in ingredientRefs.entries) {
+        ingredientSnaps[entry.key] = await tx.get(entry.value);
+      }
+
+      for (var rowIndex = 0; rowIndex < normalizedRows.length; rowIndex++) {
+        final row = normalizedRows[rowIndex];
+        final ingredientId = (row['ingredientId'] ?? '').toString();
+        final receivedQty = _safeDouble(row['receivedQty']);
+        final previousReceived = previousReceivedByLine[rowIndex] ??
+            previousReceivedByIngredient[ingredientId] ??
+            0.0;
         if (receivedQty + 0.0001 < previousReceived) {
           throw Exception(
               'Received quantity for ${row['ingredientName'] ?? ingredientId} cannot be less than the already received quantity.');
@@ -597,20 +1018,35 @@ class PurchaseOrderService {
         if (deltaQty <= 0.0001) continue;
 
         final ingRef = _ingredientsCol.doc(ingredientId);
-        final ingSnap = await tx.get(ingRef);
+        final ingSnap = ingredientSnaps[ingredientId];
+        if (ingSnap == null) continue;
         if (!ingSnap.exists) continue;
         final ing = ingSnap.data()!;
+        final stockUnit = UnitUtils.normalize(ing['unit']?.toString());
+        final purchaseUnit =
+            UnitUtils.normalize((row['unit'] ?? stockUnit).toString());
+        final conversion = UnitUtils.conversionFactorToStockUnit(
+          purchaseUnit: purchaseUnit,
+          stockUnit: stockUnit,
+        );
+        if (conversion == null) {
+          throw Exception(
+            'Cannot receive ${row['ingredientName'] ?? ingredientId}: unit "$purchaseUnit" is incompatible with inventory unit "$stockUnit".',
+          );
+        }
+        final stockDeltaQty = deltaQty * conversion;
         final rowUnitCost = _safeDouble(row['unitCost']);
         final unitCost =
             rowUnitCost > 0 ? rowUnitCost : _safeDouble(ing['costPerUnit']);
         final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
         final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-        final newStock = current + deltaQty;
-        final shelfLifeDays = (ing['shelfLifeDays'] as num?)?.toInt();
-        final expiry = shelfLifeDays != null
-            ? Timestamp.fromDate(
-                receivedDate.add(Duration(days: shelfLifeDays)))
-            : ing['expiryDate'];
+        final newStock = current + stockDeltaQty;
+        final shelfLifeDays = _safeInt(ing['shelfLifeDays']);
+        final expiryDate = PerishableBatchUtils.expiryFromShelfLife(
+          receivedAt: receivedDate,
+          shelfLifeDays: shelfLifeDays,
+        );
+        var batchAllocations = <Map<String, dynamic>>[];
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
@@ -619,22 +1055,25 @@ class PurchaseOrderService {
         };
 
         if (ing['isPerishable'] == true) {
-          final branchBatchesMap =
-              ing['branchExpiryBatches'] as Map<String, dynamic>? ?? {};
-          List<dynamic> targetBatchesRaw =
-              branchBatchesMap[targetBranch] as List<dynamic>? ?? [];
-          List<Map<String, dynamic>> targetBatches = targetBatchesRaw
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-
-          targetBatches.add({
-            'quantity': deltaQty,
-            'expiryDate': expiry,
-            'poId': poId,
-          });
-          updates['branchExpiryBatches.$targetBranch'] = targetBatches;
+          final mutation = PerishableBatchUtils.addBatch(
+            PerishableBatchUtils.batchesForBranch(ing, targetBranch),
+            quantity: stockDeltaQty,
+            branchId: targetBranch,
+            unit: stockUnit,
+            costPerUnit: unitCost,
+            receivedAt: receivedDate,
+            sourceType: 'purchase_order',
+            sourceId: poId,
+            expiryDate: expiryDate,
+            shelfLifeDaysSnapshot: shelfLifeDays > 0 ? shelfLifeDays : null,
+            batchId: 'po_${poId}_${rowIndex}_$ingredientId',
+          );
+          batchAllocations = mutation.allocations;
+          updates['branchExpiryBatches.$targetBranch'] = mutation.batches;
         } else {
-          updates['expiryDate'] = expiry;
+          updates['expiryDate'] = expiryDate != null
+              ? Timestamp.fromDate(expiryDate)
+              : ing['expiryDate'];
         }
 
         tx.update(ingRef, updates);
@@ -645,7 +1084,13 @@ class PurchaseOrderService {
           'ingredientId': ingredientId,
           'ingredientName': (row['ingredientName'] ?? '').toString(),
           'movementType': 'receiving',
-          'quantity': deltaQty,
+          'operationId': 'po_receive_${poId}_${rowIndex}_$ingredientId',
+          'sourceType': 'purchase_order',
+          'sourceScreen': 'procurement_receiving',
+          'quantity': stockDeltaQty,
+          'unit': stockUnit,
+          'purchaseQuantity': deltaQty,
+          'purchaseUnit': purchaseUnit,
           'balanceBefore': current,
           'balanceAfter': newStock,
           'referenceId': poId,
@@ -653,6 +1098,7 @@ class PurchaseOrderService {
           'reason': 'PO receiving',
           'recordedBy': recordedBy,
           'createdAt': operationTs,
+          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         });
 
         final lineCost = deltaQty * unitCost;
@@ -669,32 +1115,37 @@ class PurchaseOrderService {
         }
       }
 
-      if (_shouldSyncPayable(po)) {
+      if (_shouldSyncPayable({
+        ...po,
+        'status': fullReceipt ? 'received' : 'partial',
+      })) {
         await _syncPurchaseOrderPayableInTransaction(
           tx: tx,
           poId: poId,
           po: {
             ...po,
             'status': fullReceipt ? 'received' : 'partial',
-            'lineItems': receivedItems,
+            'lineItems': normalizedRows,
             'receivedDate': Timestamp.fromDate(receivedDate),
             'notes': notes,
           },
-          branchIds: branchIds.isNotEmpty ? branchIds : [targetBranch],
+          branchIds: [targetBranch],
           dueDate: receivedDate,
           userId: userId,
           userName: userName,
           notes: notes,
           lines: receiptExpenseLines,
           now: operationTs,
+          existingExpense: existingExpense,
         );
       }
 
       tx.update(poRef, {
         'status': fullReceipt ? 'received' : 'partial',
-        'lineItems': receivedItems,
+        'lineItems': normalizedRows,
         'receivedDate': Timestamp.fromDate(receivedDate),
         'notes': notes,
+        if (ratingSnapshot != null) 'latestSupplierRating': ratingSnapshot,
         'expenseSynced': true,
         'expenseSyncedAt': operationTs,
         'updatedAt': operationTs,
@@ -706,9 +1157,28 @@ class PurchaseOrderService {
             'timestamp': operationTs,
             'notes': notes,
             'expenseAmount': receiptExpenseTotal,
+            if (ratingSnapshot != null) 'supplierRating': ratingSnapshot,
           }
         ]),
       });
+
+      if (ratingSnapshot != null &&
+          supplierRefForRating != null &&
+          supplierSnapForRating != null) {
+        final ratingRef = _db
+            .collection(AppConstants.collectionSupplierRatings)
+            .doc('${poId}_${operationTime.millisecondsSinceEpoch}');
+        tx.set(ratingRef, ratingSnapshot);
+        tx.set(
+          supplierRefForRating,
+          _supplierRatingAggregateUpdate(
+            supplierSnapForRating.data() ?? const <String, dynamic>{},
+            ratingSnapshot,
+            operationTs,
+          ),
+          SetOptions(merge: true),
+        );
+      }
     });
   }
 
@@ -723,6 +1193,9 @@ class PurchaseOrderService {
     );
     if (branchIds.isEmpty || !_shouldSyncPayable(po)) return;
     await _db.runTransaction((tx) async {
+      final expenseRef =
+          _db.collection(AppConstants.collectionExpenses).doc('po_$poId');
+      final existingExpense = (await tx.get(expenseRef)).data();
       await _syncPurchaseOrderPayableInTransaction(
         tx: tx,
         poId: poId,
@@ -736,6 +1209,7 @@ class PurchaseOrderService {
         notes: (po['notes'] ?? '').toString(),
         lines: _lineItemsFromPo(po),
         now: Timestamp.fromDate(DateTime.now()),
+        existingExpense: existingExpense,
       );
     });
   }
@@ -751,6 +1225,7 @@ class PurchaseOrderService {
     required String? notes,
     required List<Map<String, dynamic>> lines,
     required Timestamp now,
+    required Map<String, dynamic>? existingExpense,
   }) async {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
     final amount = _purchaseOrderAmount(po);
@@ -761,8 +1236,7 @@ class PurchaseOrderService {
     final supplierName = (po['supplierName'] ?? 'Unknown Supplier').toString();
     final expenseRef =
         _db.collection(AppConstants.collectionExpenses).doc('po_$poId');
-    final existingSnap = await tx.get(expenseRef);
-    final existing = existingSnap.data();
+    final existing = existingExpense;
     final existingPayments = existing?['paymentHistory'] as List? ?? const [];
     final paidTotal = existingPayments.fold<double>(0.0, (total, raw) {
       if (raw is! Map) return total;
@@ -842,14 +1316,24 @@ class PurchaseOrderService {
 
   bool _shouldSyncPayable(Map<String, dynamic> po) {
     final status = (po['status'] ?? '').toString().toLowerCase();
-    return !status.startsWith('request_') &&
-        status != 'draft' &&
-        status != 'deleted' &&
-        status != 'cancelled' &&
-        status != 'canceled';
+    return status == 'partial' ||
+        status == 'received' ||
+        status == 'closed' ||
+        status == 'completed';
   }
 
   double _purchaseOrderAmount(Map<String, dynamic> po) {
+    final status = (po['status'] ?? '').toString().toLowerCase();
+    if (status == 'partial' ||
+        status == 'received' ||
+        status == 'closed' ||
+        status == 'completed') {
+      final receivedTotal = _lineItemsFromPo(po).fold<double>(
+        0.0,
+        (runningTotal, line) => runningTotal + _safeDouble(line['lineTotal']),
+      );
+      if (receivedTotal > 0) return receivedTotal;
+    }
     final total = _safeDouble(po['totalAmount']);
     if (total > 0) return total;
     return _lineItemsFromPo(po).fold<double>(
@@ -860,12 +1344,18 @@ class PurchaseOrderService {
 
   List<Map<String, dynamic>> _lineItemsFromPo(Map<String, dynamic> po) {
     final rows = <Map<String, dynamic>>[];
+    final status = (po['status'] ?? '').toString().toLowerCase();
+    final isReceiptStatus = status == 'partial' ||
+        status == 'received' ||
+        status == 'closed' ||
+        status == 'completed';
     for (final raw in po['lineItems'] as List? ?? const []) {
       if (raw is! Map) continue;
       final row = Map<String, dynamic>.from(raw);
       final orderedQty = _safeDouble(row['orderedQty']);
       final receivedQty = _safeDouble(row['receivedQty']);
-      final qty = receivedQty > 0 ? receivedQty : orderedQty;
+      final qty =
+          receivedQty > 0 ? receivedQty : (isReceiptStatus ? 0.0 : orderedQty);
       final unitCost = _safeDouble(row['unitCost']);
       rows.add({
         'ingredientId': (row['ingredientId'] ?? '').toString(),
@@ -875,9 +1365,7 @@ class PurchaseOrderService {
         'receivedQty': receivedQty,
         'unit': (row['unit'] ?? '').toString(),
         'unitCost': unitCost,
-        'lineTotal': _safeDouble(row['lineTotal']) > 0
-            ? _safeDouble(row['lineTotal'])
-            : orderedQty * unitCost,
+        'lineTotal': qty * unitCost,
       });
     }
     return rows;
@@ -916,91 +1404,345 @@ class PurchaseOrderService {
     return 0.0;
   }
 
+  static int _safeInt(dynamic value) {
+    if (value is num && value.isFinite) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
+  }
+
+  Map<String, dynamic>? _buildSupplierRatingSnapshot({
+    required String poId,
+    required Map<String, dynamic> po,
+    required List<String> branchIds,
+    required Map<String, dynamic>? supplierRating,
+    required DateTime receivedDate,
+    required String? receivedById,
+    required String? receivedByName,
+    required Timestamp createdAt,
+    required int createdAtMs,
+  }) {
+    if (supplierRating == null || supplierRating.isEmpty) return null;
+
+    final etaRating = _safeInt(supplierRating['etaRating']);
+    final qualityRating = _safeInt(supplierRating['qualityRating']);
+    final rawReview = (supplierRating['review'] ?? '').toString().trim();
+    final review = rawReview.length > AppConstants.maxNotesLength
+        ? rawReview.substring(0, AppConstants.maxNotesLength)
+        : rawReview;
+    final hasAnyRating =
+        etaRating > 0 || qualityRating > 0 || review.isNotEmpty;
+    if (!hasAnyRating) return null;
+    if (etaRating < 1 ||
+        etaRating > 5 ||
+        qualityRating < 1 ||
+        qualityRating > 5) {
+      throw Exception(
+        'Select both ETA and Quality ratings from 1 to 5, or clear the vendor rating.',
+      );
+    }
+
+    final supplierId = (po['supplierId'] ?? '').toString().trim();
+    if (supplierId.isEmpty || supplierId == 'multiple_vendors') {
+      throw Exception(
+        'Vendor rating can only be saved when this purchase order has one supplier.',
+      );
+    }
+    final supplierName = (po['supplierName'] ?? '').toString().trim();
+    final overallRating = (etaRating + qualityRating) / 2.0;
+    final expectedDeliveryDate = po['expectedDeliveryDate'];
+
+    return {
+      'supplierId': supplierId,
+      'supplierName': supplierName,
+      'purchaseOrderId': poId,
+      'poNumber': (po['poNumber'] ?? '').toString(),
+      'branchIds': branchIds,
+      'etaRating': etaRating,
+      'qualityRating': qualityRating,
+      'overallRating': overallRating,
+      'review': review,
+      'receivedAt': Timestamp.fromDate(receivedDate),
+      if (expectedDeliveryDate is Timestamp ||
+          expectedDeliveryDate is DateTime ||
+          expectedDeliveryDate is String)
+        'expectedDeliveryDate': expectedDeliveryDate is DateTime
+            ? Timestamp.fromDate(expectedDeliveryDate)
+            : expectedDeliveryDate,
+      'receivedById': receivedById ?? '',
+      'receivedByName': receivedByName ?? '',
+      'createdAt': createdAt,
+      'createdAtMs': createdAtMs,
+    };
+  }
+
+  Map<String, dynamic> _supplierRatingAggregateUpdate(
+    Map<String, dynamic> supplier,
+    Map<String, dynamic> rating,
+    Timestamp now,
+  ) {
+    final overall =
+        _safeDouble(rating['overallRating']).clamp(1.0, 5.0).toDouble();
+    final eta = _safeDouble(rating['etaRating']).clamp(1.0, 5.0).toDouble();
+    final quality =
+        _safeDouble(rating['qualityRating']).clamp(1.0, 5.0).toDouble();
+    var oldCount = _safeInt(supplier['ratingCount']);
+    var oldOverallAvg = _safeDouble(supplier['ratingAvg']);
+    var oldEtaAvg = _safeDouble(supplier['etaRatingAvg']);
+    var oldQualityAvg = _safeDouble(supplier['qualityRatingAvg']);
+
+    final newCount = oldCount + 1;
+    final ratingAvg = ((oldOverallAvg * oldCount) + overall) / newCount;
+    final etaRatingAvg = ((oldEtaAvg * oldCount) + eta) / newCount;
+    final qualityRatingAvg = ((oldQualityAvg * oldCount) + quality) / newCount;
+
+    return {
+      'rating': ratingAvg.round().clamp(1, 5).toInt(),
+      'ratingAvg': ratingAvg,
+      'etaRatingAvg': etaRatingAvg,
+      'qualityRatingAvg': qualityRatingAvg,
+      'ratingCount': newCount,
+      'lastRatedAt': now,
+      'updatedAt': now,
+    };
+  }
+
   Future<void> directReceive({
     required List<String> branchIds,
     required String recordedBy,
     required List<Map<String, dynamic>> rows,
   }) async {
+    final normalizedBranchIds = _normalizeBranchIds(branchIds);
+    final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+      normalizedBranchIds,
+      action: 'receiving supplier stock',
+    );
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'purchase_order.direct_receive',
-        branchIds: branchIds,
+        branchIds: [targetBranch],
         createdBy: recordedBy,
         description: 'Direct supplier receiving',
         idempotencyKey:
             'direct_receive_${DateTime.now().millisecondsSinceEpoch}',
         payload: {
-          'branchIds': branchIds,
+          'branchIds': [targetBranch],
           'recordedBy': recordedBy,
           'rows': rows,
         },
       );
       return;
     }
+    final operationTime = DateTime.now();
+    final operationTs = Timestamp.fromDate(operationTime);
+    final directReceiveId =
+        'direct_receive_${operationTime.millisecondsSinceEpoch}';
     await _db.runTransaction((tx) async {
+      final normalizedRows = <Map<String, dynamic>>[];
+      final ingredientRefs =
+          <String, DocumentReference<Map<String, dynamic>>>{};
       for (final row in rows) {
+        final ingredientId = (row['ingredientId'] ?? '').toString().trim();
+        if (ingredientId.isEmpty) continue;
+        final qty = _safeDouble(row['receivedQty']);
+        if (!qty.isFinite || qty <= 0) continue;
+        normalizedRows.add({
+          ...row,
+          'ingredientId': ingredientId,
+          'receivedQty': qty,
+        });
+        ingredientRefs.putIfAbsent(
+          ingredientId,
+          () => _ingredientsCol.doc(ingredientId),
+        );
+      }
+      final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final entry in ingredientRefs.entries) {
+        ingredientSnaps[entry.key] = await tx.get(entry.value);
+      }
+
+      final payableGroups = <String, Map<String, dynamic>>{};
+      var rowIndex = 0;
+      for (final row in normalizedRows) {
+        rowIndex += 1;
         final ingredientId = (row['ingredientId'] ?? '').toString();
         if (ingredientId.isEmpty) continue;
-        final qty = (row['receivedQty'] as num?)?.toDouble() ?? 0.0;
-        final unitCost = (row['unitCost'] as num?)?.toDouble() ?? 0.0;
+        final qty = _safeDouble(row['receivedQty']);
+        final unitCost = _safeDouble(row['unitCost']);
         if (qty <= 0) continue;
 
         final ingRef = _ingredientsCol.doc(ingredientId);
-        final ingSnap = await tx.get(ingRef);
+        final ingSnap = ingredientSnaps[ingredientId];
+        if (ingSnap == null) continue;
         if (!ingSnap.exists) continue;
         final ing = ingSnap.data()!;
-        final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+        final stockUnit = UnitUtils.normalize(ing['unit']?.toString());
+        final purchaseUnit =
+            UnitUtils.normalize((row['unit'] ?? stockUnit).toString());
+        final conversion = UnitUtils.conversionFactorToStockUnit(
+          purchaseUnit: purchaseUnit,
+          stockUnit: stockUnit,
+        );
+        if (conversion == null) {
+          throw Exception(
+            'Cannot receive ${row['ingredientName'] ?? ingredientId}: unit "$purchaseUnit" is incompatible with inventory unit "$stockUnit".',
+          );
+        }
+        final stockQty = qty * conversion;
         final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
         final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-        final newStock = current + qty;
-        final shelfLifeDays = (ing['shelfLifeDays'] as num?)?.toInt();
-        final expiry = shelfLifeDays != null
-            ? Timestamp.fromDate(
-                DateTime.now().add(Duration(days: shelfLifeDays)))
-            : ing['expiryDate'];
+        final newStock = current + stockQty;
+        final shelfLifeDays = _safeInt(ing['shelfLifeDays']);
+        final expiryDate = PerishableBatchUtils.expiryFromShelfLife(
+          receivedAt: operationTime,
+          shelfLifeDays: shelfLifeDays,
+        );
+        var batchAllocations = <Map<String, dynamic>>[];
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
           'costPerUnit': unitCost > 0 ? unitCost : (ing['costPerUnit'] ?? 0),
-          'updatedAt': Timestamp.fromDate(DateTime.now()),
+          'updatedAt': operationTs,
         };
 
         if (ing['isPerishable'] == true) {
-          final branchBatchesMap =
-              ing['branchExpiryBatches'] as Map<String, dynamic>? ?? {};
-          List<dynamic> targetBatchesRaw =
-              branchBatchesMap[targetBranch] as List<dynamic>? ?? [];
-          List<Map<String, dynamic>> targetBatches = targetBatchesRaw
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-
-          targetBatches.add({
-            'quantity': qty,
-            'expiryDate': expiry,
-            'poId': 'direct_receive',
-          });
-          updates['branchExpiryBatches.$targetBranch'] = targetBatches;
+          final mutation = PerishableBatchUtils.addBatch(
+            PerishableBatchUtils.batchesForBranch(ing, targetBranch),
+            quantity: stockQty,
+            branchId: targetBranch,
+            unit: stockUnit,
+            costPerUnit: unitCost,
+            receivedAt: operationTime,
+            sourceType: 'direct_receive',
+            sourceId: directReceiveId,
+            expiryDate: expiryDate,
+            shelfLifeDaysSnapshot: shelfLifeDays > 0 ? shelfLifeDays : null,
+            batchId: '${directReceiveId}_${rowIndex}_$ingredientId',
+          );
+          batchAllocations = mutation.allocations;
+          updates['branchExpiryBatches.$targetBranch'] = mutation.batches;
         } else {
-          updates['expiryDate'] = expiry;
+          updates['expiryDate'] = expiryDate != null
+              ? Timestamp.fromDate(expiryDate)
+              : ing['expiryDate'];
         }
 
         tx.update(ingRef, updates);
 
+        final supplierId = (row['supplierId'] ?? '').toString().trim();
+        final supplierName =
+            (row['supplierName'] ?? row['vendorName'] ?? '').toString().trim();
+        final lineTotal = qty * unitCost;
+        final hasFinancialSupplier =
+            supplierId.isNotEmpty && supplierName.isNotEmpty && lineTotal > 0;
+
         final movRef = _movementsCol.doc();
         tx.set(movRef, {
-          'branchIds': branchIds,
+          'branchIds': [targetBranch],
           'ingredientId': ingredientId,
           'ingredientName': (row['ingredientName'] ?? '').toString(),
           'movementType': 'receiving',
-          'quantity': qty,
+          'operationId':
+              'direct_receive_${operationTime.millisecondsSinceEpoch}_${rowIndex}_$ingredientId',
+          'sourceType': 'direct_receive',
+          'sourceScreen': 'procurement_direct_receive',
+          'quantity': stockQty,
+          'unit': stockUnit,
+          'purchaseQuantity': qty,
+          'purchaseUnit': purchaseUnit,
           'balanceBefore': current,
           'balanceAfter': newStock,
           'reason': 'Direct receiving',
           'recordedBy': recordedBy,
-          'createdAt': Timestamp.fromDate(DateTime.now()),
+          'createdAt': operationTs,
+          'financialLinkStatus':
+              hasFinancialSupplier ? 'linked_payable' : 'unlinked',
+          if (!hasFinancialSupplier)
+            'financialWarning':
+                'Direct receiving has no supplier payable because supplier or unit cost was missing.',
+          if (hasFinancialSupplier) 'linkedDirectReceiveId': directReceiveId,
+          if (hasFinancialSupplier) 'supplierId': supplierId,
+          if (hasFinancialSupplier) 'supplierName': supplierName,
+          if (hasFinancialSupplier) 'unitCost': unitCost,
+          if (hasFinancialSupplier) 'lineTotal': lineTotal,
+          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
+        });
+
+        if (hasFinancialSupplier) {
+          final group = payableGroups.putIfAbsent(supplierId, () {
+            return {
+              'directReceiveId': directReceiveId,
+              'supplierId': supplierId,
+              'supplierName': supplierName,
+              'amount': 0.0,
+              'lines': <Map<String, dynamic>>[],
+            };
+          });
+          group['amount'] = _safeDouble(group['amount']) + lineTotal;
+          (group['lines'] as List<Map<String, dynamic>>).add({
+            'ingredientId': ingredientId,
+            'ingredientName': (row['ingredientName'] ?? '').toString(),
+            'quantity': qty,
+            'unit': purchaseUnit,
+            'stockQuantity': stockQty,
+            'stockUnit': stockUnit,
+            'unitCost': unitCost,
+            'lineTotal': lineTotal,
+          });
+        }
+      }
+
+      var groupIndex = 0;
+      for (final group in payableGroups.values) {
+        final amount = _safeDouble(group['amount']);
+        if (amount <= 0) continue;
+        final supplierId = group['supplierId'].toString();
+        final supplierName = group['supplierName'].toString();
+        final directReceiveId = group['directReceiveId'].toString();
+        final expenseRef = _db.collection(AppConstants.collectionExpenses).doc(
+              '${directReceiveId}_${_safeDocSegment(supplierId)}_${groupIndex++}',
+            );
+        tx.set(expenseRef, {
+          'title': 'Direct Supplier Receiving - $supplierName',
+          'description':
+              'Auto-created supplier payable for direct stock receiving.',
+          'category': 'supplies',
+          'frequency': 'oneTime',
+          'amount': amount,
+          'status': 'active',
+          'startDate': operationTs,
+          'nextDueDate': operationTs,
+          'lastPaidDate': null,
+          'branchIds': [targetBranch],
+          'createdBy': recordedBy,
+          'createdByName': recordedBy,
+          'createdAt': operationTs,
+          'updatedAt': operationTs,
+          'paymentHistory': <Map<String, dynamic>>[],
+          'vendorName': supplierName,
+          'tags': ['supplier', 'direct_receive'],
+          'isRecurring': false,
+          'sourceType': 'direct_receive',
+          'payableSource': 'procurement',
+          'payableStatus': 'payable',
+          'linkedDirectReceiveId': directReceiveId,
+          'supplierId': supplierId,
+          'supplierName': supplierName,
+          'purchaseOrderLines': group['lines'],
+          'paidAmount': 0.0,
+          'balanceDue': amount,
+          'syncedAt': operationTs,
         });
       }
     });
+  }
+
+  static String _safeDocSegment(String value) {
+    final safe = value
+        .trim()
+        .replaceAll(RegExp(r'[/\\.#$\[\]]'), '_')
+        .replaceAll(RegExp(r'\s+'), '_');
+    return safe.isEmpty ? 'unknown' : safe;
   }
 
   static Map<String, dynamic> _supplierPayload(Supplier supplier) {
@@ -1021,4 +1763,30 @@ class PurchaseOrderService {
       'updatedAt': supplier.updatedAt,
     };
   }
+}
+
+class _ApprovalPlan {
+  final Map<String, _ApprovalSupplierGroup> groups;
+
+  const _ApprovalPlan({required this.groups});
+}
+
+class _ApprovalSupplierGroup {
+  final String supplierId;
+  final String supplierName;
+  final List<Map<String, dynamic>> lines = [];
+
+  _ApprovalSupplierGroup({
+    required this.supplierId,
+    required this.supplierName,
+  });
+
+  double get totalAmount => lines.fold<double>(
+        0.0,
+        (total, line) {
+          final raw = line['lineTotal'];
+          if (raw is num) return total + raw.toDouble();
+          return total + (double.tryParse(raw?.toString() ?? '') ?? 0.0);
+        },
+      );
 }

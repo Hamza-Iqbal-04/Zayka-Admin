@@ -13,6 +13,11 @@ class Supplier {
   final List<String> supplierCategories;
   final String paymentTerms;
   final int rating;
+  final double ratingAvg;
+  final double etaRatingAvg;
+  final double qualityRatingAvg;
+  final int ratingCount;
+  final DateTime? lastRatedAt;
   final bool isActive;
   final DateTime? createdAt;
   final DateTime? updatedAt;
@@ -30,12 +35,18 @@ class Supplier {
     this.supplierCategories = const [],
     this.paymentTerms = 'Net 30',
     this.rating = 0,
+    this.ratingAvg = 0,
+    this.etaRatingAvg = 0,
+    this.qualityRatingAvg = 0,
+    this.ratingCount = 0,
+    this.lastRatedAt,
     this.isActive = true,
     this.createdAt,
     this.updatedAt,
   });
 
   factory Supplier.fromMap(String id, Map<String, dynamic> map) {
+    final rating = _intValue(map['rating']);
     return Supplier(
       id: id,
       companyName: map['companyName']?.toString() ?? '',
@@ -48,10 +59,15 @@ class Supplier {
       ingredientIds: List<String>.from(map['ingredientIds'] ?? []),
       supplierCategories: List<String>.from(map['supplierCategories'] ?? []),
       paymentTerms: map['paymentTerms']?.toString() ?? 'Net 30',
-      rating: (map['rating'] as num?)?.toInt() ?? 0,
+      rating: rating,
+      ratingAvg: _doubleValue(map['ratingAvg'], rating.toDouble()),
+      etaRatingAvg: _doubleValue(map['etaRatingAvg'], 0),
+      qualityRatingAvg: _doubleValue(map['qualityRatingAvg'], 0),
+      ratingCount: _intValue(map['ratingCount']),
+      lastRatedAt: _dateValue(map['lastRatedAt']),
       isActive: map['isActive'] ?? true,
-      createdAt: (map['createdAt'] as Timestamp?)?.toDate(),
-      updatedAt: (map['updatedAt'] as Timestamp?)?.toDate(),
+      createdAt: _dateValue(map['createdAt']),
+      updatedAt: _dateValue(map['updatedAt']),
     );
   }
 
@@ -68,6 +84,11 @@ class Supplier {
       'supplierCategories': supplierCategories,
       'paymentTerms': paymentTerms,
       'rating': rating,
+      'ratingAvg': ratingAvg,
+      'etaRatingAvg': etaRatingAvg,
+      'qualityRatingAvg': qualityRatingAvg,
+      'ratingCount': ratingCount,
+      if (lastRatedAt != null) 'lastRatedAt': Timestamp.fromDate(lastRatedAt!),
       'isActive': isActive,
       'updatedAt': FieldValue.serverTimestamp(),
       if (id.isEmpty) 'createdAt': FieldValue.serverTimestamp(),
@@ -86,6 +107,11 @@ class Supplier {
     List<String>? supplierCategories,
     String? paymentTerms,
     int? rating,
+    double? ratingAvg,
+    double? etaRatingAvg,
+    double? qualityRatingAvg,
+    int? ratingCount,
+    DateTime? lastRatedAt,
     bool? isActive,
   }) {
     return Supplier(
@@ -101,6 +127,11 @@ class Supplier {
       supplierCategories: supplierCategories ?? this.supplierCategories,
       paymentTerms: paymentTerms ?? this.paymentTerms,
       rating: rating ?? this.rating,
+      ratingAvg: ratingAvg ?? this.ratingAvg,
+      etaRatingAvg: etaRatingAvg ?? this.etaRatingAvg,
+      qualityRatingAvg: qualityRatingAvg ?? this.qualityRatingAvg,
+      ratingCount: ratingCount ?? this.ratingCount,
+      lastRatedAt: lastRatedAt ?? this.lastRatedAt,
       isActive: isActive ?? this.isActive,
       createdAt: createdAt,
       updatedAt: updatedAt,
@@ -113,6 +144,34 @@ class Supplier {
     if (parts.length > 1) {
       return (parts[0][0] + parts[1][0]).toUpperCase();
     }
-    return companyName.substring(0, companyName.length > 1 ? 2 : 1).toUpperCase();
+    return companyName
+        .substring(0, companyName.length > 1 ? 2 : 1)
+        .toUpperCase();
+  }
+
+  double get effectiveRating => hasReceiptRatings ? ratingAvg : 0;
+
+  bool get hasReceiptRatings => ratingCount > 0;
+
+  static double _doubleValue(dynamic value, double fallback) {
+    if (value is num && value.isFinite) return value.toDouble();
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return fallback;
+  }
+
+  static int _intValue(dynamic value) {
+    if (value is num && value.isFinite) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? 0;
+    return 0;
+  }
+
+  static DateTime? _dateValue(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
   }
 }

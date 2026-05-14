@@ -2,6 +2,7 @@
 // Data model for the Table Reservation System
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../Widgets/TimeUtils.dart';
 
 /// Status of a table reservation
 enum ReservationStatus { upcoming, seated, cancelled, noShow }
@@ -52,29 +53,39 @@ extension ReservationStatusExtension on ReservationStatus {
 /// Represents a table reservation made by staff on behalf of a customer
 class TableReservation {
   final String id;
+  final List<String> branchIds;
   final String tableId;
   final String tableName;
   final String customerName;
   final String? customerPhone;
   final int partySize;
   final DateTime dateTime;
+  final int durationMinutes;
   final String? notes;
   final ReservationStatus status;
   final String createdBy;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+  final DateTime? statusChangedAt;
+  final String? statusChangedBy;
 
   const TableReservation({
     required this.id,
+    this.branchIds = const [],
     required this.tableId,
     required this.tableName,
     required this.customerName,
     this.customerPhone,
     required this.partySize,
     required this.dateTime,
+    this.durationMinutes = 90,
     this.notes,
     required this.status,
     required this.createdBy,
     required this.createdAt,
+    this.updatedAt,
+    this.statusChangedAt,
+    this.statusChangedBy,
   });
 
   bool get isUpcoming => status == ReservationStatus.upcoming;
@@ -82,35 +93,50 @@ class TableReservation {
   bool get isCancelled => status == ReservationStatus.cancelled;
   bool get isNoShow => status == ReservationStatus.noShow;
   bool get isActive => status == ReservationStatus.upcoming;
+  DateTime get endTime => dateTime.add(Duration(minutes: durationMinutes));
+  int get startAtMs => dateTime.millisecondsSinceEpoch;
+  int get endAtMs => endTime.millisecondsSinceEpoch;
 
   factory TableReservation.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>? ?? {};
-    DateTime dateTime = DateTime.now();
-    if (data['dateTime'] is Timestamp) {
-      dateTime = (data['dateTime'] as Timestamp).toDate();
-    }
-    DateTime createdAt = DateTime.now();
-    if (data['createdAt'] is Timestamp) {
-      createdAt = (data['createdAt'] as Timestamp).toDate();
+    final dateTime = _readDate(data['dateTime']) ??
+        _readDate(data['startAt']) ??
+        TimeUtils.nowQatar();
+    final createdAt = _readDate(data['createdAt']) ?? TimeUtils.nowQatar();
+    final branchIds = _readStringList(data['branchIds']);
+    final legacyBranchId = data['branchId']?.toString().trim();
+    if (branchIds.isEmpty &&
+        legacyBranchId != null &&
+        legacyBranchId.isNotEmpty) {
+      branchIds.add(legacyBranchId);
     }
 
     return TableReservation(
       id: doc.id,
+      branchIds: branchIds,
       tableId: data['tableId']?.toString() ?? '',
       tableName: data['tableName']?.toString() ?? 'Table',
       customerName: data['customerName']?.toString() ?? 'Guest',
       customerPhone: data['customerPhone']?.toString(),
-      partySize: (data['partySize'] as num?)?.toInt() ?? 1,
+      partySize:
+          ((data['partySize'] as num?)?.toInt() ?? 1).clamp(1, 500).toInt(),
       dateTime: dateTime,
+      durationMinutes: ((data['durationMinutes'] as num?)?.toInt() ?? 90)
+          .clamp(15, 720)
+          .toInt(),
       notes: data['notes']?.toString(),
       status: ReservationStatusExtension.fromString(data['status']?.toString()),
       createdBy: data['createdBy']?.toString() ?? 'Staff',
       createdAt: createdAt,
+      updatedAt: _readDate(data['updatedAt']),
+      statusChangedAt: _readDate(data['statusChangedAt']),
+      statusChangedBy: data['statusChangedBy']?.toString(),
     );
   }
 
-  Map<String, dynamic> toMap() {
+  Map<String, dynamic> toMap({required String branchId}) {
     return {
+      'branchIds': [branchId],
       'tableId': tableId,
       'tableName': tableName,
       'customerName': customerName,
@@ -118,26 +144,44 @@ class TableReservation {
         'customerPhone': customerPhone,
       'partySize': partySize,
       'dateTime': Timestamp.fromDate(dateTime),
+      'durationMinutes': durationMinutes,
+      'startAtMs': startAtMs,
+      'endAtMs': endAtMs,
       if (notes != null && notes!.isNotEmpty) 'notes': notes,
       'status': status.firestoreValue,
       'createdBy': createdBy,
       'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'statusChangedAt': FieldValue.serverTimestamp(),
+      'statusChangedBy': createdBy,
+      'auditTrail': [
+        {
+          'action': 'created',
+          'by': createdBy,
+          'at': Timestamp.fromDate(TimeUtils.nowQatar()),
+        }
+      ],
     };
   }
 
   TableReservation copyWith({ReservationStatus? status}) {
     return TableReservation(
       id: id,
+      branchIds: branchIds,
       tableId: tableId,
       tableName: tableName,
       customerName: customerName,
       customerPhone: customerPhone,
       partySize: partySize,
       dateTime: dateTime,
+      durationMinutes: durationMinutes,
       notes: notes,
       status: status ?? this.status,
       createdBy: createdBy,
       createdAt: createdAt,
+      updatedAt: updatedAt,
+      statusChangedAt: statusChangedAt,
+      statusChangedBy: statusChangedBy,
     );
   }
 
@@ -156,16 +200,51 @@ class TableReservation {
 
   /// Display-friendly date string (e.g. "Today, Apr 19" or "Apr 20")
   String get dateDisplay {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final today = DateTime(now.year, now.month, now.day);
     final resDate = DateTime(dateTime.year, dateTime.month, dateTime.day);
     if (resDate == today) return 'Today';
     if (resDate == today.add(const Duration(days: 1))) return 'Tomorrow';
     const months = [
-      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
     ];
     return '${months[dateTime.month]} ${dateTime.day}';
+  }
+
+  static DateTime? _readDate(dynamic value) {
+    if (value is Timestamp) return TimeUtils.getRestaurantTime(value.toDate());
+    if (value is DateTime) return TimeUtils.getRestaurantTime(value);
+    if (value is num) {
+      return TimeUtils.getRestaurantTime(
+        DateTime.fromMillisecondsSinceEpoch(value.toInt()),
+      );
+    }
+    if (value is String && value.trim().isNotEmpty) {
+      final parsed = DateTime.tryParse(value.trim());
+      return parsed == null ? null : TimeUtils.getRestaurantTime(parsed);
+    }
+    return null;
+  }
+
+  static List<String> _readStringList(dynamic value) {
+    if (value is! Iterable) return <String>[];
+    return value
+        .map((e) => e?.toString().trim() ?? '')
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
   }
 }
 
@@ -174,7 +253,8 @@ class ReservationTimeSlots {
   static List<DateTime> getSlotsForDate(DateTime date) {
     final slots = <DateTime>[];
     final base = DateTime(date.year, date.month, date.day, 11, 0); // 11:00 AM
-    for (int i = 0; i < 25; i++) { // 11:00 AM to 11:00 PM = 24 half-hours
+    for (int i = 0; i < 25; i++) {
+      // 11:00 AM to 11:00 PM = 24 half-hours
       slots.add(base.add(Duration(minutes: i * 30)));
     }
     return slots;

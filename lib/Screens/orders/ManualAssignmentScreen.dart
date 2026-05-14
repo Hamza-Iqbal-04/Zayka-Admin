@@ -36,10 +36,17 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
 
     if (riderId != null && riderId.isNotEmpty) {
       if (!mounted) return;
+      final userScope = context.read<UserScopeService>();
 
       final result = await RiderAssignmentService.manualAssignRider(
         orderId: orderId,
         riderId: riderId,
+        assignedBy: userScope.staffDocumentId.isNotEmpty
+            ? userScope.staffDocumentId
+            : userScope.userIdentifier,
+        assignedByName: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.userIdentifier,
       );
 
       // Use pre-captured ScaffoldMessengerState (safe across async gaps)

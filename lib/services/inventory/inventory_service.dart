@@ -4,9 +4,12 @@ import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../utils/perishable_batch_utils.dart';
 import '../ingredients/ingredient_service.dart';
 import '../ingredients/ingredient_usage_history_service.dart';
 import 'offline_inventory_queue.dart';
+import 'inventory_branch_query_helper.dart';
 
 import '../pos/bulk_order_service.dart';
 import 'package:rxdart/rxdart.dart';
@@ -29,38 +32,23 @@ class InventoryService {
 
   Stream<List<IngredientModel>> streamIngredients(List<String> branchIds,
       {bool isSuperAdmin = false}) {
-    if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
+    if (scopedBranchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
 
-    Query<Map<String, dynamic>> q =
-        _ingredientsCol.where('isActive', isEqualTo: true);
+    final q = _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else if (branchIds.length <= 10) {
-        q = q.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    final ingredientsStream = q.snapshots().map((snap) {
-      final list =
-          snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-
-      // Client-side filtering for large branch lists
-      List<IngredientModel> filtered = list;
-      if (branchIds.length > 10) {
-        filtered = list
-            .where((i) => i.branchIds.any((bid) => branchIds.contains(bid)))
-            .toList();
-      }
-
-      filtered
-          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-      return filtered;
+    final ingredientsStream = InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: scopedBranchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final list = docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+      list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return list;
     });
 
-    final targetBranchIds =
-        branchIds.where((id) => id.trim().isNotEmpty).toList();
+    final targetBranchIds = scopedBranchIds;
     if (targetBranchIds.isEmpty) return ingredientsStream;
 
     // Merge real-time ingredient reservations from Branch docs
@@ -100,20 +88,18 @@ class InventoryService {
   Stream<List<RecipeModel>> streamRecipes(List<String> branchIds,
       {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q =
-        _recipesCol.where('isActive', isEqualTo: true);
+    final q = _recipesCol.where('isActive', isEqualTo: true);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    return q.snapshots().map(
-          (snap) => snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList(),
-        );
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+      recipes
+          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return recipes;
+    });
   }
 
   Future<List<IngredientModel>> getIngredients(
@@ -121,39 +107,20 @@ class InventoryService {
     bool includeInactive = false,
     bool isSuperAdmin = false,
   }) async {
-    if (branchIds.isEmpty && !isSuperAdmin) return [];
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
+    if (scopedBranchIds.isEmpty && !isSuperAdmin) return [];
 
-    Query<Map<String, dynamic>> q = includeInactive
+    final q = includeInactive
         ? _ingredientsCol
         : _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (branchIds.length > 10 || (isSuperAdmin && branchIds.isEmpty)) {
-      final snap = await q.get();
-      final list =
-          snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
-
-      final filtered = branchIds.isEmpty
-          ? list
-          : list
-              .where((i) => i.branchIds.any((bid) => branchIds.contains(bid)))
-              .toList();
-
-      filtered
-          .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-      return filtered;
-    }
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    final snap = await q.get();
-    final list =
-        snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: q,
+      branchIds: scopedBranchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
+    final list = docs.map((d) => IngredientModel.fromFirestore(d)).toList();
     list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return list;
   }
@@ -167,14 +134,6 @@ class InventoryService {
   }) async {
     if (branchIds.isEmpty && !isSuperAdmin) return [];
     Query<Map<String, dynamic>> q = _movementsCol;
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
 
     if (movementType != null && movementType.isNotEmpty) {
       q = q.where('movementType', isEqualTo: movementType);
@@ -191,8 +150,12 @@ class InventoryService {
         isLessThanOrEqualTo: Timestamp.fromDate(end),
       );
     }
-    final snap = await q.get();
-    final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
+    final list = docs.map((d) => {'id': d.id, ...d.data()}).toList();
     // Client-side sorting
     list.sort((a, b) {
       final dateA = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
@@ -208,19 +171,15 @@ class InventoryService {
     bool isSuperAdmin = false,
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _movementsCol;
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
+    final q = _movementsCol;
 
     // Fetch and sort on client to avoid composite index requirement
-    return q.snapshots().map((snap) {
-      final list = snap.docs
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final list = docs
           .map((d) => {
                 'id': d.id,
                 ...d.data(),
@@ -242,19 +201,14 @@ class InventoryService {
   }) {
     if (branchIds.isEmpty && !isSuperAdmin || ingredientId.isEmpty)
       return const Stream.empty();
-    Query<Map<String, dynamic>> q =
-        _movementsCol.where('ingredientId', isEqualTo: ingredientId);
+    final q = _movementsCol.where('ingredientId', isEqualTo: ingredientId);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    return q.snapshots().map((snap) {
-      final list = snap.docs
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final list = docs
           .map((d) => {
                 'id': d.id,
                 ...d.data(),
@@ -278,17 +232,28 @@ class InventoryService {
     required String recordedBy,
     String? note,
   }) async {
+    final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+      branchIds,
+      action: 'adjusting stock',
+    );
+    final scopedBranchIds = [targetBranch];
+    if (!delta.isFinite) {
+      throw ArgumentError('Stock adjustment must be a valid number.');
+    }
+    if (delta == 0) {
+      return 0;
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'inventory.manual_adjust_stock',
-        branchIds: branchIds,
+        branchIds: scopedBranchIds,
         createdBy: recordedBy,
         description: 'Manual inventory adjustment for $ingredientId',
         idempotencyKey:
             'manual_adjust_${ingredientId}_${DateTime.now().millisecondsSinceEpoch}',
         payload: {
           'ingredientId': ingredientId,
-          'branchIds': branchIds,
+          'branchIds': scopedBranchIds,
           'delta': delta,
           'reason': reason,
           'recordedBy': recordedBy,
@@ -302,7 +267,7 @@ class InventoryService {
         : reason;
     return _ingredientService.adjustStock(
       ingredientId: ingredientId,
-      branchIds: branchIds,
+      branchIds: scopedBranchIds,
       delta: delta,
       movementType: 'manual_adjustment',
       recordedBy: recordedBy,
@@ -319,7 +284,11 @@ class InventoryService {
     Map<String, String>? notes,
   }) async {
     final String targetBranch =
-        branchIds.isNotEmpty ? branchIds.first : 'default';
+        InventoryBranchQueryHelper.requireSingleBranchId(
+      branchIds,
+      action: 'applying a stocktake',
+    );
+    final scopedBranchIds = [targetBranch];
     final String stocktakeId = stocktakeIdOverride ??
         _db.collection(AppConstants.collectionStocktakes).doc().id;
 
@@ -329,7 +298,7 @@ class InventoryService {
           .collection(AppConstants.collectionStocktakes)
           .doc(stocktakeId)
           .set({
-        'branchIds': branchIds,
+        'branchIds': scopedBranchIds,
         'recordedBy': recordedBy,
         'status': 'queued_offline',
         'items': actualCounts.entries
@@ -356,13 +325,13 @@ class InventoryService {
       });
       await OfflineInventoryQueue.queueOperation(
         type: 'inventory.apply_stocktake',
-        branchIds: branchIds,
+        branchIds: scopedBranchIds,
         createdBy: recordedBy,
         description: 'Stocktake queued for $targetBranch',
         idempotencyKey: 'stocktake_$stocktakeId',
         payload: {
           'stocktakeId': stocktakeId,
-          'branchIds': branchIds,
+          'branchIds': scopedBranchIds,
           'recordedBy': recordedBy,
           'actualCounts': actualCounts,
           'reasons': reasons ?? const <String, String>{},
@@ -412,14 +381,43 @@ class InventoryService {
         }
 
         totalVarianceValue += delta * costPerUnit;
+        var batchAllocations = <Map<String, dynamic>>[];
 
         if (delta != 0) {
+          final updateData = <String, dynamic>{
+            'branchStocks.$targetBranch': actual,
+            'updatedAt': FieldValue.serverTimestamp(),
+          };
+          final isPerishable = ingData['isPerishable'] == true;
+          if (isPerishable) {
+            final existingBatches =
+                PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
+            final mutation = delta > 0
+                ? PerishableBatchUtils.addBatch(
+                    existingBatches,
+                    quantity: delta,
+                    branchId: targetBranch,
+                    unit: (ingData['unit'] ?? '').toString(),
+                    costPerUnit: costPerUnit,
+                    receivedAt: TimeUtils.nowQatar(),
+                    sourceType: 'stocktake_variance',
+                    sourceId: stocktakeId,
+                    status: PerishableBatchUtils.statusUnknownExpiry,
+                    warning:
+                        'Positive stocktake variance needs expiry review before use.',
+                  )
+                : PerishableBatchUtils.consumeFifo(
+                    existingBatches,
+                    quantity: delta.abs(),
+                    includeExpired: true,
+                    includeUnknown: true,
+                  );
+            updateData['branchExpiryBatches.$targetBranch'] = mutation.batches;
+            batchAllocations = mutation.allocations;
+          }
           updates.add({
             'ref': snap.reference,
-            'data': {
-              'branchStocks.$targetBranch': actual,
-              'updatedAt': FieldValue.serverTimestamp(),
-            }
+            'data': updateData,
           });
 
           final reason = reasons?[ingredientId] ?? 'Stocktake adjustment';
@@ -429,16 +427,21 @@ class InventoryService {
               : reason;
 
           movements.add({
-            'branchIds': branchIds,
+            'branchIds': scopedBranchIds,
             'ingredientId': ingredientId,
             'ingredientName': ingData['name'],
             'movementType': 'stocktake',
+            'operationId': '${stocktakeId}_$ingredientId',
+            'sourceType': 'stocktake',
+            'sourceScreen': 'inventory_stocktake',
             'quantity': delta,
             'balanceBefore': current,
             'balanceAfter': actual,
             'referenceId': stocktakeId,
             'reason': mergedReason,
             'recordedBy': recordedBy,
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
           });
         }
 
@@ -451,6 +454,7 @@ class InventoryService {
           'varianceValue': varianceValue,
           'reason': reasons?[ingredientId],
           'note': notes?[ingredientId],
+          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         });
       }
 
@@ -473,7 +477,7 @@ class InventoryService {
       final stRef =
           _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
       transaction.set(stRef, {
-        'branchIds': branchIds,
+        'branchIds': scopedBranchIds,
         'recordedBy': recordedBy,
         'status': needsApproval ? 'pending_approval' : 'completed',
         'items': itemsList,
@@ -517,7 +521,22 @@ class InventoryService {
       final List<dynamic> items = data['items'] as List? ?? [];
       final List<String> branchIds = List<String>.from(data['branchIds'] ?? []);
       final String targetBranch =
-          branchIds.isNotEmpty ? branchIds.first : 'default';
+          InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'approving this stocktake',
+      );
+      final scopedBranchIds = [targetBranch];
+      final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final item in items) {
+        if (item is! Map) continue;
+        final ingredientId = item['ingredientId']?.toString() ?? '';
+        if (ingredientId.isEmpty || ingredientSnaps.containsKey(ingredientId)) {
+          continue;
+        }
+        ingredientSnaps[ingredientId] =
+            await transaction.get(_ingredientsCol.doc(ingredientId));
+      }
 
       for (final item in items) {
         final ingredientId = item['ingredientId']?.toString() ?? '';
@@ -528,17 +547,50 @@ class InventoryService {
 
         if (delta != 0) {
           final ingRef = _ingredientsCol.doc(ingredientId);
-          transaction.update(ingRef, {
+          final ingData = ingredientSnaps[ingredientId]?.data();
+          final updateData = <String, dynamic>{
             'branchStocks.$targetBranch': actual,
             'updatedAt': FieldValue.serverTimestamp(),
-          });
+          };
+          var batchAllocations = <Map<String, dynamic>>[];
+          if (ingData != null && ingData['isPerishable'] == true) {
+            final costPerUnit = _safeDouble(ingData['costPerUnit']);
+            final existingBatches =
+                PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
+            final mutation = delta > 0
+                ? PerishableBatchUtils.addBatch(
+                    existingBatches,
+                    quantity: delta,
+                    branchId: targetBranch,
+                    unit: (ingData['unit'] ?? '').toString(),
+                    costPerUnit: costPerUnit,
+                    receivedAt: TimeUtils.nowQatar(),
+                    sourceType: 'stocktake_variance',
+                    sourceId: stocktakeId,
+                    status: PerishableBatchUtils.statusUnknownExpiry,
+                    warning:
+                        'Positive stocktake variance needs expiry review before use.',
+                  )
+                : PerishableBatchUtils.consumeFifo(
+                    existingBatches,
+                    quantity: delta.abs(),
+                    includeExpired: true,
+                    includeUnknown: true,
+                  );
+            updateData['branchExpiryBatches.$targetBranch'] = mutation.batches;
+            batchAllocations = mutation.allocations;
+          }
+          transaction.update(ingRef, updateData);
 
           final movRef = _movementsCol.doc();
           transaction.set(movRef, {
-            'branchIds': branchIds,
+            'branchIds': scopedBranchIds,
             'ingredientId': ingredientId,
             'ingredientName': item['ingredientName'],
             'movementType': 'stocktake',
+            'operationId': '${stocktakeId}_$ingredientId',
+            'sourceType': 'stocktake',
+            'sourceScreen': 'inventory_stocktake',
             'quantity': delta,
             'balanceBefore': current,
             'balanceAfter': actual,
@@ -546,6 +598,8 @@ class InventoryService {
             'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
             'recordedBy': approvedBy,
             'createdAt': FieldValue.serverTimestamp(),
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
           });
         }
       }
@@ -782,9 +836,9 @@ class InventoryService {
   }) async {
     final normalizedBatchKey =
         batchKey.trim().isEmpty ? 'main' : batchKey.trim();
-    final operationRef = _db
-        .collection(AppConstants.collectionOrders)
-        .doc(orderId)
+    final orderDocRef =
+        _db.collection(AppConstants.collectionOrders).doc(orderId);
+    final operationRef = orderDocRef
         .collection('inventoryOperations')
         .doc('${movementType}_$normalizedBatchKey');
 
@@ -792,8 +846,25 @@ class InventoryService {
     if (operationSnap.exists && operationSnap.data()?['applied'] == true) {
       return;
     }
+    final restoreAllocationsByIngredient =
+        <String, List<Map<String, dynamic>>>{};
+    if (direction > 0) {
+      final deductionSnap = await transaction.get(orderDocRef
+          .collection('inventoryOperations')
+          .doc('order_deduction_$normalizedBatchKey'));
+      restoreAllocationsByIngredient.addAll(_batchAllocationsByIngredient(
+        deductionSnap.data()?['batchAllocationsByIngredient'],
+      ));
+    }
+    final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+      branchIds,
+      action: 'posting inventory for this order',
+    );
 
     final Map<String, double> runningBalances = {};
+    final Map<String, List<Map<String, dynamic>>> runningBatches = {};
+    final Map<String, List<Map<String, dynamic>>> operationBatchAllocations =
+        {};
     final List<Function()> pendingWrites = [];
 
     for (int itemIndex = 0; itemIndex < items.length; itemIndex++) {
@@ -843,7 +914,6 @@ class InventoryService {
         final ingData = ingSnap.data()!;
         final String ingUnit = (ingData['unit'] ?? '').toString();
 
-        final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
         final branchStocks = ingData['branchStocks'] as Map? ?? {};
 
         final double before = runningBalances[ingredientId] ??
@@ -858,20 +928,67 @@ class InventoryService {
         }
         if (adjustedQty <= 0) continue;
 
-        final signedQty = adjustedQty * direction;
+        var effectiveQty = adjustedQty;
+        var batchAllocations = <Map<String, dynamic>>[];
+        List<Map<String, dynamic>>? updatedBatches;
+        var batchWarning = '';
+        final isPerishable = ingData['isPerishable'] == true;
+        if (isPerishable) {
+          final existingBatches = runningBatches[ingredientId] ??
+              PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
+          final mutation = direction < 0
+              ? PerishableBatchUtils.consumeFifo(
+                  existingBatches,
+                  quantity: adjustedQty,
+                  includeExpired: false,
+                  includeUnknown: false,
+                )
+              : PerishableBatchUtils.restoreAllocations(
+                  existingBatches,
+                  allocations:
+                      restoreAllocationsByIngredient[ingredientId] ?? const [],
+                  fallbackQuantity: adjustedQty,
+                  branchId: targetBranch,
+                  unit: ingUnit,
+                  costPerUnit: _safeDouble(ingData['costPerUnit']),
+                  receivedAt: TimeUtils.nowQatar(),
+                  sourceType: 'order_restoration',
+                  sourceId: orderId,
+                );
+          effectiveQty = mutation.appliedQuantity;
+          batchAllocations = mutation.allocations;
+          updatedBatches = mutation.batches;
+          runningBatches[ingredientId] = mutation.batches;
+          if (mutation.clamped || effectiveQty + 0.0001 < adjustedQty) {
+            batchWarning =
+                'Perishable deduction limited to usable unexpired batches.';
+          }
+          if (batchAllocations.isNotEmpty) {
+            operationBatchAllocations
+                .putIfAbsent(ingredientId, () => <Map<String, dynamic>>[])
+                .addAll(batchAllocations);
+          }
+        }
+
+        final signedQty = effectiveQty * direction;
         final rawAfter = before + signedQty;
         final double after = direction < 0
             ? rawAfter.clamp(0.0, double.infinity).toDouble()
             : rawAfter;
-        final bool clamped = direction < 0 && rawAfter < 0;
+        final bool clamped =
+            direction < 0 && (rawAfter < 0 || batchWarning.isNotEmpty);
 
         runningBalances[ingredientId] = after;
 
         pendingWrites.add(() {
-          transaction.update(ingRef, {
+          final updateData = <String, dynamic>{
             'branchStocks.$targetBranch': after,
             'updatedAt': FieldValue.serverTimestamp(),
-          });
+          };
+          if (updatedBatches != null) {
+            updateData['branchExpiryBatches.$targetBranch'] = updatedBatches;
+          }
+          transaction.update(ingRef, updateData);
 
           final movRef = _movementsCol.doc();
           transaction.set(movRef, {
@@ -879,6 +996,9 @@ class InventoryService {
             'ingredientId': ingredientId,
             'ingredientName': (ingData['name'] ?? '').toString(),
             'movementType': movementType,
+            'operationId': '${normalizedBatchKey}_${itemIndex}_$ingredientId',
+            'sourceType': 'order_inventory',
+            'sourceScreen': 'pos_order',
             'quantity': signedQty,
             'balanceBefore': before,
             'balanceAfter': after,
@@ -888,7 +1008,13 @@ class InventoryService {
             'menuItemId': menuItemId,
             'recipeId': recipeSnap?.id,
             'reason': reason,
-            if (clamped) 'warning': 'Stock clamped to 0 (insufficient stock)',
+            if (adjustedQty != effectiveQty) 'requestedQuantity': adjustedQty,
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
+            if (clamped)
+              'warning': batchWarning.isNotEmpty
+                  ? batchWarning
+                  : 'Stock clamped to 0 (insufficient stock)',
             'recordedBy': recordedBy,
             'createdAt': FieldValue.serverTimestamp(),
           });
@@ -902,7 +1028,7 @@ class InventoryService {
             ingredientName: (ingData['name'] ?? '').toString(),
             menuItemId: menuItemId,
             menuItemName: menuItemName,
-            quantity: adjustedQty,
+            quantity: effectiveQty,
             unit: ingUnit,
             orderId: orderId,
             branchIds: branchIds,
@@ -926,6 +1052,8 @@ class InventoryService {
       'recordedBy': recordedBy,
       'createdAt': FieldValue.serverTimestamp(),
       'reason': reason,
+      if (operationBatchAllocations.isNotEmpty)
+        'batchAllocationsByIngredient': operationBatchAllocations,
     });
   }
 }
@@ -955,4 +1083,21 @@ int _safeInt(dynamic value, {int fallback = 0}) {
   if (value is num) return value.toInt();
   if (value is String) return int.tryParse(value.trim()) ?? fallback;
   return fallback;
+}
+
+Map<String, List<Map<String, dynamic>>> _batchAllocationsByIngredient(
+  dynamic raw,
+) {
+  final result = <String, List<Map<String, dynamic>>>{};
+  if (raw is! Map) return result;
+  raw.forEach((key, value) {
+    final ingredientId = key?.toString() ?? '';
+    if (ingredientId.isEmpty || value is! Iterable) return;
+    final allocations = value
+        .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .toList();
+    if (allocations.isNotEmpty) result[ingredientId] = allocations;
+  });
+  return result;
 }

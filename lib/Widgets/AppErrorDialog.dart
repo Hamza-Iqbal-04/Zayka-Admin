@@ -246,7 +246,7 @@ class AppErrorDialog {
         normalized.contains('invalid')) {
       return 'Action Needed';
     }
-    return 'Something Went Wrong';
+    return 'Notice';
   }
 
   static IconData iconFor(String message) {

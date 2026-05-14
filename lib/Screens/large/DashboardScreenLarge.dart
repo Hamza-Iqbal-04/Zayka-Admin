@@ -17,8 +17,7 @@ import '../../Widgets/ai/morning_briefing_card.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../services/analytics/profit_loss_service.dart';
 import '../../services/staff/staff_service.dart';
-import '../management/StaffManagementScreen.dart';
-import '../analytics/AnalyticsScreen.dart';
+import '../../Widgets/Permissions.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
 
@@ -31,9 +30,20 @@ class _HourlyOrderData {
 }
 
 class DashboardScreenLarge extends StatelessWidget {
-  final Function(int) onTabChange;
+  final AppTabNavigator onTabChange;
 
   const DashboardScreenLarge({super.key, required this.onTabChange});
+
+  void _openDashboardTarget(AppTab tab) {
+    onTabChange(tab, rememberDashboardReturn: true);
+  }
+
+  void _openClockedInStaff(UserScopeService userScope) {
+    final target = userScope.can(Permissions.canManageAttendance)
+        ? AppTab.attendance
+        : AppTab.staffManagement;
+    _openDashboardTarget(target);
+  }
 
   // ─── Data Streams ───────────────────────────────────────────────────────
   Stream<QuerySnapshot<Map<String, dynamic>>> _getTodayOrdersStream(
@@ -301,7 +311,7 @@ class DashboardScreenLarge extends StatelessWidget {
                       icon: Icons.attach_money_rounded,
                       color: Colors.green,
                       badge: isLoading ? null : 'Live',
-                      onTap: () => onTabChange(2),
+                      onTap: () => _openDashboardTarget(AppTab.orders),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
@@ -317,7 +327,7 @@ class DashboardScreenLarge extends StatelessWidget {
                           : (pendingCount > 0
                               ? '$pendingCount pending'
                               : 'All handled'),
-                      onTap: () => onTabChange(2),
+                      onTap: () => _openDashboardTarget(AppTab.orders),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
@@ -331,7 +341,7 @@ class DashboardScreenLarge extends StatelessWidget {
                       badge: isLoading
                           ? null
                           : (pendingCount > 0 ? 'Action needed' : 'Up to date'),
-                      onTap: () => onTabChange(2),
+                      onTap: () => _openDashboardTarget(AppTab.orders),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
@@ -355,11 +365,8 @@ class DashboardScreenLarge extends StatelessWidget {
                           subtitle: isPnlLoading
                               ? null
                               : 'After COGS + QAR ${(snap.data!.totalOperatingExpenses + snap.data!.totalLabourCost).toStringAsFixed(0)} expenses',
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (context) =>
-                                      const AnalyticsScreen())),
+                          onTap: () =>
+                              _openDashboardTarget(AppTab.reportFinance),
                           isDark: isDark,
                           cardBg: cardBg,
                           glassBorder: glassBorder,
@@ -386,11 +393,8 @@ class DashboardScreenLarge extends StatelessWidget {
                               ? Colors.grey
                               : (isHealthy ? Colors.teal : Colors.orange),
                           badge: isPnlLoading ? null : 'Cost of Goods',
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (context) =>
-                                      const AnalyticsScreen())),
+                          onTap: () =>
+                              _openDashboardTarget(AppTab.reportFinance),
                           isDark: isDark,
                           cardBg: cardBg,
                           glassBorder: glassBorder,
@@ -427,11 +431,7 @@ class DashboardScreenLarge extends StatelessWidget {
                           icon: Icons.badge_outlined,
                           color: Colors.indigo,
                           badge: !snap.hasData ? null : 'On shift',
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (context) =>
-                                      const StaffManagementScreen())),
+                          onTap: () => _openClockedInStaff(userScope),
                           isDark: isDark,
                           cardBg: cardBg,
                           glassBorder: glassBorder,
@@ -449,7 +449,7 @@ class DashboardScreenLarge extends StatelessWidget {
                           icon: Icons.delivery_dining_outlined,
                           color: primary,
                           badge: !snap.hasData ? null : 'Online',
-                          onTap: () => onTabChange(4),
+                          onTap: () => _openDashboardTarget(AppTab.riders),
                           isDark: isDark,
                           cardBg: cardBg,
                           glassBorder: glassBorder,
@@ -478,7 +478,7 @@ class DashboardScreenLarge extends StatelessWidget {
                           icon: Icons.warning_amber_rounded,
                           color: count > 0 ? Colors.redAccent : Colors.grey,
                           badge: !snap.hasData ? null : 'Needs refill',
-                          onTap: () => onTabChange(1),
+                          onTap: () => _openDashboardTarget(AppTab.inventory),
                           isDark: isDark,
                           cardBg: cardBg,
                           glassBorder: glassBorder,
@@ -872,7 +872,7 @@ class DashboardScreenLarge extends StatelessWidget {
                       ),
                     ),
                     TextButton.icon(
-                      onPressed: () => onTabChange(2),
+                      onPressed: () => _openDashboardTarget(AppTab.orders),
                       icon: const Icon(Icons.arrow_forward_rounded, size: 16),
                       label: const Text('View All',
                           style: TextStyle(fontWeight: FontWeight.bold)),
@@ -932,7 +932,7 @@ class DashboardScreenLarge extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => onTabChange(2),
+          onTap: () => _openDashboardTarget(AppTab.orders),
           hoverColor: primary.withOpacity(0.05),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -1056,7 +1056,7 @@ class DashboardScreenLarge extends StatelessWidget {
                   flex: 1,
                   child: Center(
                     child: IconButton(
-                      onPressed: () => onTabChange(2),
+                      onPressed: () => _openDashboardTarget(AppTab.orders),
                       icon: Icon(
                         Icons.more_horiz_rounded,
                         color: Theme.of(context)

@@ -2,12 +2,14 @@
 
 const { defineSecret } = require("firebase-functions/params");
 
-const RAFEEQ_CLIENT_ID = "skylertrading@gorafeeq.com";
+const RAFEEQ_CLIENT_ID = defineSecret("RAFEEQ_CLIENT_ID");
 const RAFEEQ_CLIENT_SECRET = defineSecret("RAFEEQ_CLIENT_SECRET");
 
 const RAFEEQ_QA_BASE_URL = "https://qa-api-pickanddrop.rafeeq.xyz";
 const RAFEEQ_DEFAULT_QA_LOCATION_ID = "24086";
 const DEFAULT_TIMEOUT_MS = 10000;
+const RAFEEQ_HEADER_CLIENT_ID = "r_client_id";
+const RAFEEQ_HEADER_CLIENT_SECRET = "r_client_secret";
 
 class RafeeqApiError extends Error {
     constructor(message, details = {}) {
@@ -83,7 +85,7 @@ function readSecretValue(secret, envName) {
 }
 
 function loadRafeeqCredentials() {
-    const clientId = RAFEEQ_CLIENT_ID;
+    const clientId = readSecretValue(RAFEEQ_CLIENT_ID, "RAFEEQ_CLIENT_ID");
     const clientSecret = readSecretValue(RAFEEQ_CLIENT_SECRET, "RAFEEQ_CLIENT_SECRET");
 
     return {
@@ -92,13 +94,6 @@ function loadRafeeqCredentials() {
         hasClientId: clientId.length > 0,
         hasClientSecret: clientSecret.length > 0,
         isComplete: clientId.length > 0 && clientSecret.length > 0,
-    };
-}
-
-function buildRafeeqAuthHeaders(credentials) {
-    return {
-        "r_client_id": credentials.clientId,
-        "r_client_secret": credentials.clientSecret,
     };
 }
 
@@ -174,6 +169,15 @@ function createRafeeqClient(options = {}) {
         });
     }
 
+    function requestHeaders() {
+        return {
+            [RAFEEQ_HEADER_CLIENT_ID]: credentials.clientId,
+            [RAFEEQ_HEADER_CLIENT_SECRET]: credentials.clientSecret,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        };
+    }
+
     async function request(method, path, body = null) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -183,11 +187,7 @@ function createRafeeqClient(options = {}) {
             const response = await fetchImpl(url, {
                 method,
                 signal: controller.signal,
-                headers: {
-                    ...buildRafeeqAuthHeaders(credentials),
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
+                headers: requestHeaders(),
                 body: body === null || body === undefined ? undefined : JSON.stringify(body),
             });
 
@@ -257,7 +257,6 @@ module.exports = {
     RAFEEQ_QA_BASE_URL,
     RAFEEQ_DEFAULT_QA_LOCATION_ID,
     RafeeqApiError,
-    buildRafeeqAuthHeaders,
     createRafeeqClient,
     getIntegrationConfig,
     loadRafeeqCredentials,

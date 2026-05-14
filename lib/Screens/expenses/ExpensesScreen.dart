@@ -122,6 +122,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  bool get _canEditExpenseByRole {
+    final scope = context.read<UserScopeService>();
+    final role =
+        scope.role.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+    return scope.isSuperAdmin ||
+        role == 'branch_admin' ||
+        role == 'branch_manager' ||
+        role == 'branchadmin' ||
+        role == 'branchmanager' ||
+        role == 'manager';
+  }
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -1149,7 +1161,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       ),
       child: InkWell(
         onTap: () => _showDetailSheet(expense),
-        onLongPress: () => _showEditExpenseForm(expense),
+        onLongPress:
+            _canEditExpenseByRole ? () => _showEditExpenseForm(expense) : null,
         borderRadius: BorderRadius.circular(24),
         child: LayoutBuilder(
           builder: (context, constraints) {

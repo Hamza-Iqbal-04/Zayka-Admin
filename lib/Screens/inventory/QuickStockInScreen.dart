@@ -3,7 +3,11 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
+import '../../utils/perishable_batch_utils.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
 
 class QuickStockInScreen extends StatefulWidget {
@@ -21,9 +25,21 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
   void _handleBarcodeScanned(String barcode) async {
     final ingService = Provider.of<IngredientService>(context, listen: false);
     final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: false);
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    String targetBranch;
+    try {
+      targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'scanning stock into inventory',
+      );
+    } catch (e) {
+      if (mounted) showAppErrorDialog(context, e);
+      return;
+    }
 
-    final ingredient =
-        await ingService.findByBarcode(barcode, userScope.branchIds);
+    final ingredient = await ingService.findByBarcode(barcode, [targetBranch]);
     if (!mounted) return;
 
     if (ingredient == null) {
@@ -68,10 +84,14 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
     try {
       final ingService = Provider.of<IngredientService>(context, listen: false);
       final userScope = Provider.of<UserScopeService>(context, listen: false);
+      final branchFilter =
+          Provider.of<BranchFilterService>(context, listen: false);
+      final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
-      final targetBranch = userScope.branchIds.isNotEmpty
-          ? userScope.branchIds.first
-          : 'admin_branch';
+      final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'saving quick stock-in',
+      );
       final recordedBy = userScope.userIdentifier.isNotEmpty
           ? userScope.userIdentifier
           : 'Admin';
@@ -84,7 +104,7 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
           ingredientId: ingredient.id,
           branchIds: [targetBranch],
           delta: qty, // Positive for stock in
-          movementType: 'MANUAL_ADJUSTMENT',
+          movementType: 'manual_adjustment',
           reason: 'Quick Stock-In',
           recordedBy: recordedBy,
         );
@@ -173,6 +193,13 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                               final ingredient =
                                   item['ingredient'] as IngredientModel;
                               final scannedQty = item['scannedQty'] as double;
+                              final expiryDate = ingredient.isPerishable
+                                  ? PerishableBatchUtils.expiryFromShelfLife(
+                                      receivedAt: TimeUtils.nowQatar(),
+                                      shelfLifeDays:
+                                          ingredient.shelfLifeDays ?? 0,
+                                    )
+                                  : null;
 
                               return Card(
                                 shape: RoundedRectangleBorder(
@@ -185,8 +212,26 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                                   title: Text(ingredient.name,
                                       style: const TextStyle(
                                           fontWeight: FontWeight.bold)),
-                                  subtitle:
+                                  subtitle: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
                                       Text('SKU: ${ingredient.sku ?? 'N/A'}'),
+                                      if (ingredient.isPerishable)
+                                        Text(
+                                          expiryDate == null
+                                              ? 'Expiry: needs review after save'
+                                              : 'New batch expiry: ${_formatDate(expiryDate)}',
+                                          style: TextStyle(
+                                            color: expiryDate == null
+                                                ? Colors.amber.shade800
+                                                : Colors.green.shade700,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -261,5 +306,9 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
         ),
       ),
     );
+  }
+
+  String _formatDate(DateTime date) {
+    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
   }
 }

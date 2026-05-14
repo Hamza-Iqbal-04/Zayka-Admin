@@ -156,7 +156,12 @@ class _ManualAssignmentScreenLargeState
           final allDocs = snapshot.data!.docs;
           final filteredDocs =
               _applyFilters(allDocs, branchFilter, currentSearchQuery);
-          _syncSelectedOrder(filteredDocs);
+          _syncSelectedOrder(
+            allDocs: allDocs,
+            filteredDocs: filteredDocs,
+            requestedOrderId: searchService.manualAssignmentOrderId,
+            searchService: searchService,
+          );
 
           final selectedDoc = _selectionDismissed && _selectedOrderId == null
               ? null
@@ -697,8 +702,9 @@ class _ManualAssignmentScreenLargeState
     UserScopeService userScope,
     BranchFilterService branchFilter,
   ) {
-    if (branchFilter.selectedBranchId != null) {
-      return branchFilter.getBranchName(branchFilter.selectedBranchId!);
+    final selectedBranchId = branchFilter.selectedBranchId;
+    if (selectedBranchId != null) {
+      return branchFilter.getBranchName(selectedBranchId);
     }
     if (userScope.isSuperAdmin) return 'All Branches';
     if (userScope.branchIds.length == 1) {
@@ -754,9 +760,36 @@ class _ManualAssignmentScreenLargeState
     });
   }
 
-  void _syncSelectedOrder(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
+  void _syncSelectedOrder({
+    required List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
+    required List<QueryDocumentSnapshot<Map<String, dynamic>>> filteredDocs,
+    required String? requestedOrderId,
+    required GlobalSearchService searchService,
+  }) {
+    final cleanRequested = requestedOrderId?.trim() ?? '';
+    if (cleanRequested.isNotEmpty) {
+      final available = allDocs.any((doc) => doc.id == cleanRequested);
+      if (available) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() {
+            _selectedOrderId = cleanRequested;
+            _selectionDismissed = false;
+            if (_resolveSelectedDoc(filteredDocs, orderId: cleanRequested) ==
+                null) {
+              _datePreset = _DatePreset.allTime;
+            }
+          });
+          searchService.clearManualAssignmentOrder(cleanRequested);
+        });
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        searchService.clearManualAssignmentOrder(cleanRequested);
+      });
+    }
+
+    final docs = filteredDocs;
     final currentSelection = _resolveSelectedDoc(docs);
     final shouldKeepDismissed =
         _selectionDismissed && _selectedOrderId == null && docs.isNotEmpty;
@@ -785,10 +818,12 @@ class _ManualAssignmentScreenLargeState
   }
 
   QueryDocumentSnapshot<Map<String, dynamic>>? _resolveSelectedDoc(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, {
+    String? orderId,
+  }) {
+    final targetOrderId = orderId ?? _selectedOrderId;
     for (final doc in docs) {
-      if (doc.id == _selectedOrderId) return doc;
+      if (doc.id == targetOrderId) return doc;
     }
     return null;
   }
@@ -1566,6 +1601,12 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
     final result = await RiderAssignmentService.manualAssignRider(
       orderId: widget.orderId,
       riderId: riderId,
+      assignedBy: widget.userScope.staffDocumentId.isNotEmpty
+          ? widget.userScope.staffDocumentId
+          : widget.userScope.userIdentifier,
+      assignedByName: widget.userScope.userEmail.isNotEmpty
+          ? widget.userScope.userEmail
+          : widget.userScope.userIdentifier,
     );
 
     if (!mounted) return;
@@ -1643,6 +1684,8 @@ class _OrderOverview extends StatelessWidget {
               final tileWidth = constraints.maxWidth < 520
                   ? constraints.maxWidth
                   : math.min((constraints.maxWidth - 12) / 2, 200.0);
+              final placedAt =
+                  timestamp ?? DateTime.fromMillisecondsSinceEpoch(0);
 
               return Wrap(
                 spacing: 12,
@@ -1655,7 +1698,7 @@ class _OrderOverview extends StatelessWidget {
                         value: timestamp == null
                             ? 'Unavailable'
                             : DateFormat('MMM d, yyyy hh:mm a')
-                                .format(timestamp!)),
+                                .format(placedAt)),
                   ),
                   SizedBox(
                     width: tileWidth,

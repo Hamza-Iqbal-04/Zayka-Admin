@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +8,7 @@ import 'package:intl/intl.dart' as intl;
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../theme/app_theme_tokens.dart';
 
@@ -31,7 +32,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
   final TextEditingController _lossCtrl = TextEditingController();
   final TextEditingController _notesCtrl = TextEditingController();
 
-  final List<File> _photos = [];
+  final List<XFile> _photos = [];
+  final Map<String, Uint8List> _photoBytes = {};
 
   String _itemType = 'ingredient';
   String _reason = 'expired';
@@ -102,9 +104,15 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
-    if (branchIds.isEmpty) {
-      _showError(
-          'No branch selected. Please select a branch from the top menu.');
+    late final List<String> scopedBranchIds;
+    try {
+      final branchId = InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'logging waste',
+      );
+      scopedBranchIds = [branchId];
+    } catch (e) {
+      _showError(e.toString());
       return;
     }
     if (!_formKey.currentState!.validate()) return;
@@ -114,6 +122,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     }
 
     final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0.0;
+    if (!qty.isFinite || qty <= 0) {
+      _showError('Waste quantity must be greater than zero.');
+      return;
+    }
 
     final confirm = await showDialog<bool>(
       context: context,
@@ -153,17 +165,28 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
       final wasteId = FirebaseFirestore.instance.collection('tmp').doc().id;
       final urls = <String>[];
 
+      final uploadWarnings = <String>[];
       for (int i = 0; i < _photos.length; i++) {
-        final ref = FirebaseStorage.instance
-            .ref()
-            .child('waste_entries/$wasteId/photo_$i.jpg');
-        await ref.putFile(_photos[i]);
-        final url = await ref.getDownloadURL();
-        urls.add(url);
+        try {
+          final photo = _photos[i];
+          final bytes = _photoBytes[photo.path] ?? await photo.readAsBytes();
+          final extension = _photoExtension(photo.name);
+          final ref = FirebaseStorage.instance
+              .ref()
+              .child('waste_entries/$wasteId/photo_$i.$extension');
+          await ref.putData(
+            bytes,
+            SettableMetadata(contentType: _contentTypeFor(extension)),
+          );
+          final url = await ref.getDownloadURL();
+          urls.add(url);
+        } catch (e) {
+          uploadWarnings.add('Photo ${i + 1} could not be uploaded.');
+        }
       }
 
       await _service.addWasteEntry(
-        branchIds: branchIds,
+        branchIds: scopedBranchIds,
         itemType: _itemType,
         itemId: _itemId!,
         itemName: _itemName,
@@ -174,7 +197,10 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         estimatedLoss: double.tryParse(_lossCtrl.text.trim()) ?? 0.0,
         wasteDate: _wasteDate,
         recordedBy: recordedBy,
-        notes: _notesCtrl.text.trim(),
+        notes: [
+          _notesCtrl.text.trim(),
+          if (uploadWarnings.isNotEmpty) uploadWarnings.join(' '),
+        ].where((part) => part.isNotEmpty).join('\n'),
         photoUrls: urls,
       );
 
@@ -748,6 +774,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
               spacing: 8,
               runSpacing: 8,
               children: _photos.asMap().entries.map((entry) {
+                final bytes = _photoBytes[entry.value.path];
                 return Stack(
                   children: [
                     Container(
@@ -757,20 +784,26 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: Image.file(
-                          entry.value,
-                          width: 80,
-                          height: 80,
-                          fit: BoxFit.cover,
-                        ),
+                        child: bytes == null || bytes.isEmpty
+                            ? _photoFallback(colors)
+                            : Image.memory(
+                                bytes,
+                                width: 80,
+                                height: 80,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    _photoFallback(colors),
+                              ),
                       ),
                     ),
                     Positioned(
                       top: -8,
                       right: -8,
                       child: IconButton(
-                        onPressed: () =>
-                            setState(() => _photos.removeAt(entry.key)),
+                        onPressed: () => setState(() {
+                          _photoBytes.remove(entry.value.path);
+                          _photos.removeAt(entry.key);
+                        }),
                         icon: Container(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
@@ -834,7 +867,39 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     if (source == null) return;
     final picked = await _picker.pickImage(source: source, imageQuality: 70);
     if (picked != null && mounted) {
-      setState(() => _photos.add(File(picked.path)));
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _photos.add(picked);
+        _photoBytes[picked.path] = bytes;
+      });
+    }
+  }
+
+  Widget _photoFallback(AppThemeColors colors) {
+    return Container(
+      width: 80,
+      height: 80,
+      color: colors.surfaceSubtle,
+      child: Icon(Icons.broken_image_outlined, color: colors.textMuted),
+    );
+  }
+
+  String _photoExtension(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'png';
+    if (lower.endsWith('.webp')) return 'webp';
+    return 'jpg';
+  }
+
+  String _contentTypeFor(String extension) {
+    switch (extension) {
+      case 'png':
+        return 'image/png';
+      case 'webp':
+        return 'image/webp';
+      default:
+        return 'image/jpeg';
     }
   }
 

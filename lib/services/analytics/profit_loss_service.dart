@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/expense_model.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../expenses/expense_service.dart';
 import '../staff/payroll_service.dart';
 import '../staff/payroll_config_service.dart';
@@ -19,6 +20,7 @@ class ProfitLossSnapshot {
 
   // ── COGS (Cost of Goods Sold from dish costs) ──────────────────────────────
   final double totalCogs;
+  final double wasteLoss;
   final double grossProfit; // Revenue − COGS
   final double foodCostPct; // COGS / Revenue * 100
 
@@ -51,6 +53,7 @@ class ProfitLossSnapshot {
   const ProfitLossSnapshot({
     required this.totalRevenue,
     required this.totalCogs,
+    this.wasteLoss = 0,
     required this.grossProfit,
     required this.foodCostPct,
     required this.totalOperatingExpenses,
@@ -71,6 +74,7 @@ class ProfitLossSnapshot {
   factory ProfitLossSnapshot.empty() => const ProfitLossSnapshot(
         totalRevenue: 0,
         totalCogs: 0,
+        wasteLoss: 0,
         grossProfit: 0,
         foodCostPct: 0,
         totalOperatingExpenses: 0,
@@ -109,8 +113,8 @@ class ProfitLossService {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
       if (end.isBefore(start)) return ProfitLossSnapshot.empty();
 
-      final startOfDay = DateTime(start.year, start.month, start.day);
-      final endOfDay = DateTime(end.year, end.month, end.day, 23, 59, 59);
+      final startOfDay = TimeUtils.startOfRestaurantDay(start);
+      final endOfDay = TimeUtils.endOfRestaurantDay(end);
       final rangeDays = endOfDay.difference(startOfDay).inDays + 1;
 
       // ── 1. Revenue + COGS from completed orders ───────────────────────────
@@ -189,15 +193,19 @@ class ProfitLossService {
         }
       }
 
+      final wasteLoss =
+          await _fetchWasteLoss(normalizedBranchIds, startOfDay, endOfDay);
+      totalCogs += wasteLoss;
+
       final grossProfit = totalRevenue - totalCogs;
       final foodCostPct =
           totalRevenue > 0 ? (totalCogs / totalRevenue) * 100 : 0.0;
 
-      // ── 2. Operating Expenses (by category, from paymentHistory) ─────────
+      // ── 2. Operating Expenses (accrual basis) ────────────────────────────
       final Map<String, double> expensesByCategory = {};
       double totalOperatingExpenses = 0.0;
 
-      final expenseRows = await _getExpensePaymentRowsForScope(
+      final expenseRows = await _getExpenseAccrualRowsForScope(
         normalizedBranchIds,
         startOfDay,
         endOfDay,
@@ -393,6 +401,7 @@ class ProfitLossService {
       return ProfitLossSnapshot(
         totalRevenue: totalRevenue,
         totalCogs: totalCogs,
+        wasteLoss: wasteLoss,
         grossProfit: grossProfit,
         foodCostPct: foodCostPct,
         totalOperatingExpenses: totalOperatingExpenses,
@@ -417,7 +426,7 @@ class ProfitLossService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
-  Future<List<Map<String, dynamic>>> _getExpensePaymentRowsForScope(
+  Future<List<Map<String, dynamic>>> _getExpenseAccrualRowsForScope(
     List<String> branchIds,
     DateTime start,
     DateTime end,
@@ -429,6 +438,7 @@ class ProfitLossService {
       final expense = ExpenseModel.fromFirestore(doc);
       if (expense.category == ExpenseCategory.salaries) continue;
       if (_isInventoryPurchaseExpense(expense)) continue;
+      if (expense.status == ExpenseStatus.cancelled) continue;
       final proration = normalizedBranchIds.isEmpty
           ? 1.0
           : ExpenseService.prorationFactorForBranches(
@@ -436,24 +446,83 @@ class ProfitLossService {
               normalizedBranchIds,
             );
       if (proration <= 0) continue;
-      for (final payment in expense.paymentHistory) {
-        if (payment.paidAt.isBefore(start) || payment.paidAt.isAfter(end)) {
-          continue;
-        }
+      final accruedAmount = _expenseAccrualForRange(expense, start, end);
+      if (accruedAmount > 0) {
         rows.add({
           'expenseId': expense.id,
           'title': expense.title,
           'category': expense.category.name,
-          'amount': payment.amount * proration,
-          'rawAmount': payment.amount,
-          'date': payment.paidAt,
+          'amount': accruedAmount * proration,
+          'rawAmount': accruedAmount,
+          'date': expense.startDate,
           'branchIds': expense.branchIds,
-          'paymentId': payment.id,
+          'basis': 'accrual',
         });
       }
     }
     return rows;
   }
+
+  double _expenseAccrualForRange(
+    ExpenseModel expense,
+    DateTime start,
+    DateTime end,
+  ) {
+    if (expense.amount <= 0) return 0.0;
+    if (expense.startDate.isAfter(end)) return 0.0;
+    if (expense.endDate != null && expense.endDate!.isBefore(start)) {
+      return 0.0;
+    }
+
+    if (!expense.isRecurring || expense.frequency == ExpenseFrequency.oneTime) {
+      return _isDateInRange(expense.startDate, start, end)
+          ? expense.amount
+          : 0.0;
+    }
+
+    final stop = expense.endDate != null && expense.endDate!.isBefore(end)
+        ? expense.endDate!
+        : end;
+    var cursor = DateTime(
+      expense.startDate.year,
+      expense.startDate.month,
+      expense.startDate.day,
+      expense.startDate.hour,
+      expense.startDate.minute,
+    );
+    var occurrences = 0;
+    while (!cursor.isAfter(stop) && occurrences < 2400) {
+      if (!cursor.isBefore(start)) occurrences++;
+      cursor = _nextExpenseOccurrence(cursor, expense.frequency);
+    }
+    return occurrences * expense.amount;
+  }
+
+  DateTime _nextExpenseOccurrence(
+    DateTime current,
+    ExpenseFrequency frequency,
+  ) {
+    switch (frequency) {
+      case ExpenseFrequency.daily:
+        return current.add(const Duration(days: 1));
+      case ExpenseFrequency.weekly:
+        return current.add(const Duration(days: 7));
+      case ExpenseFrequency.monthly:
+        return DateTime(current.year, current.month + 1, current.day,
+            current.hour, current.minute);
+      case ExpenseFrequency.quarterly:
+        return DateTime(current.year, current.month + 3, current.day,
+            current.hour, current.minute);
+      case ExpenseFrequency.yearly:
+        return DateTime(current.year + 1, current.month, current.day,
+            current.hour, current.minute);
+      case ExpenseFrequency.oneTime:
+        return DateTime(9999);
+    }
+  }
+
+  bool _isDateInRange(DateTime value, DateTime start, DateTime end) =>
+      !value.isBefore(start) && !value.isAfter(end);
 
   Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
       _fetchExpenseDocsForScope(List<String> branchIds) async {
@@ -482,7 +551,15 @@ class ProfitLossService {
 
   bool _isInventoryPurchaseExpense(ExpenseModel expense) {
     final tags = expense.tags.map((tag) => tag.toLowerCase()).toSet();
-    return tags.contains('purchase_order') ||
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().toLowerCase() ?? '';
+    final payableSource =
+        expense.extraFields['payableSource']?.toString().toLowerCase() ?? '';
+    return sourceType == 'purchase_order' ||
+        sourceType == 'direct_receive' ||
+        sourceType == 'supplier_direct_receive' ||
+        payableSource == 'procurement' ||
+        tags.contains('purchase_order') ||
         expense.id.startsWith('po_') ||
         expense.title.toLowerCase().contains('supplier purchase');
   }
@@ -688,6 +765,61 @@ class ProfitLossService {
     } catch (e) {
       debugPrint('⚠️ [ProfitLossService] dish cost lookup failed: $e');
       return 0.0;
+    }
+  }
+
+  Future<double> _fetchWasteLoss(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      Query<Map<String, dynamic>> base = _db
+          .collection(AppConstants.collectionWasteEntries)
+          .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end));
+
+      if (branchIds.isEmpty) {
+        final snap = await base.get();
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+      } else {
+        for (var i = 0; i < branchIds.length; i += 10) {
+          final chunk = branchIds.sublist(
+            i,
+            (i + 10).clamp(0, branchIds.length),
+          );
+          final snap =
+              await base.where('branchIds', arrayContainsAny: chunk).get();
+          for (final doc in snap.docs) {
+            docsById[doc.id] = doc;
+          }
+        }
+      }
+
+      double total = 0;
+      for (final doc in docsById.values) {
+        final data = doc.data();
+        if (branchIds.isNotEmpty) {
+          final wasteBranches = ExpenseService.normalizeBranchIds(
+              (data['branchIds'] as List? ?? const [])
+                  .map((id) => id.toString()));
+          if (wasteBranches.isEmpty || !wasteBranches.any(branchIds.contains)) {
+            continue;
+          }
+        }
+        total += _firstPositive([
+          data['estimatedLoss'],
+          data['totalCost'],
+          data['lossAmount'],
+        ]);
+      }
+      return total;
+    } catch (e) {
+      debugPrint('⚠️ [ProfitLossService] waste loss lookup failed: $e');
+      return 0;
     }
   }
 

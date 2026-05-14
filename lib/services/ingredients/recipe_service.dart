@@ -3,6 +3,7 @@ import '../../constants.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../inventory/offline_inventory_queue.dart';
+import '../inventory/inventory_branch_query_helper.dart';
 import 'ingredient_service.dart';
 
 class RecipeService {
@@ -15,15 +16,15 @@ class RecipeService {
 
   Stream<List<RecipeModel>> streamRecipes(List<String> branchIds) {
     if (branchIds.isEmpty) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _col.where('isActive', isEqualTo: true);
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-    return q.orderBy('createdAt', descending: true).snapshots().map(
-          (snap) => snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList(),
-        );
+    final q = _col.where('isActive', isEqualTo: true);
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+    ).map((docs) {
+      final recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+      recipes.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return recipes;
+    });
   }
 
   // ─── COST CALCULATION ────────────────────────────────────────────────────
@@ -248,15 +249,12 @@ class RecipeService {
     if (branchIds.isEmpty) return 0;
 
     // 1. Fetch all active recipes for these branches
-    Query<Map<String, dynamic>> q = _col.where('isActive', isEqualTo: true);
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final snap = await q.get();
-    final recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+    final q = _col.where('isActive', isEqualTo: true);
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: q,
+      branchIds: branchIds,
+    );
+    final recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
 
     if (recipes.isEmpty) return 0;
 

@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
+import '../inventory/inventory_branch_query_helper.dart';
 
 /// Service for tracking ingredient usage history per menu item.
 ///
@@ -62,8 +63,8 @@ class IngredientUsageHistoryService {
         .orderBy('usedAt', descending: true)
         .limit(100)
         .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+        .map(
+            (snap) => snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
   }
 
   /// Get usage history filtered by menu item.
@@ -83,19 +84,18 @@ class IngredientUsageHistoryService {
       List<String> branchIds,
       {int limit = 50}) {
     if (branchIds.isEmpty) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _col;
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-    return q
-        .orderBy('usedAt', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((snap) =>
-            snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: _col,
+      branchIds: branchIds,
+    ).map((docs) {
+      final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      rows.sort((a, b) {
+        final da = (a['usedAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final db = (b['usedAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        return db.compareTo(da);
+      });
+      return rows.take(limit).toList();
+    });
   }
 
   // ---------------------------------------------------------------------------

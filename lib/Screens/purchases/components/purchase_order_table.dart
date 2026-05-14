@@ -170,6 +170,17 @@ class PurchaseOrderTable extends StatelessWidget {
                     fontWeight: FontWeight.bold,
                     color: theme.colorScheme.primary),
               ),
+              if (order.sourceRequestNumber.isNotEmpty)
+                Text(
+                  'Created from ${order.sourceRequestNumber}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.primary.withOpacity(0.75),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               if (order.notes.isNotEmpty)
                 Text(
                   order.notes,

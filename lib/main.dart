@@ -1345,11 +1345,21 @@ class UserScopeService with ChangeNotifier {
   String _errorMessage = '';
   String _userEmail = '';
   String _userIdentifier = '';
+  String _displayName = '';
+  String _phone = '';
+  String _profileImageUrl = '';
+  String _qid = '';
+  String _passportNumber = '';
 
   String get role => _role;
   List<String> get branchIds => _branchIds;
   String get userEmail => _userEmail;
   String get userIdentifier => _userIdentifier;
+  String get displayName => _displayName;
+  String get phone => _phone;
+  String get profileImageUrl => _profileImageUrl;
+  String get qid => _qid;
+  String get passportNumber => _passportNumber;
   String get staffDocumentId => _staffDocumentId;
   bool get isLoaded => _isLoaded;
   bool get isAccountMissing => _isAccountMissing;
@@ -1380,6 +1390,11 @@ class UserScopeService with ChangeNotifier {
     _explicitBranchIds = [];
     _permissions = {};
     _staffDocumentId = '';
+    _displayName = '';
+    _phone = '';
+    _profileImageUrl = '';
+    _qid = '';
+    _passportNumber = '';
     _userEmail = _normalizeEmail(user.email);
     _userIdentifier = nextIdentifier;
     notifyListeners();
@@ -1447,6 +1462,11 @@ class UserScopeService with ChangeNotifier {
       _branchIds = [];
       _explicitBranchIds = [];
       _permissions = {};
+      _displayName = '';
+      _phone = '';
+      _profileImageUrl = '';
+      _qid = '';
+      _passportNumber = '';
       _isLoaded = false;
       _isAccountMissing = false;
       _errorMessage = _friendlyScopeError(e);
@@ -1629,6 +1649,17 @@ class UserScopeService with ChangeNotifier {
 
     _role = _normalizeRole(data['role']?.toString());
     _permissions = _normalizePermissions(data['permissions']);
+    _displayName = (data['name'] ?? '').toString().trim();
+    _phone = (data['phone'] ?? '').toString().trim();
+    _profileImageUrl = (data['profileImageUrl'] ??
+            data['photoUrl'] ??
+            data['photoURL'] ??
+            data['avatarUrl'] ??
+            '')
+        .toString()
+        .trim();
+    _qid = (data['qid'] ?? '').toString().trim();
+    _passportNumber = (data['passportNumber'] ?? '').toString().trim();
 
     _explicitBranchIds = _normalizeStringList(data['branchIds']);
 
@@ -1870,6 +1901,11 @@ class UserScopeService with ChangeNotifier {
     _explicitBranchIds = [];
     _permissions = {};
     _staffDocumentId = '';
+    _displayName = '';
+    _phone = '';
+    _profileImageUrl = '';
+    _qid = '';
+    _passportNumber = '';
     _isLoaded = false;
     _isAccountMissing = false;
     _errorMessage = '';

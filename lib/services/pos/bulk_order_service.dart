@@ -5,6 +5,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../ingredients/ingredient_service.dart';
 import 'bulk_order_model.dart';
 
@@ -29,6 +30,25 @@ class BulkOrderService {
   DocumentReference<Map<String, dynamic>> _branchRef(String branchId) =>
       _db.collection(_branchCollection).doc(branchId);
 
+  DocumentReference<Map<String, dynamic>> _posOrderRef(String orderId) =>
+      _db.collection(AppConstants.collectionOrders).doc(orderId);
+
+  Map<String, dynamic> _depositPaymentRecord({
+    required double amount,
+    required String recordedBy,
+  }) {
+    return {
+      'type': 'advance_deposit',
+      'method': 'advance_deposit',
+      'amount': double.parse(amount.toStringAsFixed(2)),
+      'appliedAmount': double.parse(amount.toStringAsFixed(2)),
+      'change': 0,
+      'recordedBy': recordedBy,
+      'timestamp': Timestamp.now(),
+      'createdAt': Timestamp.now(),
+    };
+  }
+
   // ── Streams ─────────────────────────────────────────────────────────────────
 
   /// Stream all bulk orders for a branch, newest first.
@@ -42,7 +62,7 @@ class BulkOrderService {
 
   /// Stream only upcoming confirmed bulk orders (for ingredient reservation display).
   Stream<List<BulkOrder>> streamConfirmedUpcoming(String branchId) {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final today = DateTime(now.year, now.month, now.day);
     return _bulkOrdersRef(branchId)
         .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
@@ -72,7 +92,10 @@ class BulkOrderService {
     final int daysUntilEvent = eventDate != null
         ? DateTime(eventDate.year, eventDate.month, eventDate.day)
             .difference(DateTime(
-                DateTime.now().year, DateTime.now().month, DateTime.now().day))
+              TimeUtils.nowQatar().year,
+              TimeUtils.nowQatar().month,
+              TimeUtils.nowQatar().day,
+            ))
             .inDays
         : 0;
 
@@ -82,9 +105,21 @@ class BulkOrderService {
       // 1. Fetch menu item to get recipeId
       final menuSnap =
           await _db.collection(_menuItemsCollection).doc(item.menuItemId).get();
-      if (!menuSnap.exists) continue;
+      if (!menuSnap.exists) {
+        throw StateError('Menu item "${item.menuItemName}" no longer exists.');
+      }
 
       final menuData = menuSnap.data()!;
+      final activeRaw = menuData['isActive'] ?? menuData['isAvailable'];
+      final isActive = activeRaw is bool
+          ? activeRaw
+          : activeRaw == null ||
+              activeRaw.toString().trim().toLowerCase() != 'false';
+      if (!isActive) {
+        throw StateError(
+          'Menu item "${item.menuItemName}" is inactive and cannot be used for a bulk order.',
+        );
+      }
       var recipeId = (item.recipeId?.trim().isNotEmpty == true)
           ? item.recipeId!
           : (menuData['recipeId']?.toString().trim() ?? '');
@@ -108,11 +143,19 @@ class BulkOrderService {
         if (fallback.docs.isNotEmpty) recipeSnap = fallback.docs.first;
       }
 
-      if (recipeSnap == null) continue;
+      if (recipeSnap == null) {
+        throw StateError(
+          'Menu item "${item.menuItemName}" has no active recipe. Add a recipe before confirming a bulk order.',
+        );
+      }
 
       final recipeData = recipeSnap.data()!;
       final rawIngredients = recipeData['ingredients'];
-      if (rawIngredients is! List) continue;
+      if (rawIngredients is! List || rawIngredients.isEmpty) {
+        throw StateError(
+          'Recipe for "${item.menuItemName}" has no ingredients.',
+        );
+      }
 
       for (final ri in rawIngredients) {
         if (ri is! Map) continue;
@@ -129,6 +172,11 @@ class BulkOrderService {
         // Fetch ingredient to get canonical unit + perishable info
         final ingSnap =
             await _db.collection(_ingredientsCollection).doc(ingId).get();
+        if (!ingSnap.exists) {
+          throw StateError(
+            'Recipe for "${item.menuItemName}" references a deleted ingredient ($ingId).',
+          );
+        }
         final ingData = ingSnap.data() ?? {};
         final String canonicalUnit =
             (ingData['unit'] ?? recipeUnit).toString().trim();
@@ -142,7 +190,12 @@ class BulkOrderService {
             recipeUnit != canonicalUnit) {
           final conv = IngredientService.convertUnit(
               convertedQty, recipeUnit, canonicalUnit);
-          if (conv != null) convertedQty = conv;
+          if (conv == null) {
+            throw StateError(
+              'Cannot reserve ${ingName.isNotEmpty ? ingName : ingId}: recipe unit "$recipeUnit" is not compatible with stock unit "$canonicalUnit".',
+            );
+          }
+          convertedQty = conv;
         }
 
         final resolvedName = ingName.isNotEmpty
@@ -187,7 +240,7 @@ class BulkOrderService {
           Duration(days: (ing.shelfLifeDays! - 1).clamp(0, 365)),
         );
         // Ensure procureByDate is not in the past
-        final today = DateTime.now();
+        final today = TimeUtils.nowQatar();
         if (procureByDate.isBefore(today)) {
           procureByDate = today;
         }
@@ -230,6 +283,61 @@ class BulkOrderService {
     );
   }
 
+  Future<void> _assertImmediateReservationsAvailable({
+    required String branchId,
+    required Map<String, double> requested,
+    List<BulkIngredientReservation> oldReservations = const [],
+  }) async {
+    if (requested.isEmpty) return;
+    final branchSnap = await _branchRef(branchId).get();
+    final rawReserved = branchSnap.data()?['bulkIngredientReservations'];
+    final reservedMap = rawReserved is Map
+        ? rawReserved
+            .cast<String, dynamic>()
+            .map((key, value) => MapEntry(key, _safeDouble(value)))
+        : <String, double>{};
+    final oldImmediate = <String, double>{};
+    for (final reservation in oldReservations.where((r) => !r.isDeferred)) {
+      oldImmediate.update(
+        reservation.ingredientId,
+        (value) => value + reservation.totalQty,
+        ifAbsent: () => reservation.totalQty,
+      );
+    }
+
+    final shortages = <String>[];
+    for (final entry in requested.entries) {
+      final ingSnap =
+          await _db.collection(_ingredientsCollection).doc(entry.key).get();
+      final ingData = ingSnap.data() ?? <String, dynamic>{};
+      final branchStocks = ingData['branchStocks'];
+      final stock = branchStocks is Map
+          ? _safeDouble(branchStocks[branchId])
+          : _safeDouble(
+              ingData['currentStock'] ??
+                  ingData['stock'] ??
+                  ingData['quantity'] ??
+                  ingData['currentQuantity'],
+            );
+      final alreadyReserved =
+          (reservedMap[entry.key] ?? 0) - (oldImmediate[entry.key] ?? 0);
+      final available = stock - (alreadyReserved < 0 ? 0 : alreadyReserved);
+      if (entry.value > available + 0.0001) {
+        final name = (ingData['name'] ?? entry.key).toString();
+        final unit = (ingData['unit'] ?? '').toString();
+        shortages.add(
+          '$name needs ${entry.value.toStringAsFixed(2)} $unit, available ${available.clamp(0.0, double.infinity).toStringAsFixed(2)} $unit',
+        );
+      }
+    }
+
+    if (shortages.isNotEmpty) {
+      throw StateError(
+        'Insufficient stock for bulk reservation: ${shortages.join('; ')}',
+      );
+    }
+  }
+
   // ── Create Bulk Order (Draft) ────────────────────────────────────────────────
 
   Future<String> createBulkOrder({
@@ -257,6 +365,9 @@ class BulkOrderService {
     );
     final totalAmount =
         lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
+    if (advanceDeposit > totalAmount + 0.01) {
+      throw ArgumentError('Advance deposit cannot exceed the event total.');
+    }
 
     final order = BulkOrder(
       id: '',
@@ -275,11 +386,36 @@ class BulkOrderService {
       totalAmount: totalAmount,
       advanceDeposit: advanceDeposit,
       createdBy: createdBy,
-      createdAt: DateTime.now(),
+      createdAt: TimeUtils.nowQatar(),
     );
 
     final docRef = _bulkOrdersRef(branchId).doc();
-    await docRef.set(order.toMap());
+    final data = order.toMap();
+    final initialPaymentHistory = advanceDeposit > 0
+        ? [
+            _depositPaymentRecord(
+              amount: advanceDeposit,
+              recordedBy: createdBy,
+            ),
+          ]
+        : <Map<String, dynamic>>[];
+    data.addAll({
+      'paymentHistory': initialPaymentHistory,
+      'paidAmount': double.parse(advanceDeposit.toStringAsFixed(2)),
+      'balanceDue': double.parse(
+        (totalAmount - advanceDeposit)
+            .clamp(0.0, double.infinity)
+            .toStringAsFixed(2),
+      ),
+      'paymentStatus': advanceDeposit <= 0
+          ? 'unpaid'
+          : advanceDeposit >= totalAmount
+              ? 'paid'
+              : 'partial',
+      'confirmationStatus': 'draft',
+      'lastUpdated': FieldValue.serverTimestamp(),
+    });
+    await docRef.set(data);
     return docRef.id;
   }
 
@@ -300,8 +436,8 @@ class BulkOrderService {
     if (orderId.trim().isEmpty) {
       throw ArgumentError('Bulk order ID is required.');
     }
-    if (eventDate.isBefore(DateTime(
-        DateTime.now().year, DateTime.now().month, DateTime.now().day))) {
+    final now = TimeUtils.nowQatar();
+    if (eventDate.isBefore(DateTime(now.year, now.month, now.day))) {
       throw ArgumentError('Past event orders cannot be confirmed.');
     }
     final bomResult = await _computeIngredientBom(
@@ -312,30 +448,63 @@ class BulkOrderService {
     final reservations = bomResult.reservations;
     final flatMap = bomResult.flatMap; // Only immediate (non-deferred) items
     final procurement = bomResult.procurement;
+    await _assertImmediateReservationsAvailable(
+      branchId: branchId,
+      requested: flatMap,
+    );
 
-    final batch = _db.batch();
     final orderRef = _bulkOrdersRef(branchId).doc(orderId);
-
-    // Update order: status = confirmed, attach ingredient reservations + procurement
-    batch.update(orderRef, {
-      'status': BulkOrderStatus.confirmed.firestoreValue,
-      'confirmedAt': FieldValue.serverTimestamp(),
-      'ingredientReservations': reservations.map((e) => e.toMap()).toList(),
-      'procurementSchedule': procurement.map((e) => e.toMap()).toList(),
-    });
-
-    // Merge ONLY immediate reserved quantities into Branch.bulkIngredientReservations
-    // Deferred (perishable far-event) items are NOT locked — they go to procurement schedule
     final branchRef = _branchRef(branchId);
-    for (final entry in flatMap.entries) {
-      batch.update(branchRef, {
-        'bulkIngredientReservations.${entry.key}':
-            FieldValue.increment(entry.value),
-      });
-    }
 
-    await batch.commit();
+    await _db.runTransaction<void>((txn) async {
+      final orderSnap = await txn.get(orderRef);
+      if (!orderSnap.exists) {
+        throw StateError('Bulk order no longer exists.');
+      }
+      final order = BulkOrder.fromFirestore(orderSnap);
+      if (order.isConfirmed) return;
+      if (order.isFulfilled) {
+        throw StateError('This bulk order is already fulfilled.');
+      }
+      if (order.isCancelled) {
+        throw StateError('Cancelled bulk orders cannot be confirmed.');
+      }
+
+      // Update order: status = confirmed, attach ingredient reservations + procurement
+      txn.update(orderRef, {
+        'status': BulkOrderStatus.confirmed.firestoreValue,
+        'confirmedAt': FieldValue.serverTimestamp(),
+        'ingredientReservations': reservations.map((e) => e.toMap()).toList(),
+        'procurementSchedule': procurement.map((e) => e.toMap()).toList(),
+        'confirmationStatus': 'confirmed',
+        'confirmationError': FieldValue.delete(),
+        'lastUpdated': FieldValue.serverTimestamp(),
+      });
+
+      // Merge ONLY immediate reserved quantities into Branch.bulkIngredientReservations
+      // Deferred (perishable far-event) items are NOT locked — they go to procurement schedule
+      for (final entry in flatMap.entries) {
+        txn.update(branchRef, {
+          'bulkIngredientReservations.${entry.key}':
+              FieldValue.increment(entry.value),
+        });
+      }
+    });
     return reservations;
+  }
+
+  Future<void> markConfirmationFailed({
+    required String branchId,
+    required String orderId,
+    required Object error,
+  }) async {
+    if (branchId.trim().isEmpty || orderId.trim().isEmpty) return;
+    await _bulkOrdersRef(branchId).doc(orderId).set({
+      'confirmationStatus': 'failed',
+      'confirmationError': error.toString(),
+      'confirmationFailedAt': FieldValue.serverTimestamp(),
+      'lastUpdated': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
   }
 
   // ── Cancel Bulk Order (Releases Ingredient Stock) ────────────────────────────
@@ -345,16 +514,29 @@ class BulkOrderService {
     required String orderId,
     required List<BulkIngredientReservation> ingredientReservations,
   }) async {
-    // Only release immediate (non-deferred) reservations — deferred items
-    // were never locked in branch stock.
-    final immediateReservations =
-        ingredientReservations.where((r) => !r.isDeferred).toList();
-
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
       final branchRef = _branchRef(branchId);
 
+      final orderSnap = await txn.get(orderRef);
       final branchSnap = await txn.get(branchRef);
+      if (!orderSnap.exists) {
+        throw StateError('Bulk order no longer exists.');
+      }
+      final order = BulkOrder.fromFirestore(orderSnap);
+      if (order.isCancelled) return;
+      if (order.isFulfilled) {
+        throw StateError('Fulfilled bulk orders cannot be cancelled.');
+      }
+
+      // Only release immediate (non-deferred) reservations — deferred items
+      // were never locked in branch stock. Prefer the live document value so
+      // stale UI snapshots cannot double-release the wrong quantities.
+      final liveReservations = order.ingredientReservations.isNotEmpty
+          ? order.ingredientReservations
+          : ingredientReservations;
+      final immediateReservations =
+          liveReservations.where((r) => !r.isDeferred).toList();
       final branchData = branchSnap.data() ?? {};
       final rawRes = branchData['bulkIngredientReservations'];
       final currentRes = (rawRes is Map)
@@ -374,6 +556,7 @@ class BulkOrderService {
       txn.update(orderRef, {
         'status': BulkOrderStatus.cancelled.firestoreValue,
         'cancelledAt': FieldValue.serverTimestamp(),
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
 
       if (updates.isNotEmpty) {
@@ -392,16 +575,41 @@ class BulkOrderService {
     required String orderId,
     required String posOrderId,
     required List<BulkIngredientReservation> ingredientReservations,
+    Map<String, dynamic>? posOrderData,
+    Map<String, dynamic>? paymentRecord,
+    String? fulfilledBy,
     Future<void> Function(Transaction txn)? onDeductStock,
   }) async {
-    final immediateReservations =
-        ingredientReservations.where((r) => !r.isDeferred).toList();
+    final resolvedPosOrderId =
+        posOrderId.trim().isNotEmpty ? posOrderId.trim() : 'bulk_$orderId';
 
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
       final branchRef = _branchRef(branchId);
+      final linkedOrderRef =
+          posOrderData == null ? null : _posOrderRef(resolvedPosOrderId);
 
+      final orderSnap = await txn.get(orderRef);
       final branchSnap = await txn.get(branchRef);
+      final linkedOrderSnap =
+          linkedOrderRef == null ? null : await txn.get(linkedOrderRef);
+      if (!orderSnap.exists) {
+        throw StateError('Bulk order no longer exists.');
+      }
+      final order = BulkOrder.fromFirestore(orderSnap);
+      if (order.isFulfilled) return;
+      if (order.isCancelled) {
+        throw StateError('Cancelled bulk orders cannot be fulfilled.');
+      }
+      if (!order.isConfirmed) {
+        throw StateError('Only confirmed bulk orders can be fulfilled.');
+      }
+
+      final liveReservations = order.ingredientReservations.isNotEmpty
+          ? order.ingredientReservations
+          : ingredientReservations;
+      final immediateReservations =
+          liveReservations.where((r) => !r.isDeferred).toList();
       final branchData = branchSnap.data() ?? {};
       final rawRes = branchData['bulkIngredientReservations'];
       final currentRes = (rawRes is Map)
@@ -424,10 +632,38 @@ class BulkOrderService {
         await onDeductStock(txn);
       }
 
+      if (linkedOrderRef != null) {
+        final payload = Map<String, dynamic>.from(posOrderData!);
+        payload.addAll({
+          'bulkOrderId': orderId,
+          'branchIds': [branchId],
+          'lastUpdated': FieldValue.serverTimestamp(),
+          if (linkedOrderSnap?.exists != true)
+            'timestamp': FieldValue.serverTimestamp(),
+          if (linkedOrderSnap?.exists != true)
+            'createdAt': FieldValue.serverTimestamp(),
+        });
+        txn.set(linkedOrderRef, payload, SetOptions(merge: true));
+      }
+
+      final paymentHistoryUpdates = <Map<String, dynamic>>[];
+      if (paymentRecord != null) {
+        paymentHistoryUpdates.add(Map<String, dynamic>.from(paymentRecord));
+      }
+      final paidAmount = double.parse(order.totalAmount.toStringAsFixed(2));
+
       txn.update(orderRef, {
         'status': BulkOrderStatus.fulfilled.firestoreValue,
         'fulfilledAt': FieldValue.serverTimestamp(),
-        'fulfilledOrderId': posOrderId,
+        'fulfilledOrderId': resolvedPosOrderId,
+        if (fulfilledBy != null && fulfilledBy.trim().isNotEmpty)
+          'fulfilledBy': fulfilledBy.trim(),
+        'paidAmount': paidAmount,
+        'balanceDue': 0,
+        'paymentStatus': 'paid',
+        if (paymentHistoryUpdates.isNotEmpty)
+          'paymentHistory': FieldValue.arrayUnion(paymentHistoryUpdates),
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
 
       if (updates.isNotEmpty) {
@@ -465,6 +701,9 @@ class BulkOrderService {
     );
     final totalAmount =
         lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
+    if (advanceDeposit > totalAmount + 0.01) {
+      throw ArgumentError('Advance deposit cannot exceed the event total.');
+    }
 
     // Pre-compute new BOM outside the transaction (needs async Firestore reads)
     List<BulkIngredientReservation> newReservations = [];
@@ -480,6 +719,11 @@ class BulkOrderService {
       newReservations = bomResult.reservations;
       newFlatMap = bomResult.flatMap; // Only immediate
       newProcurement = bomResult.procurement;
+      await _assertImmediateReservationsAvailable(
+        branchId: branchId,
+        requested: newFlatMap,
+        oldReservations: oldReservations,
+      );
     }
 
     // Only old IMMEDIATE reservations need to be released from branch
@@ -490,6 +734,15 @@ class BulkOrderService {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
       final branchRef = _branchRef(branchId);
       final reservationUpdates = <String, dynamic>{};
+      final orderSnap = await txn.get(orderRef);
+      if (!orderSnap.exists) {
+        throw StateError('Bulk order no longer exists.');
+      }
+      final liveOrder = BulkOrder.fromFirestore(orderSnap);
+      if (liveOrder.isFulfilled || liveOrder.isCancelled) {
+        throw StateError(
+            'Fulfilled or cancelled bulk orders cannot be edited.');
+      }
 
       if (isConfirmed) {
         final branchSnap = await txn.get(branchRef);
@@ -532,9 +785,21 @@ class BulkOrderService {
         'lineItems': lineItems.map((e) => e.toMap()).toList(),
         'totalAmount': totalAmount,
         'advanceDeposit': advanceDeposit,
+        'paidAmount': advanceDeposit,
+        'balanceDue': double.parse(
+          (totalAmount - advanceDeposit)
+              .clamp(0.0, double.infinity)
+              .toStringAsFixed(2),
+        ),
+        'paymentStatus': advanceDeposit <= 0
+            ? 'unpaid'
+            : advanceDeposit >= totalAmount
+                ? 'paid'
+                : 'partial',
         'ingredientReservations':
             newReservations.map((e) => e.toMap()).toList(),
         'procurementSchedule': newProcurement.map((e) => e.toMap()).toList(),
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
 
       if (reservationUpdates.isNotEmpty) {
@@ -552,8 +817,37 @@ class BulkOrderService {
     required String orderId,
     required double amount,
   }) async {
-    await _bulkOrdersRef(branchId).doc(orderId).update({
-      'advanceDeposit': amount,
+    if (!amount.isFinite || amount < 0) {
+      throw ArgumentError('Advance deposit must be a valid positive amount.');
+    }
+    await _db.runTransaction((txn) async {
+      final ref = _bulkOrdersRef(branchId).doc(orderId);
+      final snap = await txn.get(ref);
+      if (!snap.exists) throw StateError('Bulk order no longer exists.');
+      final order = BulkOrder.fromFirestore(snap);
+      if (order.isCancelled || order.isFulfilled) {
+        throw StateError(
+            'Cannot edit deposit after cancellation or fulfillment.');
+      }
+      if (amount > order.totalAmount + 0.01) {
+        throw ArgumentError('Advance deposit cannot exceed the event total.');
+      }
+      txn.update(ref, {
+        'advanceDeposit': double.parse(amount.toStringAsFixed(2)),
+        'paidAmount': double.parse(amount.toStringAsFixed(2)),
+        'balanceDue': double.parse(
+          (order.totalAmount - amount)
+              .clamp(0.0, double.infinity)
+              .toStringAsFixed(2),
+        ),
+        'paymentStatus': amount <= 0
+            ? 'unpaid'
+            : amount >= order.totalAmount
+                ? 'paid'
+                : 'partial',
+        'depositAdjustedAt': FieldValue.serverTimestamp(),
+        'lastUpdated': FieldValue.serverTimestamp(),
+      });
     });
   }
 
@@ -614,7 +908,7 @@ class BulkOrderService {
   /// Finds confirmed bulk orders where eventDate < yesterday and auto-cancels
   /// them, releasing their ingredient reservations. Returns count released.
   Future<int> releaseExpiredReservations(String branchId) async {
-    final now = DateTime.now();
+    final now = TimeUtils.nowQatar();
     final yesterday = DateTime(now.year, now.month, now.day)
         .subtract(const Duration(days: 1));
 
@@ -669,6 +963,9 @@ class BulkOrderService {
       final branchSnap = await txn.get(branchRef);
 
       final order = BulkOrder.fromFirestore(orderSnap);
+      if (!order.isConfirmed) {
+        throw StateError('Only confirmed bulk orders can be procured.');
+      }
 
       // Find the procurement item
       final procIdx = order.procurementSchedule
@@ -688,7 +985,7 @@ class BulkOrderService {
             procureByDate: p.procureByDate,
             shelfLifeDays: p.shelfLifeDays,
             isProcured: true,
-            procuredAt: DateTime.now(),
+            procuredAt: TimeUtils.nowQatar(),
             procuredBy: procuredBy,
           );
         }
@@ -779,8 +1076,8 @@ void _validateBulkInput({
   if (partySize <= 0) {
     throw ArgumentError('Party size must be greater than zero.');
   }
-  final today =
-      DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
+  final now = TimeUtils.nowQatar();
+  final today = DateTime(now.year, now.month, now.day);
   final eventDay = DateTime(eventDate.year, eventDate.month, eventDate.day);
   if (eventDay.isBefore(today)) {
     throw ArgumentError('Event date cannot be in the past.');
@@ -793,8 +1090,19 @@ void _validateBulkInput({
     throw ArgumentError(
         'Every bulk order line must have a valid item and quantity.');
   }
+  if (lineItems.any((item) => item.unitPrice < 0 || !item.unitPrice.isFinite)) {
+    throw ArgumentError('Every bulk order line must have a valid price.');
+  }
+  final totalAmount =
+      lineItems.fold<double>(0.0, (sum, item) => sum + item.subtotal);
+  if (!totalAmount.isFinite || totalAmount < 0) {
+    throw ArgumentError('Bulk order total is invalid.');
+  }
   if (advanceDeposit < 0) {
     throw ArgumentError('Advance deposit cannot be negative.');
+  }
+  if (advanceDeposit > totalAmount + 0.01) {
+    throw ArgumentError('Advance deposit cannot exceed the event total.');
   }
 }
 

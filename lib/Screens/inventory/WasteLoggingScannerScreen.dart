@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/BranchFilterService.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
 
 class WasteLoggingScannerScreen extends StatefulWidget {
@@ -32,9 +34,21 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
   void _handleBarcodeScanned(String barcode) async {
     final ingService = Provider.of<IngredientService>(context, listen: false);
     final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: false);
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    String targetBranch;
+    try {
+      targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'scanning waste',
+      );
+    } catch (e) {
+      if (mounted) showAppErrorDialog(context, e);
+      return;
+    }
 
-    final ingredient =
-        await ingService.findByBarcode(barcode, userScope.branchIds);
+    final ingredient = await ingService.findByBarcode(barcode, [targetBranch]);
     if (!mounted) return;
 
     if (ingredient == null) {
@@ -79,10 +93,14 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
     try {
       final ingService = Provider.of<IngredientService>(context, listen: false);
       final userScope = Provider.of<UserScopeService>(context, listen: false);
+      final branchFilter =
+          Provider.of<BranchFilterService>(context, listen: false);
+      final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
-      final targetBranch = userScope.branchIds.isNotEmpty
-          ? userScope.branchIds.first
-          : 'admin_branch';
+      final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+        branchIds,
+        action: 'saving scanned waste',
+      );
       final recordedBy = userScope.userIdentifier.isNotEmpty
           ? userScope.userIdentifier
           : 'Admin';
@@ -95,7 +113,7 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
           ingredientId: ingredient.id,
           branchIds: [targetBranch],
           delta: -qty, // Negative for waste
-          movementType: 'WASTE',
+          movementType: 'waste',
           reason: _selectedReason,
           recordedBy: recordedBy,
         );

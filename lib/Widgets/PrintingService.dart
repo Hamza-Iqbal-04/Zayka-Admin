@@ -12,6 +12,7 @@ import 'AppErrorDialog.dart';
 import 'TimeUtils.dart';
 import '../constants.dart';
 import '../services/pos/bulk_order_model.dart';
+import '../utils/order_address_formatter.dart';
 
 /// Helper class to track cache expiration for branch data
 class _CachedBranch {
@@ -84,25 +85,56 @@ class PrintingService {
   }
 
   static Future<pw.ImageProvider?> _branchLogoImage(
-      Map<String, dynamic>? branchData) async {
-    final logoUrl = (branchData?['logoUrl'] ?? '').toString().trim();
-    if (!logoUrl.startsWith('http')) return _assetLogoImage();
+    Map<String, dynamic>? branchData, {
+    bool fallbackToAsset = true,
+  }) async {
+    final logoUrl = _firstNonEmpty([
+      branchData?['logoUrl'],
+      branchData?['logoURL'],
+      branchData?['logo'],
+      branchData?['imageUrl'],
+    ]);
+    if (!logoUrl.startsWith('http')) {
+      return fallbackToAsset ? _assetLogoImage() : null;
+    }
     try {
       final response = await http
           .get(Uri.parse(logoUrl))
           .timeout(const Duration(seconds: 6));
-      final contentType = response.headers['content-type'] ?? '';
+      final contentType =
+          (response.headers['content-type'] ?? '').toLowerCase();
       if (response.statusCode >= 200 &&
           response.statusCode < 300 &&
           (contentType.contains('png') ||
               contentType.contains('jpeg') ||
-              contentType.contains('jpg'))) {
+              contentType.contains('jpg') ||
+              contentType.contains('webp') ||
+              _looksLikeImage(response.bodyBytes))) {
         return pw.MemoryImage(response.bodyBytes);
       }
     } catch (e) {
       debugPrint('⚠️ Failed to load branch logo for receipt: $e');
     }
-    return _assetLogoImage();
+    return fallbackToAsset ? _assetLogoImage() : null;
+  }
+
+  static bool _looksLikeImage(List<int> bytes) {
+    if (bytes.length < 12) return false;
+    final isPng = bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47;
+    final isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
+    final isGif = bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46;
+    final isWebp = bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50;
+    return isPng || isJpeg || isGif || isWebp;
   }
 
   /// Clear expired branch cache entries
@@ -119,15 +151,6 @@ class PrintingService {
     } else {
       _branchCache.clear();
     }
-  }
-
-  static String _toArabicNumerals(String number) {
-    const en = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.'];
-    const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩', '.'];
-    for (int i = 0; i < en.length; i++) {
-      number = number.replaceAll(en[i], ar[i]);
-    }
-    return number;
   }
 
   static bool _hasPrintableOrderNumber(Map<String, dynamic>? data) {
@@ -154,718 +177,1051 @@ class PrintingService {
     return orderDoc;
   }
 
+  static Future<Map<String, dynamic>?> _branchDataForOrder(
+      Map<String, dynamic> order) async {
+    final primaryBranchId = _receiptBranchId(order);
+    if (primaryBranchId.isEmpty) return null;
+
+    _clearExpiredCache();
+    final cached = _branchCache[primaryBranchId];
+    if (cached != null && !cached.isExpired) return cached.data;
+
+    try {
+      final branchSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionBranch)
+          .doc(primaryBranchId)
+          .get()
+          .timeout(AppConstants.firestoreTimeout);
+      if (branchSnap.exists && branchSnap.data() != null) {
+        _branchCache[primaryBranchId] = _CachedBranch(branchSnap.data()!);
+        return branchSnap.data()!;
+      }
+    } catch (e) {
+      debugPrint('⚠️ Failed to fetch receipt branch $primaryBranchId: $e');
+    }
+    return null;
+  }
+
   static Future<void> printReceipt(
       BuildContext context, DocumentSnapshot orderDoc) async {
     try {
       await _loadAssets();
       final resolvedOrderDoc = await _resolvePrintableOrderDoc(orderDoc);
+      final rawData = resolvedOrderDoc.data();
+      final order = rawData is Map
+          ? rawData.map((key, value) => MapEntry(key.toString(), value))
+          : <String, dynamic>{};
+      final branchData = await _branchDataForOrder(order);
+      final receipt = _buildReceiptData(
+        order: order,
+        orderId: resolvedOrderDoc.id,
+        branchData: branchData,
+      );
 
-      // Fonts - Use separate fonts for English and Arabic to avoid missing glyphs
-      // Arabic font for RTL text
-      pw.Font? arabicFont = _cachedArabicFont;
+      // Order receipts must use only the order branch logo. If it is missing
+      // or broken, the receipt falls back to text branding instead of a global
+      // bundled logo from another branch/brand.
+      final logoImage = await _branchLogoImage(
+        branchData,
+        fallbackToAsset: false,
+      );
 
-      // Regular font for English text (use Roboto or built-in PDF font)
-      pw.Font? regularFont = _cachedRegularFont;
+      await Printing.layoutPdf(
+        name: 'Order_${_safeFilePart(receipt.orderNumber)}_receipt.pdf',
+        onLayout: (PdfPageFormat format) async {
+          final arabicFont = _cachedArabicFont;
+          final regularFont = _cachedRegularFont;
+          final pdf = pw.Document();
 
-      // --- 1. PRE-FETCH DATA ---
-      final Map<String, dynamic> order =
-          Map<String, dynamic>.from(resolvedOrderDoc.data() as Map);
-
-      // Branch Info - Fetch BEFORE layoutPdf
-      final List<dynamic> branchIds = order['branchIds'] ?? [];
-      String primaryBranchId =
-          branchIds.isNotEmpty ? branchIds.first.toString() : '';
-
-      Map<String, dynamic>? branchData;
-      if (primaryBranchId.isNotEmpty) {
-        // Clear expired cache entries
-        PrintingService._clearExpiredCache();
-
-        // Check cache or fetch from Firestore
-        final cached = PrintingService._branchCache[primaryBranchId];
-        if (cached == null || cached.isExpired) {
-          try {
-            final branchSnap = await FirebaseFirestore.instance
-                .collection('Branch')
-                .doc(primaryBranchId)
-                .get()
-                .timeout(AppConstants.firestoreTimeout);
-            if (branchSnap.exists) {
-              PrintingService._branchCache[primaryBranchId] =
-                  _CachedBranch(branchSnap.data()!);
-            }
-          } catch (e) {
-            debugPrint("⚠️ Failed to fetch branch data: $e");
-          }
-        }
-        branchData = PrintingService._branchCache[primaryBranchId]?.data;
-      }
-      final pw.ImageProvider? logoImage = await _branchLogoImage(branchData);
-
-      await Printing.layoutPdf(onLayout: (PdfPageFormat format) async {
-        // --- 1. Prepare Data & Totals ---
-        final double subtotal = (order['subtotal'] as num?)?.toDouble() ?? 0.0;
-        final double discount =
-            (order['discountAmount'] as num?)?.toDouble() ?? 0.0;
-        final double deliveryCharge = (order['riderPaymentAmount'] as num? ??
-                    order['deliveryCharge'] as num? ??
-                    order['deliveryFee'] as num?)
-                ?.toDouble() ??
-            0.0;
-        final double totalAmount =
-            (order['totalAmount'] as num?)?.toDouble() ?? 0.0;
-
-        // Coupon/Discount details
-        final String couponCode = (order['couponCode'] ?? '').toString();
-        // ignore: unused_local_variable
-        final double discountPercent =
-            (order['discountPercent'] as num?)?.toDouble() ?? 0.0;
-
-        // Items - with original price and discount support
-        final List<dynamic> rawItems = (order['items'] ?? []) as List<dynamic>;
-        int totalItemCount = 0;
-        double totalOriginalPrice = 0.0;
-        final List<Map<String, dynamic>> items = rawItems.map((e) {
-          final m = Map<String, dynamic>.from(e as Map);
-          final int qty =
-              int.tryParse((m['quantity'] ?? m['qty'] ?? '1').toString()) ?? 1;
-          totalItemCount += qty;
-
-          // Get current price (may be discounted)
-          final double price = double.tryParse(
-                  (m['price'] ?? m['unitPrice'] ?? m['amount'] ?? '0')
-                      .toString()) ??
-              0.0;
-
-          // Get original price if available (for items with individual discounts)
-          final double originalPrice = double.tryParse(
-                  (m['originalPrice'] ?? m['original_price'] ?? '0')
-                      .toString()) ??
-              0.0;
-
-          // Track total original price for savings calculation
-          if (originalPrice > 0) {
-            totalOriginalPrice += originalPrice * qty;
-          } else {
-            totalOriginalPrice += price * qty;
+          pw.TextStyle style(
+            String value, {
+            double size = 9,
+            bool bold = false,
+            PdfColor? color,
+            pw.FontStyle? fontStyle,
+          }) {
+            final useArabic = arabicFont != null && _containsArabic(value);
+            return pw.TextStyle(
+              font: useArabic ? arabicFont : regularFont,
+              fontSize: size,
+              color: color,
+              fontStyle: fontStyle,
+              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+            );
           }
 
-          return {
-            'name': (m['name'] ?? 'Item').toString(),
-            'name_ar': (m['name_ar'] ?? m['nameAr'] ?? '').toString(),
-            'qty': qty,
-            'price': price,
-            'originalPrice': originalPrice > price ? originalPrice : 0.0,
-            'addons': (m['addons'] as List<dynamic>? ?? []),
-          };
-        }).toList();
+          final fontSmall = style('', size: 7.5);
+          final fontReg = style('', size: 9);
+          final fontBold = style('', size: 9, bold: true);
 
-        // Calculate total savings
-        // ignore: unused_local_variable
-        final double totalSavings = discount > 0
-            ? discount
-            : (totalOriginalPrice > subtotal
-                ? totalOriginalPrice - subtotal
-                : 0.0);
+          String money(double amount) =>
+              '${receipt.currency} ${amount.toStringAsFixed(2)}';
 
-        final double itemLevelSavings =
-            totalOriginalPrice > subtotal ? totalOriginalPrice - subtotal : 0.0;
+          pw.Widget text(
+            String value, {
+            double size = 9,
+            bool bold = false,
+            PdfColor? color,
+            pw.TextAlign? align,
+            pw.FontStyle? fontStyle,
+            int? maxLines,
+          }) {
+            return pw.Text(
+              value,
+              style: style(value,
+                  size: size, bold: bold, color: color, fontStyle: fontStyle),
+              textAlign: align,
+              maxLines: maxLines,
+              overflow: maxLines == null ? null : pw.TextOverflow.clip,
+              textDirection: _containsArabic(value)
+                  ? pw.TextDirection.rtl
+                  : pw.TextDirection.ltr,
+            );
+          }
 
-        // Dates
-        final DateTime? rawDate = (order['timestamp'] as Timestamp?)?.toDate();
-        final DateTime? orderDate =
-            rawDate != null ? TimeUtils.getRestaurantTime(rawDate) : null;
-        final String formattedDate = orderDate != null
-            ? DateFormat('dd/MM/yyyy').format(orderDate)
-            : "N/A";
-        final String formattedTime =
-            orderDate != null ? DateFormat('hh:mm a').format(orderDate) : "N/A";
-
-        // Branch Info (using branchData pre-fetched)
-        String branchName = "MITRAN Restaurant";
-        String branchNameAr = "مطعم ميت ران";
-        String branchPhone = "";
-        String branchAddress = "Doha, Qatar";
-
-        if (branchData != null) {
-          branchName = branchData['name'] ?? branchName;
-          branchNameAr = branchData['name_ar'] ?? branchNameAr;
-          branchPhone = branchData['phone'] ?? "";
-
-          final addressMap =
-              branchData['address'] as Map<String, dynamic>? ?? {};
-          final street = addressMap['street'] ?? '';
-          final city = addressMap['city'] ?? '';
-          branchAddress = (street.isNotEmpty || city.isNotEmpty)
-              ? "$street, $city"
-              : branchAddress;
-        }
-
-        // Order Details
-        final String dailyOrderNumber = OrderNumberHelper.getDisplayNumber(
-                order,
-                orderId: resolvedOrderDoc.id)
-            .replaceAll('#', '');
-        final String orderType = (order['Order_type'] ?? 'Unknown')
-            .toString()
-            .toUpperCase()
-            .replaceAll('_', ' ');
-        final String customerName =
-            (order['customerName'] ?? 'Walk-in').toString();
-
-        // Takeaway-specific fields
-        final String orderTypeLower =
-            (order['Order_type'] ?? '').toString().toLowerCase();
-        final bool isTakeaway = orderTypeLower == 'takeaway';
-        final String carPlateNumber =
-            (order['carPlateNumber'] ?? '').toString();
-        final String specialInstructions =
-            (order['specialInstructions'] ?? '').toString();
-
-        // QR Code (Simple Order Ref)
-        final String qrData =
-            "Order: $dailyOrderNumber\nAmt: $totalAmount\nDate: $formattedDate";
-
-        // --- 2. PDF Styles ---
-        final pdf = pw.Document();
-        const double fontSizeSmall = 8;
-        const double fontSizeRegular = 9;
-
-        // English text styles - use regularFont if available, otherwise default PDF font
-        final pw.TextStyle fontReg =
-            pw.TextStyle(font: regularFont, fontSize: fontSizeRegular);
-        final pw.TextStyle fontBold = pw.TextStyle(
-            font: regularFont,
-            fontSize: fontSizeRegular,
-            fontWeight: pw.FontWeight.bold);
-        final pw.TextStyle fontSmall =
-            pw.TextStyle(font: regularFont, fontSize: fontSizeSmall);
-
-        // Arabic text styles - use arabic font, skip if not loaded
-        final pw.TextStyle fontArReg = arabicFont != null
-            ? pw.TextStyle(font: arabicFont, fontSize: fontSizeRegular)
-            : fontReg; // Fallback to regular font
-        final pw.TextStyle fontArBold = arabicFont != null
-            ? pw.TextStyle(
-                font: arabicFont,
-                fontSize: fontSizeRegular,
-                fontWeight: pw.FontWeight.bold)
-            : fontBold;
-
-        // Helper: Bilingual Row - only shows Arabic if font is loaded
-        pw.Widget bilingualRow(String en, String ar, String value,
-            {bool isBold = false}) {
-          return pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Column(
+          pw.Widget row(String label, String value,
+              {bool bold = false, bool hideEmpty = true}) {
+            if (hideEmpty && value.trim().isEmpty) return pw.SizedBox.shrink();
+            return pw.Padding(
+              padding: const pw.EdgeInsets.only(bottom: 2),
+              child: pw.Row(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Text(en, style: isBold ? fontBold : fontReg),
-                  // Only show Arabic text if Arabic font is loaded
-                  if (ar.isNotEmpty && arabicFont != null)
-                    pw.Text(ar,
-                        style: isBold ? fontArBold : fontArReg,
-                        textDirection: pw.TextDirection.rtl),
+                  pw.SizedBox(
+                    width: 62,
+                    child: pw.Text(label, style: bold ? fontBold : fontReg),
+                  ),
+                  pw.Expanded(
+                    child: text(value.isEmpty ? '-' : value,
+                        bold: bold, align: pw.TextAlign.right),
+                  ),
                 ],
               ),
-              pw.Text(value, style: isBold ? fontBold : fontReg),
-            ],
-          );
-        }
+            );
+          }
 
-        pdf.addPage(pw.Page(
-            pageFormat: PdfPageFormat.roll80,
-            margin: const pw.EdgeInsets.all(10),
-            build: (pw.Context context) {
-              return pw.Column(
+          pw.Widget sectionTitle(String title) => pw.Padding(
+                padding: const pw.EdgeInsets.only(top: 8, bottom: 3),
+                child: pw.Row(children: [
+                  pw.Expanded(child: pw.Divider(color: PdfColors.grey500)),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 5),
+                    child: pw.Text(title, style: fontBold),
+                  ),
+                  pw.Expanded(child: pw.Divider(color: PdfColors.grey500)),
+                ]),
+              );
+
+          pw.Widget detailsBox(List<pw.Widget> children) => pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.all(6),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: PdfColors.grey500, width: 0.5),
+                  borderRadius: pw.BorderRadius.circular(4),
+                ),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: children,
+                ),
+              );
+
+          pw.Widget itemTable() {
+            if (receipt.items.isEmpty) {
+              return detailsBox([
+                text('No item lines were found for this order.',
+                    color: PdfColors.grey700),
+              ]);
+            }
+            return pw.Table(
+              columnWidths: const {
+                0: pw.FlexColumnWidth(4.5),
+                1: pw.FlexColumnWidth(0.9),
+                2: pw.FlexColumnWidth(1.5),
+              },
+              border: const pw.TableBorder(
+                bottom: pw.BorderSide(width: 0.5, color: PdfColors.black),
+              ),
+              children: [
+                pw.TableRow(
+                  decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                  children: [
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(2),
+                        child: pw.Text('ITEM', style: fontBold)),
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(2),
+                        child: pw.Text('QTY',
+                            style: fontBold, textAlign: pw.TextAlign.center)),
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(2),
+                        child: pw.Text('AMT',
+                            style: fontBold, textAlign: pw.TextAlign.right)),
+                  ],
+                ),
+                ...receipt.items.map((item) {
+                  final hasDiscount =
+                      item.originalUnitPrice > item.unitPrice && !item.isVoided;
+                  return pw.TableRow(children: [
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 3),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Row(children: [
+                            if (item.isVoided)
+                              pw.Container(
+                                margin: const pw.EdgeInsets.only(right: 3),
+                                padding: const pw.EdgeInsets.symmetric(
+                                    horizontal: 3, vertical: 1),
+                                decoration: pw.BoxDecoration(
+                                  border:
+                                      pw.Border.all(color: PdfColors.red700),
+                                  borderRadius: pw.BorderRadius.circular(2),
+                                ),
+                                child: pw.Text('VOID',
+                                    style: style('', size: 6, bold: true)
+                                        .copyWith(color: PdfColors.red700)),
+                              ),
+                            pw.Expanded(
+                              child: text(item.name,
+                                  bold: true,
+                                  color: item.isVoided
+                                      ? PdfColors.red700
+                                      : PdfColors.black,
+                                  maxLines: 3),
+                            ),
+                          ]),
+                          if (item.nameAr.isNotEmpty)
+                            text(item.nameAr, size: 8, maxLines: 2),
+                          text('@ ${money(item.unitPrice)}',
+                              size: 7.5, color: PdfColors.grey700),
+                          if (hasDiscount)
+                            text('Original @ ${money(item.originalUnitPrice)}',
+                                size: 7,
+                                color: PdfColors.grey600,
+                                fontStyle: pw.FontStyle.italic),
+                          for (final addon in item.addons)
+                            text(addon, size: 7.2, color: PdfColors.grey700),
+                          if (item.notes.isNotEmpty)
+                            text('Note: ${item.notes}',
+                                size: 7.2,
+                                color: PdfColors.grey700,
+                                fontStyle: pw.FontStyle.italic),
+                        ],
+                      ),
+                    ),
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                      child: text(_formatQty(item.quantity),
+                          align: pw.TextAlign.center),
+                    ),
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.end,
+                        children: [
+                          if (hasDiscount)
+                            pw.Text(
+                              money(item.originalLineTotal),
+                              style: fontSmall.copyWith(
+                                decoration: pw.TextDecoration.lineThrough,
+                                color: PdfColors.grey600,
+                              ),
+                              textAlign: pw.TextAlign.right,
+                            ),
+                          text(money(item.lineTotal),
+                              bold: true,
+                              color: item.isVoided
+                                  ? PdfColors.red700
+                                  : PdfColors.black,
+                              align: pw.TextAlign.right),
+                        ],
+                      ),
+                    ),
+                  ]);
+                }),
+              ],
+            );
+          }
+
+          pw.Widget totalsBox() {
+            final rows = <pw.Widget>[
+              row('Items', _formatQty(receipt.totalItemCount),
+                  hideEmpty: false),
+              row('Subtotal', money(receipt.subtotal), hideEmpty: false),
+            ];
+            if (receipt.itemSavings > 0.01) {
+              rows.add(row('Item Disc.', '- ${money(receipt.itemSavings)}'));
+            }
+            if (receipt.discountAmount > 0.01) {
+              rows.add(row('Discount', '- ${money(receipt.discountAmount)}'));
+            }
+            if (receipt.couponCode.isNotEmpty) {
+              rows.add(row('Coupon', receipt.couponCode.toUpperCase()));
+            }
+            if (receipt.deliveryCharge > 0.01) {
+              rows.add(row('Delivery', money(receipt.deliveryCharge)));
+            }
+            if (receipt.serviceCharge > 0.01) {
+              rows.add(row('Service', money(receipt.serviceCharge)));
+            }
+            rows.add(pw.Divider(thickness: 1));
+            rows.add(row('TOTAL', money(receipt.totalAmount),
+                bold: true, hideEmpty: false));
+            rows.add(row('Paid', money(receipt.amountPaid), hideEmpty: false));
+            if (receipt.balanceDue > 0.01) {
+              rows.add(row('Balance', money(receipt.balanceDue), bold: true));
+            }
+            if (receipt.changeDue > 0.01) {
+              rows.add(row('Change', money(receipt.changeDue)));
+            }
+            return detailsBox(rows);
+          }
+
+          pw.Widget paymentBox() {
+            if (receipt.payments.isEmpty) {
+              return detailsBox([
+                row('Method', receipt.paymentMethod, hideEmpty: false),
+                row('Status', receipt.paymentStatus, hideEmpty: false),
+              ]);
+            }
+            return detailsBox([
+              for (final payment in receipt.payments)
+                row(
+                  payment.label.isNotEmpty ? payment.label : payment.method,
+                  money(payment.amount),
+                  hideEmpty: false,
+                ),
+              row('Status', receipt.paymentStatus, hideEmpty: false),
+            ]);
+          }
+
+          pw.Widget splitBox() {
+            if (receipt.itemAssignments.isEmpty) return pw.SizedBox.shrink();
+            return pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                sectionTitle('SPLIT BILL'),
+                detailsBox([
+                  for (final entry in receipt.itemAssignments.entries) ...[
+                    row(entry.key, money(entry.value.total),
+                        bold: true, hideEmpty: false),
+                    for (final line in entry.value.lines)
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(left: 8, bottom: 1),
+                        child: row(line.label, money(line.amount),
+                            hideEmpty: false),
+                      ),
+                  ],
+                ]),
+              ],
+            );
+          }
+
+          pdf.addPage(
+            pw.Page(
+              pageFormat: PdfPageFormat.roll80,
+              margin: const pw.EdgeInsets.all(9),
+              build: (pw.Context pdfContext) {
+                return pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.center,
                   children: [
-                    // --- LOGO & HEADER ---
                     if (logoImage != null)
                       pw.Container(
-                        height: 50,
-                        width: 50,
+                        height: 54,
+                        width: 54,
                         margin: const pw.EdgeInsets.only(bottom: 5),
-                        child: pw.Image(logoImage),
+                        child: pw.Image(logoImage, fit: pw.BoxFit.contain),
                       ),
-
-                    pw.Text(branchName, style: fontBold.copyWith(fontSize: 12)),
-                    if (arabicFont != null)
-                      pw.Text(branchNameAr,
-                          style: fontArBold.copyWith(fontSize: 12),
-                          textDirection: pw.TextDirection.rtl),
-
-                    if (branchAddress.isNotEmpty)
-                      pw.Text(branchAddress,
-                          style: fontReg.copyWith(fontSize: fontSizeSmall),
-                          textAlign: pw.TextAlign.center),
-                    if (branchPhone.isNotEmpty)
-                      pw.Text("Tel: $branchPhone",
-                          style: fontReg.copyWith(fontSize: fontSizeSmall)),
-
+                    text(receipt.branch.name,
+                        size: 12, bold: true, align: pw.TextAlign.center),
+                    if (receipt.branch.nameAr.isNotEmpty)
+                      text(receipt.branch.nameAr,
+                          size: 11, bold: true, align: pw.TextAlign.center),
+                    if (receipt.branch.brand.isNotEmpty &&
+                        receipt.branch.brand != receipt.branch.name)
+                      text(receipt.branch.brand,
+                          size: 8,
+                          color: PdfColors.grey700,
+                          align: pw.TextAlign.center),
+                    if (receipt.branch.address.isNotEmpty)
+                      text(receipt.branch.address,
+                          size: 7.4,
+                          align: pw.TextAlign.center,
+                          color: PdfColors.grey800,
+                          maxLines: 3),
+                    if (receipt.branch.phone.isNotEmpty)
+                      text('Tel: ${receipt.branch.phone}',
+                          size: 7.4, align: pw.TextAlign.center),
+                    if (receipt.branch.email.isNotEmpty)
+                      text(receipt.branch.email,
+                          size: 7.2,
+                          align: pw.TextAlign.center,
+                          color: PdfColors.grey700),
                     pw.SizedBox(height: 5),
                     pw.Divider(thickness: 1),
-
-                    // --- TITLE ---
+                    text('SALES RECEIPT', size: 11, bold: true),
+                    if (arabicFont != null)
+                      text('إيصال بيع', size: 10, bold: true),
+                    pw.SizedBox(height: 5),
+                    detailsBox([
+                      row('Order #', receipt.orderNumber,
+                          bold: true, hideEmpty: false),
+                      row('Ref', receipt.shortOrderId, hideEmpty: false),
+                      row('Date', '${receipt.dateText} ${receipt.timeText}',
+                          hideEmpty: false),
+                      row('Type', receipt.orderType, hideEmpty: false),
+                      row('Source', receipt.orderSource, hideEmpty: false),
+                      row('Status', receipt.orderStatus, hideEmpty: false),
+                      row('Payment', receipt.paymentStatus, hideEmpty: false),
+                      row('Cashier', receipt.createdBy),
+                      row('Register', receipt.registerSessionId),
+                    ]),
+                    if (receipt.tableName.isNotEmpty ||
+                        receipt.guestCount.isNotEmpty ||
+                        receipt.carPlateNumber.isNotEmpty) ...[
+                      sectionTitle('ORDER CONTEXT'),
+                      detailsBox([
+                        row('Table', receipt.tableName),
+                        row('Guests', receipt.guestCount),
+                        row('Car Plate', receipt.carPlateNumber),
+                      ]),
+                    ],
+                    if (receipt.customerName.isNotEmpty ||
+                        receipt.customerPhone.isNotEmpty ||
+                        receipt.customerEmail.isNotEmpty ||
+                        receipt.deliveryAddress.isNotEmpty) ...[
+                      sectionTitle('CUSTOMER'),
+                      detailsBox([
+                        row('Name', receipt.customerName),
+                        row('Phone', receipt.customerPhone),
+                        row('Email', receipt.customerEmail),
+                        row('Address', receipt.deliveryAddress),
+                      ]),
+                    ],
+                    if (receipt.aggregatorName.isNotEmpty ||
+                        receipt.aggregatorExternalOrderId.isNotEmpty) ...[
+                      sectionTitle('AGGREGATOR'),
+                      detailsBox([
+                        row('Platform', receipt.aggregatorName),
+                        row('Ext. ID', receipt.aggregatorExternalOrderId),
+                        row('Rider', receipt.aggregatorRiderMode),
+                      ]),
+                    ],
+                    sectionTitle('ITEMS'),
+                    itemTable(),
+                    splitBox(),
+                    sectionTitle('PAYMENT'),
+                    paymentBox(),
+                    sectionTitle('TOTALS'),
+                    totalsBox(),
+                    if (receipt.notes.isNotEmpty ||
+                        receipt.specialInstructions.isNotEmpty) ...[
+                      sectionTitle('NOTES'),
+                      detailsBox([
+                        row('Notes', receipt.notes),
+                        row('Instructions', receipt.specialInstructions),
+                      ]),
+                    ],
+                    pw.SizedBox(height: 10),
                     pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.center,
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
                       children: [
-                        pw.Text("SALES RECEIPT",
-                            style: fontBold.copyWith(fontSize: 11)),
-                        if (arabicFont != null) ...[
-                          pw.Text(" / ",
-                              style: fontBold.copyWith(fontSize: 11)),
-                          pw.Text("إيصال بيع",
-                              style: fontArBold.copyWith(fontSize: 11),
-                              textDirection: pw.TextDirection.rtl),
-                        ],
+                        pw.Container(
+                          height: 42,
+                          width: 42,
+                          child: pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: receipt.qrPayload,
+                            drawText: false,
+                          ),
+                        ),
+                        pw.SizedBox(width: 8),
+                        pw.Expanded(
+                          child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.end,
+                            children: [
+                              text('Thank you for dining with us!',
+                                  bold: true, align: pw.TextAlign.right),
+                              if (arabicFont != null)
+                                text('شكرا لزيارتكم!',
+                                    bold: true, align: pw.TextAlign.right),
+                              if (receipt.branch.phone.isNotEmpty)
+                                text(receipt.branch.phone,
+                                    size: 7,
+                                    color: PdfColors.grey700,
+                                    align: pw.TextAlign.right),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
-                    pw.SizedBox(height: 5),
+                  ],
+                );
+              },
+            ),
+          );
 
-                    // --- DETAILS BOX ---
-                    pw.Container(
-                        padding: const pw.EdgeInsets.all(5),
-                        decoration: pw.BoxDecoration(
-                            border: pw.Border.all(color: PdfColors.grey400),
-                            borderRadius: pw.BorderRadius.circular(5)),
-                        child: pw.Column(children: [
-                          bilingualRow("Order #", "رقم الطلب", dailyOrderNumber,
-                              isBold: true),
-                          pw.SizedBox(height: 2),
-                          bilingualRow("Date", "التاريخ",
-                              "$formattedDate $formattedTime"),
-                          pw.SizedBox(height: 2),
-                          bilingualRow("Type", "النوع", orderType),
-                          pw.SizedBox(height: 2),
-                          // For takeaway: show car plate instead of customer name
-                          if (isTakeaway && carPlateNumber.isNotEmpty)
-                            bilingualRow(
-                                "Car Plate",
-                                "رقم لوحة السيارة",
-                                carPlateNumber.length > 15
-                                    ? "${carPlateNumber.substring(0, 12)}..."
-                                    : carPlateNumber)
-                          else
-                            bilingualRow(
-                                "Customer",
-                                "العميل",
-                                customerName.length > 15
-                                    ? "${customerName.substring(0, 12)}..."
-                                    : customerName),
-                          // For takeaway: show special instructions if present
-                          if (isTakeaway && specialInstructions.isNotEmpty) ...[
-                            pw.SizedBox(height: 2),
-                            bilingualRow(
-                                "Instructions",
-                                "تعليمات خاصة",
-                                specialInstructions.length > 20
-                                    ? "${specialInstructions.substring(0, 17)}..."
-                                    : specialInstructions),
-                          ],
-                        ])),
-
-                    pw.SizedBox(height: 10),
-
-                    // --- ITEMS TABLE ---
-                    pw.Table(
-                        columnWidths: {
-                          0: const pw.FlexColumnWidth(4), // Item
-                          1: const pw.FlexColumnWidth(1), // Qty
-                          2: const pw.FlexColumnWidth(2), // Total
-                        },
-                        border: const pw.TableBorder(
-                          bottom:
-                              pw.BorderSide(width: 0.5, color: PdfColors.black),
-                        ),
-                        children: [
-                          // Header
-                          pw.TableRow(
-                              decoration: const pw.BoxDecoration(
-                                  color: PdfColors.grey200),
-                              children: [
-                                pw.Padding(
-                                    padding: const pw.EdgeInsets.all(2),
-                                    child: pw.Row(
-                                      mainAxisSize: pw.MainAxisSize.min,
-                                      children: [
-                                        pw.Text("ITEM", style: fontBold),
-                                        if (arabicFont != null) ...[
-                                          pw.Text(" / ", style: fontBold),
-                                          pw.Text("الصنف",
-                                              style: fontArBold,
-                                              textDirection:
-                                                  pw.TextDirection.rtl),
-                                        ],
-                                      ],
-                                    )),
-                                pw.Padding(
-                                    padding: const pw.EdgeInsets.all(2),
-                                    child: pw.Text("QTY",
-                                        style: fontBold,
-                                        textAlign: pw.TextAlign.center)),
-                                pw.Padding(
-                                    padding: const pw.EdgeInsets.all(2),
-                                    child: pw.Text("AMT",
-                                        style: fontBold,
-                                        textAlign: pw.TextAlign.right)),
-                              ]),
-                          // Items
-                          ...items.map((item) {
-                            final itemTotal =
-                                (item['price'] * item['qty']).toDouble();
-                            final double origPrice =
-                                item['originalPrice'] as double;
-                            final bool hasItemDiscount = origPrice > 0;
-                            final double origTotal =
-                                hasItemDiscount ? origPrice * item['qty'] : 0.0;
-
-                            return pw.TableRow(children: [
-                              pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(
-                                      vertical: 2),
-                                  child: pw.Column(
-                                      crossAxisAlignment:
-                                          pw.CrossAxisAlignment.start,
-                                      children: [
-                                        pw.Text(item['name'], style: fontReg),
-                                        // ── NEW: Display Add-ons ──
-                                        if ((item['addons'] as List).isNotEmpty)
-                                          ...(item['addons'] as List)
-                                              .map((addon) {
-                                            final a = Map<String, dynamic>.from(
-                                                addon as Map);
-                                            return pw.Padding(
-                                              padding: const pw.EdgeInsets.only(
-                                                  left: 4, top: 1),
-                                              child: pw.Text(
-                                                "+ ${a['name']} (${AppConstants.currencySymbol}${((a['price'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)})",
-                                                style: fontSmall.copyWith(
-                                                    color: PdfColors.grey700),
-                                              ),
-                                            );
-                                          }),
-                                        // Show Unit Price
-                                        pw.Row(children: [
-                                          pw.Text(
-                                            "@ ${item['price'].toStringAsFixed(2)}",
-                                            style: fontSmall.copyWith(
-                                                color: PdfColors.grey700),
-                                          ),
-                                          if (hasItemDiscount) ...[
-                                            pw.SizedBox(width: 4),
-                                            pw.Text(
-                                              origPrice.toStringAsFixed(2),
-                                              style: fontSmall.copyWith(
-                                                  decoration: pw.TextDecoration
-                                                      .lineThrough,
-                                                  color: PdfColors.grey500,
-                                                  fontSize: 7),
-                                            ),
-                                          ]
-                                        ]),
-                                        if (item['name_ar'].isNotEmpty &&
-                                            arabicFont != null)
-                                          pw.Text(item['name_ar'],
-                                              style: fontArReg,
-                                              textDirection:
-                                                  pw.TextDirection.rtl),
-                                      ])),
-                              pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(
-                                      vertical: 4),
-                                  child: pw.Text(item['qty'].toString(),
-                                      style: fontReg,
-                                      textAlign: pw.TextAlign.center)),
-                              pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(
-                                      vertical: 4),
-                                  child: pw.Column(
-                                    crossAxisAlignment:
-                                        pw.CrossAxisAlignment.end,
-                                    children: [
-                                      // Show original price with strikethrough if discounted
-                                      if (hasItemDiscount)
-                                        pw.Text(origTotal.toStringAsFixed(2),
-                                            style: fontSmall.copyWith(
-                                                decoration: pw
-                                                    .TextDecoration.lineThrough,
-                                                color: PdfColors.grey600),
-                                            textAlign: pw.TextAlign.right),
-                                      pw.Text(itemTotal.toStringAsFixed(2),
-                                          style: hasItemDiscount
-                                              ? fontReg.copyWith(
-                                                  color: PdfColors.green800)
-                                              : fontReg,
-                                          textAlign: pw.TextAlign.right),
-                                    ],
-                                  )),
-                            ]);
-                          })
-                        ]),
-
-                    pw.SizedBox(height: 10),
-
-                    // --- ITEMIZED SPLIT BREAKDOWN ---
-                    if (order['itemAssignments'] != null &&
-                        (order['itemAssignments'] as Map).isNotEmpty)
-                      pw.Column(
-                          crossAxisAlignment: pw.CrossAxisAlignment.start,
-                          children: [
-                            pw.Text("SPLIT BILL BREAKDOWN",
-                                style: fontBold.copyWith(fontSize: 10)),
-                            pw.Divider(
-                                thickness: 0.5, color: PdfColors.grey400),
-                            ...(order['itemAssignments'] as Map)
-                                .entries
-                                .map((entry) {
-                              final personName = entry.key.toString();
-                              final itemsList = entry.value as List;
-
-                              double personTotal = 0;
-                              for (var i in itemsList) {
-                                personTotal +=
-                                    (i['amount'] as num?)?.toDouble() ?? 0;
-                              }
-
-                              return pw.Padding(
-                                  padding: const pw.EdgeInsets.only(bottom: 6),
-                                  child: pw.Column(
-                                      crossAxisAlignment:
-                                          pw.CrossAxisAlignment.start,
-                                      children: [
-                                        pw.Row(
-                                            mainAxisAlignment: pw
-                                                .MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              pw.Text(personName,
-                                                  style: fontBold),
-                                              pw.Text(
-                                                  personTotal
-                                                      .toStringAsFixed(2),
-                                                  style: fontBold),
-                                            ]),
-                                        pw.SizedBox(height: 2),
-                                        ...itemsList.map((itemData) {
-                                          final name =
-                                              itemData['name'].toString();
-                                          final qty =
-                                              itemData['qty'].toString();
-                                          final amt =
-                                              (itemData['amount'] as num?)
-                                                      ?.toDouble() ??
-                                                  0.0;
-                                          final bool isShared =
-                                              itemData['shared'] == true;
-                                          final sharedBy = itemData['sharedBy']
-                                                  ?.toString() ??
-                                              '';
-
-                                          final displayName = isShared
-                                              ? "$name (shared ÷$sharedBy)"
-                                              : name;
-
-                                          return pw.Row(children: [
-                                            pw.SizedBox(width: 8),
-                                            pw.Expanded(
-                                                child: pw.Text(
-                                                    "${qty}x $displayName",
-                                                    style: fontReg.copyWith(
-                                                        fontSize: 8))),
-                                            pw.Text(amt.toStringAsFixed(2),
-                                                style: fontReg.copyWith(
-                                                    fontSize: 8)),
-                                          ]);
-                                        }),
-                                      ]));
-                            }),
-                            pw.Divider(
-                                thickness: 0.5, color: PdfColors.grey400),
-                            pw.SizedBox(height: 5),
-                          ]),
-
-                    // --- PAYMENT SUMMARY (For Split Bills) ---
-                    if (order['payments'] != null &&
-                        (order['payments'] as List).length > 1)
-                      pw.Column(
-                          crossAxisAlignment: pw.CrossAxisAlignment.start,
-                          children: [
-                            pw.Text("PAYMENT SUMMARY",
-                                style: fontBold.copyWith(fontSize: 10)),
-                            pw.Divider(
-                                thickness: 0.5, color: PdfColors.grey400),
-                            ...(order['payments'] as List).map((p) {
-                              final method =
-                                  p['method'].toString().toUpperCase();
-                              final label = p['label']?.toString() ?? '';
-                              final amount =
-                                  (p['appliedAmount'] as num?)?.toDouble() ??
-                                      0.0;
-
-                              return pw.Padding(
-                                  padding: const pw.EdgeInsets.symmetric(
-                                      vertical: 1),
-                                  child: pw.Row(
-                                      mainAxisAlignment:
-                                          pw.MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        pw.Text(
-                                            label.isNotEmpty
-                                                ? "$label ($method)"
-                                                : method,
-                                            style:
-                                                fontReg.copyWith(fontSize: 8)),
-                                        pw.Text(amount.toStringAsFixed(2),
-                                            style:
-                                                fontReg.copyWith(fontSize: 8)),
-                                      ]));
-                            }),
-                            pw.SizedBox(height: 10),
-                          ]),
-
-                    // --- TOTALS ---
-                    pw.Row(
-                        mainAxisAlignment: pw.MainAxisAlignment.end,
-                        children: [
-                          pw.Container(
-                              width: 150,
-                              child: pw.Column(children: [
-                                // Total Items Count
-                                pw.Row(
-                                    mainAxisAlignment:
-                                        pw.MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      pw.Text("Total Items",
-                                          style: fontReg.copyWith(
-                                              fontSize: 8,
-                                              color: PdfColors.grey700)),
-                                      pw.Text("$totalItemCount",
-                                          style: fontReg.copyWith(
-                                              fontSize: 8,
-                                              color: PdfColors.grey700)),
-                                    ]),
-                                pw.SizedBox(height: 4),
-
-                                // If we have item level savings, show the breakdown
-                                if (itemLevelSavings > 0.1) ...[
-                                  // Show Original Price as Subtotal
-                                  bilingualRow("Subtotal", "المجموع",
-                                      totalOriginalPrice.toStringAsFixed(2)),
-
-                                  pw.SizedBox(height: 2),
-                                  bilingualRow("Item Discounts", "خصم الأصناف",
-                                      "- ${itemLevelSavings.toStringAsFixed(2)}"),
-                                ] else ...[
-                                  // Standard Subtotal
-                                  bilingualRow("Subtotal", "المجموع",
-                                      subtotal.toStringAsFixed(2)),
-                                ],
-
-                                // Show coupon code if applied
-                                if (couponCode.isNotEmpty) ...[
-                                  pw.SizedBox(height: 2),
-                                  pw.Container(
-                                    padding: const pw.EdgeInsets.symmetric(
-                                        horizontal: 4, vertical: 2),
-                                    decoration: pw.BoxDecoration(
-                                      border: pw.Border.all(
-                                          color: PdfColors.green700,
-                                          width: 0.5),
-                                      borderRadius: pw.BorderRadius.circular(3),
-                                    ),
-                                    child: pw.Row(
-                                      mainAxisAlignment:
-                                          pw.MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        pw.Text(
-                                            "Coupon: ${couponCode.toUpperCase()}",
-                                            style: fontSmall.copyWith(
-                                                fontWeight: pw.FontWeight.bold,
-                                                color: PdfColors.green800)),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-
-                                // Show Coupon/Extra discount if available
-                                if (discount > 0) ...[
-                                  pw.SizedBox(height: 2),
-                                  bilingualRow("Coupon Discount", "خصم الكوبون",
-                                      "- ${discount.toStringAsFixed(2)}"),
-                                ],
-
-                                if (deliveryCharge > 0)
-                                  bilingualRow("Delivery", "التوصيل",
-                                      deliveryCharge.toStringAsFixed(2)),
-
-                                pw.Divider(thickness: 1),
-
-                                pw.Row(
-                                    mainAxisAlignment:
-                                        pw.MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      pw.Text("TOTAL",
-                                          style:
-                                              fontBold.copyWith(fontSize: 14)),
-                                      pw.Text(
-                                          "${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}",
-                                          style:
-                                              fontBold.copyWith(fontSize: 14)),
-                                    ]),
-                                if (arabicFont != null)
-                                  pw.Align(
-                                    alignment: pw.Alignment.centerRight,
-                                    child: pw.Text("المجموع الكلي",
-                                        style: fontArBold,
-                                        textDirection: pw.TextDirection.rtl),
-                                  ),
-                              ]))
-                        ]),
-
-                    pw.SizedBox(height: 15),
-
-                    // --- FOOTER & QR ---
-                    pw.Row(
-                        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: pw.CrossAxisAlignment.center,
-                        children: [
-                          pw.Container(
-                            height: 40,
-                            width: 40,
-                            child: pw.BarcodeWidget(
-                              barcode: pw.Barcode.qrCode(),
-                              data: qrData,
-                              drawText: false,
-                            ),
-                          ),
-                          pw.Expanded(
-                              child: pw.Column(
-                                  crossAxisAlignment: pw.CrossAxisAlignment.end,
-                                  children: [
-                                pw.Text("Thank you for dining with us!",
-                                    style: fontBold),
-                                if (arabicFont != null)
-                                  pw.Text("شكرا لزيارتكم!",
-                                      style: fontArBold,
-                                      textDirection: pw.TextDirection.rtl),
-                                pw.SizedBox(height: 2),
-                                pw.Text("www.mitran-restaurant.com",
-                                    style: fontReg.copyWith(
-                                        fontSize: 7, color: PdfColors.grey600)),
-                              ]))
-                        ]),
-                  ]);
-            }));
-
-        return pdf.save();
-      });
+          return pdf.save();
+        },
+      );
     } catch (e, st) {
-      debugPrint("Error printing: $e $st");
+      debugPrint('Error printing receipt: $e $st');
       if (context.mounted) {
-        showAppErrorDialog(context, Exception("Print Error: $e"));
+        showAppErrorDialog(context, Exception('Print Error: $e'));
       }
     }
+  }
+
+  static _ReceiptData _buildReceiptData({
+    required Map<String, dynamic> order,
+    required String orderId,
+    required Map<String, dynamic>? branchData,
+  }) {
+    final branchId = _receiptBranchId(order);
+    final branchAddress = _branchAddress(branchData, order);
+    final branch = _ReceiptBranchInfo(
+      id: branchId,
+      name: _firstNonEmpty([
+        branchData?['name'],
+        branchData?['branchName'],
+        order['branchName'],
+        branchId,
+      ], fallback: 'Restaurant'),
+      nameAr: _firstNonEmpty([branchData?['name_ar'], branchData?['nameAr']]),
+      brand:
+          _firstNonEmpty([branchData?['brand'], branchData?['businessName']]),
+      phone: _firstNonEmpty([branchData?['phone'], branchData?['mobile']]),
+      email: _firstNonEmpty([branchData?['email']]),
+      address: branchAddress,
+      currency: _firstNonEmpty([
+        branchData?['currency'],
+        order['currency'],
+        AppConstants.currencySymbol.trim(),
+      ], fallback: 'QAR'),
+    );
+
+    final orderDate = _dateFromValue(_firstNonEmptyValue([
+      order['timestamp'],
+      order['createdAt'],
+      order['orderTime'],
+      order['paidAt'],
+    ]));
+    final restaurantDate =
+        orderDate != null ? TimeUtils.getRestaurantTime(orderDate) : null;
+    final items = _receiptItems(order);
+    final payments = _receiptPayments(order);
+    final subtotal = _firstPositiveDouble([
+      order['subtotal'],
+      order['subTotal'],
+      order['itemsSubtotal'],
+      items.fold<double>(0, (running, item) => running + item.lineTotal),
+    ]);
+    final discount = _firstPositiveDouble([
+      order['discountAmount'],
+      order['discount'],
+      order['couponDiscount'],
+      order['promoDiscount'],
+    ]);
+    final deliveryCharge = _firstPositiveDouble([
+      order['riderPaymentAmount'],
+      order['deliveryCharge'],
+      order['deliveryFee'],
+      order['delivery'],
+    ]);
+    final serviceCharge = _firstPositiveDouble([
+      order['serviceCharge'],
+      order['serviceFee'],
+    ]);
+    final totalAmount = _firstPositiveDouble([
+      order['totalAmount'],
+      order['grandTotal'],
+      order['netAmount'],
+      order['total'],
+      subtotal - discount + deliveryCharge + serviceCharge,
+    ]);
+    final amountPaid = _firstPositiveDouble([
+      order['amountPaid'],
+      order['paymentAppliedAmount'],
+      order['paymentAmount'],
+      payments.fold<double>(0, (running, payment) => running + payment.amount),
+    ]);
+    final balanceDue = _firstPositiveDouble([
+      order['balanceDue'],
+      totalAmount > amountPaid ? totalAmount - amountPaid : 0,
+    ]);
+
+    final customer = _safeMap(order['customer']);
+    final orderType = _prettyText(_firstNonEmpty([
+      order['Order_type'],
+      order['orderType'],
+      order['type'],
+    ], fallback: 'order'));
+    final orderSource = _prettyText(_firstNonEmpty([
+      order['order_source'],
+      order['Order_source'],
+      order['orderSource'],
+      order['source'],
+      order['platform'],
+    ], fallback: 'pos'));
+    final paymentMethod = _prettyText(_firstNonEmpty([
+      order['paymentMethod'],
+      _safeMap(order['payment'])['method'],
+      payments.isNotEmpty ? payments.map((p) => p.method).join(', ') : null,
+    ], fallback: 'not recorded'));
+    final orderNumber =
+        OrderNumberHelper.getDisplayNumber(order, orderId: orderId)
+            .replaceAll('#', '')
+            .trim();
+    final receiptOrderNumber = orderNumber.isEmpty ? orderId : orderNumber;
+    final totalItemCount = items.fold<double>(
+      0,
+      (running, item) => running + (item.isVoided ? 0 : item.quantity),
+    );
+    final itemSavings = items.fold<double>(
+      0,
+      (running, item) =>
+          running +
+          (item.originalLineTotal - item.lineTotal)
+              .clamp(0, double.infinity)
+              .toDouble(),
+    );
+
+    return _ReceiptData(
+      orderId: orderId,
+      shortOrderId: orderId.length > 8 ? orderId.substring(0, 8) : orderId,
+      orderNumber: receiptOrderNumber,
+      branch: branch,
+      dateText: restaurantDate == null
+          ? 'N/A'
+          : DateFormat('dd/MM/yyyy').format(restaurantDate),
+      timeText: restaurantDate == null
+          ? 'N/A'
+          : DateFormat('hh:mm a').format(restaurantDate),
+      orderType: orderType,
+      orderSource: orderSource,
+      orderStatus: _prettyText(_firstNonEmpty([
+        order['status'],
+        order['orderStatus'],
+      ], fallback: 'unknown')),
+      paymentStatus: _prettyText(_firstNonEmpty([
+        order['paymentStatus'],
+        _safeMap(order['payment'])['status'],
+        order['isPaid'] == true ? 'paid' : null,
+      ], fallback: amountPaid > 0 ? 'paid' : 'unpaid')),
+      paymentMethod: paymentMethod,
+      createdBy: _cleanUserLabel(_firstNonEmpty([
+        order['createdByName'],
+        order['cashierName'],
+        order['serverName'],
+        order['createdBy'],
+        order['acceptedBy'],
+      ])),
+      registerSessionId: _firstNonEmpty([
+        order['registerSessionId'],
+        order['registerId'],
+        order['shiftId'],
+      ]),
+      customerName: _firstNonEmpty([
+        order['customerName'],
+        customer['name'],
+        order['name'],
+      ]),
+      customerPhone: _firstNonEmpty([
+        order['customerPhone'],
+        customer['phone'],
+        customer['mobile_number'],
+        order['phone'],
+      ]),
+      customerEmail: _firstNonEmpty([
+        order['customerEmail'],
+        customer['email'],
+        order['email'],
+      ]),
+      deliveryAddress:
+          OrderAddressFormatter.fromOrder(order, emptyFallback: ''),
+      tableName: _firstNonEmpty([
+        order['tableName'],
+        order['tableNumber'],
+        order['tableId'],
+      ]),
+      guestCount: _firstNonEmpty([
+        order['guestCount'],
+        order['numberOfGuests'],
+        order['partySize'],
+      ]),
+      carPlateNumber: _firstNonEmpty([
+        order['carPlateNumber'],
+        order['carPlate'],
+        order['vehicleNumber'],
+      ]),
+      aggregatorName: _firstNonEmpty([
+        order['aggregatorName'],
+        order['aggregatorSource'],
+        order['platform'],
+      ]),
+      aggregatorExternalOrderId: _firstNonEmpty([
+        order['aggregatorExternalOrderId'],
+        order['externalOrderId'],
+        _safeMap(order['externalDelivery'])['externalOrderId'],
+      ]),
+      aggregatorRiderMode: _prettyText(_firstNonEmpty([
+        order['aggregatorRiderMode'],
+        order['deliveryHandledBy'],
+        order['fulfillmentMode'],
+      ])),
+      notes: _firstNonEmpty([order['notes'], order['customerNote']]),
+      specialInstructions: _firstNonEmpty([
+        order['specialInstructions'],
+        order['instructions'],
+        order['deliveryInstructions'],
+      ]),
+      subtotal: subtotal,
+      discountAmount: discount,
+      deliveryCharge: deliveryCharge,
+      serviceCharge: serviceCharge,
+      totalAmount: totalAmount,
+      amountPaid: amountPaid,
+      balanceDue: balanceDue,
+      changeDue:
+          _firstPositiveDouble([order['paymentChange'], order['changeDue']]),
+      couponCode: _firstNonEmpty([order['couponCode'], order['promoCode']]),
+      itemSavings: itemSavings,
+      totalItemCount: totalItemCount,
+      items: items,
+      payments: payments,
+      itemAssignments: _receiptItemAssignments(order),
+      currency: branch.currency.trim().isEmpty ? 'QAR' : branch.currency.trim(),
+      qrPayload: [
+        'Order: $receiptOrderNumber',
+        'OrderId: $orderId',
+        if (branchId.isNotEmpty) 'Branch: $branchId',
+        'Amount: ${totalAmount.toStringAsFixed(2)}',
+      ].join('\n'),
+    );
+  }
+
+  static String _receiptBranchId(Map<String, dynamic> order) {
+    final branchIds = _stringList(order['branchIds']);
+    if (branchIds.isNotEmpty) return branchIds.first;
+    return _firstNonEmpty([
+      order['branchId'],
+      order['branch_id'],
+      order['branch'],
+    ]);
+  }
+
+  static String _branchAddress(
+      Map<String, dynamic>? branchData, Map<String, dynamic> order) {
+    if (branchData == null) {
+      return _firstNonEmpty([order['branchAddress']], fallback: 'Doha, Qatar');
+    }
+    final address = _safeMap(branchData['address']);
+    return _firstNonEmpty([
+      address['formatted'],
+      branchData['addressText'],
+      branchData['addressLine'],
+      address['addressLine'],
+      _joinNonEmpty([
+        address['street'],
+        address['city'],
+        address['country'],
+      ]),
+      _joinNonEmpty([
+        branchData['street'],
+        branchData['city'],
+        branchData['country'],
+      ]),
+    ], fallback: 'Doha, Qatar');
+  }
+
+  static List<_ReceiptItem> _receiptItems(Map<String, dynamic> order) {
+    final rawItems = [
+      ..._safeList(order['items']).map((item) => (item, false)),
+      ..._safeList(order['orderItems'])
+          .where((item) => _safeList(order['items']).isEmpty)
+          .map((item) => (item, false)),
+      ..._safeList(order['cancelledItems']).map((item) => (item, true)),
+      ..._safeList(order['voidedItems']).map((item) => (item, true)),
+    ];
+    final items = <_ReceiptItem>[];
+    for (final entry in rawItems) {
+      final map = _safeMap(entry.$1);
+      if (map.isEmpty) continue;
+      final forcedVoided = entry.$2;
+      final quantity = _firstPositiveDouble([
+        map['quantity'],
+        map['qty'],
+        map['count'],
+        1,
+      ]);
+      final unitPrice = _firstPositiveDouble([
+        map['price'],
+        map['unitPrice'],
+        map['amount'],
+        map['rate'],
+      ]);
+      final lineTotal = _firstPositiveDouble([
+        map['total'],
+        map['lineTotal'],
+        map['totalPrice'],
+        map['amountTotal'],
+        unitPrice * quantity,
+      ]);
+      final originalUnitPrice = _firstPositiveDouble([
+        map['originalPrice'],
+        map['originalUnitPrice'],
+        map['listPrice'],
+        unitPrice,
+      ]);
+      final status =
+          _firstNonEmpty([map['status'], map['itemStatus']]).toLowerCase();
+      final isVoided = forcedVoided ||
+          map['isCancelled'] == true ||
+          map['isVoided'] == true ||
+          status.contains('cancel') ||
+          status.contains('void');
+      items.add(_ReceiptItem(
+        name: _firstNonEmpty([map['name'], map['itemName']], fallback: 'Item'),
+        nameAr:
+            _firstNonEmpty([map['name_ar'], map['nameAr'], map['arabicName']]),
+        quantity: quantity,
+        unitPrice: unitPrice,
+        originalUnitPrice:
+            originalUnitPrice > unitPrice ? originalUnitPrice : unitPrice,
+        lineTotal: isVoided ? 0 : lineTotal,
+        originalLineTotal: originalUnitPrice > unitPrice
+            ? originalUnitPrice * quantity
+            : lineTotal,
+        addons: _receiptAddonLines(map),
+        notes: _firstNonEmpty([map['notes'], map['specialInstructions']]),
+        isVoided: isVoided,
+      ));
+    }
+    return items;
+  }
+
+  static List<String> _receiptAddonLines(Map<String, dynamic> item) {
+    final lines = <String>[];
+    for (final source in [
+      item['addons'],
+      item['addOns'],
+      item['modifiers'],
+      item['extras'],
+    ]) {
+      for (final raw in _safeList(source)) {
+        if (raw is String) {
+          if (raw.trim().isNotEmpty) lines.add('+ ${raw.trim()}');
+          continue;
+        }
+        final map = _safeMap(raw);
+        if (map.isEmpty) continue;
+        final name =
+            _firstNonEmpty([map['name'], map['title'], map['itemName']]);
+        if (name.isEmpty) continue;
+        final qty = _firstPositiveDouble([map['quantity'], map['qty'], 1]);
+        final price = _firstPositiveDouble(
+            [map['price'], map['amount'], map['unitPrice']]);
+        final qtyText = qty > 1 ? ' x${_formatQty(qty)}' : '';
+        final priceText = price > 0
+            ? ' (${AppConstants.currencySymbol.trim()} ${price.toStringAsFixed(2)})'
+            : '';
+        lines.add('+ $name$qtyText$priceText');
+      }
+    }
+    return lines;
+  }
+
+  static List<_ReceiptPayment> _receiptPayments(Map<String, dynamic> order) {
+    final payments = <_ReceiptPayment>[];
+    for (final raw in _safeList(order['payments'])) {
+      final map = _safeMap(raw);
+      if (map.isEmpty) continue;
+      final amount = _firstPositiveDouble([
+        map['appliedAmount'],
+        map['amount'],
+        map['paidAmount'],
+        map['paymentAmount'],
+      ]);
+      payments.add(_ReceiptPayment(
+        method: _prettyText(_firstNonEmpty([
+          map['method'],
+          map['paymentMethod'],
+          map['mode'],
+        ], fallback: 'payment')),
+        label:
+            _firstNonEmpty([map['label'], map['payerName'], map['guestName']]),
+        amount: amount,
+      ));
+    }
+    if (payments.isEmpty) {
+      final amount = _firstPositiveDouble([
+        order['paymentAppliedAmount'],
+        order['paymentAmount'],
+        order['amountPaid'],
+      ]);
+      final method = _firstNonEmpty([
+        order['paymentMethod'],
+        _safeMap(order['payment'])['method'],
+      ]);
+      if (amount > 0 || method.isNotEmpty) {
+        payments.add(_ReceiptPayment(
+          method: _prettyText(method.isEmpty ? 'payment' : method),
+          label: '',
+          amount: amount,
+        ));
+      }
+    }
+    return payments;
+  }
+
+  static Map<String, _ReceiptSplitAssignment> _receiptItemAssignments(
+      Map<String, dynamic> order) {
+    final raw = _safeMap(order['itemAssignments']);
+    final result = <String, _ReceiptSplitAssignment>{};
+    raw.forEach((key, value) {
+      final lines = <_ReceiptSplitLine>[];
+      double total = 0;
+      for (final rawLine in _safeList(value)) {
+        final map = _safeMap(rawLine);
+        if (map.isEmpty) continue;
+        final amount = _firstPositiveDouble(
+            [map['amount'], map['total'], map['lineTotal']]);
+        total += amount;
+        final qty = _firstPositiveDouble([map['qty'], map['quantity'], 1]);
+        final name =
+            _firstNonEmpty([map['name'], map['itemName']], fallback: 'Item');
+        final sharedBy = _firstNonEmpty([map['sharedBy']]);
+        lines.add(_ReceiptSplitLine(
+          label:
+              '${_formatQty(qty)}x $name${sharedBy.isEmpty ? '' : ' (shared ÷$sharedBy)'}',
+          amount: amount,
+        ));
+      }
+      if (lines.isNotEmpty) {
+        result[key.toString()] =
+            _ReceiptSplitAssignment(lines: lines, total: total);
+      }
+    });
+    return result;
+  }
+
+  static String _firstNonEmpty(Iterable<dynamic> values,
+      {String fallback = ''}) {
+    for (final raw in values) {
+      final value = raw?.toString().trim() ?? '';
+      if (value.isNotEmpty && value.toLowerCase() != 'null') return value;
+    }
+    return fallback;
+  }
+
+  static dynamic _firstNonEmptyValue(Iterable<dynamic> values) {
+    for (final raw in values) {
+      if (raw == null) continue;
+      final value = raw.toString().trim();
+      if (value.isNotEmpty && value.toLowerCase() != 'null') return raw;
+    }
+    return null;
+  }
+
+  static double _firstPositiveDouble(Iterable<dynamic> values) {
+    for (final raw in values) {
+      final value = _safeDouble(raw);
+      if (value > 0) return value;
+    }
+    return 0;
+  }
+
+  static double _safeDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString().trim() ?? '') ?? 0;
+  }
+
+  static Map<String, dynamic> _safeMap(dynamic value) {
+    if (value is Map<String, dynamic>) return Map<String, dynamic>.from(value);
+    if (value is Map) {
+      return value.map((key, item) => MapEntry(key.toString(), item));
+    }
+    return <String, dynamic>{};
+  }
+
+  static List<dynamic> _safeList(dynamic value) {
+    if (value is List) return value;
+    if (value is Iterable) return value.toList();
+    return const [];
+  }
+
+  static List<String> _stringList(dynamic value) {
+    return _safeList(value)
+        .map((item) => item?.toString().trim() ?? '')
+        .where((item) => item.isNotEmpty && item.toLowerCase() != 'null')
+        .toSet()
+        .toList();
+  }
+
+  static DateTime? _dateFromValue(dynamic value) {
+    if (value == null) return null;
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) {
+      return DateTime.fromMillisecondsSinceEpoch(value);
+    }
+    if (value is num) {
+      return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+    }
+    return DateTime.tryParse(value.toString());
+  }
+
+  static String _prettyText(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ')
+        .split(RegExp(r'\s+'))
+        .map((part) => part.isEmpty
+            ? part
+            : '${part[0].toUpperCase()}${part.substring(1).toLowerCase()}')
+        .join(' ');
+  }
+
+  static String _cleanUserLabel(String value) {
+    final trimmed = value.trim();
+    if (trimmed.contains('@')) return trimmed.split('@').first;
+    return trimmed;
+  }
+
+  static String _joinNonEmpty(Iterable<dynamic> values) {
+    final seen = <String>{};
+    final parts = <String>[];
+    for (final raw in values) {
+      final value = raw?.toString().trim() ?? '';
+      if (value.isEmpty || value.toLowerCase() == 'null') continue;
+      if (seen.add(value.toLowerCase())) parts.add(value);
+    }
+    return parts.join(', ');
+  }
+
+  static String _formatQty(double value) {
+    if ((value - value.roundToDouble()).abs() < 0.001) {
+      return value.round().toString();
+    }
+    return value
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+  }
+
+  static String _safeFilePart(String value) {
+    final cleaned = value
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
+    return cleaned.isEmpty ? 'order' : cleaned;
+  }
+
+  static bool _containsArabic(String value) {
+    return RegExp(r'[\u0600-\u06FF]').hasMatch(value);
   }
 
   /// Print Kitchen Order Ticket (KOT)
@@ -894,7 +1250,6 @@ class PrintingService {
         ];
 
         final items = combinedItems.map((m) {
-          final bool isAddOn = m['isAddOn'] == true;
           final bool isCancelled = m['isCancelled'] == true;
           final String baseName = (m['name'] ?? 'Item').toString();
           final String baseNameAr =
@@ -948,9 +1303,6 @@ class PrintingService {
             ? pw.TextStyle(
                 font: arabicFont, fontSize: 14, fontWeight: pw.FontWeight.bold)
             : fontLarge;
-        final pw.TextStyle fontArMed = arabicFont != null
-            ? pw.TextStyle(font: arabicFont, fontSize: 12)
-            : fontMed;
         final pw.TextStyle fontArMedBold = arabicFont != null
             ? pw.TextStyle(
                 font: arabicFont, fontSize: 12, fontWeight: pw.FontWeight.bold)
@@ -1105,7 +1457,7 @@ class PrintingService {
                     pw.SizedBox(height: 12),
                     pw.Center(
                         child: pw.Text(
-                            'Total Items: ${items.fold<int>(0, (sum, i) => sum + (i['qty'] as int))}',
+                            'Total Items: ${items.fold<int>(0, (total, i) => total + (i['qty'] as int))}',
                             style: fontSmall)),
                   ]);
             }));
@@ -1484,7 +1836,7 @@ class PrintingService {
                         pw.SizedBox(height: 12),
                         pw.Center(
                             child: pw.Text(
-                                'Total Items: ${order.lineItems.fold<int>(0, (sum, i) => sum + i.quantity)}',
+                                'Total Items: ${order.lineItems.fold<int>(0, (total, i) => total + i.quantity)}',
                                 style: fontSmall)),
                       ]);
                 }));
@@ -1570,4 +1922,172 @@ class PrintingService {
       }
     }
   }
+}
+
+class _ReceiptBranchInfo {
+  final String id;
+  final String name;
+  final String nameAr;
+  final String brand;
+  final String phone;
+  final String email;
+  final String address;
+  final String currency;
+
+  const _ReceiptBranchInfo({
+    required this.id,
+    required this.name,
+    required this.nameAr,
+    required this.brand,
+    required this.phone,
+    required this.email,
+    required this.address,
+    required this.currency,
+  });
+}
+
+class _ReceiptItem {
+  final String name;
+  final String nameAr;
+  final double quantity;
+  final double unitPrice;
+  final double originalUnitPrice;
+  final double lineTotal;
+  final double originalLineTotal;
+  final List<String> addons;
+  final String notes;
+  final bool isVoided;
+
+  const _ReceiptItem({
+    required this.name,
+    required this.nameAr,
+    required this.quantity,
+    required this.unitPrice,
+    required this.originalUnitPrice,
+    required this.lineTotal,
+    required this.originalLineTotal,
+    required this.addons,
+    required this.notes,
+    required this.isVoided,
+  });
+}
+
+class _ReceiptPayment {
+  final String method;
+  final String label;
+  final double amount;
+
+  const _ReceiptPayment({
+    required this.method,
+    required this.label,
+    required this.amount,
+  });
+}
+
+class _ReceiptSplitLine {
+  final String label;
+  final double amount;
+
+  const _ReceiptSplitLine({
+    required this.label,
+    required this.amount,
+  });
+}
+
+class _ReceiptSplitAssignment {
+  final List<_ReceiptSplitLine> lines;
+  final double total;
+
+  const _ReceiptSplitAssignment({
+    required this.lines,
+    required this.total,
+  });
+}
+
+class _ReceiptData {
+  final String orderId;
+  final String shortOrderId;
+  final String orderNumber;
+  final _ReceiptBranchInfo branch;
+  final String dateText;
+  final String timeText;
+  final String orderType;
+  final String orderSource;
+  final String orderStatus;
+  final String paymentStatus;
+  final String paymentMethod;
+  final String createdBy;
+  final String registerSessionId;
+  final String customerName;
+  final String customerPhone;
+  final String customerEmail;
+  final String deliveryAddress;
+  final String tableName;
+  final String guestCount;
+  final String carPlateNumber;
+  final String aggregatorName;
+  final String aggregatorExternalOrderId;
+  final String aggregatorRiderMode;
+  final String notes;
+  final String specialInstructions;
+  final double subtotal;
+  final double discountAmount;
+  final double deliveryCharge;
+  final double serviceCharge;
+  final double totalAmount;
+  final double amountPaid;
+  final double balanceDue;
+  final double changeDue;
+  final String couponCode;
+  final double itemSavings;
+  final double totalItemCount;
+  final List<_ReceiptItem> items;
+  final List<_ReceiptPayment> payments;
+  final Map<String, _ReceiptSplitAssignment> itemAssignments;
+  final String currency;
+  final String qrPayload;
+
+  const _ReceiptData({
+    required this.orderId,
+    required this.shortOrderId,
+    required this.orderNumber,
+    required this.branch,
+    required this.dateText,
+    required this.timeText,
+    required this.orderType,
+    required this.orderSource,
+    required this.orderStatus,
+    required this.paymentStatus,
+    required this.paymentMethod,
+    required this.createdBy,
+    required this.registerSessionId,
+    required this.customerName,
+    required this.customerPhone,
+    required this.customerEmail,
+    required this.deliveryAddress,
+    required this.tableName,
+    required this.guestCount,
+    required this.carPlateNumber,
+    required this.aggregatorName,
+    required this.aggregatorExternalOrderId,
+    required this.aggregatorRiderMode,
+    required this.notes,
+    required this.specialInstructions,
+    required this.subtotal,
+    required this.discountAmount,
+    required this.deliveryCharge,
+    required this.serviceCharge,
+    required this.totalAmount,
+    required this.amountPaid,
+    required this.balanceDue,
+    required this.changeDue,
+    required this.couponCode,
+    required this.itemSavings,
+    required this.totalItemCount,
+    required this.items,
+    required this.payments,
+    required this.itemAssignments,
+    required this.currency,
+    required this.qrPayload,
+  });
 }

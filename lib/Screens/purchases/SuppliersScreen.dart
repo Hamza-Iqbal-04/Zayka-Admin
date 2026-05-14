@@ -11,6 +11,7 @@ import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import 'components/supplier_card.dart';
 import 'components/supplier_form_sheet.dart';
+import 'components/supplier_price_list_panel.dart';
 import 'components/supplier_purchase_orders_list.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
@@ -20,9 +21,11 @@ class SuppliersScreen extends StatefulWidget {
   const SuppliersScreen({
     super.key,
     this.initialSearchQuery = '',
+    this.initialExpandedSupplierId,
   });
 
   final String initialSearchQuery;
+  final String? initialExpandedSupplierId;
 
   @override
   State<SuppliersScreen> createState() => _SuppliersScreenState();
@@ -60,6 +63,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   @override
   void initState() {
     super.initState();
+    _expandedSupplierId = widget.initialExpandedSupplierId;
     final initialQuery = widget.initialSearchQuery.trim();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (initialQuery.isNotEmpty && mounted) {
@@ -698,6 +702,14 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                   ),
                   const SizedBox(width: 12),
                   Tooltip(
+                    message: 'Price list',
+                    child: IconButton(
+                      onPressed: () => _toggleExpandedSupplier(supplier.id),
+                      icon: const Icon(Icons.price_check_rounded),
+                      color: isExpanded ? colors.primary : colors.textSecondary,
+                    ),
+                  ),
+                  Tooltip(
                     message: 'Edit supplier',
                     child: IconButton(
                       onPressed: () =>
@@ -804,6 +816,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           builder: (context, constraints) {
             final details = _buildSupplierDetailsPanel(supplier, ingredients);
             final history = _buildSupplierHistoryPanel(supplier, branchIds);
+            final priceList = SupplierPriceListPanel(
+              supplier: supplier,
+              branchIds: branchIds,
+              ingredients: _ingredientsById.values.toList(),
+            );
 
             if (constraints.maxWidth < 920) {
               return Column(
@@ -811,17 +828,25 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                 children: [
                   details,
                   const SizedBox(height: 16),
+                  priceList,
+                  const SizedBox(height: 16),
                   history,
                 ],
               );
             }
 
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            return Column(
               children: [
-                Expanded(flex: 5, child: details),
-                const SizedBox(width: 16),
-                Expanded(flex: 6, child: history),
+                priceList,
+                const SizedBox(height: 16),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 5, child: details),
+                    const SizedBox(width: 16),
+                    Expanded(flex: 6, child: history),
+                  ],
+                ),
               ],
             );
           },
@@ -877,7 +902,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             _detailTile(
               icon: Icons.star_outline,
               label: 'Rating',
-              value: supplier.rating > 0 ? '${supplier.rating}/5' : 'Not rated',
+              value: supplier.hasReceiptRatings
+                  ? '${supplier.ratingAvg.toStringAsFixed(1)}/5 (${supplier.ratingCount} receipt${supplier.ratingCount == 1 ? '' : 's'})'
+                  : 'Not rated',
             ),
           ],
         ),

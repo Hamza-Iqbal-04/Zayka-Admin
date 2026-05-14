@@ -154,10 +154,25 @@ class QrTokenService {
     required String staffEmail,
   }) async {
     if (requestId.trim().isEmpty) return;
-    await _firestore.collection('qr_service_requests').doc(requestId).update({
-      'status': 'acknowledged',
-      'acknowledgedAt': FieldValue.serverTimestamp(),
-      'acknowledgedBy': staffEmail,
+    final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
+    final ref = _firestore.collection('qr_service_requests').doc(requestId);
+    await _firestore.runTransaction<void>((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) throw StateError('Request not found.');
+      final data = snap.data() ?? <String, dynamic>{};
+      final status = (data['status'] ?? '').toString();
+      if (status != 'pending') {
+        throw QrRequestAlreadyHandledException(_handledByLabel(data));
+      }
+      tx.update(ref, {
+        'status': 'acknowledged',
+        'acknowledgedAt': FieldValue.serverTimestamp(),
+        'acknowledgedBy': actor,
+        'handledAt': FieldValue.serverTimestamp(),
+        'handledBy': actor,
+        'handledByName': actor,
+        'handledAction': 'acknowledged',
+      });
     });
   }
 
@@ -168,11 +183,26 @@ class QrTokenService {
     String resolution = 'resolved_by_staff',
   }) async {
     if (requestId.trim().isEmpty) return;
-    await _firestore.collection('qr_service_requests').doc(requestId).update({
-      'status': 'resolved',
-      'resolvedAt': FieldValue.serverTimestamp(),
-      'resolvedBy': staffEmail.trim().isEmpty ? 'system' : staffEmail.trim(),
-      'resolution': resolution,
+    final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
+    final ref = _firestore.collection('qr_service_requests').doc(requestId);
+    await _firestore.runTransaction<void>((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) throw StateError('Request not found.');
+      final data = snap.data() ?? <String, dynamic>{};
+      final status = (data['status'] ?? '').toString();
+      if (status != 'pending' && status != 'acknowledged') {
+        throw QrRequestAlreadyHandledException(_handledByLabel(data));
+      }
+      tx.update(ref, {
+        'status': 'resolved',
+        'resolvedAt': FieldValue.serverTimestamp(),
+        'resolvedBy': actor,
+        'resolution': resolution,
+        'handledAt': FieldValue.serverTimestamp(),
+        'handledBy': actor,
+        'handledByName': actor,
+        'handledAction': resolution,
+      });
     });
   }
 
@@ -231,9 +261,25 @@ class QrTokenService {
         'resolvedAt': FieldValue.serverTimestamp(),
         'resolvedBy': actor,
         'resolution': resolution,
+        'handledAt': FieldValue.serverTimestamp(),
+        'handledBy': actor,
+        'handledByName': actor,
+        'handledAction': resolution,
       });
     }
     await batch.commit();
+  }
+
+  String _handledByLabel(Map<String, dynamic> data) {
+    final candidates = [
+      data['handledByName'],
+      data['handledBy'],
+      data['resolvedBy'],
+      data['acknowledgedBy'],
+    ];
+    return candidates
+        .map((value) => value?.toString().trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
   }
 
   void _validateTableScope({
@@ -248,4 +294,13 @@ class QrTokenService {
     if (data is Map) return Map<String, dynamic>.from(data);
     throw StateError('QR function returned an invalid response.');
   }
+}
+
+class QrRequestAlreadyHandledException implements Exception {
+  final String handledBy;
+
+  const QrRequestAlreadyHandledException(this.handledBy);
+
+  @override
+  String toString() => 'Already handled by $handledBy';
 }

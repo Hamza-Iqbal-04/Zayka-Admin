@@ -696,18 +696,14 @@ class MenuItemStockAssessmentService {
               ingredientId: ingredient.id,
               ingredientName: ingredient.name,
               availableStock: hasSpecificBranches
-                  ? ingredient.getStockForBranches(branchIds)
-                  : ingredient.getStock(ingredient.branchIds.isNotEmpty
-                      ? ingredient.branchIds.first
-                      : 'default'),
+                  ? ingredient.getAvailableForBranches(branchIds)
+                  : ingredient.getAvailable(_fallbackBranchId(ingredient)),
               requiredStock: requiredStock,
               unit: ingredient.unit,
               possibleServings: 0,
               minStockThreshold: hasSpecificBranches
                   ? ingredient.getMinThresholdForBranches(branchIds)
-                  : ingredient.getMinThreshold(ingredient.branchIds.isNotEmpty
-                      ? ingredient.branchIds.first
-                      : 'default'),
+                  : ingredient.getMinThreshold(_fallbackBranchId(ingredient)),
               severity: MenuItemStockSeverity.out,
               note:
                   'Unit conversion failed: ${line.unit} cannot be converted to ${ingredient.unit}.',
@@ -723,38 +719,28 @@ class MenuItemStockAssessmentService {
 
       final availableStock = hasSpecificBranches
           ? ingredient.getAvailableForBranches(branchIds)
-          : ingredient.getAvailable(ingredient.branchIds.isNotEmpty
-              ? ingredient.branchIds.first
-              : 'default');
+          : ingredient.getAvailable(_fallbackBranchId(ingredient));
 
       final minThreshold = hasSpecificBranches
           ? ingredient.getMinThresholdForBranches(branchIds)
-          : ingredient.getMinThreshold(ingredient.branchIds.isNotEmpty
-              ? ingredient.branchIds.first
-              : 'default');
+          : ingredient.getMinThreshold(_fallbackBranchId(ingredient));
 
       final possibleServings = (availableStock / requiredStock).floor();
       MenuItemStockSeverity severity = MenuItemStockSeverity.ok;
 
       final isOut = hasSpecificBranches
           ? ingredient.isOutOfStockForBranches(branchIds)
-          : ingredient.isOutOfStock(ingredient.branchIds.isNotEmpty
-              ? ingredient.branchIds.first
-              : 'default');
+          : ingredient.isOutOfStock(_fallbackBranchId(ingredient));
 
       final isLow = hasSpecificBranches
           ? ingredient.isLowStockForBranches(branchIds)
-          : ingredient.isLowStock(ingredient.branchIds.isNotEmpty
-              ? ingredient.branchIds.first
-              : 'default');
+          : ingredient.isLowStock(_fallbackBranchId(ingredient));
 
       if (isOut || possibleServings <= 0) {
         severity = MenuItemStockSeverity.out;
         final reserved = hasSpecificBranches
             ? ingredient.getReservedForBranches(branchIds)
-            : ingredient.getReserved(ingredient.branchIds.isNotEmpty
-                ? ingredient.branchIds.first
-                : 'default');
+            : ingredient.getReserved(_fallbackBranchId(ingredient));
         note = reserved > 0
             ? 'Insufficient available stock ($availableStock ${ingredient.unit} remaining after bulk order reservations).'
             : 'Required stock is not available.';
@@ -881,6 +867,16 @@ class MenuItemStockAssessmentService {
       case MenuItemStockSeverity.ok:
         return 2;
     }
+  }
+
+  String _fallbackBranchId(IngredientModel ingredient) {
+    if (ingredient.branchIds.isNotEmpty) return ingredient.branchIds.first;
+    if (ingredient.branchStocks.isNotEmpty)
+      return ingredient.branchStocks.keys.first;
+    if (ingredient.branchMinThresholds.isNotEmpty) {
+      return ingredient.branchMinThresholds.keys.first;
+    }
+    return '';
   }
 }
 

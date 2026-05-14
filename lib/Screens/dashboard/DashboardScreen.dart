@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../../Widgets/OrderService.dart'; // ✅ Added for atomic updates
+import '../../Widgets/Permissions.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/RiderAssignment.dart'; // ✅ Added for transaction-based assignment
 import '../../Widgets/PrintingService.dart';
@@ -25,7 +26,7 @@ import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 
 class DashboardScreen extends StatefulWidget {
-  final Function(int) onTabChange;
+  final AppTabNavigator onTabChange;
 
   const DashboardScreen({super.key, required this.onTabChange});
 
@@ -288,15 +289,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _navigateToOrders(BuildContext context) {
-    widget.onTabChange(2);
+    widget.onTabChange(AppTab.orders, rememberDashboardReturn: true);
   }
 
   void _navigateToRiders(BuildContext context) {
-    widget.onTabChange(4); // Changed from 3 to 4 to target Riders tab
+    widget.onTabChange(AppTab.riders, rememberDashboardReturn: true);
   }
 
   void _navigateToMenuManagement(BuildContext context) {
-    widget.onTabChange(1);
+    widget.onTabChange(AppTab.inventory, rememberDashboardReturn: true);
   }
 
   Widget _buildStatCardWrapper({

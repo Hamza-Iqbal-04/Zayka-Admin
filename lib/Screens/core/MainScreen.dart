@@ -25,7 +25,10 @@ import '../../Widgets/ai/ask_qore_chat_sheet.dart';
 import '../expenses/ExpensesScreen.dart';
 import '../../Widgets/Authorization.dart';
 import '../../Widgets/order_cancellation_request_listener.dart';
+import '../../Widgets/manual_assignment_reminder_listener.dart';
 import '../../Widgets/AppNotificationBell.dart';
+import '../../Widgets/SafeNetworkAvatar.dart';
+import '../../Widgets/profile_editor_dialog.dart';
 import '../inventory/CentralKitchenScreen.dart';
 import '../../services/inventory/ck_alert_service.dart';
 import '../../services/staff/attendance_config_service.dart';
@@ -62,6 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Widget> _screens = [];
   List<BottomNavigationBarItem> _navItems = [];
   Map<AppTab, AppScreen> _allScreens = {};
+  bool _showDashboardReturn = false;
 
   bool _isRestaurantStatusInitialized = false;
   bool _isBuildingNavItems = false;
@@ -91,7 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
     AppTab.orders,
     SidebarSection('Delivery', Icons.two_wheeler,
         [AppTab.riders, AppTab.manualAssignment]),
-    SidebarSection('Kitchen', Icons.soup_kitchen,
+    SidebarSection('Kitchen Display System', Icons.soup_kitchen,
         [AppTab.kitchenDisplay, AppTab.centralKitchen]),
     SidebarSection('Supply Chain', Icons.inventory_2,
         [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
@@ -112,9 +116,67 @@ class _HomeScreenState extends State<HomeScreen> {
   UserScopeService get userScope =>
       Provider.of<UserScopeService>(context, listen: false);
 
-  void _onTabChange(int index) {
+  int _indexForTab(AppTab tab) {
+    final screen = _allScreens[tab]?.screen;
+    if (screen == null) return -1;
+    return _screens.indexOf(screen);
+  }
+
+  void _navigateToTab(
+    AppTab tab, {
+    bool rememberDashboardReturn = false,
+  }) {
+    final index = _indexForTab(tab);
+    if (index < 0) return;
+    context.read<GlobalSearchService>().clearQuery();
     setState(() {
       _currentIndex = index;
+      _showDashboardReturn = rememberDashboardReturn && tab != AppTab.dashboard;
+    });
+  }
+
+  void _selectTabIndex(int index, {bool clearDashboardReturn = true}) {
+    if (index < 0 || index >= _screens.length) return;
+    context.read<GlobalSearchService>().clearQuery();
+    setState(() {
+      _currentIndex = index;
+      if (clearDashboardReturn) _showDashboardReturn = false;
+    });
+  }
+
+  Widget _wrapOperationalListeners(Widget child) {
+    return OrderCancellationRequestListener(
+      child: ManualAssignmentReminderListener(
+        onOpenAssignment: _openManualAssignmentOrder,
+        child: child,
+      ),
+    );
+  }
+
+  Widget _withDashboardReturn(Widget child) {
+    return WillPopScope(
+      onWillPop: () async {
+        if (_showDashboardReturn) {
+          _navigateToTab(AppTab.dashboard);
+          return false;
+        }
+        return true;
+      },
+      child: child,
+    );
+  }
+
+  void _openManualAssignmentOrder(String orderId) {
+    final cleanOrderId = orderId.trim();
+    if (cleanOrderId.isEmpty) return;
+    final index = _indexForTab(AppTab.manualAssignment);
+    if (index < 0) return;
+    final searchService = context.read<GlobalSearchService>();
+    searchService.clearQuery();
+    searchService.selectManualAssignmentOrder(cleanOrderId);
+    setState(() {
+      _currentIndex = index;
+      _showDashboardReturn = false;
     });
   }
 
@@ -184,7 +246,7 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.dashboard: AppScreen(
           tab: AppTab.dashboard,
           permissionKey: Permissions.canViewDashboard,
-          screen: DashboardScreen(onTabChange: _onTabChange),
+          screen: DashboardScreen(onTabChange: _navigateToTab),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.dashboard_outlined),
             activeIcon: Icon(Icons.dashboard),
@@ -268,7 +330,7 @@ class _HomeScreenState extends State<HomeScreen> {
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.kitchen_outlined),
             activeIcon: Icon(Icons.kitchen),
-            label: 'Kitchen',
+            label: 'Kitchen Display System',
           ),
         ),
         AppTab.expenses: AppScreen(
@@ -799,6 +861,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _navItems = allowedScreens.map((s) => s.navItem).toList();
         if (_currentIndex >= _screens.length) {
           _currentIndex = 0;
+          _showDashboardReturn = false;
         }
         _isBuildingNavItems = false;
       });
@@ -838,9 +901,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _showCKAlertPopup(CKAlert alert) {
+  Future<void> _showCKAlertPopup(CKAlert alert) async {
     if (!mounted) return;
     if (_isCKDialogOpen) return;
+
+    try {
+      final expectedStatus =
+          alert.type == CKAlertType.inboundRequest ? 'pending' : 'in_transit';
+      final snap = await FirebaseFirestore.instance
+          .collection('stock_transfers')
+          .doc(alert.transferId)
+          .get();
+      if (!mounted) return;
+      final status = (snap.data()?['status'] ?? '').toString();
+      if (!snap.exists || status != expectedStatus) {
+        context.read<CKAlertService>().dismissAlert(alert.id);
+        return;
+      }
+    } catch (e) {
+      debugPrint('⚠️ CK alert refresh failed: $e');
+      return;
+    }
 
     final ctx = context;
     if (!ctx.mounted) return;
@@ -853,8 +934,7 @@ class _HomeScreenState extends State<HomeScreen> {
         alert: alert,
         onNavigate: () {
           context.read<CKAlertService>().dismissAlert(alert.id);
-          final ckIndex = _screens.indexWhere((s) => s is CentralKitchenScreen);
-          if (ckIndex >= 0) setState(() => _currentIndex = ckIndex);
+          _navigateToTab(AppTab.centralKitchen);
         },
         onDismiss: () {
           context.read<CKAlertService>().dismissAlert(alert.id);
@@ -882,8 +962,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
 
     if (_navItems.isEmpty || _screens.isEmpty) {
-      return const OrderCancellationRequestListener(
-        child: Scaffold(
+      return _wrapOperationalListeners(
+        const Scaffold(
           body: Center(child: CircularProgressIndicator()),
         ),
       );
@@ -891,6 +971,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (_currentIndex >= _screens.length) {
       _currentIndex = 0;
+      _showDashboardReturn = false;
     }
 
     final Widget mainBody = Column(
@@ -915,10 +996,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         _CKAlertBanner(onNavigateToCK: () {
-          final ckIndex = _screens.indexWhere(
-            (s) => s is CentralKitchenScreen,
-          );
-          if (ckIndex >= 0) setState(() => _currentIndex = ckIndex);
+          _navigateToTab(AppTab.centralKitchen);
         }),
         Expanded(
           child: Center(
@@ -933,8 +1011,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final Color cardBg = colors.surface;
       final Color glassBorder = colors.border;
 
-      return OrderCancellationRequestListener(
-        child: Scaffold(
+      return _wrapOperationalListeners(
+        _withDashboardReturn(Scaffold(
           backgroundColor: colors.pageBackground,
           body: Row(
             children: [
@@ -1012,12 +1090,12 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
           ),
-        ),
+        )),
       );
     }
 
-    return OrderCancellationRequestListener(
-      child: Scaffold(
+    return _wrapOperationalListeners(
+      _withDashboardReturn(Scaffold(
         appBar: _buildAppBar(appBarTitle, statusService),
         body: Stack(
           children: [
@@ -1071,8 +1149,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                           return GestureDetector(
                             onTap: () {
-                              context.read<GlobalSearchService>().clearQuery();
-                              setState(() => _currentIndex = index);
+                              _selectTabIndex(index);
                             },
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 250),
@@ -1125,7 +1202,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 
@@ -1428,21 +1505,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _handleAppNotificationNavigation(String routeKey, String entityId) {
     final normalized = routeKey.trim().toLowerCase();
+    if (normalized == 'manual_assignment' ||
+        normalized == 'rider_assignment' ||
+        normalized == 'assignments') {
+      _openManualAssignmentOrder(entityId);
+      return;
+    }
     final targetTab = switch (normalized) {
       'inventory' || 'inventory_menu_items' || 'menu_items' => AppTab.inventory,
       'central_kitchen' || 'stock_transfer' => AppTab.centralKitchen,
       'attendance' || 'hr' => AppTab.attendance,
       'orders' || 'order' => AppTab.orders,
+      'procurement' ||
+      'purchase_orders' ||
+      'purchase_request' =>
+        AppTab.purchases,
       'pos' || 'floor_plan' => AppTab.pos,
       'kds' || 'kitchen_display' => AppTab.kitchenDisplay,
       _ => AppTab.dashboard,
     };
-    final screen = _allScreens[targetTab]?.screen;
-    if (screen == null) return;
-    final index = _screens.indexOf(screen);
-    if (index < 0) return;
-    context.read<GlobalSearchService>().clearQuery();
-    setState(() => _currentIndex = index);
+    _navigateToTab(targetTab);
   }
 
   PreferredSizeWidget _buildAppBar(
@@ -1493,6 +1575,22 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       actions: [
+        if (!isMobile && _showDashboardReturn && appBarTitle != 'Dashboard')
+          TextButton.icon(
+            onPressed: () => _navigateToTab(AppTab.dashboard),
+            icon: Icon(Icons.arrow_back_rounded, color: primary, size: 20),
+            label: Text(
+              'Back to Dashboard',
+              style: TextStyle(
+                color: primary,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+          ),
         if (appBarTitle == 'Dashboard' ||
             appBarTitle == 'Inventory' ||
             appBarTitle == 'Orders' ||
@@ -2206,8 +2304,7 @@ class _HomeScreenState extends State<HomeScreen> {
       color: Colors.transparent,
       child: InkWell(
         onTap: () {
-          context.read<GlobalSearchService>().clearQuery();
-          setState(() => _currentIndex = index);
+          _selectTabIndex(index);
         },
         borderRadius: BorderRadius.circular(16),
         child: AnimatedContainer(
@@ -2401,58 +2498,72 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            child: SizedBox(
-              width: _isSidebarCollapsed ? 80 : 220,
-              child: Row(
-                mainAxisAlignment: _isSidebarCollapsed
-                    ? MainAxisAlignment.center
-                    : MainAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 16,
-                    backgroundColor: isDark
-                        ? colors.surfaceSubtle
-                        : colors.primary.withValues(alpha: 0.1),
-                    child: Icon(
-                      Icons.person,
-                      color: colors.primary,
-                      size: 18,
-                    ),
+          Tooltip(
+            message: 'Edit profile',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => ProfileEditorDialog.show(context),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: _isSidebarCollapsed ? 0 : 10,
+                    vertical: 10,
                   ),
-                  if (!_isSidebarCollapsed) ...[
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            userScope.userEmail.isNotEmpty
-                                ? userScope.userEmail.split('@').first
-                                : userScope.userIdentifier,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                              color: colors.textPrimary,
+                  child: SizedBox(
+                    width: _isSidebarCollapsed ? 80 : 220,
+                    child: Row(
+                      mainAxisAlignment: _isSidebarCollapsed
+                          ? MainAxisAlignment.center
+                          : MainAxisAlignment.start,
+                      children: [
+                        SafeNetworkAvatar(
+                          imageUrl: userScope.profileImageUrl,
+                          radius: 16,
+                          backgroundColor: isDark
+                              ? colors.surfaceSubtle
+                              : colors.primary.withValues(alpha: 0.1),
+                          iconColor: colors.primary,
+                          fallbackText:
+                              _profileInitials(_profileDisplayName(userScope)),
+                        ),
+                        if (!_isSidebarCollapsed) ...[
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _profileDisplayName(userScope),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                    color: colors.textPrimary,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  _sidebarRoleLabel(userScope),
+                                  style: TextStyle(
+                                    color: colors.textMuted,
+                                    fontSize: 11,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
                             ),
-                            overflow: TextOverflow.ellipsis,
                           ),
-                          Text(
-                            userScope.isSuperAdmin
-                                ? 'Super Admin'
-                                : 'Branch Admin',
-                            style: TextStyle(
-                              color: colors.textMuted,
-                              fontSize: 11,
-                            ),
+                          const SizedBox(width: 8),
+                          Icon(
+                            Icons.edit_outlined,
+                            size: 16,
+                            color: colors.textMuted,
                           ),
                         ],
-                      ),
+                      ],
                     ),
-                  ],
-                ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -2489,6 +2600,44 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+  }
+
+  String _profileDisplayName(UserScopeService userScope) {
+    final name = userScope.displayName.trim();
+    if (name.isNotEmpty) return name;
+    if (userScope.userEmail.isNotEmpty) {
+      return userScope.userEmail.split('@').first;
+    }
+    return userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : 'User';
+  }
+
+  String _profileInitials(String name) {
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) {
+      return parts.first.runes.take(2).map(String.fromCharCode).join();
+    }
+    return parts
+        .take(2)
+        .map((part) => String.fromCharCode(part.runes.first))
+        .join();
+  }
+
+  String _sidebarRoleLabel(UserScopeService userScope) {
+    if (userScope.isSuperAdmin) return 'Super Admin';
+    final role = userScope.role.trim().replaceAll('_', ' ');
+    if (role.isEmpty || role == 'unknown') return 'Staff';
+    return role
+        .split(' ')
+        .where((part) => part.isNotEmpty)
+        .map((part) => part[0].toUpperCase() + part.substring(1))
+        .join(' ');
   }
 
   void _showLogoutDialog(BuildContext context, AuthService authService) {

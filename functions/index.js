@@ -12,6 +12,7 @@ const {
     evaluateBranchSchedule,
 } = require("./scheduleUtils");
 const {
+    RAFEEQ_CLIENT_ID,
     RAFEEQ_CLIENT_SECRET,
     RAFEEQ_QA_BASE_URL,
     RafeeqApiError,
@@ -26,9 +27,9 @@ const {
 } = require("./integrations/rafeeqMapper");
 
 // --- GLOBAL OPTIONS (Fix for regional Cloud Run CPU quota during deployments) ---
-// Concurrency remains 80 per instance, so two instances still gives healthy burst capacity
-// without exhausting the project's current per-region CPU quota.
-setGlobalOptions({ maxInstances: 2 });
+// Use the gen1 fractional CPU profile for 2nd gen functions so this project can
+// deploy safely inside the current regional Cloud Run CPU quota.
+setGlobalOptions({ maxInstances: 2, cpu: "gcf_gen1" });
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -88,6 +89,9 @@ async function loadCallableStaffData(auth) {
 }
 
 async function assertCanManageRafeeqIntegration(request) {
+    if (isRafeeqEmulatorTestRequest(request)) {
+        return rafeeqEmulatorTestStaff();
+    }
     if (!request.auth) {
         throw new HttpsError("unauthenticated", "Authentication required");
     }
@@ -335,6 +339,10 @@ function orderBranchIds(data) {
             if (id !== undefined && id !== null && id.toString().trim()) ids.push(id.toString());
         });
     }
+    const legacyBranchId = data?.branchId ?? data?.branch_id;
+    if (legacyBranchId !== undefined && legacyBranchId !== null && legacyBranchId.toString().trim()) {
+        ids.push(legacyBranchId.toString().trim());
+    }
     return [...new Set(ids)];
 }
 
@@ -413,6 +421,10 @@ function appNotificationPayload({
         createdAt: FieldValue.serverTimestamp(),
         createdAtMs: nowMs,
         status: 'active',
+        handledAt: null,
+        handledBy: '',
+        handledByName: '',
+        handledAction: '',
     };
 }
 
@@ -427,6 +439,33 @@ async function writeAppNotification(notification) {
     const batch = db.batch();
     queueAppNotification(batch, notification);
     await batch.commit();
+}
+
+async function markAppNotificationHandled(dedupeKey, {
+    handledBy = 'system',
+    handledByName = '',
+    handledAction = 'handled',
+} = {}) {
+    if (!dedupeKey) return;
+    const ref = db.collection(APP_NOTIFICATIONS_COLLECTION)
+        .doc(safeNotificationDocId(dedupeKey));
+    const snap = await ref.get();
+    if (!snap.exists) return;
+    await ref.set({
+        status: 'handled',
+        handledAt: FieldValue.serverTimestamp(),
+        handledBy: (handledBy || 'system').toString(),
+        handledByName: (handledByName || handledBy || 'system').toString(),
+        handledAction: (handledAction || 'handled').toString(),
+    }, { merge: true });
+}
+
+function firstNonEmpty(...values) {
+    for (const value of values) {
+        const clean = value === undefined || value === null ? '' : value.toString().trim();
+        if (clean) return clean;
+    }
+    return '';
 }
 
 function normalizeIdList(value) {
@@ -529,6 +568,68 @@ function branchStockOnHand(data, branchId) {
         return safeStockNumber(data?.currentStock);
     }
     return 0;
+}
+
+function timestampMillis(value) {
+    if (!value) return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (value instanceof Date) return value.getTime();
+    if (typeof value.toDate === 'function') {
+        const parsed = value.toDate();
+        return parsed instanceof Date && !Number.isNaN(parsed.getTime()) ? parsed.getTime() : null;
+    }
+    if (typeof value === 'object') {
+        if (typeof value._seconds === 'number') {
+            return (value._seconds * 1000) + Math.floor((value._nanoseconds || 0) / 1000000);
+        }
+        if (typeof value.seconds === 'number') {
+            return (value.seconds * 1000) + Math.floor((value.nanoseconds || 0) / 1000000);
+        }
+    }
+    if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
+}
+
+function branchExpiryBatchRows(data, branchId) {
+    const rawMap = data?.branchExpiryBatches || {};
+    const rawRows = Array.isArray(rawMap?.[branchId]) ? rawMap[branchId] : [];
+    const rows = rawRows
+        .filter((entry) => entry && typeof entry === 'object')
+        .map((entry, index) => ({
+            ...entry,
+            batchId: (entry.batchId || `legacy_${branchId}_${index}`).toString(),
+            quantity: safeStockNumber(entry.quantity),
+        }))
+        .filter((entry) => entry.quantity > 0);
+    const onHand = branchStockOnHand(data, branchId);
+    const batchTotal = rows.reduce((sum, entry) => sum + safeStockNumber(entry.quantity), 0);
+    if (onHand > batchTotal + 0.0001) {
+        const useLegacyIngredientExpiry = rawRows.length === 0;
+        const expiryMs = useLegacyIngredientExpiry ? timestampMillis(data?.expiryDate) : null;
+        rows.push({
+            batchId: `legacy_unbatched_${branchId}`,
+            quantity: onHand - batchTotal,
+            expiryDate: useLegacyIngredientExpiry ? data?.expiryDate || null : null,
+            status: expiryMs ? 'active' : 'unknown_expiry',
+            warning: expiryMs ? null : 'Legacy perishable stock has no batch expiry date.',
+        });
+    }
+    return rows;
+}
+
+function branchUsableStock(data, branchId) {
+    if (data?.isPerishable !== true) return branchStockOnHand(data, branchId);
+    const nowMs = Date.now();
+    return branchExpiryBatchRows(data, branchId).reduce((sum, batch) => {
+        const expiryMs = timestampMillis(batch.expiryDate || batch.expiryAt);
+        const status = (batch.status || '').toString();
+        if (!expiryMs || status === 'unknown_expiry') return sum;
+        if (expiryMs < nowMs || status === 'expired') return sum;
+        return sum + safeStockNumber(batch.quantity);
+    }, 0);
 }
 
 function branchStockReserved(data, branchId, branchData) {
@@ -679,7 +780,7 @@ function evaluateMenuAvailabilityForBranch({
             };
         }
 
-        const onHand = branchStockOnHand(ingredient, branchId);
+        const onHand = branchUsableStock(ingredient, branchId);
         const reserved = branchStockReserved(ingredient, branchId, branchData);
         const available = Math.max(0, onHand - reserved);
         const requiredPerSingleServing = convertedRequired / effectiveQuantity;
@@ -1310,7 +1411,7 @@ exports.attachAggregatorMetadataOnCreate = onDocumentCreated(
 exports.rafeeqIntegrationHealthCheck = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         try {
@@ -1373,6 +1474,61 @@ function cleanRafeeqString(value) {
     return value === undefined || value === null ? "" : String(value).trim();
 }
 
+function rafeeqExternalOrderIdForStorage(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    const clean = cleanRafeeqString(value);
+    if (/^\d+$/.test(clean)) {
+        const numeric = Number(clean);
+        if (Number.isSafeInteger(numeric)) return numeric;
+    }
+    return clean;
+}
+
+function rafeeqExternalOrderIdForApi(value) {
+    return cleanRafeeqString(value);
+}
+
+function rafeeqExternalOrderIdQueryValues(value) {
+    const clean = rafeeqExternalOrderIdForApi(value);
+    const values = [];
+    if (clean) values.push(clean);
+    if (/^\d+$/.test(clean)) {
+        const numeric = Number(clean);
+        if (Number.isSafeInteger(numeric)) values.push(numeric);
+    }
+    return [...new Set(values)];
+}
+
+function isRafeeqEmulatorTestRequest(request) {
+    if (process.env.FUNCTIONS_EMULATOR !== "true") return false;
+    const expected = cleanRafeeqString(process.env.ZAYKA_EMULATOR_TEST_KEY);
+    if (!expected) return false;
+    const headers = request?.rawRequest?.headers || {};
+    const actual = cleanRafeeqString(
+        headers["x-zayka-emulator-test-key"] ||
+        headers["X-Zayka-Emulator-Test-Key"]
+    );
+    return actual === expected;
+}
+
+function rafeeqEmulatorTestStaff() {
+    return {
+        id: "emulator-rafeeq-test-admin",
+        ref: null,
+        data: {
+            email: "emulator-rafeeq-test-admin@local.test",
+            name: "Rafeeq Emulator Test Admin",
+            role: "super_admin",
+            branchIds: [],
+            permissions: {
+                orders: true,
+                pos: true,
+                kds: true,
+            },
+        },
+    };
+}
+
 function safeFirestoreValue(value) {
     if (value === undefined) return null;
     if (value === null) return null;
@@ -1391,6 +1547,9 @@ function safeFirestoreValue(value) {
 }
 
 function actorFromCallable(request) {
+    if (isRafeeqEmulatorTestRequest(request)) {
+        return "emulator:rafeeq-test-admin";
+    }
     return cleanRafeeqString(
         request.auth?.token?.email ||
         request.auth?.token?.phone_number ||
@@ -1421,6 +1580,9 @@ function hasOrderBranchAccess(staffData, orderData) {
 }
 
 async function assertCanManageOrderDelivery(request, orderData) {
+    if (isRafeeqEmulatorTestRequest(request)) {
+        return rafeeqEmulatorTestStaff();
+    }
     if (!request.auth) {
         throw new HttpsError("unauthenticated", "Authentication required");
     }
@@ -1493,11 +1655,8 @@ function extractRafeeqExternalOrderId(response) {
         response?.data?.id,
     ];
     for (const candidate of candidates) {
-        const clean = cleanRafeeqString(candidate);
-        if (clean) {
-            const numeric = Number(clean);
-            return Number.isSafeInteger(numeric) ? numeric : clean;
-        }
+        const id = rafeeqExternalOrderIdForStorage(candidate);
+        if (cleanRafeeqString(id)) return id;
     }
     return "";
 }
@@ -1852,7 +2011,7 @@ async function syncRafeeqDeliveryForOrder({
 exports.rafeeqCreateDelivery = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         const orderId = cleanRafeeqString(request.data?.orderId);
@@ -1882,7 +2041,7 @@ exports.rafeeqCreateDelivery = onCall(
 exports.rafeeqSyncDeliveryStatus = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         const orderId = cleanRafeeqString(request.data?.orderId);
@@ -1913,7 +2072,7 @@ exports.rafeeqSyncDeliveryStatus = onCall(
 exports.rafeeqCancelDelivery = onCall(
     {
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
     },
     async (request) => {
         const orderId = cleanRafeeqString(request.data?.orderId);
@@ -2019,28 +2178,26 @@ exports.rafeeqWebhook = onRequest({ region: GCP_LOCATION }, async (req, res) => 
             return;
         }
 
-        const externalOrderIdCandidates = [externalOrderId];
-        const numericExternalOrderId = Number(externalOrderId);
-        if (Number.isSafeInteger(numericExternalOrderId)) {
-            externalOrderIdCandidates.push(numericExternalOrderId);
-        }
-
-        let snapshot = null;
-        for (const candidate of externalOrderIdCandidates) {
-            snapshot = await db.collection("Orders")
+        const orderIdCandidates = rafeeqExternalOrderIdQueryValues(externalOrderId);
+        let matchedOrderDoc = null;
+        for (const candidate of orderIdCandidates) {
+            const snapshot = await db.collection("Orders")
                 .where("externalDelivery.provider", "==", "rafeeq")
                 .where("externalDelivery.externalOrderId", "==", candidate)
                 .limit(1)
                 .get();
-            if (!snapshot.empty) break;
+            if (!snapshot.empty) {
+                matchedOrderDoc = snapshot.docs[0];
+                break;
+            }
         }
-        if (snapshot.empty) {
+        if (!matchedOrderDoc) {
             logger.warn(`[Rafeeq] Webhook order not found for external id ${externalOrderId}`);
             res.status(202).json({ ok: true, ignored: "order_not_found" });
             return;
         }
 
-        const orderRef = snapshot.docs[0].ref;
+        const orderRef = matchedOrderDoc.ref;
         const canonicalStatus = canonicalRafeeqStatus({
             eventName: cleanRafeeqString(payload.event || payload.event_name || payload.type),
             webhookPayload: payload,
@@ -2070,7 +2227,7 @@ exports.rafeeqActiveDeliverySync = onSchedule(
         region: GCP_LOCATION,
         schedule: "every 5 minutes",
         timeZone: "Asia/Qatar",
-        secrets: [RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
     },
     async () => {
         const snapshot = await db.collection("Orders")
@@ -2097,7 +2254,7 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
     {
         document: "Orders/{orderId}",
         region: GCP_LOCATION,
-        secrets: [RAFEEQ_CLIENT_SECRET],
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
     },
     async (event) => {
         const beforeData = event.data?.before?.data() || {};
@@ -2806,6 +2963,12 @@ exports.handleOrderCancellation = onDocumentUpdated(
         logger.log(`[${orderId}] 🛑 Order became terminal (${beforeStatus} → ${afterStatus}). Cleaning up assignment...`);
 
         try {
+            await markManualAssignmentReminderHandled(orderId, {
+                handledBy: firstNonEmpty(afterData.cancelledByName, afterData.cancelledBy, afterData.updatedByName, afterData.updatedBy, afterData.riderId, 'system'),
+                handledByName: firstNonEmpty(afterData.cancelledByName, afterData.cancelledBy, afterData.updatedByName, afterData.updatedBy, afterData.riderId, 'system'),
+                handledAction: afterStatus || 'terminal',
+            });
+
             // Check if there's an active assignment for this order
             const assignDoc = await db.collection('rider_assignments').doc(orderId).get();
             let riderId = null;
@@ -2860,6 +3023,62 @@ exports.handleOrderCancellation = onDocumentUpdated(
     }
 );
 
+exports.handleStalePosOrderResolution = onDocumentUpdated(
+    { document: "Orders/{orderId}", region: GCP_LOCATION },
+    async (event) => {
+        const beforeData = event.data.before.data() || {};
+        const afterData = event.data.after.data() || {};
+        const orderId = event.params.orderId;
+
+        if (beforeData.staleOrder !== true && afterData.staleOrder !== true) return null;
+
+        const stillActive = shouldStalePosOrderStayActive(afterData, Date.now());
+        if (stillActive) return null;
+
+        const status = normalizeStatus(afterData.status || afterData.orderStatus || '');
+        const handledBy = firstNonEmpty(
+            afterData.cancelledByName,
+            afterData.cancelledBy,
+            afterData.forceClearedBy,
+            afterData.updatedByName,
+            afterData.updatedBy,
+            afterData.cashierName,
+            afterData.cashierId,
+            'system'
+        );
+        const handledAction = firstNonEmpty(
+            afterData.staleResolution,
+            afterData.cancellationSource,
+            status,
+            'resolved'
+        );
+
+        try {
+            await markStalePosOrderHandled(orderId, {
+                handledBy,
+                handledByName: handledBy,
+                handledAction,
+            });
+
+            const update = {
+                staleOrder: false,
+                staleResolvedAt: FieldValue.serverTimestamp(),
+                staleResolvedBy: handledBy,
+                staleResolution: handledAction,
+                lastUpdated: FieldValue.serverTimestamp(),
+            };
+            if (beforeData.staleOrder === true && afterData.staleResolvedAt) {
+                delete update.staleResolvedAt;
+            }
+            await event.data.after.ref.set(update, { merge: true });
+            logger.log(`[${orderId}] ✅ Stale POS order notification handled (${handledAction})`);
+        } catch (error) {
+            logger.error(`[${orderId}] Error resolving stale POS order notification:`, error);
+        }
+        return null;
+    }
+);
+
 function timestampToMillis(value) {
     if (!value) return 0;
     if (typeof value.toMillis === 'function') return value.toMillis();
@@ -2881,6 +3100,183 @@ function cancellationRequestStatus(data) {
 
 function orderDisplayLabel(orderId, data) {
     return (data?.orderNumber || data?.Order_Number || data?.orderNo || orderId || 'order').toString();
+}
+
+function orderCancellationRequestedDedupeKey(orderId, data) {
+    const nested = data?.cancellationRequest && typeof data.cancellationRequest === 'object'
+        ? data.cancellationRequest
+        : {};
+    const requestedAtMs = timestampToMillis(nested.requestedAt || data?.cancellationRequestedAt);
+    return `order_cancel:${orderId}:requested:${requestedAtMs || 'latest'}`;
+}
+
+function manualAssignmentReminderDedupeKey(orderId) {
+    return `manual_assignment:${orderId}:active`;
+}
+
+function stalePosOrderDedupeKey(orderId) {
+    return `stale_pos_order:${orderId}:active`;
+}
+
+function isManualAssignmentTerminalStatus(status) {
+    const normalized = normalizeStatus(status);
+    return isTerminalStatus(normalized) || [
+        STATUS.RIDER_ASSIGNED,
+        STATUS.PICKED_UP,
+        'pickedup',
+        'completed',
+        'closed',
+        'settled',
+        'void',
+        'refunded',
+        'rejected',
+        'failed',
+    ].includes(normalized);
+}
+
+function manualAssignmentAgeStartMs(data) {
+    return timestampToMillis(
+        data?.manualAssignmentEnteredAt ||
+        data?.lastAssignmentUpdate ||
+        data?.autoAssignFailedAt ||
+        data?.timestamp ||
+        data?.createdAt
+    );
+}
+
+function stalePosOrderAgeStartMs(data) {
+    return timestampToMillis(
+        data?.timestamp ||
+        data?.createdAt ||
+        data?.createdAtMs ||
+        data?.orderPlacedAt ||
+        data?.placedAt ||
+        data?.timestamps?.pending ||
+        data?.timestamps?.createdAt
+    );
+}
+
+function isClosedStaleOrderStatus(status) {
+    const normalized = normalizeStatus(status);
+    const key = (normalized || '').toString().trim().toLowerCase();
+    return isTerminalStatus(normalized) || [
+        'cancelled',
+        'refunded',
+        'void',
+        'failed',
+        'rejected',
+        'completed',
+        'closed',
+        'settled',
+    ].includes(key);
+}
+
+function isStaleOrderEligibleSource(data) {
+    const source = normalizeOrderSource(
+        data?.source ||
+        data?.Order_source ||
+        data?.orderSource ||
+        data?.platform ||
+        data?.aggregatorSource
+    );
+    const type = normalizeOrderType(data?.Order_type || data?.orderType || data?.type);
+    return isAggregatorOrder(data) ||
+        ['pos', 'qr_table', 'qr', 'whatsapp'].includes(source) ||
+        [ORDER_TYPE.DELIVERY, ORDER_TYPE.PICKUP, ORDER_TYPE.TAKEAWAY, ORDER_TYPE.DINE_IN].includes(type);
+}
+
+function shouldStalePosOrderStayActive(data, nowMs = Date.now()) {
+    const status = normalizeStatus(data?.status || data?.orderStatus || '');
+    if (!status || isClosedStaleOrderStatus(status)) return false;
+    if (orderBranchIds(data).length === 0) return false;
+    if (!isStaleOrderEligibleSource(data)) return false;
+    const ageStartMs = stalePosOrderAgeStartMs(data);
+    if (!ageStartMs) return false;
+    return (nowMs - ageStartMs) >= 2 * 60 * 60 * 1000;
+}
+
+const STALE_POS_ORDER_ACTIVE_STATUSES = [
+    STATUS.PENDING,
+    STATUS.PREPARING,
+    STATUS.PREPARED,
+    STATUS.SERVED,
+    STATUS.NEEDS_ASSIGNMENT,
+    STATUS.RIDER_ASSIGNED,
+    STATUS.PICKED_UP,
+    'pickedup',
+    'ready',
+    'placed',
+    'accepted',
+    'waiting_payment',
+    'open',
+];
+
+function chunkList(values, size) {
+    const chunks = [];
+    for (let i = 0; i < values.length; i += size) {
+        chunks.push(values.slice(i, i + size));
+    }
+    return chunks;
+}
+
+function stalePosOrderSeverity(ageMinutes) {
+    return ageMinutes >= 24 * 60 ? 'critical' : 'warning';
+}
+
+async function markStalePosOrderHandled(orderId, {
+    handledBy = 'system',
+    handledByName = '',
+    handledAction = 'resolved',
+} = {}) {
+    await markAppNotificationHandled(
+        stalePosOrderDedupeKey(orderId),
+        { handledBy, handledByName, handledAction }
+    );
+}
+
+function orderCustomerName(data) {
+    return firstNonEmpty(
+        data?.customerName,
+        data?.customer_name,
+        data?.customer?.name,
+        data?.customerInfo?.name,
+        'Customer'
+    );
+}
+
+function orderCustomerPhone(data) {
+    return firstNonEmpty(
+        data?.customerPhone,
+        data?.phone,
+        data?.phoneNumber,
+        data?.customer?.mobile_number,
+        data?.customer?.phone,
+        data?.customerInfo?.phone
+    );
+}
+
+async function markManualAssignmentReminderHandled(orderId, {
+    handledBy = 'system',
+    handledByName = '',
+    handledAction = 'resolved',
+} = {}) {
+    await markAppNotificationHandled(
+        manualAssignmentReminderDedupeKey(orderId),
+        { handledBy, handledByName, handledAction }
+    );
+}
+
+async function shouldManualAssignmentReminderStayActive(data) {
+    const status = normalizeStatus(data?.status || data?.orderStatus || '');
+    if (status !== STATUS.NEEDS_ASSIGNMENT) return false;
+    if (isManualAssignmentTerminalStatus(status)) return false;
+    if ((data?.riderId || '').toString().trim()) return false;
+    if (normalizeOrderType(data?.Order_type || data?.orderType || data?.type) !== ORDER_TYPE.DELIVERY) {
+        return false;
+    }
+    if (normalizeIdList(data?.branchIds).length === 0) return false;
+    if (await aggregatorUsesAggregatorRider(data)) return false;
+    return true;
 }
 
 exports.notifyOrderCancellationRequestChange = onDocumentUpdated(
@@ -2914,7 +3310,7 @@ exports.notifyOrderCancellationRequestChange = onDocumentUpdated(
                 routeKey: 'orders',
                 targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager'],
                 targetPermissions: ['canManageOrders', 'canManagePOS'],
-                dedupeKey: `order_cancel:${orderId}:requested:${timestampToMillis(nested.requestedAt || afterData.cancellationRequestedAt) || Date.now()}`,
+                dedupeKey: orderCancellationRequestedDedupeKey(orderId, afterData),
                 metadata: { orderId, orderLabel, requestedBy, reason, status: afterStatus },
             });
             return null;
@@ -2922,6 +3318,24 @@ exports.notifyOrderCancellationRequestChange = onDocumentUpdated(
 
         if (beforeStatus === 'pending' && ['approved', 'rejected', 'cancelled'].includes(afterStatus)) {
             const approved = afterStatus === 'approved';
+            const handledBy = firstNonEmpty(
+                afterData.cancellationRequest?.handledByName,
+                afterData.cancellationRequest?.handledBy,
+                afterData.cancellationRequest?.approvedBy,
+                afterData.cancellationRequest?.rejectedBy,
+                afterData.cancellationApprovedBy,
+                afterData.cancellationRejectedBy,
+                afterData.cancelledBy,
+                'system'
+            );
+            await markAppNotificationHandled(
+                orderCancellationRequestedDedupeKey(orderId, afterData),
+                {
+                    handledBy,
+                    handledByName: handledBy,
+                    handledAction: afterStatus,
+                }
+            );
             await writeAppNotification({
                 branchIds,
                 type: approved ? 'order_cancellation_approved' : 'order_cancellation_rejected',
@@ -2940,6 +3354,44 @@ exports.notifyOrderCancellationRequestChange = onDocumentUpdated(
                 metadata: { orderId, orderLabel, status: afterStatus },
             });
         }
+        return null;
+    }
+);
+
+exports.handleManualAssignmentReminderResolution = onDocumentUpdated(
+    { document: "Orders/{orderId}", region: GCP_LOCATION },
+    async (event) => {
+        const beforeData = event.data.before.data() || {};
+        const afterData = event.data.after.data() || {};
+        const orderId = event.params.orderId;
+
+        const hadReminder = numberOrZero(beforeData.manualAssignmentReminderCount) > 0 ||
+            numberOrZero(afterData.manualAssignmentReminderCount) > 0;
+        const wasManual = normalizeStatus(beforeData.status || beforeData.orderStatus || '') === STATUS.NEEDS_ASSIGNMENT;
+        if (!hadReminder && !wasManual) return null;
+
+        const stillActive = await shouldManualAssignmentReminderStayActive(afterData);
+        if (stillActive) return null;
+
+        const handledBy = firstNonEmpty(
+            afterData.assignedByName,
+            afterData.assignedBy,
+            afterData.cancelledByName,
+            afterData.cancelledBy,
+            afterData.updatedByName,
+            afterData.updatedBy,
+            afterData.riderId,
+            'system'
+        );
+        const action = afterData.riderId
+            ? 'assigned'
+            : (normalizeStatus(afterData.status || afterData.orderStatus || '') || 'resolved');
+
+        await markManualAssignmentReminderHandled(orderId, {
+            handledBy,
+            handledByName: handledBy,
+            handledAction: action,
+        });
         return null;
     }
 );
@@ -2974,6 +3426,22 @@ exports.notifyStockTransferChange = onDocumentWritten(
             cancelled: ['stock_transfer_cancelled', 'Stock transfer cancelled', 'warning'],
         };
         const [type, title, severity] = statusLabels[afterStatus] || ['stock_transfer_updated', 'Stock transfer updated', 'info'];
+
+        if (beforeData && beforeStatus && beforeStatus !== afterStatus) {
+            const handledBy = firstNonEmpty(
+                afterData.updatedByName,
+                afterData.updatedBy,
+                afterData.approvedBy,
+                afterData.receivedBy,
+                afterData.cancelledBy,
+                'system'
+            );
+            await markAppNotificationHandled(`stock_transfer:${transferId}:${beforeStatus}`, {
+                handledBy,
+                handledByName: handledBy,
+                handledAction: afterStatus,
+            });
+        }
 
         await writeAppNotification({
             branchIds: targetBranchIds,
@@ -3052,10 +3520,26 @@ exports.notifyQrServiceRequestChange = onDocumentWritten(
     { document: "qr_service_requests/{requestId}", region: GCP_LOCATION },
     async (event) => {
         if (!event.data?.after?.exists) return null;
-        if (event.data.before.exists) return null;
+        const beforeData = event.data.before.exists ? event.data.before.data() || {} : null;
         const data = event.data.after.data() || {};
         const requestId = event.params.requestId;
         const status = (data.status || '').toString();
+        const beforeStatus = (beforeData?.status || '').toString();
+        if (beforeData && beforeStatus !== status && beforeStatus === 'pending') {
+            const handledBy = firstNonEmpty(
+                data.handledByName,
+                data.handledBy,
+                data.resolvedBy,
+                data.acknowledgedBy,
+                'system'
+            );
+            await markAppNotificationHandled(`qr_service_request:${requestId}:pending`, {
+                handledBy,
+                handledByName: handledBy,
+                handledAction: status || 'handled',
+            });
+        }
+        if (beforeData) return null;
         if (status !== 'pending') return null;
         const branchIds = normalizeIdList(data.branchIds);
         if (branchIds.length === 0) return null;
@@ -3083,6 +3567,109 @@ exports.notifyQrServiceRequestChange = onDocumentWritten(
             targetPermissions: ['canManagePOS', 'canManageOrders'],
             dedupeKey: `qr_service_request:${requestId}:pending`,
             metadata: { requestId, requestType, tableId: data.tableId || '', tableName, sessionId: data.sessionId || '' },
+        });
+        return null;
+    }
+);
+
+exports.notifyPurchaseRequestChange = onDocumentWritten(
+    { document: "purchase_orders/{purchaseOrderId}", region: GCP_LOCATION },
+    async (event) => {
+        if (!event.data?.after?.exists) return null;
+        const beforeData = event.data.before.exists ? event.data.before.data() || {} : null;
+        const afterData = event.data.after.data() || {};
+        const purchaseOrderId = event.params.purchaseOrderId;
+        const beforeStatus = (beforeData?.status || '').toString();
+        const afterStatus = (afterData.status || '').toString();
+        const beforeRequestStatus = (beforeData?.requestStatus || '').toString();
+        const afterRequestStatus = (afterData.requestStatus || '').toString();
+        const branchIds = normalizeIdList(afterData.branchIds || afterData.branchId);
+        if (branchIds.length === 0) return null;
+
+        const wasPendingRequest = beforeStatus === 'request_pending' ||
+            beforeRequestStatus === 'pending' ||
+            beforeData?.isPurchaseRequest === true;
+        const isPendingRequest = afterStatus === 'request_pending' ||
+            afterRequestStatus === 'pending' ||
+            (afterData.isPurchaseRequest === true && afterStatus === 'request_pending');
+        const requestLabel = firstNonEmpty(
+            afterData.requestNumber,
+            afterData.poNumber,
+            purchaseOrderId
+        );
+        const supplierName = firstNonEmpty(afterData.supplierName, afterData.vendorName, 'Supplier');
+        const requestedBy = firstNonEmpty(afterData.requestedBy, afterData.createdBy, 'Staff');
+        const approvedBy = firstNonEmpty(afterData.approvedBy, afterData.updatedBy, 'Manager');
+        const rejectedBy = firstNonEmpty(afterData.rejectedBy, afterData.updatedBy, 'Manager');
+        const total = Number(afterData.totalAmount ?? afterData.grandTotal ?? afterData.total ?? 0) || 0;
+        const baseNotification = {
+            branchIds,
+            category: 'procurement',
+            entityType: 'purchase_request',
+            entityId: purchaseOrderId,
+            routeKey: 'procurement',
+            targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager'],
+            targetPermissions: ['canManagePurchases', 'canApprovePurchaseRequests'],
+        };
+
+        if (!beforeData && isPendingRequest) {
+            await writeAppNotification({
+                ...baseNotification,
+                type: 'purchase_request_created',
+                severity: 'warning',
+                title: `Purchase request ${requestLabel}`,
+                body: `${requestedBy} requested ${supplierName}${total > 0 ? ` for QAR ${total.toFixed(2)}` : ''}.`,
+                dedupeKey: `purchase_request:${purchaseOrderId}:created`,
+                metadata: { purchaseOrderId, requestLabel, supplierName, requestedBy, status: afterStatus },
+            });
+            return null;
+        }
+
+        if (!beforeData || !wasPendingRequest ||
+            (beforeStatus === afterStatus && beforeRequestStatus === afterRequestStatus)) {
+            return null;
+        }
+
+        const generatedNumbers = Array.isArray(afterData.generatedPurchaseOrderNumbers)
+            ? afterData.generatedPurchaseOrderNumbers.filter(Boolean).join(', ')
+            : '';
+        const approved = afterStatus === 'request_approved' ||
+            afterRequestStatus === 'approved' ||
+            (afterData.isPurchaseRequest === false && afterStatus !== 'request_pending' && afterStatus !== 'request_rejected');
+        const rejected = afterRequestStatus === 'rejected' || afterStatus === 'request_rejected';
+
+        if (!approved && !rejected) return null;
+
+        await markAppNotificationHandled(`purchase_request:${purchaseOrderId}:created`, {
+            handledBy: approved ? approvedBy : rejectedBy,
+            handledByName: approved ? approvedBy : rejectedBy,
+            handledAction: approved ? 'approved' : 'rejected',
+        });
+
+        await writeAppNotification({
+            ...baseNotification,
+            type: approved ? 'purchase_request_approved' : 'purchase_request_rejected',
+            severity: approved ? 'success' : 'info',
+            title: approved
+                ? `Purchase request approved: ${requestLabel}`
+                : `Purchase request rejected: ${requestLabel}`,
+            body: approved
+                ? `${approvedBy} approved ${supplierName}${generatedNumbers ? ` and created PO ${generatedNumbers}` : afterData.poNumber ? ` and converted it to PO ${afterData.poNumber}` : ''}.`
+                : `${rejectedBy} rejected ${supplierName}${afterData.rejectionReason ? `. Reason: ${afterData.rejectionReason}` : ''}.`,
+            dedupeKey: `purchase_request:${purchaseOrderId}:${approved ? 'approved' : 'rejected'}`,
+            metadata: {
+                purchaseOrderId,
+                requestLabel,
+                supplierName,
+                status: afterStatus,
+                requestStatus: afterRequestStatus,
+                generatedPurchaseOrderIds: Array.isArray(afterData.generatedPurchaseOrderIds)
+                    ? afterData.generatedPurchaseOrderIds
+                    : [],
+                generatedPurchaseOrderNumbers: Array.isArray(afterData.generatedPurchaseOrderNumbers)
+                    ? afterData.generatedPurchaseOrderNumbers
+                    : [],
+            },
         });
         return null;
     }
@@ -3928,6 +4515,11 @@ exports.sendManualAssignmentNotification = onDocumentUpdated(
 
         if (autoAssignRemoved) {
             logger.log(`[${orderId}] ⏩ Skipping manual FCM: rider ${newRider} accepted via auto-assignment`);
+            await markManualAssignmentReminderHandled(orderId, {
+                handledBy: newRider,
+                handledByName: await resolveRiderName(newRider),
+                handledAction: 'auto_assigned',
+            });
             return null;
         }
 
@@ -3935,6 +4527,11 @@ exports.sendManualAssignmentNotification = onDocumentUpdated(
             logger.log(`[${orderId}] 👮 Manual Assignment Detect: ${prevRider} -> ${newRider}`);
 
             await sendManualAssignmentFCM(newRider, orderId);
+            await markManualAssignmentReminderHandled(orderId, {
+                handledBy: firstNonEmpty(afterData.assignedBy, newRider),
+                handledByName: firstNonEmpty(afterData.assignedByName, await resolveRiderName(newRider)),
+                handledAction: 'assigned',
+            });
 
             return null;
         } catch (err) {
@@ -5318,6 +5915,303 @@ exports.cleanupStaleAssignments = onSchedule("every 5 minutes", async (event) =>
     }
 });
 
+exports.manualAssignmentReminderSweep = onSchedule(
+    { schedule: "every 5 minutes", region: GCP_LOCATION },
+    async () => {
+        const nowMs = Date.now();
+        const reminderCycle = Math.floor(nowMs / (5 * 60 * 1000));
+        let scanned = 0;
+        let reminded = 0;
+        let skipped = 0;
+
+        try {
+            logger.log('🔔 Running manual assignment reminder sweep...');
+            const statusSnap = await db.collection('Orders')
+                .where('status', '==', STATUS.NEEDS_ASSIGNMENT)
+                .limit(250)
+                .get();
+            const legacyStatusSnap = await db.collection('Orders')
+                .where('orderStatus', '==', STATUS.NEEDS_ASSIGNMENT)
+                .limit(250)
+                .get();
+            const docsById = new Map();
+            for (const candidate of [...statusSnap.docs, ...legacyStatusSnap.docs]) {
+                docsById.set(candidate.id, candidate);
+            }
+            const candidateDocs = [...docsById.values()];
+
+            if (candidateDocs.length === 0) {
+                logger.log('✅ No manual-assignment orders found');
+                return;
+            }
+
+            let batch = db.batch();
+            let writes = 0;
+            const commitIfNeeded = async (force = false) => {
+                if (writes === 0) return;
+                if (!force && writes < 420) return;
+                await batch.commit();
+                batch = db.batch();
+                writes = 0;
+            };
+
+            for (const doc of candidateDocs) {
+                scanned++;
+                const data = doc.data() || {};
+                const orderId = doc.id;
+
+                if (!await shouldManualAssignmentReminderStayActive(data)) {
+                    if (numberOrZero(data.manualAssignmentReminderCount) > 0) {
+                        await markManualAssignmentReminderHandled(orderId, {
+                            handledBy: 'system',
+                            handledByName: 'system',
+                            handledAction: 'no_longer_pending',
+                        });
+                    }
+                    skipped++;
+                    continue;
+                }
+
+                if (numberOrZero(data.manualAssignmentReminderCycle) === reminderCycle) {
+                    skipped++;
+                    continue;
+                }
+
+                const branchIds = normalizeIdList(data.branchIds);
+                const ageStartMs = manualAssignmentAgeStartMs(data) || nowMs;
+                const ageMinutes = Math.max(0, Math.floor((nowMs - ageStartMs) / 60000));
+                const previousCount = numberOrZero(data.manualAssignmentReminderCount);
+                const reminderCount = previousCount + 1;
+                const orderLabel = orderDisplayLabel(orderId, data);
+                const customer = orderCustomerName(data);
+                const phone = orderCustomerPhone(data);
+                const notes = firstNonEmpty(
+                    data.assignmentNotes,
+                    data.autoAssignError,
+                    data.autoAssignmentFailureReason,
+                    'No rider assigned yet'
+                );
+                const severity = ageMinutes >= 30 ? 'critical' : 'warning';
+                const bodyParts = [
+                    `${orderLabel} has waited ${ageMinutes} min for rider assignment.`,
+                    customer ? `Customer: ${customer}` : '',
+                    phone ? `Phone: ${phone}` : '',
+                    notes ? `Reason: ${notes}` : '',
+                ].filter(Boolean);
+
+                batch.update(doc.ref, {
+                    manualAssignmentReminderCycle: reminderCycle,
+                    manualAssignmentReminderCount: reminderCount,
+                    lastManualAssignmentReminderAt: FieldValue.serverTimestamp(),
+                    lastManualAssignmentReminderAtMs: nowMs,
+                    manualAssignmentAgeMinutes: ageMinutes,
+                    manualAssignmentReminderStatus: 'active',
+                    manualAssignmentEnteredAt: data.manualAssignmentEnteredAt || data.lastAssignmentUpdate || data.timestamp || FieldValue.serverTimestamp(),
+                });
+                writes++;
+
+                const notification = appNotificationPayload({
+                    branchIds,
+                    type: 'manual_assignment_required',
+                    category: 'orders',
+                    severity,
+                    title: `Assign or cancel ${orderLabel}`,
+                    body: bodyParts.join(' '),
+                    entityType: 'order',
+                    entityId: orderId,
+                    routeKey: 'manual_assignment',
+                    targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager'],
+                    targetPermissions: ['canManageManualAssignment', 'canManageOrders', 'canManagePOS'],
+                    dedupeKey: manualAssignmentReminderDedupeKey(orderId),
+                    metadata: {
+                        orderId,
+                        orderLabel,
+                        branchIds,
+                        customer,
+                        phone,
+                        assignmentAgeMinutes: ageMinutes,
+                        reminderCycle,
+                        reminderCount,
+                        notes,
+                        status: STATUS.NEEDS_ASSIGNMENT,
+                    },
+                });
+                const notifRef = db.collection(APP_NOTIFICATIONS_COLLECTION)
+                    .doc(safeNotificationDocId(notification.dedupeKey));
+                batch.set(notifRef, {
+                    ...notification,
+                    readBy: [],
+                    dismissedBy: [],
+                    lastReminderAt: FieldValue.serverTimestamp(),
+                    lastReminderAtMs: nowMs,
+                });
+                writes++;
+                reminded++;
+                await commitIfNeeded();
+            }
+
+            await commitIfNeeded(true);
+            logger.log(`🔔 Manual assignment reminder sweep complete: scanned=${scanned}, reminded=${reminded}, skipped=${skipped}`);
+        } catch (error) {
+            logger.error('🔥 Error in manualAssignmentReminderSweep:', error);
+        }
+    }
+);
+
+exports.stalePosOrderReminderSweep = onSchedule(
+    { schedule: "every 15 minutes", region: GCP_LOCATION },
+    async () => {
+        const nowMs = Date.now();
+        const reminderCycle = Math.floor(nowMs / (15 * 60 * 1000));
+        let scanned = 0;
+        let reminded = 0;
+        let skipped = 0;
+
+        try {
+            logger.log('🔔 Running stale POS/order-board reminder sweep...');
+            const docsById = new Map();
+            for (const statusChunk of chunkList(STALE_POS_ORDER_ACTIVE_STATUSES, 10)) {
+                const statusSnap = await db.collection('Orders')
+                    .where('status', 'in', statusChunk)
+                    .limit(500)
+                    .get();
+                const legacyStatusSnap = await db.collection('Orders')
+                    .where('orderStatus', 'in', statusChunk)
+                    .limit(500)
+                    .get();
+                for (const candidate of [...statusSnap.docs, ...legacyStatusSnap.docs]) {
+                    docsById.set(candidate.id, candidate);
+                }
+            }
+
+            if (docsById.size === 0) {
+                logger.log('✅ No active POS/order-board candidates found');
+                return;
+            }
+
+            let batch = db.batch();
+            let writes = 0;
+            const commitIfNeeded = async (force = false) => {
+                if (writes === 0) return;
+                if (!force && writes < 420) return;
+                await batch.commit();
+                batch = db.batch();
+                writes = 0;
+            };
+
+            for (const doc of docsById.values()) {
+                scanned++;
+                const data = doc.data() || {};
+                const orderId = doc.id;
+                if (!shouldStalePosOrderStayActive(data, nowMs)) {
+                    if (data.staleOrder === true) {
+                        await markStalePosOrderHandled(orderId, {
+                            handledBy: 'system',
+                            handledByName: 'system',
+                            handledAction: 'no_longer_active',
+                        });
+                        batch.update(doc.ref, {
+                            staleOrder: false,
+                            staleResolvedAt: FieldValue.serverTimestamp(),
+                            staleResolution: 'no_longer_active',
+                            lastUpdated: FieldValue.serverTimestamp(),
+                        });
+                        writes++;
+                    }
+                    skipped++;
+                    await commitIfNeeded();
+                    continue;
+                }
+
+                if (numberOrZero(data.staleReminderCycle) === reminderCycle) {
+                    skipped++;
+                    continue;
+                }
+
+                const branchIds = orderBranchIds(data);
+                const ageStartMs = stalePosOrderAgeStartMs(data) || nowMs;
+                const ageMinutes = Math.max(0, Math.floor((nowMs - ageStartMs) / 60000));
+                const severity = stalePosOrderSeverity(ageMinutes);
+                const orderLabel = orderDisplayLabel(orderId, data);
+                const customer = orderCustomerName(data);
+                const phone = orderCustomerPhone(data);
+                const source = normalizeOrderSource(data.source || data.Order_source || data.orderSource || data.platform || data.aggregatorSource);
+                const type = normalizeOrderType(data.Order_type || data.orderType || data.type);
+                const previousCount = numberOrZero(data.staleReminderCount);
+                const reminderCount = previousCount + 1;
+                const bodyParts = [
+                    `${orderLabel} has been active for ${ageMinutes} min and needs manager review.`,
+                    customer ? `Customer: ${customer}` : '',
+                    phone ? `Phone: ${phone}` : '',
+                    source ? `Source: ${source}` : '',
+                    type && type !== 'unknown' ? `Type: ${type}` : '',
+                ].filter(Boolean);
+
+                const orderUpdates = {
+                    staleOrder: true,
+                    staleReason: severity === 'critical' ? 'active_order_over_24h' : 'active_order_over_2h',
+                    staleAgeMinutes: ageMinutes,
+                    staleSeverity: severity,
+                    staleReminderCycle: reminderCycle,
+                    staleReminderCount: reminderCount,
+                    lastStaleReminderAt: FieldValue.serverTimestamp(),
+                    lastStaleReminderAtMs: nowMs,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                };
+                if (!data.staleDetectedAt) orderUpdates.staleDetectedAt = FieldValue.serverTimestamp();
+                if (!numberOrZero(data.staleDetectedAtMs)) orderUpdates.staleDetectedAtMs = nowMs;
+                batch.update(doc.ref, orderUpdates);
+                writes++;
+
+                const notification = appNotificationPayload({
+                    branchIds,
+                    type: 'stale_pos_order',
+                    category: 'orders',
+                    severity,
+                    title: `Resolve stale order ${orderLabel}`,
+                    body: bodyParts.join(' '),
+                    entityType: 'order',
+                    entityId: orderId,
+                    routeKey: 'pos',
+                    targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager'],
+                    targetPermissions: ['canManageOrders', 'canManagePOS'],
+                    dedupeKey: stalePosOrderDedupeKey(orderId),
+                    metadata: {
+                        orderId,
+                        orderLabel,
+                        branchIds,
+                        customer,
+                        phone,
+                        source,
+                        orderType: type,
+                        status: normalizeStatus(data.status || data.orderStatus || ''),
+                        ageMinutes,
+                        reminderCycle,
+                        reminderCount,
+                    },
+                });
+                const notifRef = db.collection(APP_NOTIFICATIONS_COLLECTION)
+                    .doc(safeNotificationDocId(notification.dedupeKey));
+                batch.set(notifRef, {
+                    ...notification,
+                    readBy: [],
+                    dismissedBy: [],
+                    lastReminderAt: FieldValue.serverTimestamp(),
+                    lastReminderAtMs: nowMs,
+                });
+                writes++;
+                reminded++;
+                await commitIfNeeded();
+            }
+
+            await commitIfNeeded(true);
+            logger.log(`🔔 Stale POS/order-board sweep complete: scanned=${scanned}, reminded=${reminded}, skipped=${skipped}`);
+        } catch (error) {
+            logger.error('🔥 Error in stalePosOrderReminderSweep:', error);
+        }
+    }
+);
+
 /**
  * =============================================================================
  * FUNCTION: CLEANUP STUCK RIDERS
@@ -6316,6 +7210,9 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             db.collection('Branch').doc(branchId).get(),
         ]);
 
+        if (!branchSnap.exists) {
+            throw new HttpsError('not-found', 'Branch not found for this QR code.');
+        }
         const branchData = branchSnap.data() || {};
 
         // Guard: branch must be open
@@ -6811,82 +7708,168 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
  * Input: { sessionId, type, message }
  */
 exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request) => {
+    const data = request.data || {};
+    const sessionId = cleanQrText(data.sessionId, 120);
+    const type = cleanQrText(data.type, 40);
+    const message = cleanQrText(data.message, 300);
+    const validTypes = ['call_waiter', 'request_bill', 'report_issue'];
+
+    if (!sessionId || !type || !validTypes.includes(type)) {
+        throw new HttpsError('invalid-argument', 'Invalid request parameters');
+    }
+
     try {
-        const { sessionId, type, message } = request.data;
-        const validTypes = ['call_waiter', 'request_bill', 'report_issue'];
-
-        if (!sessionId || !type || !validTypes.includes(type)) {
-            throw new HttpsError('invalid-argument', 'Invalid request parameters');
-        }
-
-        // Rate limit: max 3 requests per minute per session+type
-        // Optimized: Fetch by sessionId only to avoid requiring a composite index for (sessionId + type)
-        const oneMinuteAgo = Date.now() - 60000;
-        const recentRequests = await db.collection('qr_service_requests')
+        // Fetch by session only, then filter in memory. This avoids composite-index
+        // failures and lets us dedupe pending/acknowledged requests robustly.
+        const existingRequests = await db.collection('qr_service_requests')
             .where('sessionId', '==', sessionId)
             .get();
 
+        const nowMs = Date.now();
+        const oneMinuteAgo = nowMs - 60000;
         let recentCount = 0;
-        recentRequests.forEach(doc => {
-            const d = doc.data();
-            if (d.type === type && (d.createdAtMs || 0) > oneMinuteAgo) {
-                recentCount++;
+        let existingActive = null;
+        existingRequests.forEach(doc => {
+            const d = doc.data() || {};
+            if (d.type !== type) return;
+            const status = (d.status || '').toString();
+            if (['pending', 'acknowledged'].includes(status)) {
+                existingActive = existingActive || { id: doc.id, ...d };
             }
+            if ((d.createdAtMs || 0) > oneMinuteAgo) recentCount++;
         });
+
+        if (existingActive) {
+            logger.log(`[QR] Reused active ${type} request ${existingActive.id} for session ${sessionId}`);
+            if (type === 'request_bill') {
+                await db.collection('qr_sessions').doc(sessionId).update({
+                    status: 'waiting_payment',
+                    billRequestedAt: FieldValue.serverTimestamp(),
+                    lastActivityAt: FieldValue.serverTimestamp(),
+                }).catch((error) => {
+                    logger.warn(`[QR] Could not refresh waiting_payment for duplicate bill request ${existingActive.id}`, error);
+                });
+            }
+            return {
+                requestId: existingActive.id,
+                status: existingActive.status || 'pending',
+                duplicate: true,
+            };
+        }
 
         if (recentCount >= 3) {
             logger.warn(`[QR] Rate limit hit for session ${sessionId}, type ${type}`);
             throw new HttpsError('resource-exhausted', 'Please wait before making another request');
         }
 
-        const sessionSnap = await db.collection('qr_sessions').doc(sessionId).get();
-        if (!sessionSnap.exists) {
-            throw new HttpsError('not-found', 'Session not found');
-        }
-        const session = sessionSnap.data();
-        const sessionBranchId = primaryBranchId(session);
-        if (!sessionBranchId) {
-            throw new HttpsError('failed-precondition', 'Session is missing branchIds');
-        }
+        const sessionRef = db.collection('qr_sessions').doc(sessionId);
+        const requestRef = db.collection('qr_service_requests').doc();
 
-        const requestData = {
-            sessionId,
-            branchIds: [sessionBranchId],
-            tableId: session.tableId,
-            tableName: session.tableName,
-            type,
-            message: (message || '').substring(0, 300),
-            status: 'pending',
-            createdAt: FieldValue.serverTimestamp(),
-            createdAtMs: Date.now(), // numeric epoch for range queries without composite index
-            acknowledgedAt: null,
-            acknowledgedBy: null,
-            resolvedAt: null,
-            resolvedBy: null,
-            resolution: null,
-            orderIds: Array.isArray(session.orderIds) ? session.orderIds : [],
-        };
+        const result = await db.runTransaction(async (transaction) => {
+            const sessionSnap = await transaction.get(sessionRef);
+            if (!sessionSnap.exists) {
+                throw new HttpsError('not-found', 'Session not found. Please refresh the QR page.');
+            }
 
-        const ref = await db.collection('qr_service_requests').add(requestData);
+            const session = sessionSnap.data() || {};
+            const sessionBranchId = primaryBranchId(session);
+            if (!sessionBranchId) {
+                throw new HttpsError('failed-precondition', 'This QR session is missing branch information. Please ask staff to refresh the QR code.');
+            }
 
-        // When requesting bill, update session status to 'waiting_payment'
-        // so POS can see the table is ready for payment
-        if (type === 'request_bill') {
-            await db.collection('qr_sessions').doc(sessionId).update({
-                status: 'waiting_payment',
-                billRequestedAt: FieldValue.serverTimestamp(),
+            const sessionStatus = (session.status || 'open').toString();
+            if (sessionStatus === 'closed' || session.closedAt) {
+                throw new HttpsError('failed-precondition', 'This QR session is already closed. Please ask staff for a new QR code.');
+            }
+
+            const tableId = cleanQrText(session.tableId, 120);
+            if (!tableId) {
+                throw new HttpsError('failed-precondition', 'This QR session is missing table information. Please ask staff to refresh the QR code.');
+            }
+
+            const cartItems = Array.isArray(session.cart?.items) ? session.cart.items : [];
+            let orderIds = Array.isArray(session.orderIds)
+                ? session.orderIds.map((id) => id?.toString()).filter(Boolean)
+                : [];
+
+            if (type === 'request_bill') {
+                if (cartItems.length > 0) {
+                    throw new HttpsError('failed-precondition', 'Please place or remove the items in your cart before requesting the bill.');
+                }
+                if (orderIds.length === 0) {
+                    const branchSnap = await transaction.get(db.collection('Branch').doc(sessionBranchId));
+                    const branchData = branchSnap.data() || {};
+                    const tables = branchData.Tables || branchData.tables || {};
+                    const tableData = tables && typeof tables === 'object' ? tables[tableId] || {} : {};
+                    const currentOrderId = cleanQrText(tableData.currentOrderId, 120);
+                    if (currentOrderId) orderIds = [currentOrderId];
+                }
+                if (orderIds.length === 0) {
+                    throw new HttpsError('failed-precondition', 'Please place an order before requesting the bill.');
+                }
+            }
+
+            const requestData = {
+                sessionId,
+                branchIds: [sessionBranchId],
+                tableId,
+                tableName: cleanQrText(session.tableName || tableId, 120),
+                type,
+                message,
+                status: 'pending',
+                createdAt: FieldValue.serverTimestamp(),
+                createdAtMs: nowMs,
+                acknowledgedAt: null,
+                acknowledgedBy: null,
+                resolvedAt: null,
+                resolvedBy: null,
+                resolution: null,
+                handledAt: null,
+                handledBy: null,
+                handledByName: null,
+                handledAction: null,
+                orderIds,
+                createdByUid: request.auth?.uid || '',
+                deviceId: cleanQrText(data.deviceId, 120),
+            };
+
+            transaction.set(requestRef, requestData);
+
+            const sessionUpdate = {
+                branchIds: [sessionBranchId],
                 lastActivityAt: FieldValue.serverTimestamp(),
-            });
-            logger.log(`[QR] Session ${sessionId} set to waiting_payment`);
-        }
+                serviceRequestIds: FieldValue.arrayUnion(requestRef.id),
+            };
+            if (orderIds.length > 0) {
+                sessionUpdate.orderIds = FieldValue.arrayUnion(...orderIds);
+            }
 
-        logger.log(`[QR] Service request ${type} created for table ${session.tableId}`);
+            if (type === 'request_bill') {
+                sessionUpdate.status = 'waiting_payment';
+                sessionUpdate.billRequestedAt = FieldValue.serverTimestamp();
+            }
 
-        return { requestId: ref.id };
+            transaction.set(sessionRef, sessionUpdate, { merge: true });
+
+            return {
+                requestId: requestRef.id,
+                tableId,
+                branchId: sessionBranchId,
+                status: 'pending',
+            };
+        });
+
+        logger.log(`[QR] Service request ${type} created for table ${result.tableId}`);
+        return result;
     } catch (err) {
-        logger.error('[QR] Fatal error in createServiceRequest:', err);
         if (err instanceof HttpsError) throw err;
-        throw new HttpsError('internal', err.message || 'Unknown internal error');
+        logger.error('[QR] Fatal error in createServiceRequest:', {
+            sessionId,
+            type,
+            message: err?.message,
+            stack: err?.stack,
+        });
+        throw new HttpsError('unavailable', 'Could not send this request right now. Please try again.');
     }
 });
 

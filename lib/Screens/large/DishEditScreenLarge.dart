@@ -9,6 +9,7 @@ import '../../main.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../management/BranchManagement.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -1856,23 +1857,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               ),
             ),
             child: hasImage
-                ? Image.network(
-                    _imageUrlController.text,
+                ? AppCachedImage(
+                    imageUrl: _imageUrlController.text,
                     fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) => Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.broken_image_outlined,
-                              size: 34, color: _textMuted),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Image preview unavailable',
-                            style: TextStyle(color: _textMuted),
-                          ),
-                        ],
-                      ),
-                    ),
+                    fallbackIcon: Icons.broken_image_outlined,
+                    fallbackColor: _textMuted,
+                    backgroundColor: _subtleSurface,
+                    fallbackIconSize: 34,
                   )
                 : Center(
                     child: Column(

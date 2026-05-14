@@ -9,6 +9,7 @@ import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_ti
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/app_form_components.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/ProfessionalErrorWidget.dart';
 import '../../Widgets/SafeDropdown.dart';
@@ -22,6 +23,7 @@ import '../../utils/rider_status_utils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class RidersScreenLarge extends StatefulWidget {
   const RidersScreenLarge({super.key});
@@ -34,12 +36,10 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   String _filterStatus = 'all';
   final String _searchQuery = '';
   String? _selectedDriverId;
-  DocumentSnapshot? _selectedDriverDoc;
+  DocumentSnapshot<Map<String, dynamic>>? _selectedDriverDoc;
   final Set<String> _loggedFirestoreErrors = <String>{};
 
-  final MapController _mapController = MapController();
-  final GlobalKey _mapKey = GlobalKey();
-  bool _isMapFullscreen = false;
+  bool _openingFullscreenMap = false;
 
   // For metrics
   int _activeRiderCount = 0;
@@ -55,9 +55,10 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   StreamSubscription? _incidentsSub;
 
   // Stable stream references
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _directoryStream;
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _mapStream;
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _trackingStream;
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _directoryStream;
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _mapStream;
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _trackingStream;
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _cachedMapDocs = const [];
 
   List<String>? _lastFilterBranchIds;
   String? _lastFilterStatus;
@@ -74,78 +75,172 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     debugPrint(message);
   }
 
+  List<String> _uniqueBranchIds(List<String> ids) =>
+      ids.map((id) => id.trim()).where((id) => id.isNotEmpty).toSet().toList();
+
+  List<List<String>> _branchChunks(List<String> ids) {
+    final cleanIds = _uniqueBranchIds(ids);
+    if (cleanIds.isEmpty) return const [];
+    final chunks = <List<String>>[];
+    for (var i = 0; i < cleanIds.length; i += 10) {
+      chunks.add(cleanIds.sublist(
+        i,
+        i + 10 > cleanIds.length ? cleanIds.length : i + 10,
+      ));
+    }
+    return chunks;
+  }
+
+  List<Query<Map<String, dynamic>>> _branchScopedQueries(
+    Query<Map<String, dynamic>> baseQuery,
+    List<String> branchIds,
+  ) {
+    final cleanIds = _uniqueBranchIds(branchIds);
+    if (cleanIds.isEmpty) return [baseQuery];
+    if (cleanIds.length == 1) {
+      return [baseQuery.where('branchIds', arrayContains: cleanIds.first)];
+    }
+    return _branchChunks(cleanIds)
+        .map((chunk) => baseQuery.where('branchIds', arrayContainsAny: chunk))
+        .toList();
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _mergeQueryStreams(
+    List<Query<Map<String, dynamic>>> queries, {
+    int? limit,
+    int Function(
+      QueryDocumentSnapshot<Map<String, dynamic>> a,
+      QueryDocumentSnapshot<Map<String, dynamic>> b,
+    )? sorter,
+  }) {
+    if (queries.length == 1) {
+      return queries.first.snapshots().map((snapshot) {
+        final docs = List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(
+            snapshot.docs);
+        if (sorter != null) docs.sort(sorter);
+        return limit == null ? docs : docs.take(limit).toList();
+      });
+    }
+
+    return Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.multi(
+      (controller) {
+        final latest =
+            <int, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+        final subscriptions =
+            <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+        void emitMerged() {
+          final deduped =
+              <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (final docs in latest.values) {
+            for (final doc in docs) {
+              deduped[doc.id] = doc;
+            }
+          }
+          final docs = deduped.values.toList();
+          if (sorter != null) docs.sort(sorter);
+          controller.add(limit == null ? docs : docs.take(limit).toList());
+        }
+
+        for (var i = 0; i < queries.length; i++) {
+          final index = i;
+          subscriptions.add(
+            queries[index].snapshots().listen(
+              (snapshot) {
+                latest[index] = snapshot.docs;
+                emitMerged();
+              },
+              onError: controller.addError,
+            ),
+          );
+        }
+
+        controller.onCancel = () async {
+          for (final subscription in subscriptions) {
+            await subscription.cancel();
+          }
+        };
+      },
+    );
+  }
+
+  int _sortDriversByName(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    final aName = (a.data()['name'] ?? '').toString().toLowerCase();
+    final bName = (b.data()['name'] ?? '').toString().toLowerCase();
+    final byName = aName.compareTo(bName);
+    return byName != 0 ? byName : a.id.compareTo(b.id);
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _driverDocsStream({
+    required List<String> branchIds,
+    bool liveOnly = false,
+    bool orderByName = false,
+    int? limit,
+  }) {
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+        .collection('staff')
+        .where('staffType', isEqualTo: 'driver');
+
+    if (orderByName) {
+      query = query.orderBy('name');
+    }
+
+    var stream = _mergeQueryStreams(
+      _branchScopedQueries(query, branchIds),
+      limit: limit,
+      sorter: _sortDriversByName,
+    );
+
+    if (liveOnly) {
+      stream = stream.map((docs) => docs.where((doc) {
+            final data = doc.data();
+            if (!RiderStatusUtils.isActive(data)) return false;
+            final status = RiderStatusUtils.status(data);
+            return status == 'online' ||
+                status == 'on_delivery' ||
+                status == 'busy' ||
+                status == 'assigned' ||
+                RiderStatusUtils.isBusy(data);
+          }).toList());
+    }
+
+    return stream;
+  }
+
   void _updateStableStreams(
       List<String> filterBranchIds, List<String> userBranchIds) {
+    final effectiveBranchIds = _uniqueBranchIds(
+        filterBranchIds.isNotEmpty ? filterBranchIds : userBranchIds);
     final bool branchIdsChanged = _lastFilterBranchIds == null ||
-        _lastFilterBranchIds!.length != filterBranchIds.length ||
-        !_lastFilterBranchIds!.every((id) => filterBranchIds.contains(id));
+        _lastFilterBranchIds!.length != effectiveBranchIds.length ||
+        !_lastFilterBranchIds!.every((id) => effectiveBranchIds.contains(id));
 
     final bool statusChanged = _lastFilterStatus != _filterStatus;
 
     if (branchIdsChanged || statusChanged) {
-      // 1. Directory Query
-      Query<Map<String, dynamic>> query = FirebaseFirestore.instance
-          .collection('staff')
-          .where('staffType', isEqualTo: 'driver')
-          .orderBy('name');
-      if (filterBranchIds.isNotEmpty) {
-        if (filterBranchIds.length == 1) {
-          query =
-              query.where('branchIds', arrayContains: filterBranchIds.first);
-        } else {
-          query = query.where('branchIds',
-              arrayContainsAny: filterBranchIds.take(10).toList());
-        }
-      } else if (userBranchIds.isNotEmpty) {
-        if (userBranchIds.length == 1) {
-          query = query.where('branchIds', arrayContainsAny: userBranchIds);
-        } else {
-          query = query.where('branchIds',
-              arrayContainsAny: userBranchIds.take(10).toList());
-        }
-      }
-
-      _directoryStream = query.snapshots();
-
-      // 2. Map Query
-      Query<Map<String, dynamic>> mapQuery = FirebaseFirestore.instance
-          .collection('staff')
-          .where('staffType', isEqualTo: 'driver')
-          .where('status', whereIn: ['online', 'on_delivery']);
-
-      if (filterBranchIds.isNotEmpty) {
-        if (filterBranchIds.length == 1) {
-          mapQuery =
-              mapQuery.where('branchIds', arrayContains: filterBranchIds.first);
-        } else {
-          mapQuery = mapQuery.where('branchIds',
-              arrayContainsAny: filterBranchIds.take(10).toList());
-        }
-      }
-      _mapStream = mapQuery.snapshots();
-
-      // 3. Tracking Query
-      Query<Map<String, dynamic>> trackingQuery = FirebaseFirestore.instance
-          .collection('staff')
-          .where('staffType', isEqualTo: 'driver')
-          .where('status', whereIn: ['online', 'on_delivery']);
-
-      if (filterBranchIds.isNotEmpty) {
-        if (filterBranchIds.length == 1) {
-          trackingQuery = trackingQuery.where('branchIds',
-              arrayContains: filterBranchIds.first);
-        } else {
-          trackingQuery = trackingQuery.where('branchIds',
-              arrayContainsAny: filterBranchIds.take(10).toList());
-        }
-      }
-      _trackingStream = trackingQuery.limit(5).snapshots();
+      _directoryStream = _driverDocsStream(
+        branchIds: effectiveBranchIds,
+        orderByName: true,
+      );
+      _mapStream = _driverDocsStream(
+        branchIds: effectiveBranchIds,
+        liveOnly: true,
+      );
+      _cachedMapDocs = const [];
+      _trackingStream = _driverDocsStream(
+        branchIds: effectiveBranchIds,
+        liveOnly: true,
+        limit: 5,
+      );
 
       if (branchIdsChanged) {
-        _fetchMetrics(filterBranchIds);
+        _fetchMetrics(effectiveBranchIds);
       }
 
-      _lastFilterBranchIds = List.from(filterBranchIds);
+      _lastFilterBranchIds = List.from(effectiveBranchIds);
       _lastFilterStatus = _filterStatus;
     }
   }
@@ -174,26 +269,16 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     final startOfBusinessDay = TimeUtils.getBusinessStartTimestamp();
     final endOfBusinessDay = TimeUtils.getBusinessEndTimestamp();
 
-    // 1. Active riders
-    Query<Map<String, dynamic>> ridersQuery = FirebaseFirestore.instance
-        .collection('staff')
-        .where('staffType', isEqualTo: 'driver')
-        .where('status', whereIn: ['online', 'on_delivery']);
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        ridersQuery =
-            ridersQuery.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        ridersQuery = ridersQuery.where('branchIds',
-            arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    _activeRidersSub = ridersQuery.snapshots().listen((snapshot) {
+    _activeRidersSub = _driverDocsStream(
+      branchIds: branchIds,
+      liveOnly: true,
+    ).listen((docs) {
       if (mounted) {
-        setState(() => _activeRiderCount = snapshot.docs.length);
+        setState(() => _activeRiderCount = docs.length);
       }
+    }, onError: (Object error) {
+      _logFirestoreQueryError('Active Riders Metric', error);
+      if (mounted) setState(() => _activeRiderCount = 0);
     });
 
     // 2. Today's orders — scoped to business day with safety limit
@@ -202,20 +287,16 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
         .where('timestamp', isLessThan: endOfBusinessDay);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        ordersQuery =
-            ordersQuery.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        ordersQuery = ordersQuery.where('branchIds',
-            arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    _todayOrdersSub = ordersQuery.limit(500).snapshots().listen((snapshot) {
+    _todayOrdersSub = _mergeQueryStreams(
+      _branchScopedQueries(ordersQuery, branchIds),
+      limit: 500,
+    ).listen((docs) {
       if (mounted) {
-        setState(() => _totalOrdersToday = snapshot.docs.length);
+        setState(() => _totalOrdersToday = docs.length);
       }
+    }, onError: (Object error) {
+      _logFirestoreQueryError('Today Orders Metric', error);
+      if (mounted) setState(() => _totalOrdersToday = 0);
     });
 
     // 3. Delivered orders — SCOPED TO TODAY (was unbounded ALL-TIME listener)
@@ -225,24 +306,16 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
         .where('timestamp', isLessThan: endOfBusinessDay);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        deliveredQuery =
-            deliveredQuery.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        deliveredQuery = deliveredQuery.where('branchIds',
-            arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    _deliveredOrdersSub =
-        deliveredQuery.limit(500).snapshots().listen((snapshot) {
+    _deliveredOrdersSub = _mergeQueryStreams(
+      _branchScopedQueries(deliveredQuery, branchIds),
+      limit: 500,
+    ).listen((docs) {
       double totalRating = 0;
       int ratedCount = 0;
       double totalDuration = 0;
       int durationCount = 0;
 
-      for (var doc in snapshot.docs) {
+      for (var doc in docs) {
         final data = doc.data();
         final rawRating = data['driverRating'] ?? data['riderRating'];
         double? ratingVal;
@@ -270,6 +343,14 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               durationCount > 0 ? totalDuration / durationCount : 0;
         });
       }
+    }, onError: (Object error) {
+      _logFirestoreQueryError('Delivered Orders Metric', error);
+      if (mounted) {
+        setState(() {
+          _avgRating = 0;
+          _avgDeliveryTime = 0;
+        });
+      }
     });
 
     // 4. Active incidents — SCOPED TO TODAY (was unbounded ALL-TIME listener)
@@ -279,20 +360,16 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         .where('timestamp', isGreaterThanOrEqualTo: startOfBusinessDay)
         .where('timestamp', isLessThan: endOfBusinessDay);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        incidentsQuery =
-            incidentsQuery.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        incidentsQuery = incidentsQuery.where('branchIds',
-            arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    _incidentsSub = incidentsQuery.limit(200).snapshots().listen((snapshot) {
+    _incidentsSub = _mergeQueryStreams(
+      _branchScopedQueries(incidentsQuery, branchIds),
+      limit: 200,
+    ).listen((docs) {
       if (mounted) {
-        setState(() => _activeIncidents = snapshot.docs.length);
+        setState(() => _activeIncidents = docs.length);
       }
+    }, onError: (Object error) {
+      _logFirestoreQueryError('Active Incidents Metric', error);
+      if (mounted) setState(() => _activeIncidents = 0);
     });
   }
 
@@ -395,32 +472,13 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                                   children: [
                                     Expanded(
                                       flex: 3,
-                                      child: _isMapFullscreen
-                                          ? Container(
-                                              decoration: BoxDecoration(
-                                                color: cardBg,
-                                                borderRadius:
-                                                    BorderRadius.circular(24),
-                                                border: Border.all(
-                                                    color: glassBorder),
-                                                boxShadow: premiumShadow,
-                                              ),
-                                              child: Center(
-                                                child: Text('Map is Fullscreen',
-                                                    style: TextStyle(
-                                                        color: theme.textTheme
-                                                            .bodyMedium?.color
-                                                            ?.withOpacity(0.5),
-                                                        fontWeight:
-                                                            FontWeight.bold)),
-                                              ),
-                                            )
-                                          : _buildMapSection(
-                                              theme,
-                                              theme.primaryColor,
-                                              cardBg,
-                                              glassBorder,
-                                              premiumShadow),
+                                      child: _buildMapSection(
+                                        theme,
+                                        theme.primaryColor,
+                                        cardBg,
+                                        glassBorder,
+                                        premiumShadow,
+                                      ),
                                     ),
                                     const SizedBox(height: 20),
                                     Expanded(
@@ -441,17 +499,12 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                               // RIGHT COLUMN: Rider details
                               Expanded(
                                 flex: 3,
-                                child: _selectedDriverDoc != null
-                                    ? _DriverDetailPaneNew(
-                                        driverDoc: _selectedDriverDoc!,
-                                        userScope: userScope,
-                                        onClose: () => setState(() {
-                                          _selectedDriverId = null;
-                                          _selectedDriverDoc = null;
-                                        }),
-                                        cardBg: cardBg,
-                                        glassBorder: glassBorder,
-                                        premiumShadow: premiumShadow,
+                                child: _selectedDriverId != null
+                                    ? _buildSelectedDriverPane(
+                                        userScope,
+                                        cardBg,
+                                        glassBorder,
+                                        premiumShadow,
                                       )
                                     : Container(
                                         decoration: BoxDecoration(
@@ -494,27 +547,65 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               ),
             ),
           ),
-          if (_isMapFullscreen)
-            Expanded(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: Container(
-                      color: Theme.of(context).scaffoldBackgroundColor,
-                      child: _buildMapSection(
-                          Theme.of(context),
-                          Theme.of(context).primaryColor,
-                          cardBg,
-                          glassBorder,
-                          premiumShadow,
-                          isFullscreen: true),
-                    ),
-                  ),
-                ],
-              ),
-            ),
         ],
       ),
+    );
+  }
+
+  Widget _buildSelectedDriverPane(
+    UserScopeService userScope,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
+    final driverId = _selectedDriverId;
+    if (driverId == null) return const SizedBox.shrink();
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('staff')
+          .doc(driverId)
+          .snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          _logFirestoreQueryError('Selected Rider Detail', snapshot.error);
+          return ProfessionalErrorWidget(
+            title: 'Rider unavailable',
+            message: 'Could not load this rider right now.',
+            icon: Icons.person_off_outlined,
+          );
+        }
+
+        final doc = snapshot.data ?? _selectedDriverDoc;
+        if (doc == null && !snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        if (doc == null || !doc.exists || doc.data() == null) {
+          return _SelectedDriverMissingPane(
+            cardBg: cardBg,
+            glassBorder: glassBorder,
+            premiumShadow: premiumShadow,
+            onClear: () => setState(() {
+              _selectedDriverId = null;
+              _selectedDriverDoc = null;
+            }),
+          );
+        }
+
+        _selectedDriverDoc = doc;
+        return _DriverDetailPaneNew(
+          driverDoc: doc,
+          userScope: userScope,
+          onClose: () => setState(() {
+            _selectedDriverId = null;
+            _selectedDriverDoc = null;
+          }),
+          cardBg: cardBg,
+          glassBorder: glassBorder,
+          premiumShadow: premiumShadow,
+        );
+      },
     );
   }
 
@@ -599,7 +690,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   }
 
   Widget _buildRiderList(
-      Stream<QuerySnapshot<Map<String, dynamic>>> stream,
+      Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> stream,
       Color primary,
       String currentSearchQuery,
       Color cardBg,
@@ -676,7 +767,8 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                   ? const Color(0xFF5F6368)
                   : Colors.grey.shade200),
           Expanded(
-            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            child: StreamBuilder<
+                List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
               stream: stream,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
@@ -691,7 +783,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                   return const Center(child: CircularProgressIndicator());
                 }
 
-                var docs = snapshot.data!.docs;
+                var docs = snapshot.data ?? [];
 
                 // Apply search filter
                 if (currentSearchQuery.isNotEmpty) {
@@ -701,7 +793,27 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                     final name = (data['name'] as String? ?? '').toLowerCase();
                     final email =
                         (data['email'] as String? ?? '').toLowerCase();
-                    return name.contains(q) || email.contains(q);
+                    final phone =
+                        (data['phone'] as String? ?? '').toLowerCase();
+                    final assignedOrderId =
+                        RiderStatusUtils.assignedOrderId(data).toLowerCase();
+                    final vehicle = data['vehicle'];
+                    final vehicleText = vehicle is Map
+                        ? '${vehicle['type'] ?? ''} ${vehicle['number'] ?? ''}'
+                            .toLowerCase()
+                        : (vehicle?.toString().toLowerCase() ?? '');
+                    final roleFields = data['roleFields'] is Map
+                        ? data['roleFields'] as Map
+                        : {};
+                    final plate = (roleFields['vehiclePlateNumber'] ?? '')
+                        .toString()
+                        .toLowerCase();
+                    return name.contains(q) ||
+                        email.contains(q) ||
+                        phone.contains(q) ||
+                        assignedOrderId.contains(q) ||
+                        vehicleText.contains(q) ||
+                        plate.contains(q);
                   }).toList();
                 }
 
@@ -745,10 +857,6 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                           } else {
                             _selectedDriverId = doc.id;
                             _selectedDriverDoc = doc;
-                            final latLng = _driverLatLng(doc.data());
-                            if (latLng != null) {
-                              _mapController.move(latLng, 14.0);
-                            }
                           }
                         });
                       },
@@ -766,314 +874,83 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     );
   }
 
-  LatLng? _driverLatLng(Map<String, dynamic> data) {
-    final rawLocation = data['currentLocation'] ??
-        data['location'] ??
-        data['lastLocation'] ??
-        data['liveLocation'];
-
-    if (rawLocation is GeoPoint) {
-      return _validLatLng(rawLocation.latitude, rawLocation.longitude);
-    }
-
-    if (rawLocation is Map) {
-      final location = rawLocation.cast<dynamic, dynamic>();
-      final lat = _asDouble(location['lat'] ?? location['latitude']);
-      final lng = _asDouble(
-          location['lng'] ?? location['lon'] ?? location['longitude']);
-      if (lat != null && lng != null) {
-        return _validLatLng(lat, lng);
-      }
-    }
-
-    final lat = _asDouble(data['lat'] ?? data['latitude']);
-    final lng = _asDouble(data['lng'] ?? data['lon'] ?? data['longitude']);
-    if (lat != null && lng != null) {
-      return _validLatLng(lat, lng);
-    }
-    return null;
-  }
-
-  LatLng? _validLatLng(double lat, double lng) {
-    if (lat == 0 && lng == 0) return null;
-    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-    return LatLng(lat, lng);
-  }
-
-  double? _asDouble(dynamic value) {
-    if (value is num) return value.toDouble();
-    if (value is String) return double.tryParse(value);
-    return null;
-  }
-
-  Marker _buildDriverMarker(
-    QueryDocumentSnapshot<Map<String, dynamic>> doc, {
-    VoidCallback? onTap,
-  }) {
-    final data = doc.data();
-    final point = _driverLatLng(data)!;
-    final imageUrl = (data['profileImageUrl'] ?? '').toString();
-    final stateColor =
-        RiderStatusUtils.color(data, primary: Theme.of(context).primaryColor);
-    final marker = Tooltip(
-      message: (data['name'] ?? 'Rider').toString(),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF303134)
-                  : Colors.white,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: stateColor,
-                width: 2,
+  Future<void> _showFullscreenMap(
+    ThemeData theme,
+    Color primary,
+    Color cardBg,
+    Color glassBorder,
+  ) async {
+    if (_mapStream == null || _openingFullscreenMap) return;
+    setState(() => _openingFullscreenMap = true);
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (dialogContext) {
+          return Dialog.fullscreen(
+            backgroundColor: theme.scaffoldBackgroundColor,
+            child: SafeArea(
+              child: _RiderLiveMap(
+                stream: _mapStream,
+                initialDocs: _cachedMapDocs,
+                selectedDriverId: _selectedDriverId,
+                isFullscreen: true,
+                isOpeningFullscreen: false,
+                primary: primary,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: const [],
+                onFullscreenPressed: () => Navigator.of(dialogContext).pop(),
+                onDocsChanged: (docs) => _cachedMapDocs = docs,
+                onDriverSelected: (doc) {
+                  if (!mounted) return;
+                  setState(() {
+                    if (doc.id == _selectedDriverId) {
+                      _selectedDriverId = null;
+                      _selectedDriverDoc = null;
+                    } else {
+                      _selectedDriverId = doc.id;
+                      _selectedDriverDoc = doc;
+                    }
+                  });
+                },
               ),
             ),
-            child: SafeNetworkAvatar(
-              imageUrl: imageUrl,
-              radius: 16,
-              icon: Icons.person,
-            ),
-          ),
-          Positioned(
-            bottom: 0,
-            right: 0,
-            child: Container(
-              width: 12,
-              height: 12,
-              decoration: BoxDecoration(
-                color: stateColor,
-                shape: BoxShape.circle,
-                border: Border.all(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFF303134)
-                        : Colors.white,
-                    width: 2),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-
-    return Marker(
-      point: point,
-      width: 60,
-      height: 60,
-      child: onTap == null
-          ? marker
-          : GestureDetector(
-              onTap: onTap,
-              child: marker,
-            ),
-    );
-  }
-
-  Widget _buildMapEmptyState(String message, ThemeData theme) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.location_off_outlined,
-              size: 40, color: theme.dividerColor),
-          const SizedBox(height: 8),
-          Text(message,
-              style: TextStyle(
-                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5))),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMapErrorState(Object? error) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Text(
-          'Could not load live rider locations: $error',
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.red),
-        ),
-      ),
-    );
+          );
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _openingFullscreenMap = false);
+    }
   }
 
   Widget _buildMapSection(ThemeData theme, Color primary, Color cardBg,
       Color glassBorder, List<BoxShadow> premiumShadow,
-      {bool isFullscreen = false}) {
-    return Container(
-      key: _mapKey,
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius:
-            isFullscreen ? BorderRadius.zero : BorderRadius.circular(24),
-        border: isFullscreen ? null : Border.all(color: glassBorder, width: 1),
-        boxShadow: isFullscreen ? [] : premiumShadow,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: const BoxDecoration(
-                      color: Colors.green, shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'Live View',
-                  style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                      color: theme.textTheme.bodyLarge?.color),
-                ),
-                const Spacer(),
-                TextButton.icon(
-                  onPressed: _mapStream == null
-                      ? null
-                      : () {
-                          setState(() {
-                            _isMapFullscreen = !_isMapFullscreen;
-                          });
-                        },
-                  icon: Icon(
-                      isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
-                      size: 18),
-                  label: Text(
-                      isFullscreen ? 'Exit Full Screen' : 'Full Screen Map',
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
-                  style: TextButton.styleFrom(foregroundColor: primary),
-                ),
-              ],
-            ),
-          ),
-          Divider(
-              height: 1,
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF5F6368)
-                  : Colors.grey.shade200),
-          Expanded(
-            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: _mapStream,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return _buildMapErrorState(snapshot.error);
-                }
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final docs = snapshot.data!.docs;
-
-                final markers = <Marker>[];
-                for (final doc in docs) {
-                  if (_driverLatLng(doc.data()) == null) continue;
-
-                  if (_selectedDriverId != null &&
-                      doc.id != _selectedDriverId) {
-                    continue; // Isolate the selected rider
-                  }
-
-                  markers.add(_buildDriverMarker(
-                    doc,
-                    onTap: () {
-                      setState(() {
-                        if (doc.id == _selectedDriverId) {
-                          _selectedDriverId = null;
-                          _selectedDriverDoc = null;
-                        } else {
-                          _selectedDriverId = doc.id;
-                          _selectedDriverDoc = doc;
-
-                          final latLng = _driverLatLng(doc.data());
-                          if (latLng != null) {
-                            _mapController.move(latLng, 14.0);
-                          }
-                        }
-                      });
-                    },
-                  ));
-                }
-
-                if (markers.isEmpty) {
-                  return _buildMapEmptyState(
-                      'No live rider locations yet.', theme);
-                }
-
-                return FlutterMap(
-                  mapController: _mapController,
-                  options: MapOptions(
-                    initialCenter: markers.isNotEmpty
-                        ? markers.first.point
-                        : const LatLng(25.2854, 51.5310),
-                    initialZoom: 12,
-                  ),
-                  children: [
-                    TileLayer(
-                      urlTemplate:
-                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.example.app',
-                      tileProvider: CancellableNetworkTileProvider(
-                          silenceExceptions: true),
-                      errorTileCallback: (tile, error, stackTrace) {
-                        debugPrint('Rider map tile failed: $error');
-                      },
-                    ),
-                    MarkerLayer(markers: markers),
-                  ],
-                );
-              },
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            decoration: const BoxDecoration(
-              color: Colors.transparent, // Let cardBg show through
-            ),
-            child: Row(
-              children: [
-                Row(
-                  children: [
-                    Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                            color: primary, shape: BoxShape.circle)),
-                    const SizedBox(width: 8),
-                    Text('On Delivery',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: theme.textTheme.bodyMedium?.color)),
-                  ],
-                ),
-                const SizedBox(width: 24),
-                Row(
-                  children: [
-                    Container(
-                        width: 10,
-                        height: 10,
-                        decoration: const BoxDecoration(
-                            color: Colors.green, shape: BoxShape.circle)),
-                    const SizedBox(width: 8),
-                    Text('Available',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: theme.textTheme.bodyMedium?.color)),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+      {bool isFullscreen = false, VoidCallback? onFullscreenPressed}) {
+    return _RiderLiveMap(
+      stream: _mapStream,
+      initialDocs: _cachedMapDocs,
+      selectedDriverId: _selectedDriverId,
+      isFullscreen: isFullscreen,
+      isOpeningFullscreen: _openingFullscreenMap,
+      primary: primary,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      onFullscreenPressed: onFullscreenPressed ??
+          () => _showFullscreenMap(theme, primary, cardBg, glassBorder),
+      onDocsChanged: (docs) => _cachedMapDocs = docs,
+      onDriverSelected: (doc) {
+        setState(() {
+          if (doc.id == _selectedDriverId) {
+            _selectedDriverId = null;
+            _selectedDriverDoc = null;
+          } else {
+            _selectedDriverId = doc.id;
+            _selectedDriverDoc = doc;
+          }
+        });
+      },
     );
   }
 
@@ -1102,13 +979,22 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
             ),
           ),
           Expanded(
-            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            child: StreamBuilder<
+                List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
               stream: _trackingStream,
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  _logFirestoreQueryError('Active Tracking', snapshot.error);
+                  return ProfessionalErrorWidget(
+                    title: 'Tracking unavailable',
+                    message: 'Could not load active rider tracking.',
+                    icon: Icons.location_off_outlined,
+                  );
+                }
                 if (!snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                final docs = snapshot.data!.docs
+                final docs = (snapshot.data ?? [])
                     .where((doc) => RiderStatusUtils.isBusy(doc.data()))
                     .toList();
                 if (docs.isEmpty) {
@@ -1212,7 +1098,8 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     );
   }
 
-  void _showTrackingDialog(BuildContext context, DocumentSnapshot driverDoc) {
+  void _showTrackingDialog(
+      BuildContext context, DocumentSnapshot<Map<String, dynamic>> driverDoc) {
     final theme = Theme.of(context);
     showDialog(
       context: context,
@@ -1226,7 +1113,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               children: [
                 AppBar(
                   title: Text(
-                    'Live Tracking: ${(driverDoc.data() as Map)['name'] ?? 'Driver'}',
+                    'Live Tracking: ${driverDoc.data()?['name'] ?? 'Driver'}',
                     style: const TextStyle(color: Colors.white),
                   ),
                   backgroundColor: Theme.of(context).primaryColor,
@@ -1244,109 +1131,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
                   ],
                 ),
                 Expanded(
-                  child: StreamBuilder<DocumentSnapshot>(
-                    stream: driverDoc.reference.snapshots(),
-                    builder: (context, snapshot) {
-                      if (!snapshot.hasData) {
-                        return const Center(child: CircularProgressIndicator());
-                      }
-
-                      final data =
-                          snapshot.data!.data() as Map<String, dynamic>? ?? {};
-                      final geoPoint = data['currentLocation'] as GeoPoint?;
-                      final status = data['status'] ?? 'offline';
-
-                      if (geoPoint == null ||
-                          (geoPoint.latitude == 0 && geoPoint.longitude == 0)) {
-                        return const Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.location_off,
-                                  size: 64, color: Colors.grey),
-                              SizedBox(height: 16),
-                              Text('No GPS data available for this driver'),
-                            ],
-                          ),
-                        );
-                      }
-
-                      final position =
-                          LatLng(geoPoint.latitude, geoPoint.longitude);
-
-                      return FlutterMap(
-                        options: MapOptions(
-                          initialCenter: position,
-                          initialZoom: 15,
-                        ),
-                        children: [
-                          TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                            userAgentPackageName: 'com.example.app',
-                            tileProvider: CancellableNetworkTileProvider(
-                                silenceExceptions: true),
-                            errorTileCallback: (tile, error, stackTrace) {
-                              debugPrint('Rider tracking tile failed: $error');
-                            },
-                          ),
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: position,
-                                width:
-                                    120, // Increased to avoid clipping labels
-                                height: 80,
-
-                                child: Column(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10, vertical: 6),
-                                      decoration: BoxDecoration(
-                                        color: status == 'online'
-                                            ? Colors.green
-                                            : Theme.of(context).primaryColor,
-                                        borderRadius: BorderRadius.circular(8),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color:
-                                                Colors.black.withOpacity(0.1),
-                                            blurRadius: 4,
-                                          )
-                                        ],
-                                      ),
-                                      child: Text(
-                                        data['name'] ?? 'Driver',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: Theme.of(context).brightness ==
-                                                  Brightness.dark
-                                              ? const Color(0xFF303134)
-                                              : Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                    Icon(
-                                      Icons.location_on,
-                                      color: status == 'online'
-                                          ? Colors.green
-                                          : (status == 'on_delivery'
-                                              ? Colors.orange
-                                              : Colors.grey),
-                                      size: 40,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
+                    child: _RiderTrackingMap(driverRef: driverDoc.reference)),
                 Container(
                   padding: const EdgeInsets.all(16),
                   color: Theme.of(context).brightness == Brightness.dark
@@ -1375,6 +1160,701 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         );
       },
     );
+  }
+}
+
+class _RiderLiveMap extends StatefulWidget {
+  final Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? stream;
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> initialDocs;
+  final String? selectedDriverId;
+  final bool isFullscreen;
+  final bool isOpeningFullscreen;
+  final Color primary;
+  final Color cardBg;
+  final Color glassBorder;
+  final List<BoxShadow> premiumShadow;
+  final VoidCallback onFullscreenPressed;
+  final ValueChanged<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
+      onDocsChanged;
+  final ValueChanged<QueryDocumentSnapshot<Map<String, dynamic>>>
+      onDriverSelected;
+
+  const _RiderLiveMap({
+    required this.stream,
+    this.initialDocs = const [],
+    required this.selectedDriverId,
+    required this.isFullscreen,
+    required this.isOpeningFullscreen,
+    required this.primary,
+    required this.cardBg,
+    required this.glassBorder,
+    required this.premiumShadow,
+    required this.onFullscreenPressed,
+    this.onDocsChanged,
+    required this.onDriverSelected,
+  });
+
+  @override
+  State<_RiderLiveMap> createState() => _RiderLiveMapState();
+}
+
+class _RiderLiveMapState extends State<_RiderLiveMap> {
+  final MapController _controller = MapController();
+  CancellableNetworkTileProvider? _tileProvider;
+  Timer? _moveDebounce;
+  bool _mapReady = false;
+  bool _centeredInitialMarkers = false;
+  String? _centeredSelectionId;
+  List<_RiderMapMarkerData> _latestMarkers = const [];
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _latestDocs = const [];
+
+  CancellableNetworkTileProvider get _stableTileProvider =>
+      _tileProvider ??= CancellableNetworkTileProvider(silenceExceptions: true);
+
+  @override
+  void initState() {
+    super.initState();
+    _latestDocs = widget.initialDocs;
+  }
+
+  @override
+  void didUpdateWidget(covariant _RiderLiveMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.initialDocs, widget.initialDocs) &&
+        widget.initialDocs.isNotEmpty) {
+      _latestDocs = widget.initialDocs;
+    }
+    if (oldWidget.selectedDriverId != widget.selectedDriverId) {
+      _centeredSelectionId = null;
+      if (widget.selectedDriverId == null) {
+        _centeredInitialMarkers = false;
+      }
+      _maybeCenterMarkers(_latestMarkers);
+    }
+  }
+
+  @override
+  void dispose() {
+    _moveDebounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _maybeCenterMarkers(List<_RiderMapMarkerData> markers) {
+    if (!_mapReady || markers.isEmpty) return;
+
+    final selectedId = widget.selectedDriverId;
+    if (selectedId != null) {
+      _RiderMapMarkerData? selected;
+      for (final marker in markers) {
+        if (marker.doc.id == selectedId) {
+          selected = marker;
+          break;
+        }
+      }
+      if (selected != null && _centeredSelectionId != selectedId) {
+        _centeredSelectionId = selectedId;
+        _scheduleMove([selected.point], zoom: 14);
+      }
+      return;
+    }
+
+    if (!_centeredInitialMarkers) {
+      _centeredInitialMarkers = true;
+      _scheduleMove(markers.map((marker) => marker.point).toList());
+    }
+  }
+
+  void _scheduleMove(List<LatLng> points, {double? zoom}) {
+    if (points.isEmpty) return;
+    _moveDebounce?.cancel();
+    _moveDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted || !_mapReady) return;
+      final target = points.length == 1
+          ? points.first
+          : LatLng(
+              points.map((point) => point.latitude).reduce((a, b) => a + b) /
+                  points.length,
+              points.map((point) => point.longitude).reduce((a, b) => a + b) /
+                  points.length,
+            );
+      try {
+        _controller.move(target, zoom ?? (points.length == 1 ? 14 : 12));
+      } catch (error) {
+        debugPrint('Rider live map recenter skipped: $error');
+      }
+    });
+  }
+
+  List<_RiderMapMarkerData> _markerDataFromDocs(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    Color primary,
+  ) {
+    final selectedId = widget.selectedDriverId;
+    final markers = <_RiderMapMarkerData>[];
+    for (final doc in docs) {
+      if (selectedId != null && doc.id != selectedId) continue;
+      final data = doc.data();
+      final point = _RiderLocationParser.fromData(data);
+      if (point == null) continue;
+      markers.add(_RiderMapMarkerData(
+        doc: doc,
+        point: point,
+        name: (data['name'] ?? 'Rider').toString(),
+        imageUrl: data['profileImageUrl']?.toString() ?? '',
+        statusColor: RiderStatusUtils.color(data, primary: primary),
+      ));
+    }
+    return markers;
+  }
+
+  Marker _buildMarker(_RiderMapMarkerData marker, ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    final isSelected = marker.doc.id == widget.selectedDriverId;
+    final shellColor = isDark ? const Color(0xFF303134) : Colors.white;
+    final markerChild = Tooltip(
+      message: marker.name,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: shellColor,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isSelected ? widget.primary : marker.statusColor,
+                width: isSelected ? 3 : 2,
+              ),
+            ),
+            child: SafeNetworkAvatar(
+              imageUrl: marker.imageUrl,
+              radius: 16,
+              icon: Icons.person,
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            right: 0,
+            child: Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(
+                color: marker.statusColor,
+                shape: BoxShape.circle,
+                border: Border.all(color: shellColor, width: 2),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Marker(
+      point: marker.point,
+      width: 64,
+      height: 64,
+      child: GestureDetector(
+        onTap: () => widget.onDriverSelected(marker.doc),
+        child: markerChild,
+      ),
+    );
+  }
+
+  Widget _emptyState(String message, ThemeData theme) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.location_off_outlined,
+              size: 40, color: theme.dividerColor),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.55),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final stream = widget.stream;
+    final fullscreenDisabled =
+        stream == null || (!widget.isFullscreen && widget.isOpeningFullscreen);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: widget.cardBg,
+        borderRadius:
+            widget.isFullscreen ? BorderRadius.zero : BorderRadius.circular(24),
+        border: widget.isFullscreen
+            ? null
+            : Border.all(color: widget.glassBorder, width: 1),
+        boxShadow: widget.isFullscreen ? [] : widget.premiumShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: const BoxDecoration(
+                    color: Colors.green,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Live View',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: theme.textTheme.bodyLarge?.color,
+                  ),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed:
+                      fullscreenDisabled ? null : widget.onFullscreenPressed,
+                  icon: widget.isOpeningFullscreen && !widget.isFullscreen
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: widget.primary,
+                          ),
+                        )
+                      : Icon(
+                          widget.isFullscreen
+                              ? Icons.fullscreen_exit
+                              : Icons.fullscreen,
+                          size: 18,
+                        ),
+                  label: Text(
+                    widget.isFullscreen
+                        ? 'Exit Full Screen'
+                        : 'Full Screen Map',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  style: TextButton.styleFrom(foregroundColor: widget.primary),
+                ),
+              ],
+            ),
+          ),
+          Divider(
+            height: 1,
+            color: isDark ? const Color(0xFF5F6368) : Colors.grey.shade200,
+          ),
+          Expanded(
+            child: StreamBuilder<
+                List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+              stream: stream,
+              initialData: widget.initialDocs,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return ProfessionalErrorWidget(
+                    title: 'Live map unavailable',
+                    message: 'Could not load live rider locations right now.',
+                    icon: Icons.location_off_outlined,
+                  );
+                }
+
+                final docs = snapshot.hasData ? snapshot.data! : _latestDocs;
+                if (docs.isNotEmpty && !identical(docs, _latestDocs)) {
+                  _latestDocs = docs;
+                  widget.onDocsChanged?.call(docs);
+                }
+
+                if (stream == null && docs.isEmpty) {
+                  return _emptyState('No live rider locations yet.', theme);
+                }
+
+                if (!snapshot.hasData && docs.isEmpty) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+
+                final markerData = _markerDataFromDocs(docs, widget.primary);
+                _latestMarkers = markerData;
+
+                if (markerData.isEmpty) {
+                  return _emptyState('No live rider locations yet.', theme);
+                }
+
+                _maybeCenterMarkers(markerData);
+                final markers = markerData
+                    .map((marker) => _buildMarker(marker, theme))
+                    .toList();
+
+                return Stack(
+                  children: [
+                    FlutterMap(
+                      mapController: _controller,
+                      options: MapOptions(
+                        initialCenter: markerData.first.point,
+                        initialZoom: markerData.length == 1 ? 14 : 12,
+                        onMapReady: () {
+                          _mapReady = true;
+                          _maybeCenterMarkers(_latestMarkers);
+                        },
+                      ),
+                      children: [
+                        TileLayer(
+                          urlTemplate:
+                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'com.example.app',
+                          tileProvider: _stableTileProvider,
+                          errorTileCallback: (tile, error, stackTrace) {
+                            debugPrint('Rider live map tile failed: $error');
+                          },
+                        ),
+                        MarkerLayer(markers: markers),
+                      ],
+                    ),
+                    Positioned(
+                      top: 12,
+                      right: 12,
+                      child: Material(
+                        color: widget.cardBg,
+                        elevation: 2,
+                        borderRadius: BorderRadius.circular(12),
+                        child: IconButton(
+                          tooltip: 'Recenter riders',
+                          onPressed: () => _scheduleMove(
+                            markerData.map((marker) => marker.point).toList(),
+                          ),
+                          icon: Icon(Icons.my_location, color: widget.primary),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Row(
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: widget.primary,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'On Delivery',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: theme.textTheme.bodyMedium?.color,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 24),
+                Row(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: const BoxDecoration(
+                        color: Colors.green,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Available',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: theme.textTheme.bodyMedium?.color,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RiderTrackingMap extends StatefulWidget {
+  final DocumentReference<Map<String, dynamic>> driverRef;
+
+  const _RiderTrackingMap({required this.driverRef});
+
+  @override
+  State<_RiderTrackingMap> createState() => _RiderTrackingMapState();
+}
+
+class _RiderTrackingMapState extends State<_RiderTrackingMap> {
+  final MapController _controller = MapController();
+  CancellableNetworkTileProvider? _tileProvider;
+  Timer? _moveDebounce;
+  bool _mapReady = false;
+  String? _lastFollowedPositionKey;
+  LatLng? _latestPosition;
+
+  CancellableNetworkTileProvider get _stableTileProvider =>
+      _tileProvider ??= CancellableNetworkTileProvider(silenceExceptions: true);
+
+  @override
+  void dispose() {
+    _moveDebounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _followPosition(LatLng position) {
+    final key =
+        '${position.latitude.toStringAsFixed(5)},${position.longitude.toStringAsFixed(5)}';
+    if (!_mapReady || _lastFollowedPositionKey == key) return;
+    _lastFollowedPositionKey = key;
+    _moveDebounce?.cancel();
+    _moveDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted || !_mapReady) return;
+      try {
+        _controller.move(position, 15);
+      } catch (error) {
+        debugPrint('Rider tracking map move skipped: $error');
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: widget.driverRef.snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return ProfessionalErrorWidget(
+            title: 'Tracking unavailable',
+            message: 'Could not load this rider location.',
+            icon: Icons.location_off_outlined,
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        final doc = snapshot.data;
+        final data = doc?.data();
+        if (doc == null || !doc.exists || data == null) {
+          _tileProvider = null;
+          _mapReady = false;
+          _lastFollowedPositionKey = null;
+          return _TrackingEmptyState(
+            icon: Icons.person_off_outlined,
+            title: 'Rider unavailable',
+            message: 'This rider was removed or is no longer accessible.',
+          );
+        }
+
+        final position = _RiderLocationParser.fromData(data);
+        if (position == null) {
+          _tileProvider = null;
+          _mapReady = false;
+          _lastFollowedPositionKey = null;
+          return _TrackingEmptyState(
+            icon: Icons.location_off,
+            title: 'No GPS data available',
+            message: 'The rider has not shared a valid live location yet.',
+          );
+        }
+
+        _latestPosition = position;
+        _followPosition(position);
+        final statusColor =
+            RiderStatusUtils.color(data, primary: theme.primaryColor);
+
+        return FlutterMap(
+          mapController: _controller,
+          options: MapOptions(
+            initialCenter: position,
+            initialZoom: 15,
+            onMapReady: () {
+              _mapReady = true;
+              final latest = _latestPosition;
+              if (latest != null) _followPosition(latest);
+            },
+          ),
+          children: [
+            TileLayer(
+              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+              userAgentPackageName: 'com.example.app',
+              tileProvider: _stableTileProvider,
+              errorTileCallback: (tile, error, stackTrace) {
+                debugPrint('Rider tracking map tile failed: $error');
+              },
+            ),
+            MarkerLayer(
+              markers: [
+                Marker(
+                  point: position,
+                  width: 120,
+                  height: 80,
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: statusColor,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withOpacity(0.1),
+                              blurRadius: 4,
+                            )
+                          ],
+                        ),
+                        child: Text(
+                          (data['name'] ?? 'Driver').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.location_on,
+                        color: statusColor,
+                        size: 40,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _TrackingEmptyState extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+
+  const _TrackingEmptyState({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 64, color: theme.dividerColor),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: theme.textTheme.bodyLarge?.color,
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RiderMapMarkerData {
+  final QueryDocumentSnapshot<Map<String, dynamic>> doc;
+  final LatLng point;
+  final String name;
+  final String imageUrl;
+  final Color statusColor;
+
+  const _RiderMapMarkerData({
+    required this.doc,
+    required this.point,
+    required this.name,
+    required this.imageUrl,
+    required this.statusColor,
+  });
+}
+
+class _RiderLocationParser {
+  static LatLng? fromData(Map<String, dynamic> data) {
+    final rawLocation = data['currentLocation'] ??
+        data['location'] ??
+        data['lastLocation'] ??
+        data['liveLocation'];
+
+    if (rawLocation is GeoPoint) {
+      return _validLatLng(rawLocation.latitude, rawLocation.longitude);
+    }
+
+    if (rawLocation is Map) {
+      final lat = _asDouble(rawLocation['lat'] ?? rawLocation['latitude']);
+      final lng = _asDouble(
+          rawLocation['lng'] ?? rawLocation['lon'] ?? rawLocation['longitude']);
+      if (lat != null && lng != null) return _validLatLng(lat, lng);
+    }
+
+    final lat = _asDouble(data['lat'] ?? data['latitude']);
+    final lng = _asDouble(data['lng'] ?? data['lon'] ?? data['longitude']);
+    if (lat != null && lng != null) return _validLatLng(lat, lng);
+    return null;
+  }
+
+  static LatLng? _validLatLng(double lat, double lng) {
+    if (!lat.isFinite || !lng.isFinite) return null;
+    if (lat == 0 && lng == 0) return null;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+    return LatLng(lat, lng);
+  }
+
+  static double? _asDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value.trim());
+    return null;
   }
 }
 
@@ -1431,8 +1911,71 @@ class _FilterChip extends StatelessWidget {
   }
 }
 
+class _SelectedDriverMissingPane extends StatelessWidget {
+  final Color cardBg;
+  final Color glassBorder;
+  final List<BoxShadow> premiumShadow;
+  final VoidCallback onClear;
+
+  const _SelectedDriverMissingPane({
+    required this.cardBg,
+    required this.glassBorder,
+    required this.premiumShadow,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow,
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.person_off_outlined,
+                  size: 56, color: theme.dividerColor),
+              const SizedBox(height: 16),
+              Text(
+                'Rider no longer available',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: theme.textTheme.bodyLarge?.color,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'The selected rider was removed or is outside your branch scope.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextButton.icon(
+                onPressed: onClear,
+                icon: const Icon(Icons.clear),
+                label: const Text('Clear selection'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _DriverListTile extends StatelessWidget {
-  final DocumentSnapshot doc;
+  final DocumentSnapshot<Map<String, dynamic>> doc;
   final bool isSelected;
   final VoidCallback onTap;
   final Color primaryColor;
@@ -1450,7 +1993,7 @@ class _DriverListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = doc.data() ?? {};
     final name = data['name'] ?? 'Unknown';
     final status = RiderStatusUtils.label(data);
 
@@ -1699,7 +2242,7 @@ class _MetricCard extends StatelessWidget {
 
 // ========== DETAIL PANE ==========
 class _DriverDetailPaneNew extends StatefulWidget {
-  final DocumentSnapshot driverDoc;
+  final DocumentSnapshot<Map<String, dynamic>> driverDoc;
   final UserScopeService userScope;
   final VoidCallback onClose;
   final Color cardBg;
@@ -1779,13 +2322,21 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
               ratedOrdersCount > 0 ? totalRating / ratedOrdersCount : 0.0;
         });
       }
+    }, onError: (Object error) {
+      debugPrint('Rider stats query failed: $error');
+      if (mounted) {
+        setState(() {
+          _realDeliveryCount = 0;
+          _realAverageRating = 0.0;
+        });
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final data = widget.driverDoc.data() as Map<String, dynamic>;
+    final data = widget.driverDoc.data() ?? {};
     final name = data['name'] ?? 'Unknown';
     final vehicle = data['vehicle'] ?? {};
 
@@ -1840,8 +2391,7 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                           context: context,
                           builder: (context) => _DriverDialog(
                             userScope: widget.userScope,
-                            driverDoc: widget.driverDoc
-                                as DocumentSnapshot<Map<String, dynamic>>,
+                            driverDoc: widget.driverDoc,
                           ),
                         );
                       },
@@ -2151,16 +2701,23 @@ class _DriverDialogState extends State<_DriverDialog> {
     bool authCreated = false;
     final String email = _emailCtrl.text.trim();
     final String password = _passwordCtrl.text.trim();
+    final authService = context.read<AuthService>();
 
     if (!widget.userScope.isSuperAdmin) {
       _selectedBranchIds = widget.userScope.branchIds;
     }
 
-    if (_selectedBranchIds.isEmpty && !widget.userScope.isSuperAdmin) {
+    if (_selectedBranchIds.isEmpty) {
       showAppErrorDialog(
         context,
-        Exception('You are not assigned to any branch.'),
+        Exception('Assign the rider to at least one branch before saving.'),
       );
+      setState(() => _isLoading = false);
+      return;
+    }
+    final salary = int.tryParse(_salaryCtrl.text.trim()) ?? 0;
+    if (salary < 0) {
+      showAppErrorDialog(context, Exception('Salary cannot be negative.'));
       setState(() => _isLoading = false);
       return;
     }
@@ -2183,7 +2740,7 @@ class _DriverDialogState extends State<_DriverDialog> {
         'branchIds': _selectedBranchIds,
         'passportNumber': _passportNumberCtrl.text.trim(),
         'qid': _qidCtrl.text.trim(),
-        'salary': int.tryParse(_salaryCtrl.text.trim()) ?? 0,
+        'salary': salary,
         'role': 'driver',
         'staffType': 'driver',
         'vehicle': {
@@ -2219,7 +2776,6 @@ class _DriverDialogState extends State<_DriverDialog> {
         await widget.driverDoc!.reference.update(driverData);
       } else {
         // ✅ ATOMIC STEP 1: Create Firebase Auth account
-        final authService = context.read<AuthService>();
         await authService.createStaffAuth(email, password);
         authCreated = true;
 
@@ -2250,7 +2806,7 @@ class _DriverDialogState extends State<_DriverDialog> {
         debugPrint(
             '⚠️ Firestore save failed, rolling back Auth account for $email');
         try {
-          await context.read<AuthService>().deleteStaffAuth(email, password);
+          await authService.deleteStaffAuth(email, password);
         } catch (rollbackError) {
           debugPrint('❌ Critical: Rollback failed: $rollbackError');
         }
@@ -2287,34 +2843,18 @@ class _DriverDialogState extends State<_DriverDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final primary = theme.primaryColor;
+    final colors = context.appColors;
+    final primary = colors.primary;
+    final onPrimary = AppThemeColors.readableOn(primary);
 
-    final inputDecoration = InputDecoration(
-      filled: true,
-      fillColor: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF303134)
-          : Colors.white,
-      border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: theme.dividerColor)),
-      enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: theme.dividerColor)),
-      focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: primary, width: 2)),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      labelStyle:
-          TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7)),
-      hintStyle:
-          TextStyle(color: theme.textTheme.bodyMedium?.color?.withOpacity(0.4)),
-    );
+    final inputDecoration = AppFormStyles.inputDecoration(context, label: '');
 
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF303134)
-          : Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colors.border),
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520, maxHeight: 850),
         child: Column(
@@ -2334,13 +2874,11 @@ class _DriverDialogState extends State<_DriverDialog> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.15),
+                        color: onPrimary.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(12)),
                     child: Icon(
                       _isEdit ? Icons.edit : Icons.person_add,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF303134)
-                          : Colors.white,
+                      color: onPrimary,
                       size: 28,
                     ),
                   ),
@@ -2351,10 +2889,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                       Text(
                         _isEdit ? 'Edit Rider' : 'Add New Rider',
                         style: TextStyle(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? const Color(0xFF303134)
-                                    : Colors.white,
+                            color: onPrimary,
                             fontSize: 22,
                             fontWeight: FontWeight.bold),
                       ),
@@ -2363,7 +2898,8 @@ class _DriverDialogState extends State<_DriverDialog> {
                             ? 'Update rider information'
                             : 'Fill in rider details below',
                         style: TextStyle(
-                            color: Colors.white.withOpacity(0.8), fontSize: 13),
+                            color: onPrimary.withValues(alpha: 0.78),
+                            fontSize: 13),
                       ),
                     ],
                   ),
@@ -2401,8 +2937,13 @@ class _DriverDialogState extends State<_DriverDialog> {
                           helperText:
                               _isEdit ? 'Email cannot be changed' : null,
                         ),
-                        validator: (v) =>
-                            v!.isEmpty ? 'Email is required' : null,
+                        validator: (v) {
+                          final value = v?.trim() ?? '';
+                          if (value.isEmpty) return 'Email is required';
+                          final valid = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                              .hasMatch(value);
+                          return valid ? null : 'Enter a valid email address';
+                        },
                       ),
                       if (!_isEdit) ...[
                         const SizedBox(height: 12),
@@ -2574,11 +3115,9 @@ class _DriverDialogState extends State<_DriverDialog> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? const Color(0xFF303134)
-                              : Colors.white,
+                          color: colors.surfaceSubtle,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: theme.dividerColor),
+                          border: Border.all(color: colors.border),
                         ),
                         child: Column(
                           children: [
@@ -2637,9 +3176,9 @@ class _DriverDialogState extends State<_DriverDialog> {
                       const SizedBox(height: 12),
                       Container(
                         decoration: BoxDecoration(
-                          color: Theme.of(context).scaffoldBackgroundColor,
+                          color: colors.surfaceSubtle,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Colors.grey[300]!),
+                          border: Border.all(color: colors.border),
                         ),
                         child: ExpansionTile(
                           title: Text('Configure Permissions',
@@ -2693,13 +3232,11 @@ class _DriverDialogState extends State<_DriverDialog> {
                                   children: [
                                     const Text('Branch Assignment',
                                         style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            color: Colors.white)),
+                                            fontWeight: FontWeight.bold)),
                                     Text(
                                         '${widget.userScope.branchIds.length} branch(es) assigned',
                                         style: TextStyle(
-                                            color:
-                                                Colors.white.withOpacity(0.7),
+                                            color: colors.textSecondary,
                                             fontSize: 12)),
                                   ],
                                 ),
@@ -2718,10 +3255,8 @@ class _DriverDialogState extends State<_DriverDialog> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF303134)
-                    : Colors.white,
-                border: Border(top: BorderSide(color: theme.dividerColor)),
+                color: colors.surfaceRaised,
+                border: Border(top: BorderSide(color: colors.border)),
                 borderRadius:
                     const BorderRadius.vertical(bottom: Radius.circular(20)),
               ),
@@ -2729,15 +3264,9 @@ class _DriverDialogState extends State<_DriverDialog> {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor:
-                            theme.textTheme.bodyLarge?.color?.withOpacity(0.7),
-                        side: BorderSide(color: theme.dividerColor),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                      ),
+                      onPressed:
+                          _isLoading ? null : () => Navigator.of(context).pop(),
+                      style: AppFormStyles.outlineButton(context),
                       child: const Text('Cancel'),
                     ),
                   ),
@@ -2745,14 +3274,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                   Expanded(
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _onSave,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                        elevation: 0,
-                      ),
+                      style: AppFormStyles.primaryButton(context),
                       child: _isLoading
                           ? const SizedBox(
                               width: 20,

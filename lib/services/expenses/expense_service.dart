@@ -185,10 +185,30 @@ class ExpenseService extends ChangeNotifier {
         final updatedHistory = List<ExpensePayment>.from(expense.paymentHistory)
           ..add(safePayment);
 
+        final isPayable = _isPayableExpense(expense);
+        final paidBefore = expense.paymentHistory
+            .fold<double>(0.0, (sum, existing) => sum + existing.amount);
+        final paidAfter = _sanitizeMoney(paidBefore + safePayment.amount);
+        final remainingBefore = _sanitizeMoney((expense.amount - paidBefore)
+            .clamp(0.0, double.infinity)
+            .toDouble());
+
+        if (isPayable && safePayment.amount > remainingBefore + 0.01) {
+          throw Exception(
+              'Payment exceeds the remaining payable balance of QAR ${remainingBefore.toStringAsFixed(2)}.');
+        }
+
         DateTime? nextDue = expense.nextDueDate;
         ExpenseStatus newStatus = expense.status;
 
-        if (expense.frequency == ExpenseFrequency.oneTime) {
+        if (isPayable) {
+          newStatus = paidAfter + 0.01 >= expense.amount
+              ? ExpenseStatus.completed
+              : ExpenseStatus.active;
+          nextDue = newStatus == ExpenseStatus.completed
+              ? null
+              : (expense.nextDueDate ?? expense.startDate);
+        } else if (expense.frequency == ExpenseFrequency.oneTime) {
           newStatus = ExpenseStatus.completed;
           nextDue = null;
         } else {
@@ -207,7 +227,24 @@ class ExpenseService extends ChangeNotifier {
           updatedAt: DateTime.now(),
         );
 
-        transaction.update(docRef, updatedExpense.toFirestore());
+        final updatePayload = updatedExpense.toFirestore();
+        if (isPayable) {
+          final balanceDue = _sanitizeMoney((expense.amount - paidAfter)
+              .clamp(0.0, double.infinity)
+              .toDouble());
+          updatePayload.addAll({
+            'paidAmount': paidAfter,
+            'balanceDue': balanceDue,
+            'payableStatus': balanceDue <= 0.01
+                ? 'paid'
+                : (paidAfter > 0 ? 'partial' : 'payable'),
+            'paidAt': balanceDue <= 0.01
+                ? Timestamp.fromDate(safePayment.paidAt)
+                : null,
+          });
+        }
+
+        transaction.update(docRef, updatePayload);
         final int branchCount = normalizedExpenseBranchIds.length;
         final double proratedAmount = branchCount > 0
             ? safePayment.amount / branchCount
@@ -597,6 +634,28 @@ class ExpenseService extends ChangeNotifier {
   static DateTime nextDueDateForFrequency(
       DateTime baseDate, ExpenseFrequency frequency) {
     return _calculateNextDueDate(baseDate, frequency);
+  }
+
+  static bool _isPayableExpense(ExpenseModel expense) {
+    final payableStatus =
+        expense.extraFields['payableStatus']?.toString().trim().toLowerCase() ??
+            '';
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().trim().toLowerCase() ??
+            '';
+    final payableSource =
+        expense.extraFields['payableSource']?.toString().trim().toLowerCase() ??
+            '';
+    return payableStatus.isNotEmpty ||
+        payableSource.isNotEmpty ||
+        sourceType == 'payroll' ||
+        sourceType == 'purchase_order' ||
+        sourceType == 'direct_receive' ||
+        sourceType == 'supplier_direct_receive' ||
+        (expense.extraFields['linkedPayrollRunId']?.toString().isNotEmpty ??
+            false) ||
+        (expense.extraFields['linkedPurchaseOrderId']?.toString().isNotEmpty ??
+            false);
   }
 
   static DateTime _addMonthsClamped(DateTime baseDate, int monthsToAdd) {

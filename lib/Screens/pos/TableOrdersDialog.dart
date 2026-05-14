@@ -16,10 +16,14 @@ import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 
-class TableOrdersDialog extends StatelessWidget {
+enum TableOrdersInitialAction { none, bill }
+
+class TableOrdersDialog extends StatefulWidget {
   final String tableId;
   final String tableName;
   final List<String> branchIds;
+  final TableOrdersInitialAction initialAction;
+  final String? sourceRequestId;
 
   /// Called when user taps "Add Items" — caller should
   /// select this table in PosService and close the floor plan.
@@ -31,25 +35,39 @@ class TableOrdersDialog extends StatelessWidget {
     required this.tableName,
     required this.branchIds,
     required this.onAddItems,
+    this.initialAction = TableOrdersInitialAction.none,
+    this.sourceRequestId,
   });
 
   @override
+  State<TableOrdersDialog> createState() => _TableOrdersDialogState();
+}
+
+class _TableOrdersDialogState extends State<TableOrdersDialog> {
+  bool _autoBillAttempted = false;
+
+  String get tableId => widget.tableId;
+  String get tableName => widget.tableName;
+  List<String> get branchIds => widget.branchIds;
+  VoidCallback get onAddItems => widget.onAddItems;
+
+  @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF303134)
-          : Colors.white,
+      backgroundColor: colors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
         side: BorderSide(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : Colors.black.withOpacity(0.06),
+          color: colors.outlineVariant.withValues(alpha: 0.45),
         ),
       ),
       child: Container(
-        width: 580,
-        constraints: const BoxConstraints(maxHeight: 640),
+        width: 620,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+          maxWidth: MediaQuery.sizeOf(context).width * 0.96,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -244,6 +262,15 @@ class TableOrdersDialog extends StatelessWidget {
   }
 
   Future<void> _forceClearTable(BuildContext context) async {
+    if (branchIds.isEmpty || tableId.trim().isEmpty) {
+      showAppErrorDialog(
+        context,
+        Exception(
+            'Cannot clear this table because branch or table data is missing.'),
+      );
+      return;
+    }
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -302,6 +329,16 @@ class TableOrdersDialog extends StatelessWidget {
 
   // ── Orders List (real-time) ────────────────────────────────────
   Widget _buildOrdersList(BuildContext context) {
+    if (branchIds.isEmpty || tableId.trim().isEmpty) {
+      return _buildTableOrdersNotice(
+        context,
+        icon: Icons.warning_amber_rounded,
+        title: 'Table details unavailable',
+        message:
+            'This table request is missing branch or table details. Please refresh the floor plan and try again.',
+      );
+    }
+
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance
           .collection(AppConstants.collectionOrders)
@@ -309,13 +346,11 @@ class TableOrdersDialog extends StatelessWidget {
           .where('tableId', isEqualTo: tableId)
           .where('Order_type', isEqualTo: 'dine_in')
           .where('status', whereIn: [
-            AppConstants.statusPending,
-            AppConstants.statusPreparing,
-            AppConstants.statusPrepared,
-            AppConstants.statusServed,
-          ])
-          .orderBy('timestamp', descending: false)
-          .snapshots(),
+        AppConstants.statusPending,
+        AppConstants.statusPreparing,
+        AppConstants.statusPrepared,
+        AppConstants.statusServed,
+      ]).snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Padding(
@@ -326,24 +361,34 @@ class TableOrdersDialog extends StatelessWidget {
         }
 
         if (snapshot.hasError) {
-          return Padding(
-            padding: const EdgeInsets.all(32),
-            child: Center(
-              child: Text(
-                'Error loading orders: ${snapshot.error}',
-                style: TextStyle(color: Colors.red[400], fontSize: 13),
-              ),
-            ),
+          return _buildTableOrdersNotice(
+            context,
+            icon: Icons.error_outline_rounded,
+            title: 'Could not load table orders',
+            message:
+                'Please try again. If Firestore reports an index requirement, create the index from the console link and reopen this table.',
           );
         }
 
-        final orders = (snapshot.data?.docs ?? [])
-            .where((doc) => PosService.isActiveTableOccupyingOrderData(
-                  (doc.data() as Map).cast<String, dynamic>(),
-                  tableId: tableId,
-                  tableName: tableName,
-                ))
-            .toList(growable: false);
+        final orders = (snapshot.data?.docs ?? []).where((doc) {
+          final raw = doc.data();
+          if (raw is! Map) return false;
+          final data = raw.cast<String, dynamic>();
+          return PosService.isActiveTableOccupyingOrderData(
+            data,
+            tableId: tableId,
+            tableName: tableName,
+          );
+        }).toList(growable: false)
+          ..sort((a, b) {
+            final aData = (a.data() as Map).cast<String, dynamic>();
+            final bData = (b.data() as Map).cast<String, dynamic>();
+            final byTime = _orderTimestampMs(aData).compareTo(
+              _orderTimestampMs(bData),
+            );
+            if (byTime != 0) return byTime;
+            return a.id.compareTo(b.id);
+          });
 
         if (orders.isEmpty) {
           return Padding(
@@ -374,7 +419,19 @@ class TableOrdersDialog extends StatelessWidget {
         bool allServedAndPaid = orders.isNotEmpty;
         final payableOrders = <DocumentSnapshot>[];
         for (final doc in orders) {
-          final data = doc.data() as Map<String, dynamic>;
+          final raw = doc.data();
+          final data = raw is Map<String, dynamic>
+              ? PosService.normalizeOrderDataForPos(raw,
+                  fallbackOrderId: doc.id)
+              : raw is Map
+                  ? PosService.normalizeOrderDataForPos(
+                      Map<String, dynamic>.from(raw),
+                      fallbackOrderId: doc.id,
+                    )
+                  : PosService.normalizeOrderDataForPos(
+                      <String, dynamic>{},
+                      fallbackOrderId: doc.id,
+                    );
           final outstanding = PosService.getOutstandingAmount(data);
           outstandingTotal += outstanding;
           if (outstanding > 0.001) {
@@ -386,6 +443,7 @@ class TableOrdersDialog extends StatelessWidget {
           }
         }
         outstandingTotal = double.parse(outstandingTotal.toStringAsFixed(2));
+        _maybeAutoOpenBill(context, payableOrders, outstandingTotal);
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -399,7 +457,21 @@ class TableOrdersDialog extends StatelessWidget {
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
                 itemBuilder: (context, index) {
                   final doc = orders[index];
-                  final data = doc.data() as Map<String, dynamic>;
+                  final raw = doc.data();
+                  final data = raw is Map<String, dynamic>
+                      ? PosService.normalizeOrderDataForPos(
+                          raw,
+                          fallbackOrderId: doc.id,
+                        )
+                      : raw is Map
+                          ? PosService.normalizeOrderDataForPos(
+                              Map<String, dynamic>.from(raw),
+                              fallbackOrderId: doc.id,
+                            )
+                          : PosService.normalizeOrderDataForPos(
+                              <String, dynamic>{},
+                              fallbackOrderId: doc.id,
+                            );
                   return _TableOrderCard(
                     orderId: doc.id,
                     data: data,
@@ -425,6 +497,93 @@ class TableOrdersDialog extends StatelessWidget {
     );
   }
 
+  Widget _buildTableOrdersNotice(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String message,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(32),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 42, color: colors.primary),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context)
+                  .textTheme
+                  .titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  int _orderTimestampMs(Map<String, dynamic> data) {
+    final timestamp =
+        data['timestamp'] ?? data['createdAt'] ?? data['createdAtMs'];
+    if (timestamp is Timestamp) return timestamp.millisecondsSinceEpoch;
+    if (timestamp is DateTime) return timestamp.millisecondsSinceEpoch;
+    if (timestamp is num) return timestamp.toInt();
+    return 0;
+  }
+
+  void _maybeAutoOpenBill(
+    BuildContext context,
+    List<DocumentSnapshot> payableOrders,
+    double outstandingTotal,
+  ) {
+    if (widget.initialAction != TableOrdersInitialAction.bill ||
+        _autoBillAttempted) {
+      return;
+    }
+    _autoBillAttempted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !context.mounted) return;
+      if (payableOrders.length == 1) {
+        _payAllOrders(context, payableOrders, outstandingTotal);
+        return;
+      }
+
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (payableOrders.isEmpty) {
+        messenger
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content:
+                  Text('No payable order is currently open for this table.'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      } else {
+        messenger
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                '${payableOrders.length} payable orders found. Choose Collect Payment to settle the table.',
+              ),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+    });
+  }
+
   // ── Pay All Footer ─────────────────────────────────────────────
   Widget _buildPayAllFooter(
     BuildContext context,
@@ -441,75 +600,140 @@ class TableOrdersDialog extends StatelessWidget {
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
       ),
-      child: Wrap(
-        alignment: WrapAlignment.end,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 12,
-        children: [
-          SizedBox(
-            width: 140,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 520;
+          final summary = SizedBox(
+            width: narrow ? double.infinity : 170,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+                  narrow ? CrossAxisAlignment.center : CrossAxisAlignment.start,
               children: [
                 Text(
                   '${orders.length} orders',
-                  style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
                 Text(
                   '${AppConstants.currencySymbol}${outstandingTotal.toStringAsFixed(2)}',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    color: Theme.of(context)
-                        .textTheme
-                        .bodyLarge
-                        ?.color
-                        ?.withOpacity(0.87),
-                  ),
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w900,
+                      ),
                 ),
                 Text(
                   outstandingTotal > 0.001
                       ? 'Outstanding balance'
                       : 'No payment due',
-                  style: TextStyle(fontSize: 11, color: Colors.grey[500]),
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
             ),
-          ),
-          const Spacer(),
-          // Print Button
-          if (orders.isNotEmpty)
-            SizedBox(
-              height: 46,
-              child: OutlinedButton.icon(
-                onPressed: () =>
-                    PrintingService.printReceipt(context, orders.first),
-                icon: const Icon(Icons.print, size: 20),
-                label: const Text('Print',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF8AB4F8),
-                  side: const BorderSide(color: Color(0xFF8AB4F8)),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+          );
+
+          final actions = <Widget>[
+            if (orders.isNotEmpty)
+              SizedBox(
+                height: 46,
+                child: OutlinedButton.icon(
+                  onPressed: () =>
+                      PrintingService.printReceipt(context, orders.first),
+                  icon: const Icon(Icons.print, size: 20),
+                  label: const Text('Print',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF8AB4F8),
+                    side: const BorderSide(color: Color(0xFF8AB4F8)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                  ),
                 ),
               ),
-            ),
-          if (payableOrders.isNotEmpty)
+            if (payableOrders.isNotEmpty)
+              SizedBox(
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: () =>
+                      _payAllOrders(context, payableOrders, outstandingTotal),
+                  icon: const Icon(Icons.payments, size: 20),
+                  label: const Text(
+                    'Collect Payment',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green[600],
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                  ),
+                ),
+              ),
             SizedBox(
               height: 46,
               child: ElevatedButton.icon(
-                onPressed: () =>
-                    _payAllOrders(context, payableOrders, outstandingTotal),
-                icon: const Icon(Icons.payments, size: 20),
+                onPressed: !allPaid
+                    ? null
+                    : () async {
+                        if (!allServedAndPaid) {
+                          final confirm = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Orders Not Served'),
+                              content: const Text(
+                                'Some orders on this table are not yet marked as SERVED by the kitchen.\n\n'
+                                'Since the bill is fully paid, do you want to force complete the orders and clear the table?',
+                              ),
+                              actions: [
+                                TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: const Text('Cancel')),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF8AB4F8),
+                                      foregroundColor: Colors.white),
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('Force Complete'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirm != true) return;
+
+                          // Force complete the orders first
+                          final batch = FirebaseFirestore.instance.batch();
+                          for (final doc in orders) {
+                            batch.update(doc.reference, {
+                              'status': AppConstants.statusPaid,
+                              'orderStatus': PosOrderLifecycle.stageCompleted,
+                              'completedAt': FieldValue.serverTimestamp(),
+                            });
+                          }
+                          await batch.commit();
+                        }
+
+                        if (!context.mounted) return;
+                        final pos = context.read<PosService>();
+
+                        // This method handles the dual-check internally
+                        final success = await pos.completeOrderWithDualCheck(
+                          tableId: tableId,
+                          branchIds: branchIds,
+                        );
+
+                        if (!success && context.mounted) {
+                          _showCompletionErrorDialog(context);
+                        } else if (context.mounted) {
+                          Navigator.pop(context); // Close dialog on success
+                        }
+                      },
+                icon: const Icon(Icons.check_circle, size: 20),
                 label: const Text(
-                  'Collect Payment',
+                  'Complete Table',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                 ),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green[600],
+                  backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14)),
@@ -518,80 +742,40 @@ class TableOrdersDialog extends StatelessWidget {
                 ),
               ),
             ),
-          // Complete Order & Free Table Button
-          SizedBox(
-            height: 46,
-            child: ElevatedButton.icon(
-              onPressed: !allPaid
-                  ? null
-                  : () async {
-                      if (!allServedAndPaid) {
-                        final confirm = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: const Text('Orders Not Served'),
-                            content: const Text(
-                              'Some orders on this table are not yet marked as SERVED by the kitchen.\n\n'
-                              'Since the bill is fully paid, do you want to force complete the orders and clear the table?',
-                            ),
-                            actions: [
-                              TextButton(
-                                  onPressed: () => Navigator.pop(ctx, false),
-                                  child: const Text('Cancel')),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF8AB4F8),
-                                    foregroundColor: Colors.white),
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Force Complete'),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (confirm != true) return;
+          ];
 
-                        // Force complete the orders first
-                        final batch = FirebaseFirestore.instance.batch();
-                        for (final doc in orders) {
-                          batch.update(doc.reference, {
-                            'status': AppConstants.statusPaid,
-                            'orderStatus': PosOrderLifecycle.stageCompleted,
-                            'completedAt': FieldValue.serverTimestamp(),
-                          });
-                        }
-                        await batch.commit();
-                      }
+          if (narrow) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                summary,
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: actions,
+                ),
+              ],
+            );
+          }
 
-                      final pos = context.read<PosService>();
-
-                      // This method handles the dual-check internally
-                      final success = await pos.completeOrderWithDualCheck(
-                        tableId: tableId,
-                        branchIds: branchIds,
-                      );
-
-                      if (!success && context.mounted) {
-                        _showCompletionErrorDialog(context);
-                      } else if (context.mounted) {
-                        Navigator.pop(context); // Close dialog on success
-                      }
-                    },
-              icon: const Icon(Icons.check_circle, size: 20),
-              label: const Text(
-                'Complete Table',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              summary,
+              const SizedBox(width: 16),
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: actions,
+                ),
               ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF8AB4F8),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-              ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -618,7 +802,7 @@ class TableOrdersDialog extends StatelessWidget {
   Future<void> _payAllOrders(
     BuildContext context,
     List<DocumentSnapshot> orders,
-    double grandTotal,
+    double _grandTotal,
   ) async {
     final posService = context.read<PosService>();
 
@@ -632,13 +816,49 @@ class TableOrdersDialog extends StatelessWidget {
       return;
     }
 
+    final List<DocumentSnapshot> ordersToPay;
+    double totalDue;
+    try {
+      final freshOrders = await posService.fetchActiveDineInOrdersForTable(
+        tableId: tableId,
+        branchIds: branchIds,
+      );
+      final payableFreshOrders = freshOrders.where((doc) {
+        final data = doc.data();
+        return PosService.getOutstandingAmount(data) > 0.001;
+      }).toList(growable: false);
+      ordersToPay = List<DocumentSnapshot>.from(payableFreshOrders);
+      totalDue = double.parse(payableFreshOrders.fold<double>(0, (sum, doc) {
+        final data = doc.data();
+        return sum + PosService.getOutstandingAmount(data);
+      }).toStringAsFixed(2));
+    } catch (e) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('Could not refresh table bill before payment: $e'),
+        );
+      }
+      return;
+    }
+
+    if (ordersToPay.isEmpty || totalDue <= 0.001) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('No payable order is currently open for this table.'),
+        );
+      }
+      return;
+    }
+
     final result = await showDialog<PosPayment>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => ChangeNotifierProvider.value(
         value: posService,
         child: PosPaymentDialog(
-          totalAmount: grandTotal,
+          totalAmount: totalDue,
           branchIds: branchIds,
           onPaymentComplete: (_) {},
           returnPaymentOnly: true,
@@ -667,7 +887,7 @@ class TableOrdersDialog extends StatelessWidget {
         userScope: userScope,
         branchIds: branchIds,
         payment: result,
-        existingOrders: orders,
+        existingOrders: ordersToPay,
       );
 
       // ✅ FIX: Explicitly trigger table cleanup after Pay All.
@@ -702,13 +922,30 @@ class TableOrdersDialog extends StatelessWidget {
   }
 
   Future<void> _showTransferDialog(BuildContext context) async {
+    if (branchIds.isEmpty || tableId.trim().isEmpty) {
+      showAppErrorDialog(
+        context,
+        Exception(
+            'Cannot transfer this table because branch or table data is missing.'),
+      );
+      return;
+    }
+
     final snap = await FirebaseFirestore.instance
         .collection('Branch')
         .doc(branchIds.first)
         .get();
-    final tablesMap = snap.data()?['Tables'] as Map<String, dynamic>? ?? {};
+    final rawTables = snap.data()?['Tables'] ?? snap.data()?['tables'];
+    final tableRootKey =
+        snap.data()?.containsKey('Tables') == true ? 'Tables' : 'tables';
+    final tablesMap = rawTables is Map
+        ? rawTables.map((key, value) => MapEntry(key.toString(), value))
+        : <String, dynamic>{};
     final availableTables = tablesMap.entries.where((e) {
-      final status = e.value['status'] ?? 'available';
+      final data = e.value is Map
+          ? Map<String, dynamic>.from(e.value as Map)
+          : <String, dynamic>{};
+      final status = (data['status'] ?? 'available').toString().toLowerCase();
       return status == 'available' && e.key != tableId;
     }).toList();
 
@@ -737,8 +974,13 @@ class TableOrdersDialog extends StatelessWidget {
             separatorBuilder: (_, __) => const Divider(),
             itemBuilder: (ctx, i) {
               final t = availableTables[i];
+              final tableData = t.value is Map
+                  ? Map<String, dynamic>.from(t.value as Map)
+                  : <String, dynamic>{};
+              final targetTableName =
+                  tableData['name']?.toString() ?? 'Table ${t.key}';
               return ListTile(
-                title: Text(t.value['name'] ?? 'Unknown'),
+                title: Text(targetTableName),
                 onTap: () async {
                   // Fetch all active orders for current table
                   final ordersSnap = await FirebaseFirestore.instance
@@ -753,14 +995,17 @@ class TableOrdersDialog extends StatelessWidget {
                     AppConstants.statusServed,
                   ]).get();
 
-                  final activeOrders = ordersSnap.docs
-                      .where(
-                          (doc) => PosService.isActiveTableOccupyingOrderData(
-                                (doc.data() as Map).cast<String, dynamic>(),
-                                tableId: tableId,
-                                tableName: tableName,
-                              ))
-                      .toList(growable: false);
+                  final activeOrders = ordersSnap.docs.where((doc) {
+                    final data = PosService.normalizeOrderDataForPos(
+                      doc.data(),
+                      fallbackOrderId: doc.id,
+                    );
+                    return PosService.isActiveTableOccupyingOrderData(
+                      data,
+                      tableId: tableId,
+                      tableName: tableName,
+                    );
+                  }).toList(growable: false);
                   if (activeOrders.isEmpty) {
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -776,7 +1021,7 @@ class TableOrdersDialog extends StatelessWidget {
                   for (final doc in activeOrders) {
                     batch.update(doc.reference, {
                       'tableId': t.key,
-                      'tableName': t.value['name'],
+                      'tableName': targetTableName,
                       'previousTableId': tableId,
                       'previousTableName': tableName,
                       'tableTransferredAt': FieldValue.serverTimestamp(),
@@ -784,12 +1029,12 @@ class TableOrdersDialog extends StatelessWidget {
                   }
 
                   // Update floor plan statuses
-                  // ✅ FIX: use lowercase 'tables.' to match pos_service field paths
                   // ✅ FIX: source table goes to 'dirty' not 'available' — staff must clear it
                   batch.update(snap.reference, {
-                    'tables.${t.key}.status': 'occupied',
-                    'tables.$tableId.status': 'dirty',
-                    'tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
+                    '$tableRootKey.${t.key}.status': 'occupied',
+                    '$tableRootKey.$tableId.status': 'dirty',
+                    '$tableRootKey.$tableId.dirtyAt':
+                        FieldValue.serverTimestamp(),
                   });
 
                   await batch.commit();
@@ -806,7 +1051,7 @@ class TableOrdersDialog extends StatelessWidget {
                       });
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: Text('Transferred to ${t.value['name']}'),
+                          content: Text('Transferred to $targetTableName'),
                           backgroundColor: Colors.green,
                           duration: const Duration(seconds: 2),
                         ),
@@ -860,7 +1105,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
       orderId: widget.orderId,
     );
     final items = widget.data['items'] as List<dynamic>? ?? [];
-    final totalAmount = (widget.data['totalAmount'] ?? 0).toDouble();
+    final totalAmount = _asDouble(widget.data['totalAmount']);
     final timestamp = widget.data['timestamp'];
 
     return Stack(
@@ -1066,10 +1311,14 @@ class _TableOrderCardState extends State<_TableOrderCard> {
         children: items.asMap().entries.take(6).map((entry) {
           final index = entry.key;
           final item = entry.value;
-          final itemMap = item as Map<String, dynamic>;
+          if (item is! Map) {
+            return const SizedBox.shrink();
+          }
+          final itemMap = item.cast<String, dynamic>();
           final name = itemMap['name']?.toString() ?? 'Item';
           final qty = itemMap['quantity'] ?? 1;
-          final price = (itemMap['price'] ?? 0).toDouble();
+          final qtyNumber = _asDouble(qty, fallback: 1);
+          final price = _asDouble(itemMap['price']);
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
             child: Row(
@@ -1103,7 +1352,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
                   ),
                 ),
                 Text(
-                  '${AppConstants.currencySymbol}${(price * qty).toStringAsFixed(2)}',
+                  '${AppConstants.currencySymbol}${(price * qtyNumber).toStringAsFixed(2)}',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -1125,6 +1374,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
         }).toList(),
       ),
     );
+  }
+
+  double _asDouble(dynamic value, {double fallback = 0}) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? fallback;
   }
 
   Widget _buildStatusBadge(String status) {

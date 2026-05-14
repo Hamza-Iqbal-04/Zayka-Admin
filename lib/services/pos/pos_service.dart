@@ -179,6 +179,111 @@ class PosService extends ChangeNotifier {
     return <String>[];
   }
 
+  static double _safeMoney(dynamic value, {double fallback = 0}) {
+    if (value is num && value.isFinite) {
+      return _roundMoney(value.toDouble());
+    }
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return _roundMoney(parsed);
+    }
+    return fallback;
+  }
+
+  static int _safeQuantity(dynamic value, {int fallback = 1}) {
+    if (value is num && value.isFinite) return value.round().clamp(1, 99999);
+    if (value is String) {
+      final parsed = num.tryParse(value.trim());
+      if (parsed != null && parsed.isFinite) {
+        return parsed.round().clamp(1, 99999);
+      }
+    }
+    return fallback;
+  }
+
+  static List<Map<String, dynamic>> safeOrderItemsFromData(
+    Map<String, dynamic> data,
+  ) {
+    final rawItems = data['items'] ?? data['orderItems'];
+    if (rawItems is! Iterable) return <Map<String, dynamic>>[];
+    return rawItems.whereType<Map>().map((raw) {
+      final item = Map<String, dynamic>.from(raw);
+      final qty = _safeQuantity(item['quantity']);
+      final price = _safeMoney(item['price']);
+      item['quantity'] = qty;
+      item['price'] = price;
+      item['total'] =
+          _safeMoney(item['total'], fallback: _roundMoney(qty * price));
+      item['name'] =
+          (item['name'] ?? item['menuItemName'] ?? 'Item').toString();
+      return item;
+    }).toList(growable: false);
+  }
+
+  static Map<String, dynamic> normalizeOrderDataForPos(
+    Map<String, dynamic> raw, {
+    String? fallbackOrderId,
+  }) {
+    final data = Map<String, dynamic>.from(raw);
+    final items = safeOrderItemsFromData(data);
+    final subtotal = _roundMoney(items.fold<double>(
+      0,
+      (sum, item) =>
+          sum + _safeMoney(item['price']) * _safeQuantity(item['quantity']),
+    ));
+    final discountPercent = _safeMoney(data['discountPercent']);
+    final discount = _safeMoney(
+      data['discount'],
+      fallback: _roundMoney(subtotal * (discountPercent / 100)),
+    );
+    final total = _safeMoney(
+      data['totalAmount'],
+      fallback: _roundMoney(subtotal - discount),
+    );
+
+    data['id'] ??= fallbackOrderId;
+    data['branchIds'] = _branchIdsFromData(data);
+    data['items'] = items;
+    data['subtotal'] = subtotal;
+    data['discount'] = discount;
+    data['totalAmount'] = total < 0 ? 0.0 : total;
+    data['itemCount'] = items.fold<int>(
+      0,
+      (sum, item) => sum + _safeQuantity(item['quantity']),
+    );
+    data['Order_type'] = PosOrderLifecycle.orderTypeFromData(data);
+    data['orderType'] = data['Order_type'];
+    data['status'] = AppConstants.normalizeStatus(data['status']?.toString());
+    data['orderStatus'] = PosOrderLifecycle.stageFromData(data);
+    data['paymentStatus'] = PosOrderLifecycle.paymentStatusFromData(data);
+    return data;
+  }
+
+  static bool isTerminalOrderData(Map<String, dynamic> data) {
+    final normalized = normalizeOrderDataForPos(data);
+    final status = normalized['status']?.toString() ?? '';
+    return PosOrderLifecycle.isCancelled(normalized) ||
+        PosOrderLifecycle.isCompleted(normalized) ||
+        AppConstants.isTerminalStatus(status);
+  }
+
+  static void _assertMutableOrderData(
+    Map<String, dynamic> data, {
+    String action = 'change this order',
+    bool allowPaid = false,
+  }) {
+    final normalized = normalizeOrderDataForPos(data);
+    if (PosOrderLifecycle.isCancelled(normalized)) {
+      throw Exception('This order is already cancelled. Refresh the screen.');
+    }
+    if (PosOrderLifecycle.isCompleted(normalized)) {
+      throw Exception('This order is already completed. Refresh the screen.');
+    }
+    if (!allowPaid && PosOrderLifecycle.isPaymentCaptured(normalized)) {
+      throw Exception('This order is already paid and cannot $action.');
+    }
+  }
+
   static bool _isDineInOrderData(Map<String, dynamic> data) {
     return AppConstants.isDineInOrder(
       data['Order_type']?.toString() ?? data['orderType']?.toString(),
@@ -273,6 +378,7 @@ class PosService extends ChangeNotifier {
   double _orderDiscount = 0; // Overall order discount %
   String _orderNotes = '';
   bool _isSubmitting = false; // Debounce guard
+  final Set<String> _activeOperationIds = <String>{};
   String? _existingOrderId; // Legacy: used to track the first active order
   List<DocumentSnapshot> _ongoingOrders = []; // Generalize to DocumentSnapshot
   String? _activeBranchId; // Explicit branch for this POS session
@@ -319,6 +425,7 @@ class PosService extends ChangeNotifier {
   DateTime? get tableOccupiedAt => _tableOccupiedAt;
   String get orderNotes => _orderNotes;
   bool get isEmpty => _cartItems.isEmpty;
+  bool get isBusy => _isSubmitting || _activeOperationIds.isNotEmpty;
   int get itemCount => _cartItems.fold(0, (acc, item) => acc + item.quantity);
   bool get isAppendMode => _existingOrderId != null;
   List<DocumentSnapshot> get ongoingOrders => _ongoingOrders;
@@ -340,7 +447,15 @@ class PosService extends ChangeNotifier {
       double.parse((subtotal - discountAmount).toStringAsFixed(2));
 
   double get ongoingTotal => double.parse(_ongoingOrders.fold(0.0, (acc, doc) {
-        final data = doc.data() as Map<String, dynamic>;
+        final raw = doc.data();
+        final data = raw is Map<String, dynamic>
+            ? normalizeOrderDataForPos(raw, fallbackOrderId: doc.id)
+            : raw is Map
+                ? normalizeOrderDataForPos(
+                    raw.cast<String, dynamic>(),
+                    fallbackOrderId: doc.id,
+                  )
+                : <String, dynamic>{};
         return acc + PosOrderLifecycle.outstandingAmount(data);
       }).toStringAsFixed(2));
 
@@ -1055,14 +1170,45 @@ class PosService extends ChangeNotifier {
         .where('tableId', isEqualTo: tableId)
         .where('Order_type', isEqualTo: PosOrderType.dineIn.firestoreValue)
         .where('status', whereIn: _activeTableStatuses)
-        .orderBy('timestamp', descending: false)
         .get();
-    return snapshot.docs
+    final docs = snapshot.docs
         .where((doc) => isActiveTableOccupyingOrderData(
               doc.data(),
               tableId: tableId,
             ))
         .toList(growable: false);
+    docs.sort(_compareOrderDocsByTimestamp);
+    return docs;
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      fetchActiveDineInOrdersForTable({
+    required String tableId,
+    required List<String> branchIds,
+  }) {
+    return _fetchActiveDineInOrdersForTable(
+      tableId: tableId,
+      branchIds: branchIds,
+    );
+  }
+
+  static int _compareOrderDocsByTimestamp(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    final byTime = _orderTimestampMs(a.data()).compareTo(
+      _orderTimestampMs(b.data()),
+    );
+    if (byTime != 0) return byTime;
+    return a.id.compareTo(b.id);
+  }
+
+  static int _orderTimestampMs(Map<String, dynamic> data) {
+    final raw = data['timestamp'] ?? data['createdAt'] ?? data['createdAtMs'];
+    if (raw is Timestamp) return raw.millisecondsSinceEpoch;
+    if (raw is DateTime) return raw.millisecondsSinceEpoch;
+    if (raw is num) return raw.toInt();
+    return 0;
   }
 
   Future<bool> _syncSelectedTableOrders(
@@ -1191,6 +1337,7 @@ class PosService extends ChangeNotifier {
     final primaryBranchId = branchIds.first;
     final singleBranchList = [primaryBranchId];
 
+    _isSubmitting = true;
     notifyListeners();
 
     try {
@@ -1541,6 +1688,8 @@ class PosService extends ChangeNotifier {
     return {
       'branchIds': branchIds,
       'source': 'pos',
+      'orderOperationId':
+          'pos_${branchIds.isNotEmpty ? branchIds.first : 'unknown'}_${now.millisecondsSinceEpoch}',
       // ── SYNC FIX: Write BOTH field names so all screens can find this order ──
       'Order_type': _orderType.firestoreValue, // Queried by OrderService
       'orderType': _orderType.firestoreValue, // Used by KDS fallback
@@ -1585,6 +1734,7 @@ class PosService extends ChangeNotifier {
       'showPopupAlert': false,
       // C2 FIX: Explicitly track inventory deduction state for non-payment orders
       'inventoryDeducted': false,
+      'inventoryRestored': false,
       // Register session attribution for analytics
       if (_registerSessionId != null) 'registerSessionId': _registerSessionId,
       if (offlineCreated) ...{
@@ -2336,6 +2486,10 @@ class PosService extends ChangeNotifier {
           'cancellationRequest.rejectedAt': FieldValue.serverTimestamp(),
           'cancellationRequest.rejectedBy': recordedBy,
           'cancellationRequest.rejectionReason': sanitizedReason,
+          'cancellationRequest.handledAt': FieldValue.serverTimestamp(),
+          'cancellationRequest.handledBy': recordedBy,
+          'cancellationRequest.handledByName': recordedBy,
+          'cancellationRequest.handledAction': cancellationStatusRejected,
           'lastUpdated': FieldValue.serverTimestamp(),
           'statusHistory': FieldValue.arrayUnion([
             {
@@ -2415,6 +2569,11 @@ class PosService extends ChangeNotifier {
           throw Exception(
               'Order is already completed and cannot be cancelled.');
         }
+        if (approvedCancellationRequest &&
+            !hasPendingCancellationRequest(orderData)) {
+          throw Exception(
+              'No pending cancellation request found for this order.');
+        }
 
         if (orderData['inventoryDeducted'] == true &&
             orderData['inventoryRestored'] != true) {
@@ -2485,6 +2644,10 @@ class PosService extends ChangeNotifier {
             'cancellationRequest.status': cancellationStatusApproved,
             'cancellationRequest.approvedAt': FieldValue.serverTimestamp(),
             'cancellationRequest.approvedBy': recordedBy,
+            'cancellationRequest.handledAt': FieldValue.serverTimestamp(),
+            'cancellationRequest.handledBy': recordedBy,
+            'cancellationRequest.handledByName': recordedBy,
+            'cancellationRequest.handledAction': cancellationStatusApproved,
           } else ...{
             'cancellationApprovalStatus': cancellationStatusCancelled,
             'cancellationRequestStatus': cancellationStatusCancelled,
@@ -2524,7 +2687,12 @@ class PosService extends ChangeNotifier {
     required UserScopeService userScope,
     List<String>? branchIds,
   }) async {
-    await ConnectionUtils.requireOnline(action: 'edit live POS orders');
+    final operationId = 'remove_item_${orderId.trim()}_$itemIndex';
+    if (_activeOperationIds.contains(operationId)) {
+      throw Exception('This item is already being removed. Please wait.');
+    }
+    _activeOperationIds.add(operationId);
+    notifyListeners();
     final effectiveBranchIds = branchIds ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds : <String>[]);
     final recordedBy = _getRecorder(userScope);
@@ -2532,6 +2700,7 @@ class PosService extends ChangeNotifier {
     List<String> cleanupBranchIds = effectiveBranchIds;
 
     try {
+      await ConnectionUtils.requireOnline(action: 'edit live POS orders');
       await FirebaseFirestore.instance
           .runTransaction<void>((transaction) async {
         final orderRef = FirebaseFirestore.instance
@@ -2542,6 +2711,21 @@ class PosService extends ChangeNotifier {
         if (!orderSnap.exists) throw Exception("Order not found");
         final orderData = orderSnap.data()!;
         final currentStatus = orderData['status']?.toString() ?? '';
+        final orderBranchIds = _branchIdsFromData(orderData);
+        if (orderBranchIds.isNotEmpty) cleanupBranchIds = orderBranchIds;
+        final inventoryBranchIds =
+            orderBranchIds.isNotEmpty ? orderBranchIds : effectiveBranchIds;
+        if (!_branchAccessAllowed(
+          userScope: userScope,
+          orderBranchIds: orderBranchIds,
+        )) {
+          throw Exception('You are not assigned to this order branch.');
+        }
+        _assertMutableOrderData(
+          orderData,
+          action: 'be edited',
+          allowPaid: true,
+        );
 
         if (currentStatus == AppConstants.statusPrepared ||
             currentStatus == AppConstants.statusServed) {
@@ -2549,7 +2733,7 @@ class PosService extends ChangeNotifier {
               "Cannot remove items from an order that is already ${currentStatus.toUpperCase()}.");
         }
 
-        final items = List<Map<String, dynamic>>.from(orderData['items'] ?? []);
+        final items = safeOrderItemsFromData(orderData);
         if (itemIndex < 0 || itemIndex >= items.length) {
           throw Exception("Invalid item index");
         }
@@ -2562,7 +2746,7 @@ class PosService extends ChangeNotifier {
           await InventoryService().restoreItemsInTransaction(
             transaction: transaction,
             items: [removedItem],
-            branchIds: effectiveBranchIds,
+            branchIds: inventoryBranchIds,
             orderId: orderId,
             recordedBy: recordedBy,
             reason: 'Item removed from order via POS',
@@ -2592,8 +2776,6 @@ class PosService extends ChangeNotifier {
         if (items.isEmpty) {
           final wasPaid = PosOrderLifecycle.isPaymentCaptured(orderData);
           cleanupTableId = orderData['tableId']?.toString();
-          final orderBranchIds = _branchIdsFromData(orderData);
-          if (orderBranchIds.isNotEmpty) cleanupBranchIds = orderBranchIds;
           // L2 FIX: Use constants instead of string literals
           transaction.update(orderRef, {
             'items': [],
@@ -2644,6 +2826,9 @@ class PosService extends ChangeNotifier {
     } catch (e) {
       _logError('POS: Failed to remove item from order', e);
       rethrow;
+    } finally {
+      _activeOperationIds.remove(operationId);
+      notifyListeners();
     }
   }
 
@@ -2808,20 +2993,32 @@ class PosService extends ChangeNotifier {
       {PosPayment? payment}) async {
     await ConnectionUtils.requireOnline(action: 'update payment status');
     try {
-      final updateData = <String, dynamic>{
-        'paymentStatus': newStatus,
-        'lastUpdated': FieldValue.serverTimestamp(),
-        'timestamps.$newStatus': FieldValue.serverTimestamp(),
-      };
-      if (newStatus == 'paid' && payment != null) {
-        updateData.addAll(_buildPaymentWriteFields(payment));
-        updateData['isPaid'] = true;
-        updateData['paidAt'] = FieldValue.serverTimestamp();
-      }
       await FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .update(updateData);
+          .runTransaction<void>((transaction) async {
+        final orderRef = FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId);
+        final snap = await transaction.get(orderRef);
+        if (!snap.exists) throw Exception('Order not found');
+        final data = snap.data() ?? <String, dynamic>{};
+        if (PosOrderLifecycle.isCancelled(data)) {
+          throw Exception('Cancelled orders cannot be paid.');
+        }
+        if (newStatus == 'paid' && PosOrderLifecycle.isPaymentCaptured(data)) {
+          return;
+        }
+        final updateData = <String, dynamic>{
+          'paymentStatus': newStatus,
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'timestamps.$newStatus': FieldValue.serverTimestamp(),
+        };
+        if (newStatus == 'paid' && payment != null) {
+          updateData.addAll(_buildPaymentWriteFields(payment));
+          updateData['isPaid'] = true;
+          updateData['paidAt'] = FieldValue.serverTimestamp();
+        }
+        transaction.update(orderRef, updateData);
+      }).timeout(_firestoreWriteTimeout);
       notifyListeners();
     } catch (e) {
       _logError('POS: Failed to update payment status', e);
@@ -3393,7 +3590,6 @@ class PosService extends ChangeNotifier {
         .where('tableId', isEqualTo: tableId)
         .where('Order_type', isEqualTo: 'dine_in')
         .where('status', whereIn: _activeTableStatuses)
-        .orderBy('timestamp', descending: false)
         .snapshots()
         .listen((snapshot) {
       final occupyingDocs = snapshot.docs
@@ -3401,7 +3597,8 @@ class PosService extends ChangeNotifier {
                 doc.data(),
                 tableId: tableId,
               ))
-          .toList(growable: false);
+          .toList(growable: false)
+        ..sort(_compareOrderDocsByTimestamp);
       _ongoingOrders = occupyingDocs;
       if (occupyingDocs.isEmpty) {
         _existingOrderId = null;
@@ -3502,10 +3699,9 @@ class PosService extends ChangeNotifier {
             throw Exception(
                 'The selected table is already prepaid. Submit again to open a new add-on ticket.');
           }
-          final existingItemsRaw = orderData['items'] ?? [];
-          final existingItems = List<dynamic>.from(
-                  existingItemsRaw is Iterable ? existingItemsRaw : [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
+          _assertMutableOrderData(orderData, action: 'receive add-ons');
+          final existingItems = safeOrderItemsFromData(orderData)
+              .map((item) => Map<String, dynamic>.from(item))
               .toList();
 
           // ── ADD-ON ROUND TRACKING ──
@@ -3631,10 +3827,9 @@ class PosService extends ChangeNotifier {
             'The selected table is already prepaid. Reconnect before adding more items.');
       }
 
-      final existingItemsRaw = orderData['items'] ?? [];
-      final existingItems = List<dynamic>.from(
-              existingItemsRaw is Iterable ? existingItemsRaw : [])
-          .map((item) => Map<String, dynamic>.from(item as Map))
+      _assertMutableOrderData(orderData, action: 'receive add-ons');
+      final existingItems = safeOrderItemsFromData(orderData)
+          .map((item) => Map<String, dynamic>.from(item))
           .toList();
       final previousAddOnRound =
           (orderData['addOnRound'] as num?)?.toInt() ?? 0;

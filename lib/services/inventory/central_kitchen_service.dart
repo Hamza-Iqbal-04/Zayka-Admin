@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:rxdart/rxdart.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../utils/perishable_batch_utils.dart';
 import '../exceptions/inventory_exceptions.dart';
 import 'offline_inventory_queue.dart';
 
@@ -432,7 +434,15 @@ class CentralKitchenService {
               (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
           final reserved =
               (branchReserved[sourceBranchId] as num?)?.toDouble() ?? 0;
-          final available = onHand - reserved;
+          final usable = ingData['isPerishable'] == true
+              ? PerishableBatchUtils.usableQuantity(
+                  PerishableBatchUtils.batchesForBranch(
+                    ingData,
+                    sourceBranchId,
+                  ),
+                )
+              : onHand;
+          final available = usable - reserved;
 
           if (available < qty) {
             final name = ingData['name'] ?? ingredientId;
@@ -554,19 +564,29 @@ class CentralKitchenService {
 
         final sourceStock =
             (branchStocks[sourceBranchId] as num?)?.toDouble() ?? 0;
+        final usableSourceStock = ingData['isPerishable'] == true
+            ? PerishableBatchUtils.usableQuantity(
+                PerishableBatchUtils.batchesForBranch(
+                  ingData,
+                  sourceBranchId,
+                ),
+              )
+            : sourceStock;
 
-        if (sourceStock < qty) {
+        if (usableSourceStock < qty) {
           final name = ingData['name'] ?? ingredientId;
           throw InsufficientStockException(
-            'Insufficient stock for "$name": available $sourceStock, requested $qty',
+            'Insufficient usable stock for "$name": available $usableSourceStock, requested $qty',
             ingredientId: ingredientId,
             requested: qty,
-            available: sourceStock,
+            available: usableSourceStock,
           );
         }
       }
 
       // ── WRITE: Execute stock movements for ingredient items ──
+      final batchAllocationsByIngredient =
+          <String, List<Map<String, dynamic>>>{};
       for (final entry in ingredientQtyById.entries) {
         final ingredientId = entry.key;
         final qty = entry.value;
@@ -589,17 +609,41 @@ class CentralKitchenService {
 
         final newSourceStock = max(0.0, sourceStock - qty);
         final newReserved = max(0.0, sourceReserved - qty);
+        var batchAllocations = <Map<String, dynamic>>[];
+        final ingredientUpdate = <String, dynamic>{
+          'branchStocks.$sourceBranchId': FieldValue.increment(-qty),
+          'branchReservedStocks.$sourceBranchId': newReserved,
+          'branchInTransitStocks.$destBranchId': FieldValue.increment(qty),
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+        if (ingData['isPerishable'] == true) {
+          final mutation = PerishableBatchUtils.consumeFifo(
+            PerishableBatchUtils.batchesForBranch(ingData, sourceBranchId),
+            quantity: qty,
+            includeExpired: false,
+            includeUnknown: false,
+          );
+          if (mutation.appliedQuantity + 0.0001 < qty) {
+            throw InsufficientStockException(
+              'Insufficient usable stock for "$ingredientName": available ${mutation.appliedQuantity}, requested $qty',
+              ingredientId: ingredientId,
+              requested: qty,
+              available: mutation.appliedQuantity,
+            );
+          }
+          batchAllocations = mutation.allocations;
+          ingredientUpdate['branchExpiryBatches.$sourceBranchId'] =
+              mutation.batches;
+          if (batchAllocations.isNotEmpty) {
+            batchAllocationsByIngredient[ingredientId] = batchAllocations;
+          }
+        }
 
         // Update ingredient branch stocks:
         // - Deduct from on-hand at source
         // - Clear the reserved stock at source
         // - Add to IN-TRANSIT at destination
-        transaction.update(_ingredientsCol.doc(ingredientId), {
-          'branchStocks.$sourceBranchId': FieldValue.increment(-qty),
-          'branchReservedStocks.$sourceBranchId': newReserved,
-          'branchInTransitStocks.$destBranchId': FieldValue.increment(qty),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
+        transaction.update(_ingredientsCol.doc(ingredientId), ingredientUpdate);
 
         // Create transfer_out movement (source)
         final outMovRef = _movementsCol.doc();
@@ -623,6 +667,7 @@ class CentralKitchenService {
           'counterpartBranchId': destBranchId,
           'counterpartBranchName': data['destinationBranchName'],
           'reason': 'Stock transfer to ${data['destinationBranchName']}',
+          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
           'recordedBy': approvedBy,
           'createdAt': FieldValue.serverTimestamp(),
         });
@@ -650,6 +695,7 @@ class CentralKitchenService {
           'counterpartBranchName': data['sourceBranchName'],
           'reason':
               'Stock dispatched from ${data['sourceBranchName']} and awaiting receipt',
+          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
           'recordedBy': approvedBy,
           'createdAt': FieldValue.serverTimestamp(),
         });
@@ -716,6 +762,8 @@ class CentralKitchenService {
         'approvedBy': approvedBy,
         'approvedAt': FieldValue.serverTimestamp(),
         'lastStatusChangedAt': FieldValue.serverTimestamp(),
+        if (batchAllocationsByIngredient.isNotEmpty)
+          'batchAllocationsByIngredient': batchAllocationsByIngredient,
       });
     }).timeout(const Duration(seconds: 30));
 
@@ -763,6 +811,8 @@ class CentralKitchenService {
             .map((e) => Map<String, dynamic>.from(e as Map)),
       );
       final ingredientQtyById = _ingredientQuantities(items);
+      final transferBatchAllocations =
+          _batchAllocationsByIngredient(data['batchAllocationsByIngredient']);
       final dishItems = items.where((item) {
         final t = (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
             .toString();
@@ -822,12 +872,29 @@ class CentralKitchenService {
         final inTransit =
             (branchInTransit[destBranchId] as num?)?.toDouble() ?? 0;
         final ingredientName = (ingData['name'] ?? ingredientId).toString();
+        var batchAllocations = <Map<String, dynamic>>[];
 
-        transaction.update(_ingredientsCol.doc(ingredientId), {
+        final updateData = <String, dynamic>{
           'branchInTransitStocks.$destBranchId': max(0.0, inTransit - qty),
           'branchStocks.$destBranchId': FieldValue.increment(qty),
           'updatedAt': FieldValue.serverTimestamp(),
-        });
+        };
+        if (ingData['isPerishable'] == true) {
+          final restored = PerishableBatchUtils.restoreAllocations(
+            PerishableBatchUtils.batchesForBranch(ingData, destBranchId),
+            allocations: transferBatchAllocations[ingredientId] ?? const [],
+            fallbackQuantity: qty,
+            branchId: destBranchId,
+            unit: (ingData['unit'] ?? '').toString(),
+            costPerUnit: _safeDouble(ingData['costPerUnit']),
+            receivedAt: TimeUtils.nowQatar(),
+            sourceType: 'transfer_in',
+            sourceId: transferId,
+          );
+          updateData['branchExpiryBatches.$destBranchId'] = restored.batches;
+          batchAllocations = restored.allocations;
+        }
+        transaction.update(_ingredientsCol.doc(ingredientId), updateData);
 
         final inMovRef = _movementsCol.doc();
         transaction.set(inMovRef, {
@@ -850,6 +917,7 @@ class CentralKitchenService {
           'counterpartBranchId': sourceBranchId,
           'counterpartBranchName': data['sourceBranchName'],
           'reason': 'Stock received from ${data['sourceBranchName']}',
+          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
           'recordedBy': receivedBy,
           'createdAt': FieldValue.serverTimestamp(),
         });
@@ -953,6 +1021,8 @@ class CentralKitchenService {
             .map((e) => Map<String, dynamic>.from(e as Map)),
       );
       final ingredientQtyById = _ingredientQuantities(items);
+      final transferBatchAllocations =
+          _batchAllocationsByIngredient(data['batchAllocationsByIngredient']);
       final ingredientSnaps =
           <String, DocumentSnapshot<Map<String, dynamic>>>{};
       for (final ingredientId in ingredientQtyById.keys) {
@@ -990,12 +1060,30 @@ class CentralKitchenService {
           });
         } else if (status == AppConstants.transferStatusInTransit) {
           // In-Transit: restore source on-hand, clear destination in-transit.
-          transaction.update(_ingredientsCol.doc(ingredientId), {
+          final updateData = <String, dynamic>{
             'branchStocks.$sourceBranchId': FieldValue.increment(qty),
             'branchInTransitStocks.$destBranchId':
                 max(0.0, destInTransitBefore - qty),
             'updatedAt': FieldValue.serverTimestamp(),
-          });
+          };
+          var batchAllocations = <Map<String, dynamic>>[];
+          if (ingData['isPerishable'] == true) {
+            final restored = PerishableBatchUtils.restoreAllocations(
+              PerishableBatchUtils.batchesForBranch(ingData, sourceBranchId),
+              allocations: transferBatchAllocations[ingredientId] ?? const [],
+              fallbackQuantity: qty,
+              branchId: sourceBranchId,
+              unit: (ingData['unit'] ?? '').toString(),
+              costPerUnit: _safeDouble(ingData['costPerUnit']),
+              receivedAt: TimeUtils.nowQatar(),
+              sourceType: 'transfer_cancel_rollback',
+              sourceId: transferId,
+            );
+            updateData['branchExpiryBatches.$sourceBranchId'] =
+                restored.batches;
+            batchAllocations = restored.allocations;
+          }
+          transaction.update(_ingredientsCol.doc(ingredientId), updateData);
 
           final rollbackRef = _movementsCol.doc();
           transaction.set(rollbackRef, {
@@ -1019,6 +1107,8 @@ class CentralKitchenService {
             'counterpartBranchName': data['destinationBranchName'],
             'reason':
                 'Transfer #${data['transferNumber']} cancelled - stock restored',
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
             'recordedBy': cancelledBy,
             'createdAt': FieldValue.serverTimestamp(),
           });
@@ -1539,4 +1629,33 @@ class CentralKitchenService {
       ..sort((a, b) =>
           (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
   }
+}
+
+Map<String, List<Map<String, dynamic>>> _batchAllocationsByIngredient(
+  dynamic raw,
+) {
+  final result = <String, List<Map<String, dynamic>>>{};
+  if (raw is! Map) return result;
+  raw.forEach((key, value) {
+    final ingredientId = key?.toString() ?? '';
+    if (ingredientId.isEmpty || value is! Iterable) return;
+    final allocations = value
+        .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .toList();
+    if (allocations.isNotEmpty) result[ingredientId] = allocations;
+  });
+  return result;
+}
+
+double _safeDouble(dynamic value) {
+  if (value is num) {
+    final parsed = value.toDouble();
+    return parsed.isFinite ? parsed : 0.0;
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) return parsed;
+  }
+  return 0.0;
 }

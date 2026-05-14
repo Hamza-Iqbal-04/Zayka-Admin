@@ -1,0 +1,576 @@
+import 'dart:math';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../Widgets/TimeUtils.dart';
+
+class PerishableBatchMutation {
+  final List<Map<String, dynamic>> batches;
+  final List<Map<String, dynamic>> allocations;
+  final double appliedQuantity;
+  final bool clamped;
+
+  const PerishableBatchMutation({
+    required this.batches,
+    required this.allocations,
+    required this.appliedQuantity,
+    required this.clamped,
+  });
+}
+
+class PerishableBatchStats {
+  final double totalQuantity;
+  final double usableQuantity;
+  final double expiredQuantity;
+  final double expiringSoonQuantity;
+  final double unknownExpiryQuantity;
+  final DateTime? earliestExpiryDate;
+
+  const PerishableBatchStats({
+    required this.totalQuantity,
+    required this.usableQuantity,
+    required this.expiredQuantity,
+    required this.expiringSoonQuantity,
+    required this.unknownExpiryQuantity,
+    this.earliestExpiryDate,
+  });
+}
+
+class PerishableBatchUtils {
+  const PerishableBatchUtils._();
+
+  static const String statusActive = 'active';
+  static const String statusExpired = 'expired';
+  static const String statusUnknownExpiry = 'unknown_expiry';
+
+  static DateTime? expiryFromShelfLife({
+    required DateTime receivedAt,
+    required int? shelfLifeDays,
+  }) {
+    if (shelfLifeDays == null || shelfLifeDays <= 0) return null;
+    return TimeUtils.endOfRestaurantDay(
+      receivedAt.add(Duration(days: shelfLifeDays)),
+    );
+  }
+
+  static Map<String, List<Map<String, dynamic>>> parseBranchExpiryBatches(
+    Map<String, dynamic> data, {
+    required Map<String, double> branchStocks,
+  }) {
+    final result = <String, List<Map<String, dynamic>>>{};
+    final rawMap = data['branchExpiryBatches'] is Map
+        ? data['branchExpiryBatches'] as Map
+        : {};
+    final unit = (data['unit'] ?? '').toString();
+    final costPerUnit = _safeDouble(data['costPerUnit']);
+    final shelfLifeDays = _safeInt(data['shelfLifeDays']);
+    final fallbackExpiry = _safeDate(data['expiryDate']);
+
+    final branchIds = <String>{
+      ...branchStocks.keys,
+      ...rawMap.keys.map((key) => key.toString()),
+    };
+
+    for (final branchId in branchIds) {
+      final branchStock = branchStocks[branchId] ?? 0.0;
+      final rawList = rawMap[branchId] is Iterable
+          ? List<dynamic>.from(rawMap[branchId] as Iterable)
+          : const <dynamic>[];
+      final normalized = normalizeBatchList(
+        rawList,
+        branchId: branchId,
+        stockUnit: unit,
+        costPerUnit: costPerUnit,
+        fallbackExpiryDate: fallbackExpiry,
+        shelfLifeDays: shelfLifeDays,
+      );
+
+      final normalizedTotal = normalized.fold<double>(
+        0,
+        (sum, batch) => sum + _safeDouble(batch['quantity']),
+      );
+      if (branchStock > normalizedTotal + 0.0001) {
+        normalized.add(_normalizeBatch(
+          const <String, dynamic>{},
+          branchId: branchId,
+          index: normalized.length,
+          stockUnit: unit,
+          costPerUnit: costPerUnit,
+          fallbackQuantity: branchStock - normalizedTotal,
+          fallbackExpiryDate: normalized.isEmpty ? fallbackExpiry : null,
+          shelfLifeDays: shelfLifeDays,
+        ));
+      }
+
+      if (normalized.isNotEmpty) {
+        result[branchId] = normalized;
+      }
+    }
+
+    return result;
+  }
+
+  static List<Map<String, dynamic>> normalizeBatchList(
+    Iterable<dynamic> rawList, {
+    required String branchId,
+    required String stockUnit,
+    required double costPerUnit,
+    DateTime? fallbackExpiryDate,
+    int? shelfLifeDays,
+  }) {
+    final result = <Map<String, dynamic>>[];
+    var index = 0;
+    for (final raw in rawList) {
+      if (raw is! Map) {
+        index += 1;
+        continue;
+      }
+      final batch = _normalizeBatch(
+        Map<String, dynamic>.from(raw),
+        branchId: branchId,
+        index: index,
+        stockUnit: stockUnit,
+        costPerUnit: costPerUnit,
+        fallbackExpiryDate: fallbackExpiryDate,
+        shelfLifeDays: shelfLifeDays,
+      );
+      if (_safeDouble(batch['quantity']) > 0) {
+        result.add(batch);
+      }
+      index += 1;
+    }
+    result.sort(_batchSort);
+    return result;
+  }
+
+  static List<Map<String, dynamic>> formatBatches(
+    Iterable<Map<String, dynamic>> batches,
+  ) {
+    return batches
+        .where((batch) => _safeDouble(batch['quantity']) > 0)
+        .map((batch) {
+      final formatted = Map<String, dynamic>.from(batch);
+      for (final key in const ['expiryDate', 'receivedAt']) {
+        final date = _safeDate(formatted[key]);
+        if (date != null) {
+          formatted[key] = Timestamp.fromDate(date);
+        } else {
+          formatted.remove(key);
+        }
+      }
+      return formatted;
+    }).toList()
+      ..sort(_batchSort);
+  }
+
+  static List<Map<String, dynamic>> batchesForBranch(
+    Map<String, dynamic> ingredientData,
+    String branchId,
+  ) {
+    final rawMap = ingredientData['branchExpiryBatches'] is Map
+        ? ingredientData['branchExpiryBatches'] as Map
+        : const {};
+    final rawList = rawMap[branchId] is Iterable
+        ? List<dynamic>.from(rawMap[branchId] as Iterable)
+        : const <dynamic>[];
+    final branchStocks = ingredientData['branchStocks'] as Map? ?? const {};
+    final stock = _safeDouble(branchStocks[branchId]);
+    final normalized = normalizeBatchList(
+      rawList,
+      branchId: branchId,
+      stockUnit: (ingredientData['unit'] ?? '').toString(),
+      costPerUnit: _safeDouble(ingredientData['costPerUnit']),
+      fallbackExpiryDate: _safeDate(ingredientData['expiryDate']),
+      shelfLifeDays: _safeInt(ingredientData['shelfLifeDays']),
+    );
+    final normalizedTotal = normalized.fold<double>(
+      0,
+      (sum, batch) => sum + _safeDouble(batch['quantity']),
+    );
+    if (stock > normalizedTotal + 0.0001) {
+      normalized.add(_normalizeBatch(
+        const <String, dynamic>{},
+        branchId: branchId,
+        index: normalized.length,
+        stockUnit: (ingredientData['unit'] ?? '').toString(),
+        costPerUnit: _safeDouble(ingredientData['costPerUnit']),
+        fallbackQuantity: stock - normalizedTotal,
+        fallbackExpiryDate:
+            normalized.isEmpty ? _safeDate(ingredientData['expiryDate']) : null,
+        shelfLifeDays: _safeInt(ingredientData['shelfLifeDays']),
+      ));
+    }
+    return normalized;
+  }
+
+  static PerishableBatchStats stats(
+    Iterable<Map<String, dynamic>> batches, {
+    DateTime? now,
+    int expiringSoonDays = 3,
+  }) {
+    final current = now ?? TimeUtils.nowQatar();
+    final soonCutoff = current.add(Duration(days: expiringSoonDays));
+    var total = 0.0;
+    var usable = 0.0;
+    var expired = 0.0;
+    var expiringSoon = 0.0;
+    var unknown = 0.0;
+    DateTime? earliest;
+
+    for (final batch in batches) {
+      final qty = _safeDouble(batch['quantity']);
+      if (qty <= 0) continue;
+      total += qty;
+      final expiry = _safeDate(batch['expiryDate']);
+      final status = (batch['status'] ?? '').toString();
+      if (expiry == null || status == statusUnknownExpiry) {
+        unknown += qty;
+        continue;
+      }
+      if (isExpired(expiry, now: current)) {
+        expired += qty;
+        continue;
+      }
+      usable += qty;
+      if (!expiry.isAfter(soonCutoff)) {
+        expiringSoon += qty;
+      }
+      if (earliest == null || expiry.isBefore(earliest)) {
+        earliest = expiry;
+      }
+    }
+
+    return PerishableBatchStats(
+      totalQuantity: total,
+      usableQuantity: usable,
+      expiredQuantity: expired,
+      expiringSoonQuantity: expiringSoon,
+      unknownExpiryQuantity: unknown,
+      earliestExpiryDate: earliest,
+    );
+  }
+
+  static double usableQuantity(
+    Iterable<Map<String, dynamic>> batches, {
+    DateTime? now,
+  }) {
+    return stats(batches, now: now).usableQuantity;
+  }
+
+  static bool isExpired(DateTime expiryDate, {DateTime? now}) {
+    final current = now ?? TimeUtils.nowQatar();
+    return expiryDate.isBefore(current);
+  }
+
+  static PerishableBatchMutation addBatch(
+    Iterable<Map<String, dynamic>> existing, {
+    required double quantity,
+    required String branchId,
+    required String unit,
+    required double costPerUnit,
+    required DateTime receivedAt,
+    required String sourceType,
+    String? sourceId,
+    DateTime? expiryDate,
+    int? shelfLifeDaysSnapshot,
+    String? batchId,
+    String? status,
+    String? warning,
+  }) {
+    final batches = existing.map((e) => Map<String, dynamic>.from(e)).toList();
+    if (quantity <= 0 || !quantity.isFinite) {
+      return PerishableBatchMutation(
+        batches: formatBatches(batches),
+        allocations: const [],
+        appliedQuantity: 0,
+        clamped: true,
+      );
+    }
+
+    final resolvedExpiry = expiryDate ??
+        expiryFromShelfLife(
+          receivedAt: receivedAt,
+          shelfLifeDays: shelfLifeDaysSnapshot,
+        );
+    final resolvedStatus =
+        status ?? (resolvedExpiry == null ? statusUnknownExpiry : statusActive);
+    final resolvedBatchId = batchId?.trim().isNotEmpty == true
+        ? batchId!.trim()
+        : _newBatchId(branchId, sourceType, sourceId, receivedAt);
+
+    final batch = <String, dynamic>{
+      'batchId': resolvedBatchId,
+      'quantity': quantity,
+      'initialQuantity': quantity,
+      'receivedAt': receivedAt,
+      if (resolvedExpiry != null) 'expiryDate': resolvedExpiry,
+      'shelfLifeDaysSnapshot': shelfLifeDaysSnapshot,
+      'sourceType': sourceType,
+      if (sourceId?.trim().isNotEmpty == true) 'sourceId': sourceId!.trim(),
+      'unit': unit,
+      'costPerUnit': costPerUnit,
+      'status': resolvedStatus,
+      if (warning?.trim().isNotEmpty == true)
+        'warning': warning!.trim()
+      else if (resolvedStatus == statusUnknownExpiry)
+        'warning': 'Expiry date is unknown. This stock is not orderable.',
+    };
+    batches.add(batch);
+
+    return PerishableBatchMutation(
+      batches: formatBatches(batches),
+      allocations: [formatAllocation(batch, quantity)],
+      appliedQuantity: quantity,
+      clamped: false,
+    );
+  }
+
+  static PerishableBatchMutation consumeFifo(
+    Iterable<Map<String, dynamic>> existing, {
+    required double quantity,
+    DateTime? now,
+    bool includeExpired = false,
+    bool includeUnknown = false,
+  }) {
+    final current = now ?? TimeUtils.nowQatar();
+    final batches = existing.map((e) => Map<String, dynamic>.from(e)).toList()
+      ..sort((a, b) {
+        final aExpiry = _safeDate(a['expiryDate']);
+        final bExpiry = _safeDate(b['expiryDate']);
+        if (aExpiry == null && bExpiry == null) return 0;
+        if (aExpiry == null) return 1;
+        if (bExpiry == null) return -1;
+        return aExpiry.compareTo(bExpiry);
+      });
+    var remaining = max(0.0, quantity);
+    final allocations = <Map<String, dynamic>>[];
+
+    for (final batch in batches) {
+      if (remaining <= 0) break;
+      final qty = _safeDouble(batch['quantity']);
+      if (qty <= 0) continue;
+      final expiry = _safeDate(batch['expiryDate']);
+      final status = (batch['status'] ?? '').toString();
+      final unknown = expiry == null || status == statusUnknownExpiry;
+      final expired = expiry != null && isExpired(expiry, now: current);
+      if (unknown && !includeUnknown) continue;
+      if (expired && !includeExpired) continue;
+
+      final takeQty = min(qty, remaining);
+      batch['quantity'] = qty - takeQty;
+      remaining -= takeQty;
+      allocations.add(formatAllocation(batch, takeQty));
+    }
+
+    return PerishableBatchMutation(
+      batches: formatBatches(batches),
+      allocations: allocations,
+      appliedQuantity: quantity - remaining,
+      clamped: remaining > 0.0001,
+    );
+  }
+
+  static PerishableBatchMutation restoreAllocations(
+    Iterable<Map<String, dynamic>> existing, {
+    required Iterable<dynamic> allocations,
+    required String branchId,
+    required String unit,
+    required double costPerUnit,
+    required DateTime receivedAt,
+    required String sourceType,
+    String? sourceId,
+    double fallbackQuantity = 0,
+  }) {
+    final batches = existing.map((e) => Map<String, dynamic>.from(e)).toList();
+    final restored = <Map<String, dynamic>>[];
+
+    for (final raw in allocations) {
+      if (raw is! Map) continue;
+      final allocation = Map<String, dynamic>.from(raw);
+      final qty = _safeDouble(allocation['quantity']);
+      if (qty <= 0) continue;
+      final batchId = (allocation['batchId'] ?? '').toString();
+      var matched = false;
+      for (final batch in batches) {
+        if ((batch['batchId'] ?? '').toString() == batchId &&
+            batchId.isNotEmpty) {
+          batch['quantity'] = _safeDouble(batch['quantity']) + qty;
+          batch['initialQuantity'] = max(_safeDouble(batch['initialQuantity']),
+              _safeDouble(batch['quantity']));
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        final expiry = _safeDate(allocation['expiryDate']);
+        final status = (allocation['status'] ?? '').toString();
+        final restoredBatch = <String, dynamic>{
+          'batchId': batchId.isNotEmpty
+              ? batchId
+              : _newBatchId(branchId, sourceType, sourceId, receivedAt),
+          'quantity': qty,
+          'initialQuantity': qty,
+          'receivedAt': _safeDate(allocation['receivedAt']) ?? receivedAt,
+          if (expiry != null) 'expiryDate': expiry,
+          'shelfLifeDaysSnapshot':
+              _safeInt(allocation['shelfLifeDaysSnapshot']),
+          'sourceType': allocation['sourceType'] ?? sourceType,
+          if ((allocation['sourceId'] ?? sourceId)
+                  ?.toString()
+                  .trim()
+                  .isNotEmpty ==
+              true)
+            'sourceId': (allocation['sourceId'] ?? sourceId).toString().trim(),
+          'unit': (allocation['unit'] ?? unit).toString(),
+          'costPerUnit': _safeDouble(allocation['costPerUnit']) > 0
+              ? _safeDouble(allocation['costPerUnit'])
+              : costPerUnit,
+          'status': status.isNotEmpty
+              ? status
+              : (expiry == null ? statusUnknownExpiry : statusActive),
+        };
+        batches.add(restoredBatch);
+      }
+      restored.add(formatAllocation(allocation, qty));
+    }
+
+    if (restored.isEmpty && fallbackQuantity > 0) {
+      final add = addBatch(
+        batches,
+        quantity: fallbackQuantity,
+        branchId: branchId,
+        unit: unit,
+        costPerUnit: costPerUnit,
+        receivedAt: receivedAt,
+        sourceType: sourceType,
+        sourceId: sourceId,
+        status: statusUnknownExpiry,
+      );
+      return add;
+    }
+
+    return PerishableBatchMutation(
+      batches: formatBatches(batches),
+      allocations: restored,
+      appliedQuantity: restored.fold<double>(
+          0, (sum, item) => sum + _safeDouble(item['quantity'])),
+      clamped: false,
+    );
+  }
+
+  static Map<String, dynamic> formatAllocation(
+    Map<String, dynamic> batch,
+    double quantity,
+  ) {
+    final expiry = _safeDate(batch['expiryDate']);
+    final receivedAt = _safeDate(batch['receivedAt']);
+    return {
+      'batchId': (batch['batchId'] ?? '').toString(),
+      'quantity': quantity,
+      if (expiry != null) 'expiryDate': Timestamp.fromDate(expiry),
+      if (receivedAt != null) 'receivedAt': Timestamp.fromDate(receivedAt),
+      'shelfLifeDaysSnapshot': _safeInt(batch['shelfLifeDaysSnapshot']),
+      'sourceType': batch['sourceType'],
+      'sourceId': batch['sourceId'],
+      'unit': batch['unit'],
+      'costPerUnit': _safeDouble(batch['costPerUnit']),
+      'status': batch['status'],
+    };
+  }
+
+  static Map<String, dynamic> _normalizeBatch(
+    Map<String, dynamic> raw, {
+    required String branchId,
+    required int index,
+    required String stockUnit,
+    required double costPerUnit,
+    double? fallbackQuantity,
+    DateTime? fallbackExpiryDate,
+    int? shelfLifeDays,
+  }) {
+    final quantity = _safeDouble(raw['quantity'] ?? fallbackQuantity);
+    final expiry = _safeDate(raw['expiryDate']) ?? fallbackExpiryDate;
+    final receivedAt = _safeDate(
+          raw['receivedAt'] ?? raw['createdAt'] ?? raw['receivedDate'],
+        ) ??
+        TimeUtils.nowQatar();
+    final status = (raw['status'] ?? '').toString().trim();
+    final resolvedStatus = status.isNotEmpty
+        ? status
+        : (expiry == null ? statusUnknownExpiry : statusActive);
+    final batchId = (raw['batchId'] ?? '').toString().trim().isNotEmpty
+        ? raw['batchId'].toString().trim()
+        : 'legacy_${branchId}_${index}_${expiry?.millisecondsSinceEpoch ?? 'unknown'}';
+
+    return {
+      'batchId': batchId,
+      'quantity': quantity,
+      'initialQuantity': max(_safeDouble(raw['initialQuantity']), quantity),
+      'receivedAt': receivedAt,
+      if (expiry != null) 'expiryDate': expiry,
+      'shelfLifeDaysSnapshot':
+          _safeInt(raw['shelfLifeDaysSnapshot'] ?? raw['shelfLifeDays']) ??
+              shelfLifeDays,
+      'sourceType': raw['sourceType'] ??
+          (raw['poId'] != null ? 'purchase_order' : 'legacy'),
+      'sourceId': raw['sourceId'] ?? raw['poId'],
+      'unit': (raw['unit'] ?? stockUnit).toString(),
+      'costPerUnit': _safeDouble(raw['costPerUnit']) > 0
+          ? _safeDouble(raw['costPerUnit'])
+          : costPerUnit,
+      'status': resolvedStatus,
+      if (resolvedStatus == statusUnknownExpiry)
+        'warning': 'Expiry date is unknown. This stock is not orderable.',
+    };
+  }
+
+  static int _batchSort(Map<String, dynamic> a, Map<String, dynamic> b) {
+    final aExpiry = _safeDate(a['expiryDate']);
+    final bExpiry = _safeDate(b['expiryDate']);
+    if (aExpiry == null && bExpiry == null) {
+      return (a['batchId'] ?? '')
+          .toString()
+          .compareTo((b['batchId'] ?? '').toString());
+    }
+    if (aExpiry == null) return 1;
+    if (bExpiry == null) return -1;
+    return aExpiry.compareTo(bExpiry);
+  }
+
+  static String _newBatchId(
+    String branchId,
+    String sourceType,
+    String? sourceId,
+    DateTime receivedAt,
+  ) {
+    final source = (sourceId?.trim().isNotEmpty ?? false)
+        ? sourceId!.trim()
+        : receivedAt.microsecondsSinceEpoch.toString();
+    return '${branchId}_${sourceType}_$source';
+  }
+
+  static double _safeDouble(dynamic value) {
+    if (value is num) {
+      final parsed = value.toDouble();
+      return parsed.isFinite ? parsed : 0.0;
+    }
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return 0.0;
+  }
+
+  static int? _safeInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  static DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+}

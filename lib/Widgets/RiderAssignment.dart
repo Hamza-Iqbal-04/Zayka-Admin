@@ -128,8 +128,15 @@ class RiderAssignmentService {
     required String orderId,
     required String riderId,
     bool forceAssign = false,
+    String? assignedBy,
+    String? assignedByName,
   }) async {
     try {
+      final cleanAssignedBy =
+          assignedBy?.trim().isNotEmpty == true ? assignedBy!.trim() : 'admin';
+      final cleanAssignedByName = assignedByName?.trim().isNotEmpty == true
+          ? assignedByName!.trim()
+          : cleanAssignedBy;
       final aggregatorConfigs = await AggregatorService().getConfigsOnce();
       await _firestore.runTransaction((transaction) async {
         final orderRef =
@@ -235,6 +242,12 @@ class RiderAssignmentService {
           'riderId': riderId,
           'status': statusToSet,
           'timestamps.riderAssigned': FieldValue.serverTimestamp(),
+          'assignedBy': cleanAssignedBy,
+          'assignedByName': cleanAssignedByName,
+          'manualAssignmentResolvedAt': FieldValue.serverTimestamp(),
+          'manualAssignmentResolvedBy': cleanAssignedBy,
+          'manualAssignmentResolvedByName': cleanAssignedByName,
+          'manualAssignmentResolvedAction': 'assigned',
           'assignmentNotes': forceAssign
               ? 'Force-assigned by admin (rider was busy)'
               : 'Manually assigned by admin',

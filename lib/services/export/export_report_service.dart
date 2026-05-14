@@ -205,14 +205,14 @@ class ExportReportService {
   }
 
   static DateTime _startOfDay(DateTime date) =>
-      DateTime(date.year, date.month, date.day);
+      TimeUtils.startOfRestaurantDay(date);
 
   static DateTime _endExclusive(DateTimeRange range) =>
       _startOfDay(range.end).add(const Duration(days: 1));
 
   static DateTimeRange _normalizeReportRange(DateTimeRange range) {
     final start = _startOfDay(range.start);
-    final end = _endExclusive(range).subtract(const Duration(microseconds: 1));
+    final end = TimeUtils.endOfRestaurantDay(range.end);
     return DateTimeRange(start: start, end: end);
   }
 

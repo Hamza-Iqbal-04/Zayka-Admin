@@ -13,7 +13,12 @@ class StockBreakdown {
   final double onHand;
   final double reserved;
   final double inTransit;
-  final double available; // onHand - reserved
+  final double
+      available; // usable - reserved for perishables, onHand - reserved otherwise
+  final double usable;
+  final double expired;
+  final double unknownExpiry;
+  final double expiringSoon;
   final double parLevel;
   final double reorderPoint; // minThreshold
   final StockStatus status;
@@ -25,10 +30,14 @@ class StockBreakdown {
     this.reserved = 0.0,
     this.inTransit = 0.0,
     required this.available,
+    double? usable,
+    this.expired = 0.0,
+    this.unknownExpiry = 0.0,
+    this.expiringSoon = 0.0,
     this.parLevel = 0.0,
     this.reorderPoint = 0.0,
     required this.status,
-  });
+  }) : usable = usable ?? available;
 
   /// Compute the reorder quantity needed to reach PAR level.
   /// Returns 0 if stock is already at or above PAR.
@@ -39,7 +48,8 @@ class StockBreakdown {
   }
 
   /// How much of PAR level is currently fulfilled (0.0 – 1.0+).
-  double get parFillRatio => parLevel > 0 ? (available / parLevel).clamp(0.0, 2.0) : 1.0;
+  double get parFillRatio =>
+      parLevel > 0 ? (available / parLevel).clamp(0.0, 2.0) : 1.0;
 
   /// Urgency score for sorting (higher = more urgent). 0–100 scale.
   int get urgencyScore {
@@ -51,41 +61,54 @@ class StockBreakdown {
   }
 
   @override
-  String toString() => 'StockBreakdown($branchName: $available avail, status=$status)';
+  String toString() =>
+      'StockBreakdown($branchName: $available avail, status=$status)';
 }
 
 /// Enumerated stock health status.
 enum StockStatus {
-  outOfStock,   // onHand <= 0
-  critical,     // onHand > 0, available <= 0 (all reserved)
-  low,          // available <= reorderPoint (minThreshold)
-  belowPar,     // available > reorderPoint but < parLevel
-  normal,       // available >= parLevel
-  overstocked,  // available > parLevel * 1.5
+  outOfStock, // onHand <= 0
+  critical, // onHand > 0, available <= 0 (all reserved)
+  low, // available <= reorderPoint (minThreshold)
+  belowPar, // available > reorderPoint but < parLevel
+  normal, // available >= parLevel
+  overstocked, // available > parLevel * 1.5
 }
 
 /// Extension for display helpers.
 extension StockStatusDisplay on StockStatus {
   String get label {
     switch (this) {
-      case StockStatus.outOfStock: return 'OUT OF STOCK';
-      case StockStatus.critical: return 'CRITICAL';
-      case StockStatus.low: return 'LOW STOCK';
-      case StockStatus.belowPar: return 'BELOW PAR';
-      case StockStatus.normal: return 'NORMAL';
-      case StockStatus.overstocked: return 'OVERSTOCKED';
+      case StockStatus.outOfStock:
+        return 'OUT OF STOCK';
+      case StockStatus.critical:
+        return 'CRITICAL';
+      case StockStatus.low:
+        return 'LOW STOCK';
+      case StockStatus.belowPar:
+        return 'BELOW PAR';
+      case StockStatus.normal:
+        return 'NORMAL';
+      case StockStatus.overstocked:
+        return 'OVERSTOCKED';
     }
   }
 
   /// For color-coding in UI (returns index into a color palette).
   int get severityIndex {
     switch (this) {
-      case StockStatus.outOfStock: return 0;
-      case StockStatus.critical: return 1;
-      case StockStatus.low: return 2;
-      case StockStatus.belowPar: return 3;
-      case StockStatus.normal: return 4;
-      case StockStatus.overstocked: return 5;
+      case StockStatus.outOfStock:
+        return 0;
+      case StockStatus.critical:
+        return 1;
+      case StockStatus.low:
+        return 2;
+      case StockStatus.belowPar:
+        return 3;
+      case StockStatus.normal:
+        return 4;
+      case StockStatus.overstocked:
+        return 5;
     }
   }
 }
@@ -122,7 +145,8 @@ class NetworkStockSummary {
 
   /// Number of branches with stock issues (below PAR or worse).
   int get branchesWithIssues => perBranch.values
-      .where((b) => b.status.severityIndex <= StockStatus.belowPar.severityIndex)
+      .where(
+          (b) => b.status.severityIndex <= StockStatus.belowPar.severityIndex)
       .length;
 }
 
@@ -195,8 +219,7 @@ class ProductionBatch {
       ? ((actualYield - expectedYield) / expectedYield) * 100
       : 0.0;
 
-  double get totalInputCost =>
-      inputs.fold(0.0, (sum, i) => sum + i.totalCost);
+  double get totalInputCost => inputs.fold(0.0, (sum, i) => sum + i.totalCost);
 
   double get totalOutputValue =>
       outputs.fold(0.0, (sum, o) => sum + o.totalValue);
@@ -219,7 +242,8 @@ class ProductionInput {
     required this.costPerUnit,
   });
 
-  double get totalCost => (actualQuantity > 0 ? actualQuantity : plannedQuantity) * costPerUnit;
+  double get totalCost =>
+      (actualQuantity > 0 ? actualQuantity : plannedQuantity) * costPerUnit;
 }
 
 class ProductionOutput {
@@ -241,7 +265,8 @@ class ProductionOutput {
     this.valuePerUnit = 0.0,
   });
 
-  double get totalValue => (actualQuantity > 0 ? actualQuantity : expectedQuantity) * valuePerUnit;
+  double get totalValue =>
+      (actualQuantity > 0 ? actualQuantity : expectedQuantity) * valuePerUnit;
 }
 
 /// Variance analysis result for Actual vs Theoretical stock.
@@ -251,7 +276,7 @@ class StockVariance {
   final String unit;
   final String branchId;
   final double openingStock;
-  final double purchases;      // PO receiving + direct receiving
+  final double purchases; // PO receiving + direct receiving
   final double transfersIn;
   final double posDeductions;
   final double transfersOut;
@@ -259,7 +284,7 @@ class StockVariance {
   final double manualAdjustments;
   final double theoreticalClosing;
   final double actualClosing;
-  final double variance;       // actual - theoretical
+  final double variance; // actual - theoretical
   final double variancePercent;
 
   const StockVariance({

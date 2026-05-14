@@ -192,17 +192,22 @@ class QrServiceRequestNotificationService with ChangeNotifier {
           requestId: requestId,
           data: data,
           staffEmail: scopeService.userEmail,
-          onAcknowledge: () => _acknowledge(
-            dialogContext,
+          onAcknowledge: (actionContext, _) => _acknowledge(
+            actionContext,
             requestId,
             scopeService.userEmail,
           ),
-          onResolve: () => _resolve(
-            dialogContext,
+          onResolve: (actionContext, _) => _resolve(
+            actionContext,
             requestId,
             scopeService.userEmail,
           ),
-          onOpenTable: () => _openTable(dialogContext, data),
+          onOpenTable: (actionContext, liveData) => _openTable(
+            actionContext,
+            requestId,
+            liveData,
+            scopeService.userEmail,
+          ),
         ),
       );
     } catch (e) {
@@ -222,12 +227,21 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
+      await _readActionableRequest(requestId);
       await _qrService.acknowledgeServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
       );
       if (context.mounted) Navigator.pop(context);
     } catch (e) {
+      if (e is QrRequestAlreadyHandledException) {
+        if (context.mounted) {
+          Navigator.pop(context);
+          _showAlreadyHandled(
+              _navigatorKey?.currentContext ?? context, e.handledBy);
+        }
+        return;
+      }
       if (context.mounted) {
         showAppErrorDialog(context, Exception('Could not acknowledge: $e'));
       }
@@ -240,6 +254,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
+      await _readActionableRequest(requestId, allowAcknowledged: true);
       await _qrService.resolveServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
@@ -247,22 +262,72 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       );
       if (context.mounted) Navigator.pop(context);
     } catch (e) {
+      if (e is QrRequestAlreadyHandledException) {
+        if (context.mounted) {
+          Navigator.pop(context);
+          _showAlreadyHandled(
+              _navigatorKey?.currentContext ?? context, e.handledBy);
+        }
+        return;
+      }
       if (context.mounted) {
         showAppErrorDialog(context, Exception('Could not resolve: $e'));
       }
     }
   }
 
-  void _openTable(BuildContext context, Map<String, dynamic> data) {
-    final tableId = (data['tableId'] ?? '').toString();
-    final tableName = (data['tableName'] ?? tableId).toString();
-    final branchIds = _branchIdsFromData(data);
-    if (tableId.isEmpty || branchIds.isEmpty) return;
+  Future<void> _openTable(
+    BuildContext context,
+    String requestId,
+    Map<String, dynamic> data,
+    String staffEmail,
+  ) async {
+    final Map<String, dynamic> latestData;
+    try {
+      latestData =
+          await _readActionableRequest(requestId, allowAcknowledged: true);
+      if ((latestData['status'] ?? '').toString() == 'pending') {
+        await _qrService.acknowledgeServiceRequest(
+          requestId: requestId,
+          staffEmail: staffEmail,
+        );
+      }
+    } catch (e) {
+      if (e is QrRequestAlreadyHandledException) {
+        if (context.mounted) {
+          Navigator.pop(context);
+          _showAlreadyHandled(
+            _navigatorKey?.currentContext ?? context,
+            e.handledBy,
+          );
+        }
+        return;
+      }
+      if (context.mounted) {
+        showAppErrorDialog(context, Exception('Could not open table: $e'));
+      }
+      return;
+    }
+
+    final openData = latestData.isEmpty ? data : latestData;
+    final tableId = (openData['tableId'] ?? '').toString();
+    final tableName = (openData['tableName'] ?? tableId).toString();
+    final branchIds = _branchIdsFromData(openData);
+    final isBill = (openData['type'] ?? '').toString() == 'request_bill';
+    if (tableId.isEmpty || branchIds.isEmpty) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('This QR request is missing table or branch details.'),
+        );
+      }
+      return;
+    }
 
     final navContext = _navigatorKey?.currentContext;
-    Navigator.pop(context);
+    if (context.mounted) Navigator.pop(context);
     if (navContext == null || !navContext.mounted) return;
-    Future.microtask(() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!navContext.mounted) return;
       showDialog<void>(
         context: navContext,
@@ -270,17 +335,61 @@ class QrServiceRequestNotificationService with ChangeNotifier {
           tableId: tableId,
           tableName: tableName,
           branchIds: branchIds,
+          initialAction: isBill
+              ? TableOrdersInitialAction.bill
+              : TableOrdersInitialAction.none,
+          sourceRequestId: requestId,
           onAddItems: () {
-            final pos = tableContext.read<PosService>();
+            final pos = navContext.read<PosService>();
+            pos.clearCart();
             pos.loadTableContext(tableId, tableName, branchIds: branchIds);
-            Navigator.pop(tableContext);
-            ScaffoldMessenger.of(tableContext).showSnackBar(
+            ScaffoldMessenger.of(navContext).showSnackBar(
               const SnackBar(content: Text('Table loaded in POS.')),
             );
           },
         ),
       );
     });
+  }
+
+  Future<Map<String, dynamic>> _readActionableRequest(
+    String requestId, {
+    bool allowAcknowledged = false,
+  }) async {
+    final snap =
+        await _db.collection('qr_service_requests').doc(requestId).get();
+    if (!snap.exists) throw StateError('Request not found.');
+    final data = snap.data() ?? <String, dynamic>{};
+    final status = (data['status'] ?? '').toString();
+    final isActionable =
+        status == 'pending' || (allowAcknowledged && status == 'acknowledged');
+    if (!isActionable) {
+      throw QrRequestAlreadyHandledException(_handledByLabel(data));
+    }
+    return data;
+  }
+
+  String _handledByLabel(Map<String, dynamic> data) {
+    return [
+      data['handledByName'],
+      data['handledBy'],
+      data['resolvedBy'],
+      data['acknowledgedBy'],
+    ]
+        .map((value) => value?.toString().trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
+  }
+
+  void _showAlreadyHandled(BuildContext context, String handledBy) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Already handled by $handledBy.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   List<String> _branchIdsFromData(Map<String, dynamic> data) {
@@ -296,13 +405,16 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   }
 }
 
-class _QrServiceRequestDialog extends StatelessWidget {
+class _QrServiceRequestDialog extends StatefulWidget {
   final String requestId;
   final Map<String, dynamic> data;
   final String staffEmail;
-  final VoidCallback onAcknowledge;
-  final VoidCallback onResolve;
-  final VoidCallback onOpenTable;
+  final Future<void> Function(BuildContext context, Map<String, dynamic> data)
+      onAcknowledge;
+  final Future<void> Function(BuildContext context, Map<String, dynamic> data)
+      onResolve;
+  final Future<void> Function(BuildContext context, Map<String, dynamic> data)
+      onOpenTable;
 
   const _QrServiceRequestDialog({
     required this.requestId,
@@ -314,7 +426,38 @@ class _QrServiceRequestDialog extends StatelessWidget {
   });
 
   @override
+  State<_QrServiceRequestDialog> createState() =>
+      _QrServiceRequestDialogState();
+}
+
+class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
+  String? _busyAction;
+
+  String get requestId => widget.requestId;
+  Map<String, dynamic> get data => widget.data;
+
+  @override
   Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('qr_service_requests')
+          .doc(requestId)
+          .snapshots(),
+      builder: (context, snapshot) {
+        final liveData = snapshot.data?.data() ?? data;
+        final status = (liveData['status'] ?? 'pending').toString();
+        if (status != 'pending') {
+          return _buildHandledDialog(context, liveData, status);
+        }
+        return _buildPendingDialog(context, liveData);
+      },
+    );
+  }
+
+  Widget _buildPendingDialog(
+    BuildContext context,
+    Map<String, dynamic> data,
+  ) {
     final type = (data['type'] ?? 'call_waiter').toString();
     final tableName = (data['tableName'] ?? 'Table').toString();
     final message = (data['message'] ?? '').toString().trim();
@@ -380,22 +523,84 @@ class _QrServiceRequestDialog extends StatelessWidget {
       ),
       actions: [
         TextButton(
-          onPressed: onAcknowledge,
-          child: const Text('Acknowledge'),
+          onPressed: _busyAction == null
+              ? () => _runAction(
+                    'acknowledge',
+                    () => widget.onAcknowledge(context, data),
+                  )
+              : null,
+          child: _busyAction == 'acknowledge'
+              ? const _SmallActionSpinner()
+              : const Text('Acknowledge'),
         ),
         OutlinedButton.icon(
-          onPressed: onOpenTable,
-          icon: const Icon(Icons.table_bar_rounded, size: 18),
+          onPressed: _busyAction == null
+              ? () => _runAction(
+                    'open',
+                    () => widget.onOpenTable(context, data),
+                  )
+              : null,
+          icon: _busyAction == 'open'
+              ? const _SmallActionSpinner()
+              : const Icon(Icons.table_bar_rounded, size: 18),
           label: Text(type == 'request_bill' ? 'Open Bill' : 'Open Table'),
         ),
         ElevatedButton.icon(
-          onPressed: onResolve,
-          icon: const Icon(Icons.check_rounded, size: 18),
+          onPressed: _busyAction == null
+              ? () => _runAction(
+                    'resolve',
+                    () => widget.onResolve(context, data),
+                  )
+              : null,
+          icon: _busyAction == 'resolve'
+              ? const _SmallActionSpinner(color: Colors.white)
+              : const Icon(Icons.check_rounded, size: 18),
           label: const Text('Resolve'),
           style: ElevatedButton.styleFrom(
             backgroundColor: color,
             foregroundColor: Colors.white,
           ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _runAction(String action, Future<void> Function() task) async {
+    if (_busyAction != null) return;
+    setState(() => _busyAction = action);
+    try {
+      await task();
+    } finally {
+      if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Widget _buildHandledDialog(
+    BuildContext context,
+    Map<String, dynamic> data,
+    String status,
+  ) {
+    final handledBy = [
+      data['handledByName'],
+      data['handledBy'],
+      data['resolvedBy'],
+      data['acknowledgedBy'],
+    ]
+        .map((value) => value?.toString().trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: const Text('Request Already Handled'),
+      content: SizedBox(
+        width: 380,
+        child: Text(
+          'This QR request is now ${status.replaceAll('_', ' ')} by $handledBy.',
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
         ),
       ],
     );
@@ -444,5 +649,25 @@ class _QrServiceRequestDialog extends StatelessWidget {
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     return '${diff.inDays}d ago';
+  }
+}
+
+class _SmallActionSpinner extends StatelessWidget {
+  final Color? color;
+
+  const _SmallActionSpinner({this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 18,
+      height: 18,
+      child: CircularProgressIndicator(
+        strokeWidth: 2.2,
+        valueColor: AlwaysStoppedAnimation<Color>(
+          color ?? Theme.of(context).colorScheme.primary,
+        ),
+      ),
+    );
   }
 }

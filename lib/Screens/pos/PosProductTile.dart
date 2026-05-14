@@ -8,6 +8,7 @@ import '../../theme/app_theme_tokens.dart';
 class PosProductTile extends StatelessWidget {
   final String name;
   final double price;
+  final int? sortOrder;
   final String? imageUrl;
   final bool isAvailable;
   final bool disableTapWhenUnavailable;
@@ -21,6 +22,7 @@ class PosProductTile extends StatelessWidget {
     super.key,
     required this.name,
     required this.price,
+    this.sortOrder,
     this.imageUrl,
     this.isAvailable = true,
     this.disableTapWhenUnavailable = true,
@@ -125,6 +127,34 @@ class PosProductTile extends StatelessWidget {
                               fontWeight: FontWeight.bold,
                             ),
                           ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (sortOrder != null)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 56),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: colors.primary.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: AppThemeColors.readableOn(colors.primary)
+                              .withValues(alpha: 0.22),
+                        ),
+                      ),
+                      child: Text(
+                        '$sortOrder',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppThemeColors.readableOn(colors.primary),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
                     ),

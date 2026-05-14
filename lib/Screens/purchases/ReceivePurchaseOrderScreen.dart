@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/app_form_components.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
@@ -23,12 +24,15 @@ class _ReceivePurchaseOrderScreenState
   late final PurchaseOrderService _service;
   bool _serviceInitialized = false;
   final TextEditingController _notesCtrl = TextEditingController();
+  final TextEditingController _supplierReviewCtrl = TextEditingController();
   final Map<int, TextEditingController> _receivedQtyCtrls = {};
   final Map<int, FocusNode> _receivedQtyFocusNodes = {};
   final Map<int, TextEditingController> _discrepancyNoteCtrls = {};
   final Map<int, Set<String>> _discrepancyFlags = {};
   bool _isSaving = false;
   bool _fullReceipt = true;
+  int _etaRating = 0;
+  int _qualityRating = 0;
   DateTime _receivedDate = DateTime.now();
 
   List<Map<String, dynamic>> get _lineItems => List<Map<String, dynamic>>.from(
@@ -62,6 +66,7 @@ class _ReceivePurchaseOrderScreenState
   @override
   void dispose() {
     _notesCtrl.dispose();
+    _supplierReviewCtrl.dispose();
     for (final c in _receivedQtyCtrls.values) {
       c.dispose();
     }
@@ -151,8 +156,9 @@ class _ReceivePurchaseOrderScreenState
     final index =
         _lineItems.indexWhere((item) => item['ingredientId'] == ingredient.id);
     if (index != -1) {
-      final focusNode = _receivedQtyFocusNodes[index]!;
-      final ctrl = _receivedQtyCtrls[index]!;
+      final orderedQty = _safeDouble(_lineItems[index]['orderedQty']);
+      final focusNode = _focusNodeFor(index);
+      final ctrl = _qtyControllerFor(index, orderedQty);
 
       focusNode.requestFocus();
       ctrl.selection =
@@ -212,9 +218,8 @@ class _ReceivePurchaseOrderScreenState
                   Container(
                     width: 380,
                     decoration: BoxDecoration(
-                      color: Colors.white,
-                      border:
-                          Border(left: BorderSide(color: Colors.grey.shade200)),
+                      color: colors.surface,
+                      border: Border(left: BorderSide(color: colors.border)),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withOpacity(0.02),
@@ -230,6 +235,8 @@ class _ReceivePurchaseOrderScreenState
                           _buildOrderSummaryCard(),
                           const SizedBox(height: 24),
                           _buildReceiptSettingsCard(),
+                          const SizedBox(height: 24),
+                          _buildVendorRatingCard(),
                           const SizedBox(height: 32),
                           _buildActionArea(),
                         ],
@@ -253,6 +260,8 @@ class _ReceivePurchaseOrderScreenState
                     _buildLineItemsSection(),
                     const SizedBox(height: 24),
                     _buildReceiptSettingsCard(),
+                    const SizedBox(height: 24),
+                    _buildVendorRatingCard(),
                     const SizedBox(height: 32),
                     _buildActionArea(),
                     const SizedBox(height: 40),
@@ -380,6 +389,17 @@ class _ReceivePurchaseOrderScreenState
 
   Widget _buildLineItemsSection() {
     final colors = context.appColors;
+    if (_lineItems.isEmpty) {
+      return _card(
+        child: Text(
+          'This purchase order has no line items. Receiving is disabled until the PO is repaired.',
+          style: GoogleFonts.inter(
+            color: colors.textMuted,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -395,10 +415,8 @@ class _ReceivePurchaseOrderScreenState
           final index = entry.key;
           final row = entry.value;
           final orderedQty = (row['orderedQty'] as num?)?.toDouble() ?? 0.0;
-          final receivedQty = double.tryParse(
-                _receivedQtyCtrls[index]!.text.trim(),
-              ) ??
-              0.0;
+          final qtyController = _qtyControllerFor(index, orderedQty);
+          final receivedQty = _safeDouble(qtyController.text);
           final hasDiscrepancy = (orderedQty - receivedQty).abs() > 0.0001;
 
           return Container(
@@ -458,8 +476,8 @@ class _ReceivePurchaseOrderScreenState
                         SizedBox(
                           width: 110,
                           child: _buildTextInput(
-                            controller: _receivedQtyCtrls[index]!,
-                            focusNode: _receivedQtyFocusNodes[index],
+                            controller: qtyController,
+                            focusNode: _focusNodeFor(index),
                             label: 'Received',
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
@@ -506,7 +524,7 @@ class _ReceivePurchaseOrderScreenState
                           ),
                           const SizedBox(height: 12),
                           _buildTextInput(
-                            controller: _discrepancyNoteCtrls[index]!,
+                            controller: _discrepancyControllerFor(index),
                             label: 'Discrepancy notes',
                             maxLines: 2,
                           ),
@@ -608,6 +626,154 @@ class _ReceivePurchaseOrderScreenState
     );
   }
 
+  Widget _buildVendorRatingCard() {
+    final colors = context.appColors;
+    final supplierName =
+        (widget.purchaseOrder['supplierName'] ?? '').toString().trim();
+    return _card(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colors.warning.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.star_rate_rounded,
+                    color: colors.warning, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Vendor Rating',
+                      style: GoogleFonts.outfit(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      supplierName.isEmpty
+                          ? 'Optional receipt scorecard'
+                          : 'Optional scorecard for $supplierName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_etaRating > 0 ||
+                  _qualityRating > 0 ||
+                  _supplierReviewCtrl.text.trim().isNotEmpty)
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _etaRating = 0;
+                      _qualityRating = 0;
+                      _supplierReviewCtrl.clear();
+                    });
+                  },
+                  child: const Text('Clear'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          _ratingRow(
+            label: 'ETA',
+            value: _etaRating,
+            onChanged: (value) => setState(() => _etaRating = value),
+          ),
+          const SizedBox(height: 12),
+          _ratingRow(
+            label: 'Quality',
+            value: _qualityRating,
+            onChanged: (value) => setState(() => _qualityRating = value),
+          ),
+          const SizedBox(height: 16),
+          _buildTextInput(
+            controller: _supplierReviewCtrl,
+            label: 'Review (optional)',
+            icon: Icons.rate_review_outlined,
+            maxLines: 2,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'If you rate one area, rate both ETA and Quality.',
+            style: GoogleFonts.inter(
+              fontSize: 11,
+              color: colors.textMuted,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _ratingRow({
+    required String label,
+    required int value,
+    required ValueChanged<int> onChanged,
+  }) {
+    final colors = context.appColors;
+    return Row(
+      children: [
+        SizedBox(
+          width: 68,
+          child: Text(
+            label,
+            style: GoogleFonts.inter(
+              fontWeight: FontWeight.w700,
+              color: colors.textPrimary,
+              fontSize: 13,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Wrap(
+            spacing: 2,
+            children: List.generate(5, (index) {
+              final starValue = index + 1;
+              final selected = starValue <= value;
+              return InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => onChanged(starValue),
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    selected ? Icons.star_rounded : Icons.star_border_rounded,
+                    color: selected ? colors.warning : colors.textMuted,
+                    size: 24,
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+        Text(
+          value > 0 ? '$value/5' : 'Optional',
+          style: GoogleFonts.inter(
+            color: colors.textSecondary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildActionArea() {
     final colors = context.appColors;
     final primary = colors.primary;
@@ -659,16 +825,16 @@ class _ReceivePurchaseOrderScreenState
 
   Widget _flagChip(int index, String label, String value) {
     final colors = context.appColors;
-    final selected = _discrepancyFlags[index]!.contains(value);
+    final selected = _flagsFor(index).contains(value);
     return FilterChip(
       label: Text(label),
       selected: selected,
       onSelected: (isSelected) {
         setState(() {
           if (isSelected) {
-            _discrepancyFlags[index]!.add(value);
+            _flagsFor(index).add(value);
           } else {
-            _discrepancyFlags[index]!.remove(value);
+            _flagsFor(index).remove(value);
           }
         });
       },
@@ -692,24 +858,64 @@ class _ReceivePurchaseOrderScreenState
   }
 
   Future<void> _confirmReceive() async {
+    if (_isSaving) return;
+    if (_lineItems.isEmpty) {
+      showAppErrorDialog(
+        context,
+        Exception('This purchase order has no line items to receive.'),
+      );
+      return;
+    }
+    Map<String, dynamic>? supplierRating;
+    try {
+      supplierRating = _buildSupplierRatingInput();
+    } catch (e) {
+      showAppErrorDialog(context, e);
+      return;
+    }
     setState(() => _isSaving = true);
     try {
-      final rows = _lineItems.asMap().entries.map((entry) {
+      final rows = <Map<String, dynamic>>[];
+      final overReceivedRows = <Map<String, dynamic>>[];
+      for (final entry in _lineItems.asMap().entries) {
         final i = entry.key;
         final r = entry.value;
-        final orderedQty = (r['orderedQty'] as num?)?.toDouble() ?? 0.0;
-        final receivedQty =
-            double.tryParse(_receivedQtyCtrls[i]!.text.trim()) ?? 0.0;
+        final ingredientId = (r['ingredientId'] ?? '').toString().trim();
+        if (ingredientId.isEmpty) {
+          throw Exception(
+            'Line ${i + 1} is missing an ingredient. Please repair the purchase order before receiving.',
+          );
+        }
+        final orderedQty = _safeDouble(r['orderedQty']);
+        final receivedQty = _safeDouble(_qtyControllerFor(i, orderedQty).text);
+        if (!receivedQty.isFinite || receivedQty < 0) {
+          throw Exception(
+            'Line ${i + 1} received quantity must be zero or greater.',
+          );
+        }
         final hasDiscrepancy = (orderedQty - receivedQty).abs() > 0.0001;
-        return {
+        final receivedRow = {
           ...r,
           'receivedQty': receivedQty,
           'discrepancyFlags':
-              hasDiscrepancy ? _discrepancyFlags[i]!.toList() : <String>[],
+              hasDiscrepancy ? _flagsFor(i).toList() : <String>[],
           'discrepancyNote':
-              hasDiscrepancy ? _discrepancyNoteCtrls[i]!.text.trim() : '',
+              hasDiscrepancy ? _discrepancyControllerFor(i).text.trim() : '',
         };
-      }).toList();
+        if (receivedQty > orderedQty + 0.0001) {
+          receivedRow['overReceived'] = true;
+          receivedRow['varianceType'] = 'over_received';
+          receivedRow['varianceQty'] = receivedQty - orderedQty;
+          overReceivedRows.add(receivedRow);
+        }
+        rows.add(receivedRow);
+      }
+
+      if (overReceivedRows.isNotEmpty) {
+        final confirmed = await _confirmOverReceipt(overReceivedRows);
+        if (confirmed != true) return;
+      }
+      if (!mounted) return;
       final user = context.read<UserScopeService>();
       await _service.receivePurchaseOrder(
         poId: widget.purchaseOrder['id'].toString(),
@@ -719,6 +925,7 @@ class _ReceivePurchaseOrderScreenState
         receivedItems: rows,
         fullReceipt: _fullReceipt,
         notes: _notesCtrl.text.trim(),
+        supplierRating: supplierRating,
       );
 
       if (mounted) {
@@ -739,5 +946,90 @@ class _ReceivePurchaseOrderScreenState
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  Map<String, dynamic>? _buildSupplierRatingInput() {
+    final review = _supplierReviewCtrl.text.trim();
+    final hasAnyRating = _etaRating > 0 || _qualityRating > 0;
+    final hasAnyInput = hasAnyRating || review.isNotEmpty;
+    if (!hasAnyInput) return null;
+    if (_etaRating == 0 || _qualityRating == 0) {
+      throw Exception(
+        'Select both ETA and Quality ratings, or clear the vendor rating.',
+      );
+    }
+    return {
+      'etaRating': _etaRating,
+      'qualityRating': _qualityRating,
+      'review': review,
+    };
+  }
+
+  Future<bool?> _confirmOverReceipt(List<Map<String, dynamic>> rows) {
+    final colors = context.appColors;
+    final summary = rows.take(6).map((row) {
+      final name = (row['ingredientName'] ?? 'Ingredient').toString();
+      final ordered = _safeDouble(row['orderedQty']);
+      final received = _safeDouble(row['receivedQty']);
+      final unit = (row['unit'] ?? '').toString();
+      return '$name: ordered ${ordered.toStringAsFixed(2)} $unit, receiving ${received.toStringAsFixed(2)} $unit';
+    }).join('\n');
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: colors.border),
+        ),
+        title: Text(
+          'Confirm over-receipt',
+          style: TextStyle(color: colors.textPrimary),
+        ),
+        content: Text(
+          '$summary\n\nThis will increase stock and supplier payable based on the actual received quantity, and save the variance on the PO.',
+          style: TextStyle(color: colors.textSecondary, height: 1.35),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Review'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: AppFormStyles.warningButton(dialogContext),
+            child: const Text('Confirm Receipt'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  TextEditingController _qtyControllerFor(int index, double orderedQty) {
+    return _receivedQtyCtrls.putIfAbsent(
+      index,
+      () => TextEditingController(text: orderedQty.toString()),
+    );
+  }
+
+  FocusNode _focusNodeFor(int index) =>
+      _receivedQtyFocusNodes.putIfAbsent(index, FocusNode.new);
+
+  TextEditingController _discrepancyControllerFor(int index) {
+    return _discrepancyNoteCtrls.putIfAbsent(
+      index,
+      () => TextEditingController(),
+    );
+  }
+
+  Set<String> _flagsFor(int index) =>
+      _discrepancyFlags.putIfAbsent(index, () => <String>{});
+
+  double _safeDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    }
+    return 0.0;
   }
 }

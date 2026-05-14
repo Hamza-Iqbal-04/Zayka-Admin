@@ -6,8 +6,10 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../main.dart'; // UserScopeService is defined here
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
 
@@ -216,21 +218,17 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   Widget _buildSummaryStatsRow(
       List<IngredientModel> all, List<String> branchIds) {
     final colors = context.appColors;
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
     final totalValue = all.fold<double>(
-        0,
-        (sum, i) =>
-            sum +
-            (i.costPerUnit *
-                i.getStock(
-                    branchIds.isNotEmpty ? branchIds.first : "default")));
-    final lowStockCount = all
-        .where((i) =>
-            i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default"))
-        .length;
-    final outOfStockCount = all
-        .where((i) =>
-            i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default"))
-        .length;
+      0,
+      (sum, i) =>
+          sum + (i.costPerUnit * i.getStockForBranches(scopedBranchIds)),
+    );
+    final lowStockCount =
+        all.where((i) => i.isLowStockInAnyBranch(scopedBranchIds)).length;
+    final outOfStockCount =
+        all.where((i) => i.isOutOfStockInAnyBranch(scopedBranchIds)).length;
 
     return Row(
       children: [
@@ -539,23 +537,21 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
     // Icon and colors based on category
     final catIcon = _getCategoryIcon(i.category);
     final catColor = _getCategoryColor(i.category);
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
+    final stock = i.getStockForBranches(scopedBranchIds);
+    final minThreshold = i.getMinThresholdForBranches(scopedBranchIds);
 
     // Stock indicators
-    final stockPercent = i.getMinThreshold(
-                branchIds.isNotEmpty ? branchIds.first : "default") >
-            0
-        ? (i.getStock(branchIds.isNotEmpty ? branchIds.first : "default") /
-                (i.getMinThreshold(
-                        branchIds.isNotEmpty ? branchIds.first : "default") *
-                    2))
-            .clamp(0.0, 1.0)
-        : 1.0;
+    final stockPercent =
+        minThreshold > 0 ? (stock / (minThreshold * 2)).clamp(0.0, 1.0) : 1.0;
 
     Color stockColor = Colors.green;
-    if (i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
+    if (i.isOutOfStockInAnyBranch(scopedBranchIds)) {
       stockColor = Colors.red;
-    } else if (i.isLowStock(branchIds.isNotEmpty ? branchIds.first : "default"))
+    } else if (i.isLowStockInAnyBranch(scopedBranchIds)) {
       stockColor = Colors.orange;
+    }
 
     // Expiry indicators
     IconData expiryIcon = Icons.event_available;
@@ -680,13 +676,13 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                          '${i.getStock(branchIds.isNotEmpty ? branchIds.first : "default")} ${i.unit}',
+                          '${stock.toStringAsFixed(stock.truncateToDouble() == stock ? 0 : 2)} ${i.unit}',
                           style: TextStyle(
                               color: Colors.black87,
                               fontSize: 14,
                               fontWeight: FontWeight.bold)),
                       Text(
-                          'Min: ${i.getMinThreshold(branchIds.isNotEmpty ? branchIds.first : "default")}${i.unit}',
+                          'Min: ${minThreshold.toStringAsFixed(minThreshold.truncateToDouble() == minThreshold ? 0 : 2)}${i.unit}',
                           style: TextStyle(
                               color: Colors.grey.shade500, fontSize: 11)),
                     ],
@@ -847,22 +843,14 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
   }
 
   Widget _buildAvatarPC(IngredientModel i, Color catColor, IconData catIcon) {
-    return Container(
+    return AppCachedImage(
+      imageUrl: i.imageUrl,
       width: 48,
       height: 48,
-      decoration: BoxDecoration(
-        color: catColor.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: catColor.withOpacity(0.2)),
-        image: i.imageUrl != null
-            ? DecorationImage(
-                image: NetworkImage(i.imageUrl!),
-                fit: BoxFit.cover,
-              )
-            : null,
-      ),
-      child:
-          i.imageUrl == null ? Icon(catIcon, color: catColor, size: 24) : null,
+      borderRadius: BorderRadius.circular(10),
+      fallbackIcon: catIcon,
+      fallbackColor: catColor,
+      backgroundColor: catColor.withOpacity(0.08),
     );
   }
 
@@ -1223,7 +1211,7 @@ class _IngredientCard extends StatelessWidget {
                               size: 13, color: Colors.grey[500]),
                           const SizedBox(width: 4),
                           Text(
-                            'Stock: ${i.getStock(branchIds.isNotEmpty ? branchIds.first : "default")} ${i.unit}',
+                            'Stock: ${i.getStockForBranches(InventoryBranchQueryHelper.normalizeBranchIds(branchIds)).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
                             style: TextStyle(
                               fontSize: 12,
                               color: Colors.grey[600],
@@ -1284,33 +1272,27 @@ class _IngredientCard extends StatelessWidget {
 
   Widget _buildAvatar(BuildContext context, IngredientModel i) {
     final colors = context.appColors;
-    return Container(
+    return AppCachedImage(
+      imageUrl: i.imageUrl,
       width: 56,
       height: 56,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        color: colors.primary.withValues(alpha: 0.08),
-        image: i.imageUrl != null
-            ? DecorationImage(
-                image: NetworkImage(i.imageUrl!),
-                fit: BoxFit.cover,
-              )
-            : null,
-      ),
-      child: i.imageUrl == null
-          ? Icon(Icons.blender_outlined, color: colors.primary, size: 28)
-          : null,
+      borderRadius: BorderRadius.circular(12),
+      fallbackIcon: Icons.blender_outlined,
+      fallbackColor: colors.primary,
+      backgroundColor: colors.primary.withValues(alpha: 0.08),
+      fallbackIconSize: 28,
     );
   }
 
   Widget _stockBadge(IngredientModel i, List<String> branchIds) {
+    final scopedBranchIds =
+        InventoryBranchQueryHelper.normalizeBranchIds(branchIds);
     Color color;
     String label;
-    if (i.isOutOfStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
+    if (i.isOutOfStockInAnyBranch(scopedBranchIds)) {
       color = Colors.red;
       label = 'Out';
-    } else if (i
-        .isLowStock(branchIds.isNotEmpty ? branchIds.first : "default")) {
+    } else if (i.isLowStockInAnyBranch(scopedBranchIds)) {
       color = Colors.orange;
       label = 'Low';
     } else {

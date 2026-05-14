@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import '../../../Models/inventory/supplier.dart';
+import '../../../theme/app_theme_tokens.dart';
 
 class SupplierQuickGrid extends StatelessWidget {
   final List<Supplier> suppliers;
   final Function(Supplier) onCreatePO;
   final Function(Supplier) onViewSupplier;
+  final Function(Supplier) onPriceList;
   final Function(Supplier) onCall;
   final Function(Supplier) onEmail;
   final String createLabel;
@@ -14,6 +16,7 @@ class SupplierQuickGrid extends StatelessWidget {
     required this.suppliers,
     required this.onCreatePO,
     required this.onViewSupplier,
+    required this.onPriceList,
     required this.onCall,
     required this.onEmail,
     this.createLabel = 'Order',
@@ -52,6 +55,7 @@ class SupplierQuickGrid extends StatelessWidget {
           supplier: supplier,
           onCreatePO: () => onCreatePO(supplier),
           onView: () => onViewSupplier(supplier),
+          onPriceList: () => onPriceList(supplier),
           onCall: () => onCall(supplier),
           onEmail: () => onEmail(supplier),
           createLabel: createLabel,
@@ -65,6 +69,7 @@ class _SupplierQuickCard extends StatelessWidget {
   final Supplier supplier;
   final VoidCallback onCreatePO;
   final VoidCallback onView;
+  final VoidCallback onPriceList;
   final VoidCallback onCall;
   final VoidCallback onEmail;
   final String createLabel;
@@ -73,6 +78,7 @@ class _SupplierQuickCard extends StatelessWidget {
     required this.supplier,
     required this.onCreatePO,
     required this.onView,
+    required this.onPriceList,
     required this.onCall,
     required this.onEmail,
     required this.createLabel,
@@ -81,27 +87,14 @@ class _SupplierQuickCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colors = context.appColors;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF303134) : Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : Colors.black.withOpacity(0.06),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withOpacity(0.25)
-                : Colors.black.withOpacity(0.05),
-            blurRadius: 24,
-            spreadRadius: -4,
-            offset: const Offset(0, 8),
-          ),
-        ],
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 24, y: 8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -167,6 +160,7 @@ class _SupplierQuickCard extends StatelessWidget {
               _MoreActionsMenu(
                 onCreatePO: onCreatePO,
                 onView: onView,
+                onPriceList: onPriceList,
                 onCall: onCall,
                 onEmail: onEmail,
                 createLabel: createLabel,
@@ -203,10 +197,10 @@ class _SupplierQuickCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: _QuickActionButton(
-                  icon: Icons.call_outlined,
-                  label: 'Call',
-                  onTap: onCall,
-                  color: Colors.blue,
+                  icon: Icons.price_check_rounded,
+                  label: 'Prices',
+                  onTap: onPriceList,
+                  color: colors.primary,
                 ),
               ),
             ],
@@ -220,6 +214,7 @@ class _SupplierQuickCard extends StatelessWidget {
 class _MoreActionsMenu extends StatelessWidget {
   final VoidCallback onCreatePO;
   final VoidCallback onView;
+  final VoidCallback onPriceList;
   final VoidCallback onCall;
   final VoidCallback onEmail;
   final String createLabel;
@@ -229,6 +224,7 @@ class _MoreActionsMenu extends StatelessWidget {
   const _MoreActionsMenu({
     required this.onCreatePO,
     required this.onView,
+    required this.onPriceList,
     required this.onCall,
     required this.onEmail,
     required this.createLabel,
@@ -246,11 +242,13 @@ class _MoreActionsMenu extends StatelessWidget {
       onSelected: (val) {
         if (val == 'po') onCreatePO();
         if (val == 'view') onView();
+        if (val == 'prices') onPriceList();
         if (val == 'call') onCall();
         if (val == 'email') onEmail();
       },
       itemBuilder: (context) => [
         PopupMenuItem(value: 'po', child: Text('Create $createLabel')),
+        const PopupMenuItem(value: 'prices', child: Text('Price List')),
         const PopupMenuItem(value: 'view', child: Text('View Details')),
         if (hasPhone)
           const PopupMenuItem(value: 'call', child: Text('Call Supplier')),

@@ -119,6 +119,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   child: _OrderTypeChip(
                     label: type.displayName,
                     isSelected: isSelected,
+                    enabled: !widget.isSubmittingOrder && !pos.isBusy,
                     onTap: () => pos.setOrderType(type),
                   ),
                 ),
@@ -464,12 +465,27 @@ class _PosCartPanelState extends State<PosCartPanel> {
           _buildSectionHeader(
               'Ongoing Order', Icons.hourglass_top_rounded, Colors.amber[800]!),
           ...pos.ongoingOrders.map((doc) {
-            final data = doc.data() as Map<String, dynamic>;
-            final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
+            final rawData = doc.data();
+            final data = rawData is Map<String, dynamic>
+                ? PosService.normalizeOrderDataForPos(
+                    rawData,
+                    fallbackOrderId: doc.id,
+                  )
+                : rawData is Map
+                    ? PosService.normalizeOrderDataForPos(
+                        Map<String, dynamic>.from(rawData),
+                        fallbackOrderId: doc.id,
+                      )
+                    : PosService.normalizeOrderDataForPos(
+                        <String, dynamic>{},
+                        fallbackOrderId: doc.id,
+                      );
+            final items = PosService.safeOrderItemsFromData(data);
             final orderStatus =
                 data['status']?.toString() ?? AppConstants.statusPending;
             final hasPendingCancel =
                 PosService.hasPendingCancellationRequest(data);
+            final branchIds = _orderBranchIds(data, pos) ?? const <String>[];
             return Column(
               children: [
                 if (hasPendingCancel)
@@ -484,6 +500,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                     orderId: doc.id,
                     itemIndex: entry.key,
                     orderStatus: orderStatus,
+                    branchIds: branchIds,
                     onLoadingChanged: _setLoading,
                   );
                 }),
@@ -807,6 +824,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
   Widget _buildActionButtons(BuildContext context, PosService pos) {
     final needsTable =
         pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null;
+    final isActionBusy = widget.isSubmittingOrder || pos.isBusy;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -862,12 +880,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 child: SizedBox(
                   height: 52,
                   child: ElevatedButton.icon(
-                    onPressed: (pos.isEmpty || widget.isSubmittingOrder)
+                    onPressed: (pos.isEmpty || isActionBusy)
                         ? null
                         : needsTable
                             ? () => _showTableSelector(context, pos)
                             : widget.onOrderSubmit,
-                    icon: widget.isSubmittingOrder
+                    icon: isActionBusy
                         ? const SizedBox(
                             width: 20,
                             height: 20,
@@ -882,7 +900,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                             size: 20,
                           ),
                     label: Text(
-                      widget.isSubmittingOrder
+                      isActionBusy
                           ? 'Sending...'
                           : needsTable
                               ? 'Select Table'
@@ -914,10 +932,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 child: SizedBox(
                   height: 52,
                   child: ElevatedButton.icon(
-                    onPressed:
-                        (needsTable || (pos.isEmpty && !pos.isAppendMode))
-                            ? null
-                            : widget.onPaymentTap,
+                    onPressed: (isActionBusy ||
+                            needsTable ||
+                            (pos.isEmpty && !pos.isAppendMode))
+                        ? null
+                        : widget.onPaymentTap,
                     icon: const Icon(Icons.payments_rounded, size: 20),
                     label: const Text(
                       'Payment',
@@ -1165,13 +1184,18 @@ class _PosCartPanelState extends State<PosCartPanel> {
       if (!context.mounted) return;
       Navigator.pop(context); // close loading
 
-      final tablesMap =
-          branchSnap.data()?['Tables'] as Map<String, dynamic>? ?? {};
+      final rawTables =
+          branchSnap.data()?['Tables'] ?? branchSnap.data()?['tables'];
+      final tablesMap = rawTables is Map
+          ? rawTables.map((key, value) => MapEntry(key.toString(), value))
+          : <String, dynamic>{};
 
       // Get available tables (exclude current)
       final availableTables = tablesMap.entries.where((e) {
-        final status =
-            (e.value['status'] ?? 'available').toString().toLowerCase();
+        final data = e.value is Map
+            ? Map<String, dynamic>.from(e.value as Map)
+            : <String, dynamic>{};
+        final status = (data['status'] ?? 'available').toString().toLowerCase();
         return status == 'available' && e.key != currentTableId;
       }).toList();
 
@@ -1229,8 +1253,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   Divider(height: 1, color: Theme.of(context).dividerColor),
               itemBuilder: (ctx, i) {
                 final t = availableTables[i];
-                final tName = t.value['name']?.toString() ?? 'Table ${t.key}';
-                final seats = t.value['seats']?.toString();
+                final data = t.value is Map
+                    ? Map<String, dynamic>.from(t.value as Map)
+                    : <String, dynamic>{};
+                final tName = data['name']?.toString() ?? 'Table ${t.key}';
+                final seats = data['seats']?.toString();
                 return ListTile(
                   leading: Container(
                     padding: const EdgeInsets.all(8),
@@ -1517,11 +1544,13 @@ class _PosCartPanelState extends State<PosCartPanel> {
 class _OrderTypeChip extends StatelessWidget {
   final String label;
   final bool isSelected;
+  final bool enabled;
   final VoidCallback onTap;
 
   const _OrderTypeChip({
     required this.label,
     required this.isSelected,
+    this.enabled = true,
     required this.onTap,
   });
 
@@ -1531,15 +1560,23 @@ class _OrderTypeChip extends StatelessWidget {
     final primary = colors.primary;
 
     return GestureDetector(
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: isSelected ? primary : primary.withValues(alpha: 0.08),
+          color: !enabled
+              ? colors.surfaceSubtle
+              : isSelected
+                  ? primary
+                  : primary.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: isSelected ? primary : primary.withValues(alpha: 0.22),
+            color: !enabled
+                ? colors.border
+                : isSelected
+                    ? primary
+                    : primary.withValues(alpha: 0.22),
           ),
         ),
         child: Center(
@@ -1548,7 +1585,11 @@ class _OrderTypeChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
-              color: isSelected ? colors.onPrimary : primary,
+              color: !enabled
+                  ? colors.textMuted
+                  : isSelected
+                      ? colors.onPrimary
+                      : primary,
             ),
           ),
         ),
@@ -1563,6 +1604,7 @@ class _OngoingOrderItemTile extends StatelessWidget {
   final String orderId;
   final int itemIndex;
   final String orderStatus;
+  final List<String> branchIds;
   final ValueChanged<bool> onLoadingChanged;
 
   const _OngoingOrderItemTile({
@@ -1570,6 +1612,7 @@ class _OngoingOrderItemTile extends StatelessWidget {
     required this.orderId,
     required this.itemIndex,
     required this.orderStatus,
+    required this.branchIds,
     required this.onLoadingChanged,
   });
 
@@ -1691,7 +1734,12 @@ class _OngoingOrderItemTile extends StatelessWidget {
           orderId: orderId,
           itemIndex: itemIndex,
           userScope: userScope,
-          branchIds: [pos.activeBranchId!],
+          branchIds: branchIds.isNotEmpty
+              ? branchIds
+              : [
+                  if ((pos.activeBranchId ?? '').trim().isNotEmpty)
+                    pos.activeBranchId!.trim(),
+                ],
         );
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -2121,7 +2169,10 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                   final occupiedTableIds = <String>{};
                   if (ordersSnapshot.hasData) {
                     for (final doc in ordersSnapshot.data!.docs) {
-                      final data = doc.data();
+                      final data = PosService.normalizeOrderDataForPos(
+                        doc.data(),
+                        fallbackOrderId: doc.id,
+                      );
                       final tid = data['tableId']?.toString();
                       if (tid != null &&
                           tid.isNotEmpty &&
@@ -2137,6 +2188,23 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                   return StreamBuilder(
                     stream: _getTablesStream(context),
                     builder: (context, AsyncSnapshot snapshot) {
+                      if (ordersSnapshot.hasError) {
+                        return _FloorPlanNotice(
+                          icon: Icons.warning_amber_rounded,
+                          title: 'Could not load active table orders',
+                          message:
+                              'The floor plan is still available. Refresh or try again if occupied tables look stale.',
+                          color: Colors.orange,
+                        );
+                      }
+                      if (snapshot.hasError) {
+                        return _FloorPlanNotice(
+                          icon: Icons.warning_amber_rounded,
+                          title: 'Could not load tables',
+                          message: snapshot.error.toString(),
+                          color: Colors.orange,
+                        );
+                      }
                       if (snapshot.connectionState == ConnectionState.waiting &&
                           !snapshot.hasData) {
                         return const Center(
@@ -2164,11 +2232,22 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                         );
                       }
 
-                      final branchData =
-                          snapshot.data!.data() as Map<String, dynamic>?;
-                      final tables = (branchData?['Tables'] ??
-                              branchData?['tables']) as Map<String, dynamic>? ??
-                          {};
+                      final rawBranchData = snapshot.data!.data();
+                      final branchData = rawBranchData is Map<String, dynamic>
+                          ? rawBranchData
+                          : rawBranchData is Map
+                              ? Map<String, dynamic>.from(rawBranchData)
+                              : <String, dynamic>{};
+                      final rawTables =
+                          branchData['Tables'] ?? branchData['tables'];
+                      final tables = rawTables is Map
+                          ? rawTables.map(
+                              (key, value) => MapEntry(
+                                key.toString(),
+                                value,
+                              ),
+                            )
+                          : <String, dynamic>{};
 
                       if (tables.isEmpty) {
                         return Center(
@@ -2194,12 +2273,12 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                       // Extract unique zones/floors
                       final zones = <String>{'All'};
                       for (final entry in tableEntries) {
-                        final zone =
-                            (entry.value as Map<String, dynamic>)['zone']
-                                    ?.toString() ??
-                                (entry.value as Map<String, dynamic>)['floor']
-                                    ?.toString() ??
-                                '';
+                        final data = entry.value is Map
+                            ? Map<String, dynamic>.from(entry.value as Map)
+                            : <String, dynamic>{};
+                        final zone = data['zone']?.toString() ??
+                            data['floor']?.toString() ??
+                            '';
                         if (zone.isNotEmpty) zones.add(zone);
                       }
 
@@ -2207,7 +2286,9 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                       final filtered = _selectedFloor == 'All'
                           ? tableEntries
                           : tableEntries.where((e) {
-                              final data = e.value as Map<String, dynamic>;
+                              final data = e.value is Map
+                                  ? Map<String, dynamic>.from(e.value as Map)
+                                  : <String, dynamic>{};
                               final zone = data['zone']?.toString() ??
                                   data['floor']?.toString() ??
                                   '';
@@ -2264,8 +2345,11 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                               itemCount: filtered.length,
                               itemBuilder: (context, index) {
                                 final entry = filtered[index];
-                                final tableData =
-                                    entry.value as Map<String, dynamic>;
+                                final tableData = entry.value is Map
+                                    ? Map<String, dynamic>.from(
+                                        entry.value as Map,
+                                      )
+                                    : <String, dynamic>{};
                                 return _FloorPlanTable(
                                   tableId: entry.key,
                                   tableData: tableData,
@@ -2342,6 +2426,52 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
     } catch (e) {
       return null;
     }
+  }
+}
+
+class _FloorPlanNotice extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+  final Color color;
+
+  const _FloorPlanNotice({
+    required this.icon,
+    required this.title,
+    required this.message,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 48, color: color),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -2587,10 +2717,15 @@ class _FloorPlanTable extends StatelessWidget {
 
                           try {
                             final pos = context.read<PosService>();
+                            final activeBranchId = pos.activeBranchId ?? '';
+                            if (activeBranchId.trim().isEmpty) {
+                              throw Exception(
+                                  'Select a branch before collecting payment.');
+                            }
                             final snapshot = await FirebaseFirestore.instance
                                 .collection(AppConstants.collectionOrders)
                                 .where('branchIds',
-                                    arrayContains: pos.activeBranchId ?? '')
+                                    arrayContains: activeBranchId)
                                 .where('tableId', isEqualTo: tableId)
                                 .where('Order_type', isEqualTo: 'dine_in')
                                 .where('status', whereIn: [
@@ -2609,7 +2744,21 @@ class _FloorPlanTable extends StatelessWidget {
                                     ))
                                 .toList(growable: false);
                             for (final doc in existingOrders) {
-                              final data = doc.data() as Map<String, dynamic>;
+                              final raw = doc.data();
+                              final data = raw is Map<String, dynamic>
+                                  ? PosService.normalizeOrderDataForPos(
+                                      raw,
+                                      fallbackOrderId: doc.id,
+                                    )
+                                  : raw is Map
+                                      ? PosService.normalizeOrderDataForPos(
+                                          Map<String, dynamic>.from(raw),
+                                          fallbackOrderId: doc.id,
+                                        )
+                                      : PosService.normalizeOrderDataForPos(
+                                          <String, dynamic>{},
+                                          fallbackOrderId: doc.id,
+                                        );
                               existingTableTotal +=
                                   PosService.getOutstandingAmount(data);
                             }
@@ -2641,6 +2790,28 @@ class _FloorPlanTable extends StatelessWidget {
                               Navigator.of(context, rootNavigator: true)
                                   .context;
                           final posService = context.read<PosService>();
+                          final firstRaw = existingOrders.first.data();
+                          final firstData = firstRaw is Map<String, dynamic>
+                              ? firstRaw
+                              : firstRaw is Map
+                                  ? Map<String, dynamic>.from(firstRaw)
+                                  : <String, dynamic>{};
+                          final normalizedFirst =
+                              PosService.normalizeOrderDataForPos(
+                            firstData,
+                            fallbackOrderId: existingOrders.first.id,
+                          );
+                          final paymentBranchIds =
+                              (normalizedFirst['branchIds'] is Iterable)
+                                  ? (normalizedFirst['branchIds'] as Iterable)
+                                      .map((id) => id.toString().trim())
+                                      .where((id) => id.isNotEmpty)
+                                      .toList()
+                                  : <String>[];
+                          if (paymentBranchIds.isEmpty &&
+                              (posService.activeBranchId ?? '').isNotEmpty) {
+                            paymentBranchIds.add(posService.activeBranchId!);
+                          }
 
                           // Close Floor Plan Dialog before opening Payment Dialog
                           Navigator.pop(context);
@@ -2652,9 +2823,7 @@ class _FloorPlanTable extends StatelessWidget {
                               value: posService,
                               child: PosPaymentDialog(
                                 totalAmount: 0.0,
-                                branchIds: [
-                                  existingOrders.first.get('branchIds')[0] ?? ''
-                                ],
+                                branchIds: paymentBranchIds,
                                 existingTableTotal: existingTableTotal,
                                 existingOrders: existingOrders,
                                 returnPaymentOnly: false,
@@ -2732,10 +2901,15 @@ class _FloorPlanTable extends StatelessWidget {
                         onPressed: () async {
                           try {
                             final pos = context.read<PosService>();
+                            final activeBranchId = pos.activeBranchId ?? '';
+                            if (activeBranchId.trim().isEmpty) {
+                              throw Exception(
+                                  'Select a branch before printing table orders.');
+                            }
                             final snapshot = await FirebaseFirestore.instance
                                 .collection(AppConstants.collectionOrders)
                                 .where('branchIds',
-                                    arrayContains: pos.activeBranchId ?? '')
+                                    arrayContains: activeBranchId)
                                 .where('tableId', isEqualTo: tableId)
                                 .where('Order_type', isEqualTo: 'dine_in')
                                 .where('status', whereIn: [

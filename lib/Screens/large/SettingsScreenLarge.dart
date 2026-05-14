@@ -10,6 +10,8 @@ import '../../main.dart'; // UserScopeService
 import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
 import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../../Widgets/notification.dart'; // ✅ Added
+import '../../Widgets/SafeNetworkAvatar.dart';
+import '../../Widgets/profile_editor_dialog.dart';
 
 import 'promotions_screen_large.dart';
 import '../management/BranchManagement.dart';
@@ -955,58 +957,72 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       ),
       child: Column(
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            child: SizedBox(
-              width: _settingsSidebarCollapsed ? 80 : 220,
-              child: Row(
-                mainAxisAlignment: _settingsSidebarCollapsed
-                    ? MainAxisAlignment.center
-                    : MainAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 16,
-                    backgroundColor: isDark
-                        ? colors.surfaceSubtle
-                        : colors.primary.withValues(alpha: 0.1),
-                    child: Icon(
-                      Icons.person,
-                      color: colors.primary,
-                      size: 18,
-                    ),
+          Tooltip(
+            message: 'Edit profile',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => ProfileEditorDialog.show(context),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: _settingsSidebarCollapsed ? 0 : 10,
+                    vertical: 10,
                   ),
-                  if (!_settingsSidebarCollapsed) ...[
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            userScope.userEmail.isNotEmpty
-                                ? userScope.userEmail.split('@').first
-                                : userScope.userIdentifier,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                              color: colors.textPrimary,
+                  child: SizedBox(
+                    width: _settingsSidebarCollapsed ? 80 : 220,
+                    child: Row(
+                      mainAxisAlignment: _settingsSidebarCollapsed
+                          ? MainAxisAlignment.center
+                          : MainAxisAlignment.start,
+                      children: [
+                        SafeNetworkAvatar(
+                          imageUrl: userScope.profileImageUrl,
+                          radius: 16,
+                          backgroundColor: isDark
+                              ? colors.surfaceSubtle
+                              : colors.primary.withValues(alpha: 0.1),
+                          iconColor: colors.primary,
+                          fallbackText:
+                              _profileInitials(_profileDisplayName(userScope)),
+                        ),
+                        if (!_settingsSidebarCollapsed) ...[
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _profileDisplayName(userScope),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                    color: colors.textPrimary,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  _sidebarRoleLabel(userScope),
+                                  style: TextStyle(
+                                    color: colors.textMuted,
+                                    fontSize: 11,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
                             ),
-                            overflow: TextOverflow.ellipsis,
                           ),
-                          Text(
-                            userScope.isSuperAdmin
-                                ? 'Super Admin'
-                                : 'Branch Admin',
-                            style: TextStyle(
-                              color: colors.textMuted,
-                              fontSize: 11,
-                            ),
+                          const SizedBox(width: 8),
+                          Icon(
+                            Icons.edit_outlined,
+                            size: 16,
+                            color: colors.textMuted,
                           ),
                         ],
-                      ),
+                      ],
                     ),
-                  ],
-                ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -1039,6 +1055,44 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         ],
       ),
     );
+  }
+
+  String _profileDisplayName(UserScopeService userScope) {
+    final name = userScope.displayName.trim();
+    if (name.isNotEmpty) return name;
+    if (userScope.userEmail.isNotEmpty) {
+      return userScope.userEmail.split('@').first;
+    }
+    return userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : 'User';
+  }
+
+  String _profileInitials(String name) {
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) {
+      return parts.first.runes.take(2).map(String.fromCharCode).join();
+    }
+    return parts
+        .take(2)
+        .map((part) => String.fromCharCode(part.runes.first))
+        .join();
+  }
+
+  String _sidebarRoleLabel(UserScopeService userScope) {
+    if (userScope.isSuperAdmin) return 'Super Admin';
+    final role = userScope.role.trim().replaceAll('_', ' ');
+    if (role.isEmpty || role == 'unknown') return 'Staff';
+    return role
+        .split(' ')
+        .where((part) => part.isNotEmpty)
+        .map((part) => part[0].toUpperCase() + part.substring(1))
+        .join(' ');
   }
 
   void _showNotificationSettings(BuildContext context) {

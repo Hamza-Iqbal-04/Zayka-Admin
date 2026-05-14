@@ -1,11 +1,14 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../Models/expense_model.dart';
+import '../../constants.dart';
 import '../../utils/responsive_helper.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../services/core/dashboard_theme_service.dart';
+import '../../services/expenses/expense_export_service.dart';
 import '../../services/expenses/expense_service.dart';
 
 class ExpenseDetailSheet extends StatefulWidget {
@@ -19,6 +22,8 @@ class ExpenseDetailSheet extends StatefulWidget {
 
 class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
   bool _isDeleting = false;
+  bool _isExportingInvoice = false;
+  final Set<String> _exportingPaymentIds = <String>{};
 
   String _capitalize(String value) =>
       value.isNotEmpty ? '${value[0].toUpperCase()}${value.substring(1)}' : '';
@@ -115,6 +120,78 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
         showAppErrorDialog(context, Exception('Error deleting: $e'));
       }
     }
+  }
+
+  Future<void> _exportPaymentInvoice(ExpensePayment payment) async {
+    if (_exportingPaymentIds.contains(payment.id)) return;
+    setState(() => _exportingPaymentIds.add(payment.id));
+    try {
+      await ExpenseExportService.generatePaymentInvoice(
+        expense: widget.expense,
+        payment: payment,
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('Could not export payment invoice: $e'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingPaymentIds.remove(payment.id));
+    }
+  }
+
+  Future<void> _exportExpenseInvoice() async {
+    if (_isExportingInvoice) return;
+    setState(() => _isExportingInvoice = true);
+    try {
+      final linkedPo = await _fetchLinkedPurchaseOrder();
+      await ExpenseExportService.generateExpenseInvoice(
+        expense: widget.expense,
+        linkedPurchaseOrder: linkedPo,
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('Could not print invoice: $e'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isExportingInvoice = false);
+    }
+  }
+
+  Future<Map<String, dynamic>?> _fetchLinkedPurchaseOrder() async {
+    final poId = _linkedPurchaseOrderId(widget.expense);
+    if (poId.isEmpty) return null;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionPurchaseOrders)
+          .doc(poId)
+          .get();
+      if (!snap.exists || snap.data() == null) return null;
+      return {
+        'id': snap.id,
+        ...snap.data()!,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _linkedPurchaseOrderId(ExpenseModel expense) {
+    final candidates = [
+      expense.extraFields['linkedPurchaseOrderId'],
+      expense.extraFields['purchaseOrderId'],
+      expense.extraFields['poId'],
+    ];
+    for (final candidate in candidates) {
+      final clean = candidate?.toString().trim() ?? '';
+      if (clean.isNotEmpty && clean.toLowerCase() != 'null') return clean;
+    }
+    return '';
   }
 
   @override
@@ -426,6 +503,26 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                       ],
                                     ),
                                   ),
+                                  const SizedBox(width: 8),
+                                  Tooltip(
+                                    message: 'Export payment receipt PDF',
+                                    child: IconButton(
+                                      onPressed:
+                                          _exportingPaymentIds.contains(p.id)
+                                              ? null
+                                              : () => _exportPaymentInvoice(p),
+                                      icon: _exportingPaymentIds.contains(p.id)
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                  strokeWidth: 2),
+                                            )
+                                          : const Icon(
+                                              Icons.picture_as_pdf_outlined,
+                                            ),
+                                    ),
+                                  ),
                                 ],
                               ),
                             )),
@@ -440,6 +537,31 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                       const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
                   child: Row(
                     children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: _isDeleting || _isExportingInvoice
+                              ? null
+                              : _exportExpenseInvoice,
+                          icon: _isExportingInvoice
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.print_rounded, size: 18),
+                          label: Text(_isExportingInvoice
+                              ? 'Preparing...'
+                              : 'Print Invoice'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF8AB4F8),
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
                       // Delete Button
                       OutlinedButton.icon(
                         onPressed:

@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'inventory/stock_status.dart';
+import '../utils/perishable_batch_utils.dart';
 
 class IngredientModel {
   final String id;
@@ -132,22 +133,71 @@ class IngredientModel {
 
   /// Available = On-hand − Reserved. This is what can actually be used/sold.
   double getAvailable(String branchId) {
-    final onHand = getStock(branchId);
+    final onHand = getUsableStock(branchId);
     final reserved = getReserved(branchId);
     return (onHand - reserved).clamp(0.0, double.infinity);
+  }
+
+  double getUsableStock(String branchId) {
+    if (!isPerishable) return getStock(branchId);
+    return PerishableBatchUtils.usableQuantity(
+      branchExpiryBatches[branchId] ?? const [],
+    );
+  }
+
+  double getUsableStockForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getUsableStock(id));
+  }
+
+  double getExpiredStock(String branchId) {
+    if (!isPerishable) return 0.0;
+    return PerishableBatchUtils.stats(
+      branchExpiryBatches[branchId] ?? const [],
+    ).expiredQuantity;
+  }
+
+  double getExpiredStockForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getExpiredStock(id));
+  }
+
+  double getUnknownExpiryStock(String branchId) {
+    if (!isPerishable) return 0.0;
+    return PerishableBatchUtils.stats(
+      branchExpiryBatches[branchId] ?? const [],
+    ).unknownExpiryQuantity;
+  }
+
+  double getUnknownExpiryStockForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getUnknownExpiryStock(id));
+  }
+
+  double getExpiringSoonStock(String branchId) {
+    if (!isPerishable) return 0.0;
+    return PerishableBatchUtils.stats(
+      branchExpiryBatches[branchId] ?? const [],
+    ).expiringSoonQuantity;
+  }
+
+  double getExpiringSoonStockForBranches(List<String> bIds) {
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0.0, (sum, id) => sum + getExpiringSoonStock(id));
   }
 
   /// Full stock breakdown for a branch — used in the Global Visibility screen.
   StockBreakdown getStockBreakdown(String branchId, {String branchName = ''}) {
     final onHand = getStock(branchId);
+    final usable = getUsableStock(branchId);
     final reserved = getReserved(branchId);
     final inTransit = getInTransit(branchId);
-    final available = (onHand - reserved).clamp(0.0, double.infinity);
+    final available = (usable - reserved).clamp(0.0, double.infinity);
     final par = getParLevel(branchId);
     final reorder = getMinThreshold(branchId);
 
     StockStatus status;
-    if (onHand <= 0) {
+    if (usable <= 0) {
       status = StockStatus.outOfStock;
     } else if (available <= 0) {
       status = StockStatus.critical;
@@ -168,6 +218,10 @@ class IngredientModel {
       reserved: reserved,
       inTransit: inTransit,
       available: available,
+      usable: usable,
+      expired: getExpiredStock(branchId),
+      unknownExpiry: getUnknownExpiryStock(branchId),
+      expiringSoon: getExpiringSoonStock(branchId),
       parLevel: par,
       reorderPoint: reorder,
       status: status,
@@ -240,27 +294,32 @@ class IngredientModel {
   }
 
   bool get isExpiringSoon {
-    if (expiryDate == null) return false;
-    final diff = expiryDate!.difference(DateTime.now()).inDays;
-    return diff >= 0 && diff <= 3;
+    if (!isPerishable) {
+      if (expiryDate == null) return false;
+      final diff = expiryDate!.difference(DateTime.now()).inDays;
+      return diff >= 0 && diff <= 3;
+    }
+    return branchExpiryBatches.values.any(
+      (batches) => PerishableBatchUtils.stats(batches).expiringSoonQuantity > 0,
+    );
   }
 
   bool get isExpired {
-    if (expiryDate == null) return false;
-    return expiryDate!.isBefore(DateTime.now());
+    if (!isPerishable) {
+      if (expiryDate == null) return false;
+      return expiryDate!.isBefore(DateTime.now());
+    }
+    return branchExpiryBatches.values.any(
+      (batches) => PerishableBatchUtils.stats(batches).expiredQuantity > 0,
+    );
   }
 
   bool isExpiringSoonForBranches(List<String> bIds) {
-    final d = getEarliestExpiryDateForBranches(bIds);
-    if (d == null) return false;
-    final diff = d.difference(DateTime.now()).inDays;
-    return diff >= 0 && diff <= 3;
+    return getExpiringSoonStockForBranches(bIds) > 0;
   }
 
   bool isExpiredForBranches(List<String> bIds) {
-    final d = getEarliestExpiryDateForBranches(bIds);
-    if (d == null) return false;
-    return d.isBefore(DateTime.now());
+    return getExpiredStockForBranches(bIds) > 0;
   }
 
   factory IngredientModel.fromFirestore(
@@ -271,6 +330,7 @@ class IngredientModel {
   factory IngredientModel.fromMap(String id, Map<String, dynamic> data) {
     // Robust branch parsing
     final bIds = _parseBranchIds(data);
+    final branchStocks = _parseBranchStocks(data);
 
     return IngredientModel(
       id: id,
@@ -279,12 +339,15 @@ class IngredientModel {
       category: data['category'] as String? ?? 'other',
       unit: data['unit'] as String? ?? 'pieces',
       costPerUnit: _safeDouble(data['costPerUnit']),
-      branchStocks: _parseBranchStocks(data),
+      branchStocks: branchStocks,
       branchMinThresholds: _parseBranchThresholds(data),
       branchReservedStocks: _parseNumMap(data, 'branchReservedStocks'),
       branchInTransitStocks: _parseNumMap(data, 'branchInTransitStocks'),
       branchParLevels: _parseNumMap(data, 'branchParLevels'),
-      branchExpiryBatches: _parseBranchExpiryBatches(data),
+      branchExpiryBatches: PerishableBatchUtils.parseBranchExpiryBatches(
+        data,
+        branchStocks: branchStocks,
+      ),
       supplierIds: _stringList(data['supplierIds']),
       allergenTags: _stringList(data['allergenTags']),
       isPerishable: data['isPerishable'] as bool? ?? false,
@@ -506,28 +569,6 @@ class IngredientModel {
     return labels[a] ?? a;
   }
 
-  static Map<String, List<Map<String, dynamic>>> _parseBranchExpiryBatches(
-      Map<String, dynamic> data) {
-    if (data['branchExpiryBatches'] is! Map) return {};
-    final map = data['branchExpiryBatches'] as Map;
-    final result = <String, List<Map<String, dynamic>>>{};
-    map.forEach((key, value) {
-      if (value is List) {
-        result[key] = value.map((e) {
-          if (e is Map) {
-            return {
-              'quantity': _safeDouble(e['quantity']),
-              'expiryDate': _safeDate(e['expiryDate']),
-              'poId': e['poId']?.toString(),
-            };
-          }
-          return <String, dynamic>{};
-        }).toList();
-      }
-    });
-    return result;
-  }
-
   static List<String> _parseBranchIds(Map<String, dynamic> data) {
     final ids = <String>{};
     for (final key in const ['branchIds', 'branchids']) {
@@ -584,13 +625,7 @@ class IngredientModel {
   Map<String, dynamic> _formatBranchExpiryBatches() {
     final result = <String, dynamic>{};
     branchExpiryBatches.forEach((key, list) {
-      result[key] = list.map((e) {
-        final Map<String, dynamic> formatted = Map.from(e);
-        if (formatted['expiryDate'] is DateTime) {
-          formatted['expiryDate'] = Timestamp.fromDate(formatted['expiryDate']);
-        }
-        return formatted;
-      }).toList();
+      result[key] = PerishableBatchUtils.formatBatches(list);
     });
     return result;
   }

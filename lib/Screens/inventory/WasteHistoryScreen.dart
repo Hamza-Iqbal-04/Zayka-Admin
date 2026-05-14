@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../services/export/csv_export_service.dart';
@@ -359,14 +360,14 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
                 scrollDirection: Axis.horizontal,
                 itemCount: photos.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) => ClipRRect(
+                itemBuilder: (_, i) => AppCachedImage(
+                  imageUrl: photos[i],
+                  width: 68,
+                  height: 68,
                   borderRadius: BorderRadius.circular(10),
-                  child: Image.network(
-                    photos[i],
-                    width: 68,
-                    height: 68,
-                    fit: BoxFit.cover,
-                  ),
+                  fallbackIcon: Icons.broken_image_outlined,
+                  fallbackColor: colors.textMuted,
+                  backgroundColor: colors.surfaceSubtle,
                 ),
               ),
             ),
