@@ -264,6 +264,10 @@ class AuthService {
       // 3. Perform Firebase Sign Out
       // This triggers the userStream, which AuthWrapper listens to.
       await _auth.signOut();
+
+      // ✅ Ensure navigation stack is cleared so user returns to LoginScreen
+      // from any pushed sub-screens (like Settings or Staff Management).
+      navigatorKey.currentState?.popUntil((route) => route.isFirst);
     } catch (e) {
       debugPrint("⚠️ Logout completed with cleanup warning: $e");
       try {
