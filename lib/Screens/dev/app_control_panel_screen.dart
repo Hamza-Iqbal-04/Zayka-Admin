@@ -807,9 +807,18 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                   ),
                 )
               else
-                Switch.adaptive(
+                Switch(
                   value: enabled,
-                  activeColor: colors.primary,
+                  activeColor: Colors.white,
+                  activeTrackColor: colors.primary,
+                  inactiveThumbColor: colors.textSecondary,
+                  inactiveTrackColor: colors.surfaceSubtle,
+                  trackOutlineColor: WidgetStateProperty.resolveWith<Color>((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return Colors.transparent;
+                    }
+                    return colors.border;
+                  }),
                   onChanged: service.isOffline || service.isSaving
                       ? null
                       : (value) => _toggleFeature(
@@ -917,9 +926,18 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               ),
             )
           else
-            Switch.adaptive(
+            Switch(
               value: enabled,
-              activeColor: colors.primary,
+              activeColor: Colors.white,
+              activeTrackColor: colors.primary,
+              inactiveThumbColor: colors.textSecondary,
+              inactiveTrackColor: colors.surfaceSubtle,
+              trackOutlineColor: WidgetStateProperty.resolveWith<Color>((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return Colors.transparent;
+                }
+                return colors.border;
+              }),
               onChanged: service.isOffline || service.isSaving
                   ? null
                   : (value) => _toggleFeature(

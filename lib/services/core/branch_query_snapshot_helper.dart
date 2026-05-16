@@ -58,7 +58,8 @@ class BranchQuerySnapshotHelper {
   }) {
     final normalized = normalizeBranchIds(branchIds);
     if (normalized.isEmpty && !isSuperAdmin) {
-      return Stream.value(const _SafeQuerySnapshot.empty());
+      return Stream.value(const _SafeQuerySnapshot.empty())
+          .asBroadcastStream();
     }
     if (normalized.isEmpty) {
       return baseQuery.snapshots().map((snap) {
@@ -70,7 +71,7 @@ class BranchQuerySnapshotHelper {
           sort,
         );
         return _SafeQuerySnapshot(docs, snap.metadata);
-      });
+      }).asBroadcastStream();
     }
 
     final streams = chunks(normalized).map((chunk) {
@@ -113,7 +114,7 @@ class BranchQuerySnapshotHelper {
         sort,
       );
       return _SafeQuerySnapshot(docs, metadata);
-    });
+    }).asBroadcastStream();
   }
 
   static Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
