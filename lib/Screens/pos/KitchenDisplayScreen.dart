@@ -19,6 +19,7 @@ import '../../../../Widgets/TimeUtils.dart';
 import 'components/kds_constants.dart';
 import 'components/kds_utils.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 
@@ -70,8 +71,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   bool _isListView = false;
 
   // Cached stream
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _ordersStream;
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _ordersStream;
   String _lastCacheKey = '';
+  String _lastSnapshotEffectSignature = '';
+  bool _snapshotEffectsQueued = false;
 
   @override
   void initState() {
@@ -164,34 +167,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }
   }
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> _buildOrdersStream(
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _buildOrdersStream(
       List<String> branchIds) {
-    // INDUSTRY GRADE: orderBy('timestamp') is intentionally OMITTED from the
-    // Firestore query. Combining whereIn + timestamp range + arrayContains +
-    // orderBy requires a composite index that may not exist and cannot be
-    // deployed per-environment. We sort client-side instead (see visibleDocs.sort
-    // in the StreamBuilder). This makes the query portable and index-free.
-    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
-        .collection(AppConstants.collectionOrders)
-        .where('status', whereIn: [
-      AppConstants.statusPending,
-      AppConstants.statusPreparing,
-      AppConstants.statusPrepared,
-      AppConstants.statusServed,
-      AppConstants.statusCancelled,
-      AppConstants.statusNeedsAssignment,
-      'placed',
-    ]).where('timestamp',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(_dateStart));
-
-    if (branchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: branchIds.first);
-    } else if (branchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: branchIds);
-    }
-    // Client-side sort: oldest first (most urgent at top-left)
-    // Applied in the StreamBuilder after snapshot arrives.
-    return query.limit(200).snapshots();
+    // Client-side sorting is used by the StreamBuilder so KDS does not require
+    // fragile per-environment composite indexes.
+    return PosOrderQueryService.kitchenOrdersStream(
+      branchIds: branchIds,
+      dateStart: _dateStart,
+    );
   }
 
   @override
@@ -256,6 +239,30 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         .toList();
     _checkDelayedAlerts(activeToCookDocs);
     _autoAcceptDueOrders(activeToCookDocs);
+  }
+
+  void _queueSnapshotEffects(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> toCookDocs,
+  ) {
+    final signature = allDocs.map((doc) {
+      final data = doc.data();
+      final status = data['status']?.toString() ?? '';
+      final updated = data['lastUpdated'] ?? data['updatedAt'];
+      final updatedMs = KdsData.dateTime(updated)?.millisecondsSinceEpoch ??
+          (updated is Timestamp ? updated.millisecondsSinceEpoch : 0);
+      return '${doc.id}:$status:$updatedMs';
+    }).join('|');
+    if (signature == _lastSnapshotEffectSignature || _snapshotEffectsQueued) {
+      return;
+    }
+    _snapshotEffectsQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _snapshotEffectsQueued = false;
+      if (!mounted || signature == _lastSnapshotEffectSignature) return;
+      _lastSnapshotEffectSignature = signature;
+      _handleSnapshotEffects(allDocs, toCookDocs);
+    });
   }
 
   void _autoAcceptDueOrders(
@@ -381,7 +388,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       backgroundColor: colors.pageBackground,
       body: _ordersStream == null
           ? Center(child: CircularProgressIndicator(color: colors.primary))
-          : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          : StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
               stream: _ordersStream,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
@@ -394,7 +401,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                   );
                 }
 
-                final allDocs = snapshot.data?.docs ?? [];
+                final allDocs = snapshot.data ?? const [];
 
                 // Bucket orders
                 final toCookDocs = allDocs.where((d) {
@@ -425,7 +432,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                     .toList();
 
                 final duplicateTableIds = _findDuplicateTableIds(allDocs);
-                _handleSnapshotEffects(allDocs, toCookDocs);
+                _queueSnapshotEffects(allDocs, toCookDocs);
 
                 // Which docs to show
                 List<QueryDocumentSnapshot<Map<String, dynamic>>> visibleDocs;

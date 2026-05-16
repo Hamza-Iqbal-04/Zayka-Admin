@@ -1,0 +1,215 @@
+import 'dart:math';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+import 'package:rxdart/rxdart.dart';
+
+typedef BranchDocFilter = bool Function(
+  QueryDocumentSnapshot<Map<String, dynamic>> doc,
+);
+
+typedef BranchDocComparator = int Function(
+  QueryDocumentSnapshot<Map<String, dynamic>> a,
+  QueryDocumentSnapshot<Map<String, dynamic>> b,
+);
+
+class BranchQuerySnapshotHelper {
+  const BranchQuerySnapshotHelper._();
+
+  static List<String> normalizeBranchIds(Iterable<dynamic> ids) {
+    return ids
+        .map((id) => id.toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
+  static List<List<T>> chunks<T>(List<T> values, [int size = 10]) {
+    final safeSize = max(1, size);
+    final output = <List<T>>[];
+    for (var i = 0; i < values.length; i += safeSize) {
+      output.add(values.sublist(i, min(i + safeSize, values.length)));
+    }
+    return output;
+  }
+
+  static bool branchMatches(
+    dynamic recordBranchIds,
+    Iterable<dynamic> filterBranchIds,
+  ) {
+    final record = recordBranchIds is Iterable
+        ? normalizeBranchIds(recordBranchIds)
+        : normalizeBranchIds([recordBranchIds]);
+    final filter = normalizeBranchIds(filterBranchIds);
+    if (filter.isEmpty) return true;
+    if (record.isEmpty) return false;
+    return record.any(filter.contains);
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> streamByBranches({
+    required Query<Map<String, dynamic>> baseQuery,
+    required List<String> branchIds,
+    bool isSuperAdmin = false,
+    String field = 'branchIds',
+    BranchDocFilter? filter,
+    BranchDocComparator? sort,
+    String operation = 'branch query',
+  }) {
+    final normalized = normalizeBranchIds(branchIds);
+    if (normalized.isEmpty && !isSuperAdmin) {
+      return Stream.value(const _SafeQuerySnapshot.empty());
+    }
+    if (normalized.isEmpty) {
+      return baseQuery.snapshots().map((snap) {
+        final docs = _filteredSortedDocs(
+          snap.docs,
+          normalized,
+          field,
+          filter,
+          sort,
+        );
+        return _SafeQuerySnapshot(docs, snap.metadata);
+      });
+    }
+
+    final streams = chunks(normalized).map((chunk) {
+      final query = chunk.length == 1
+          ? baseQuery.where(field, arrayContains: chunk.first)
+          : baseQuery.where(field, arrayContainsAny: chunk);
+      return query.snapshots().map((snap) {
+        return _SafeQuerySnapshot(
+          _filteredSortedDocs(
+            snap.docs,
+            normalized,
+            field,
+            filter,
+            null,
+          ),
+          snap.metadata,
+        );
+      }).onErrorReturnWith((error, stackTrace) {
+        debugPrint('Branch query chunk failed for $operation: $error');
+        return const _SafeQuerySnapshot.empty();
+      });
+    }).toList();
+
+    return Rx.combineLatestList<QuerySnapshot<Map<String, dynamic>>>(
+      streams,
+    ).map((snapshots) {
+      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      SnapshotMetadata? metadata;
+      for (final snapshot in snapshots) {
+        metadata ??= _metadataOrNull(snapshot);
+        for (final doc in snapshot.docs) {
+          byId[doc.id] = doc;
+        }
+      }
+      final docs = _filteredSortedDocs(
+        byId.values,
+        normalized,
+        field,
+        filter,
+        sort,
+      );
+      return _SafeQuerySnapshot(docs, metadata);
+    });
+  }
+
+  static Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      getByBranches({
+    required Query<Map<String, dynamic>> baseQuery,
+    required List<String> branchIds,
+    bool isSuperAdmin = false,
+    String field = 'branchIds',
+    BranchDocFilter? filter,
+    BranchDocComparator? sort,
+    String operation = 'branch query',
+  }) async {
+    final normalized = normalizeBranchIds(branchIds);
+    if (normalized.isEmpty && !isSuperAdmin) {
+      return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+    }
+
+    final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    final branchChunks = normalized.isEmpty ? <List<String>>[const []] : chunks(normalized);
+    for (final chunk in branchChunks) {
+      Query<Map<String, dynamic>> query = baseQuery;
+      if (chunk.isNotEmpty) {
+        query = chunk.length == 1
+            ? query.where(field, arrayContains: chunk.first)
+            : query.where(field, arrayContainsAny: chunk);
+      }
+      try {
+        final snap = await query.get();
+        for (final doc in snap.docs) {
+          if (!branchMatches(doc.data()[field], normalized)) continue;
+          if (filter != null && !filter(doc)) continue;
+          byId[doc.id] = doc;
+        }
+      } catch (error) {
+        debugPrint('Branch query failed for $operation: $error');
+        rethrow;
+      }
+    }
+
+    final docs = byId.values.toList();
+    if (sort != null) docs.sort(sort);
+    return docs;
+  }
+
+  static List<QueryDocumentSnapshot<Map<String, dynamic>>> _filteredSortedDocs(
+    Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    List<String> branchIds,
+    String field,
+    BranchDocFilter? filter,
+    BranchDocComparator? sort,
+  ) {
+    final output = docs.where((doc) {
+      final data = doc.data();
+      if (!branchMatches(data[field], branchIds)) return false;
+      return filter == null || filter(doc);
+    }).toList();
+    if (sort != null) output.sort(sort);
+    return output;
+  }
+
+  static SnapshotMetadata? _metadataOrNull(
+    QuerySnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    try {
+      return snapshot.metadata;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class _SafeQuerySnapshot implements QuerySnapshot<Map<String, dynamic>> {
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> _docs;
+  final SnapshotMetadata? _metadata;
+
+  const _SafeQuerySnapshot(this._docs, this._metadata);
+  const _SafeQuerySnapshot.empty()
+      : _docs = const [],
+        _metadata = null;
+
+  @override
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> get docs => _docs;
+
+  @override
+  List<DocumentChange<Map<String, dynamic>>> get docChanges =>
+      <DocumentChange<Map<String, dynamic>>>[];
+
+  @override
+  SnapshotMetadata get metadata {
+    final metadata = _metadata;
+    if (metadata == null) {
+      throw StateError('No Firestore metadata is available for this snapshot.');
+    }
+    return metadata;
+  }
+
+  @override
+  int get size => _docs.length;
+}

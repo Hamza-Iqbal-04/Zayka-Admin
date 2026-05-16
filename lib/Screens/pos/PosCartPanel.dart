@@ -10,6 +10,7 @@ import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
+import '../../services/pos/pos_order_query_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
 import '../../Widgets/PrintingService.dart';
@@ -1344,7 +1345,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       // Update floor plan statuses
                       batch.update(branchSnap.reference, {
                         'Tables.${t.key}.status': 'occupied',
-                        'Tables.$currentTableId.status': 'available',
+                        'Tables.$currentTableId.status': 'dirty',
+                        'Tables.$currentTableId.dirtyAt':
+                            FieldValue.serverTimestamp(),
                       });
 
                       await batch.commit();
@@ -2161,14 +2164,15 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
             const SizedBox(height: 16),
             // ── Floor Plan Grid (cross-reference active orders) ──
             Expanded(
-              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              child: StreamBuilder<
+                  List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
                 // Stream of active dine-in orders that have a tableId
                 stream: _getActiveTableOrdersStream(context),
                 builder: (context, ordersSnapshot) {
                   // Build set of occupied table IDs from active orders
                   final occupiedTableIds = <String>{};
                   if (ordersSnapshot.hasData) {
-                    for (final doc in ordersSnapshot.data!.docs) {
+                    for (final doc in ordersSnapshot.data!) {
                       final data = PosService.normalizeOrderDataForPos(
                         doc.data(),
                         fallbackOrderId: doc.id,
@@ -2407,22 +2411,13 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
 
   /// Query active orders that occupy tables (dine-in orders that are not yet
   /// paid/collected/delivered/cancelled).
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _getActiveTableOrdersStream(
-      BuildContext context) {
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
+      _getActiveTableOrdersStream(BuildContext context) {
     try {
       final pos = context.read<PosService>();
       final branchId = pos.activeBranchId ?? '';
       if (branchId.isEmpty) return null;
-      return FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .where('branchIds', arrayContains: branchId)
-          .where('Order_type', isEqualTo: 'dine_in')
-          .where('status', whereIn: [
-        AppConstants.statusPending,
-        AppConstants.statusPreparing,
-        AppConstants.statusPrepared,
-        AppConstants.statusServed,
-      ]).snapshots();
+      return PosOrderQueryService.activeDineInOrdersStream([branchId]);
     } catch (e) {
       return null;
     }

@@ -49,6 +49,7 @@ import 'services/staff/payroll_service.dart'; // ✅ Payroll Computation
 import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
+import 'services/core/app_feature_service.dart';
 import 'services/firestore_index_logger.dart';
 import 'theme/app_theme_tokens.dart';
 
@@ -232,7 +233,6 @@ void main() async {
             '🔴 [DIAGNOSTIC] Flutter Error: ${errorDetails.exceptionAsString()}');
         AppErrorDialog.showGlobal(
           errorDetails.exception,
-          title: 'Something Went Wrong',
           stackTrace: errorDetails.stack,
         );
       };
@@ -287,7 +287,6 @@ void main() async {
       debugPrint('Stack trace: $stackTrace');
       AppErrorDialog.showGlobal(
         error,
-        title: 'Something Went Wrong',
         stackTrace: stackTrace,
       );
       // In production, send to Crashlytics:
@@ -323,6 +322,13 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<UserScopeService>(
           create: (_) => UserScopeService(),
+        ),
+        ChangeNotifierProvider<AppFeatureService>(
+          create: (_) {
+            final service = AppFeatureService();
+            service.startListening();
+            return service;
+          },
         ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflinePosSyncService>(
@@ -929,6 +935,7 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     final qrNotificationService =
         context.read<QrServiceRequestNotificationService>();
     final appNotificationService = context.read<AppNotificationService>();
+    final appFeatureService = context.read<AppFeatureService>();
     final statusService = context.read<RestaurantStatusService>();
     final authService = context.read<AuthService>();
 
@@ -940,6 +947,19 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
       if (!isSuccess || !mounted || loadingUser.uid != widget.user.uid) {
         return;
+      }
+
+      try {
+        appFeatureService.startListening();
+      } catch (e) {
+        debugPrint('⚠️ App feature listener initialization skipped: $e');
+      }
+      final bool featureConfigReady =
+          await appFeatureService.waitUntilReadyForUi();
+      if (!featureConfigReady) {
+        debugPrint(
+          '⚠️ Operational listeners paused until feature config is available.',
+        );
       }
 
       if (scopeService.branchIds.isNotEmpty) {
@@ -958,24 +978,33 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
         }
       }
 
-      try {
-        notificationService.init(scopeService, navigatorKey);
-      } catch (e) {
-        debugPrint('⚠️ Order notification initialization skipped: $e');
+      if (featureConfigReady) {
+        try {
+          notificationService.init(scopeService, navigatorKey);
+        } catch (e) {
+          debugPrint('⚠️ Order notification initialization skipped: $e');
+        }
       }
 
-      try {
-        qrNotificationService.init(scopeService, navigatorKey);
-      } catch (e) {
-        debugPrint('⚠️ QR request notification initialization skipped: $e');
+      if (featureConfigReady) {
+        try {
+          qrNotificationService.init(
+            scopeService,
+            navigatorKey,
+            featureService: appFeatureService,
+          );
+        } catch (e) {
+          debugPrint('⚠️ QR request notification initialization skipped: $e');
+        }
       }
 
-      try {
-        appNotificationService.init(scopeService);
-        AppErrorDialog.notificationRecorder = (title, body) =>
-            appNotificationService.recordLocalError(title: title, body: body);
-      } catch (e) {
-        debugPrint('⚠️ App notification initialization skipped: $e');
+      if (featureConfigReady) {
+        try {
+          appNotificationService.init(scopeService);
+          AppErrorDialog.notificationRecorder = null;
+        } catch (e) {
+          debugPrint('⚠️ App notification initialization skipped: $e');
+        }
       }
 
       try {
@@ -989,7 +1018,7 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
       // ✅ CRITICAL FIX: Process any pending notification from cold start
       // This handles the case where user tapped notification while app was terminated
-      if (FcmService.hasPendingNotification) {
+      if (featureConfigReady && FcmService.hasPendingNotification) {
         try {
           debugPrint("📬 Processing pending cold-start notification...");
           // Small delay to ensure UI is fully ready
@@ -1365,12 +1394,18 @@ class UserScopeService with ChangeNotifier {
   bool get isAccountMissing => _isAccountMissing;
   String get errorMessage => _errorMessage;
   bool get isSuperAdmin => _isSuperAdminRole(_role);
+  bool get isDevAdmin => _isDevAdminRole(_role);
   Map<String, bool> get permissions => _permissions;
 
   /// Normalized check for super_admin role
   bool _isSuperAdminRole(String? role) {
     final r = _normalizeRole(role);
     return r == 'super_admin' || r == 'superadmin';
+  }
+
+  bool _isDevAdminRole(String? role) {
+    final r = _normalizeRole(role);
+    return r == 'dev_admin';
   }
 
   Future<bool> loadUserScope(User? user, AuthService authService) async {
@@ -1430,7 +1465,7 @@ class UserScopeService with ChangeNotifier {
       _staffDocumentId = staffSnap.id;
       await _applyData(data, notify: false);
 
-      if (!isSuperAdmin && _branchIds.isEmpty) {
+      if (!isSuperAdmin && !isDevAdmin && _branchIds.isEmpty) {
         _markAccountMissing(
           'This staff account is active but has no branch assignment. Assign at least one branch and try again.',
         );
@@ -1663,7 +1698,7 @@ class UserScopeService with ChangeNotifier {
 
     _explicitBranchIds = _normalizeStringList(data['branchIds']);
 
-    if (_isSuperAdminRole(_role)) {
+    if (_isSuperAdminRole(_role) || _isDevAdminRole(_role)) {
       _startBranchListener();
     } else {
       // Non-SuperAdmin: stop any branch listener, use explicit IDs only
@@ -1684,6 +1719,11 @@ class UserScopeService with ChangeNotifier {
       case 'superadmin':
       case 'super_admin':
         return 'super_admin';
+      case 'devadmin':
+      case 'dev_admin':
+      case 'developer':
+      case 'master':
+        return 'dev_admin';
       case 'branchadmin':
       case 'branch_admin':
       case 'branch_manager':
@@ -1881,6 +1921,7 @@ class UserScopeService with ChangeNotifier {
   }
 
   bool can(String permissionKey) {
+    if (isDevAdmin) return true;
     if (isSuperAdmin) return true;
     if (_permissions[permissionKey] == true) return true;
     return (_permissionAliases[permissionKey] ?? const [])

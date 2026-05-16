@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../services/core/app_feature_service.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -161,6 +162,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   bool get _isSplitBill => _paymentMode == _BillPaymentMode.splitBill;
+
+  bool get _splitBillingEnabled {
+    final userScope = context.read<UserScopeService>();
+    if (userScope.isDevAdmin) return true;
+    return context
+        .read<AppFeatureService>()
+        .isSubFeatureEnabled('pos', 'split_billing');
+  }
 
   double get _grandTotal =>
       _roundMoney(widget.totalAmount + widget.existingTableTotal);
@@ -758,6 +767,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Widget _buildPaymentModeToggle() {
+    final splitEnabled = _splitBillingEnabled;
+    if (!splitEnabled && _isSplitBill) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          setState(() => _paymentMode = _BillPaymentMode.fullBill);
+        }
+      });
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -779,15 +796,17 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
               label: 'Whole Bill',
               description: 'Charge one payment for the full amount',
             ),
-            const SizedBox(width: 12),
-            _buildModeButton(
-              mode: _BillPaymentMode.splitBill,
-              icon: Icons.group,
-              label: 'Equal Split',
-              description: 'Divide equally among guests',
-            ),
-            const SizedBox(width: 12),
-            _buildItemizedSplitButton(),
+            if (splitEnabled) ...[
+              const SizedBox(width: 12),
+              _buildModeButton(
+                mode: _BillPaymentMode.splitBill,
+                icon: Icons.group,
+                label: 'Equal Split',
+                description: 'Divide equally among guests',
+              ),
+              const SizedBox(width: 12),
+              _buildItemizedSplitButton(),
+            ],
           ],
         ),
       ],

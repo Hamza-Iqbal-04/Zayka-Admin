@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -48,11 +49,11 @@ class _ManualAssignmentScreenLargeState
   }
 
   // ── Query Builder ────────────────────────────────────────────────────────
-  Query<Map<String, dynamic>> _buildOrdersQuery(
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _buildOrdersStream(
     UserScopeService userScope,
     BranchFilterService branchFilter,
   ) {
-    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+    final baseQuery = FirebaseFirestore.instance
         .collection('Orders')
         .where('status', isEqualTo: 'needs_rider_assignment')
         .where('Order_type', isEqualTo: 'delivery')
@@ -60,41 +61,92 @@ class _ManualAssignmentScreenLargeState
 
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
+    final scopedBranchIds = filterBranchIds.isNotEmpty
+        ? filterBranchIds
+        : (userScope.isSuperAdmin ? const <String>[] : userScope.branchIds);
 
-    if (userScope.isSuperAdmin &&
-        (branchFilter.selectedBranchId == null ||
-            filterBranchIds.length > 10)) {
-      return query;
+    if (scopedBranchIds.isEmpty) {
+      return userScope.isSuperAdmin
+          ? baseQuery.limit(500).snapshots().map((snapshot) => snapshot.docs)
+          : Stream.value(
+              const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            );
     }
 
-    if (filterBranchIds.isNotEmpty) {
-      if (filterBranchIds.length == 1) {
-        return query.where('branchIds', arrayContains: filterBranchIds.first);
-      }
-      return query.where(
-        'branchIds',
-        arrayContainsAny: filterBranchIds.take(10).toList(),
+    final cleanBranchIds = scopedBranchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false)
+      ..sort();
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (var i = 0; i < cleanBranchIds.length; i += 10) {
+      final end =
+          i + 10 > cleanBranchIds.length ? cleanBranchIds.length : i + 10;
+      final chunk = cleanBranchIds.sublist(i, end);
+      queries.add(
+        (chunk.length == 1
+                ? baseQuery.where('branchIds', arrayContains: chunk.first)
+                : baseQuery.where('branchIds', arrayContainsAny: chunk))
+            .limit(500),
       );
     }
 
-    if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
-      if (userScope.branchIds.length == 1) {
-        return query.where(
-          'branchIds',
-          arrayContains: userScope.branchIds.first,
-        );
+    if (queries.length == 1) {
+      return queries.first.snapshots().map((snapshot) => snapshot.docs);
+    }
+
+    final controller =
+        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
+    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+    final subscriptions =
+        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+    void emit() {
+      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final snapshot in latest.values) {
+        for (final doc in snapshot.docs) {
+          byId[doc.id] = doc;
+        }
       }
-      return query.where(
-        'branchIds',
-        arrayContainsAny: userScope.branchIds.take(10).toList(),
+      final docs = byId.values.toList(growable: false)
+        ..sort((a, b) {
+          final aTs = _timestampMillis(a.data()['timestamp']);
+          final bTs = _timestampMillis(b.data()['timestamp']);
+          return bTs.compareTo(aTs);
+        });
+      if (!controller.isClosed) controller.add(docs);
+    }
+
+    for (var i = 0; i < queries.length; i++) {
+      subscriptions.add(
+        queries[i].snapshots().listen(
+          (snapshot) {
+            latest[i] = snapshot;
+            emit();
+          },
+          onError: (error, stackTrace) {
+            if (!controller.isClosed) controller.addError(error, stackTrace);
+          },
+        ),
       );
     }
 
-    if (!userScope.isSuperAdmin && userScope.branchIds.isEmpty) {
-      return query.where(FieldPath.documentId, isEqualTo: '__no_orders__');
-    }
+    controller.onCancel = () async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    };
 
-    return query;
+    return controller.stream;
+  }
+
+  int _timestampMillis(dynamic value) {
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return DateTime.tryParse(value?.toString() ?? '')?.millisecondsSinceEpoch ??
+        0;
   }
 
   // ── Build ────────────────────────────────────────────────────────────────
@@ -119,12 +171,12 @@ class _ManualAssignmentScreenLargeState
       }
     });
 
-    final query = _buildOrdersQuery(userScope, branchFilter);
+    final ordersStream = _buildOrdersStream(userScope, branchFilter);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: query.snapshots(),
+      body: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+        stream: ordersStream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return Center(
@@ -153,7 +205,7 @@ class _ManualAssignmentScreenLargeState
             );
           }
 
-          final allDocs = snapshot.data!.docs;
+          final allDocs = snapshot.data ?? const [];
           final filteredDocs =
               _applyFilters(allDocs, branchFilter, currentSearchQuery);
           _syncSelectedOrder(

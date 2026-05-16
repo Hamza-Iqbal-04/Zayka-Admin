@@ -7,7 +7,8 @@
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "seed:realistic": "node scripts/reset_and_seed_realistic_test_data.js"
+    "seed:realistic": "node scripts/reset_and_seed_realistic_test_data.js",
+    "audit:launch": "node scripts/audit_launch_readiness.js"
   },
   "engines": {
     "node": "20"

@@ -90,7 +90,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   @override
   Widget build(BuildContext context) {
     // ── Responsive routing ──────────────────────────────────────────────────
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const AnalyticsScreenLarge();
     }
     final userScope = context.watch<UserScopeService>();
@@ -236,7 +236,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           const SizedBox(height: 16),
           _buildCustomerRetentionCard(effectiveBranchIds),
           const SizedBox(height: 32),
-          if (ResponsiveHelper.isDesktop(context))
+          if (ResponsiveHelper.isLargeWorkspace(context))
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

@@ -273,7 +273,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
   @override
   Widget build(BuildContext context) {
     // ── Responsive routing ──────────────────────────────────────────────────
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const BranchManagementScreenLarge();
     }
     final branchCollection = FirebaseFirestore.instance.collection('Branch');

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../large/promotions_screen_large.dart';
 
 class CouponManagementScreen extends StatelessWidget {
@@ -14,7 +15,7 @@ class CouponManagementScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // ── Responsive routing ──────────────────────────────────────────────────
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const PromotionsScreenLarge();
     }
     final couponCollection = FirebaseFirestore.instance.collection('coupons');
@@ -23,14 +24,14 @@ class CouponManagementScreen extends StatelessWidget {
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    Query query = couponCollection;
-    if (filterBranchIds.isNotEmpty) {
-      if (filterBranchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-    }
+    final query = couponCollection;
+    final couponStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      sort: _couponCreatedDesc,
+      operation: 'CouponManagementScreen.coupons',
+    );
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -73,8 +74,14 @@ class CouponManagementScreen extends StatelessWidget {
         ],
       ),
       body: StreamBuilder(
-        stream: query.orderBy('created_at', descending: true).snapshots(),
+        stream: couponStream,
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return _CouponNotice(
+              message: 'Coupons could not be loaded right now.',
+              detail: snapshot.error.toString(),
+            );
+          }
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
@@ -148,6 +155,67 @@ class CouponManagementScreen extends StatelessWidget {
             },
           );
         },
+      ),
+    );
+  }
+}
+
+int _couponCreatedDesc(
+  QueryDocumentSnapshot<Map<String, dynamic>> a,
+  QueryDocumentSnapshot<Map<String, dynamic>> b,
+) {
+  int timestampMs(dynamic value) {
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return 0;
+  }
+
+  return timestampMs(b.data()['created_at'])
+      .compareTo(timestampMs(a.data()['created_at']));
+}
+
+class _CouponNotice extends StatelessWidget {
+  final String message;
+  final String? detail;
+
+  const _CouponNotice({required this.message, this.detail});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 420),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: theme.dividerColor.withOpacity(0.4)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.info_outline_rounded, color: theme.colorScheme.primary),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            if (detail != null && detail!.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                detail!,
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

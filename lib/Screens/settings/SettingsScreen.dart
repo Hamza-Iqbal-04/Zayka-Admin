@@ -12,6 +12,8 @@ import '../../Widgets/BugReportDialog.dart'; // ✅ Bug Reporting
 import '../../utils/responsive_helper.dart'; // ✅ Added
 import '../../main.dart';
 import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../analytics/AnalyticsScreen.dart';
 import '../management/BranchManagement.dart';
@@ -92,7 +94,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     // ✅ RESPONSIVE CHECK
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const SettingsScreenLarge();
     }
 
@@ -118,6 +120,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final authService = context.read<AuthService>();
     // Listen to branch filter changes to rebuild when names are loaded
     context.watch<BranchFilterService>();
+    final featureService = context.watch<AppFeatureService>();
+    final isAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
+    bool settingEnabled(String subFeature) => FeatureAccessRequirement(
+          label: subFeature.replaceAll('_', ' '),
+          anyOf: [FeatureKey('settings', subFeature)],
+        ).allows(featureService, isDevAdmin: userScope.isDevAdmin);
+    bool sectionEnabled(String section) =>
+        FeatureAccessMatrix.requirementForSettingsSection(section).allows(
+          featureService,
+          isDevAdmin: userScope.isDevAdmin,
+        );
 
     // Cache permission state when first loaded
     if (_hadPermissionOnInit == null && userScope.isLoaded) {
@@ -190,15 +203,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 24),
 
                 // Administration Section
-                if (userScope.isSuperAdmin ||
-                    userScope.can(Permissions.canManageCoupons)) ...[
+                if (isAdmin || userScope.can(Permissions.canManageCoupons)) ...[
                   _buildSectionTitle(
                     'Administration',
                     Icons.admin_panel_settings,
                   ),
                   const SizedBox(height: 12),
                   _buildGroupedSettingsCard([
-                    if (userScope.isSuperAdmin)
+                    if (isAdmin && settingEnabled('timing_management'))
                       _SettingsItem(
                         icon: Icons.access_time_rounded,
                         title: 'Restaurant Timings',
@@ -211,8 +223,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    if (userScope.isSuperAdmin ||
-                        userScope.role == 'branchadmin')
+                    if ((isAdmin || userScope.role == 'branchadmin') &&
+                        sectionEnabled('history'))
                       _SettingsItem(
                         icon: Icons.history_edu_rounded,
                         title: 'Order History',
@@ -224,7 +236,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    if (userScope.can(Permissions.canManageCoupons))
+                    if (userScope.can(Permissions.canManageCoupons) &&
+                        sectionEnabled('promotions'))
                       _SettingsItem(
                         icon: Icons.local_offer_rounded,
                         title: 'Promotions & Deals',
@@ -237,7 +250,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                     // Branch Settings - Super Admin only
-                    if (userScope.isSuperAdmin)
+                    if (isAdmin && settingEnabled('branch_management'))
                       _SettingsItem(
                         icon: Icons.business_outlined,
                         title: 'Branch Settings',
@@ -250,8 +263,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    if (userScope.isSuperAdmin ||
-                        userScope.role == 'branch_admin')
+                    if ((isAdmin || userScope.role == 'branch_admin') &&
+                        settingEnabled('table_management'))
                       _SettingsItem(
                         icon: Icons.table_restaurant_rounded,
                         title: 'Table Management',
@@ -263,7 +276,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    if (userScope.isSuperAdmin)
+                    if (isAdmin &&
+                        FeatureAccessMatrix.forTab(AppTab.reportOperations)
+                            .allows(
+                          featureService,
+                          isDevAdmin: userScope.isDevAdmin,
+                        ))
                       _SettingsItem(
                         icon: Icons.analytics_outlined,
                         title: 'Business Analytics',
@@ -275,7 +293,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    if (userScope.isSuperAdmin)
+                    if (isAdmin && settingEnabled('aggregator_settings'))
                       _SettingsItem(
                         icon: Icons.hub_outlined,
                         title: 'Aggregator Setup',
@@ -288,7 +306,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    if (userScope.isSuperAdmin)
+                    if (isAdmin && settingEnabled('ingredients_recipes'))
                       _SettingsItem(
                         icon: Icons.blender_outlined,
                         title: 'Ingredients & Recipes',
@@ -302,7 +320,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                     // ✅ Force Update All Clients — SuperAdmin only
-                    if (userScope.isSuperAdmin)
+                    if (isAdmin)
                       _SettingsItem(
                         icon: Icons.system_update_alt_rounded,
                         title: 'Force Update All Clients',
@@ -318,35 +336,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _buildSectionTitle('App Preferences', Icons.tune_rounded),
                 const SizedBox(height: 12),
                 _buildGroupedSettingsCard([
-                  _SettingsItem(
-                    icon: context.watch<DashboardThemeService>().isDarkMode
-                        ? Icons.dark_mode_rounded
-                        : Icons.light_mode_rounded,
-                    title: 'Dashboard Appearance',
-                    subtitle: 'Toggle dark mode',
-                    iconColor: Colors.amber,
-                    onTap: () {}, // Handled by trailing switch
-                    trailing: Switch(
-                      value: context.watch<DashboardThemeService>().isDarkMode,
-                      onChanged: (value) {
-                        context.read<DashboardThemeService>().toggleDarkMode();
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
-                      activeTrackColor: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withOpacity(
-                              Theme.of(context).brightness == Brightness.dark
-                                  ? 0.2
-                                  : 0.1),
-                      inactiveTrackColor:
-                          Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white10
-                              : Colors.grey[200],
-                      trackOutlineColor:
-                          WidgetStateProperty.all(Colors.transparent),
+                  if (settingEnabled('theme_settings'))
+                    _SettingsItem(
+                      icon: context.watch<DashboardThemeService>().isDarkMode
+                          ? Icons.dark_mode_rounded
+                          : Icons.light_mode_rounded,
+                      title: 'Dashboard Appearance',
+                      subtitle: 'Toggle dark mode',
+                      iconColor: Colors.amber,
+                      onTap: () {}, // Handled by trailing switch
+                      trailing: Switch(
+                        value:
+                            context.watch<DashboardThemeService>().isDarkMode,
+                        onChanged: (value) {
+                          context
+                              .read<DashboardThemeService>()
+                              .toggleDarkMode();
+                        },
+                        activeColor: Theme.of(context).colorScheme.primary,
+                        activeTrackColor: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? 0.2
+                                    : 0.1),
+                        inactiveTrackColor:
+                            Theme.of(context).brightness == Brightness.dark
+                                ? Colors.white10
+                                : Colors.grey[200],
+                        trackOutlineColor:
+                            WidgetStateProperty.all(Colors.transparent),
+                      ),
                     ),
-                  ),
                   _SettingsItem(
                     icon: Icons.notifications_outlined,
                     title: 'Notifications',

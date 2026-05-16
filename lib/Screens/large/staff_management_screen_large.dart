@@ -665,6 +665,7 @@ class _StaffDirectoryTable extends StatelessWidget {
 
                 for (var doc in staffSnapshot.data!.docs) {
                   final data = doc.data() as Map<String, dynamic>;
+                  if (_isDevAdminStaff(data)) continue;
                   if (!_hasBranchOverlap(data['branchIds'], filterBranchIds)) {
                     continue;
                   }
@@ -679,6 +680,7 @@ class _StaffDirectoryTable extends StatelessWidget {
                 if (driverSnapshot.hasData) {
                   for (var doc in driverSnapshot.data!.docs) {
                     final data = doc.data() as Map<String, dynamic>;
+                    if (_isDevAdminStaff(data)) continue;
                     if (!_hasBranchOverlap(
                         data['branchIds'], filterBranchIds)) {
                       continue;
@@ -1056,8 +1058,25 @@ class _StaffDirectoryTable extends StatelessWidget {
         .join(' ');
   }
 
+  bool _isDevAdminStaff(Map<String, dynamic> data) {
+    final role = (data['role'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s\-]+'), '_');
+    return role == 'dev_admin' || role == 'devadmin';
+  }
+
   void _showEditDialog(
       BuildContext context, Map<String, dynamic> data, String staffId) {
+    if (_isDevAdminStaff(data)) {
+      showAppErrorDialog(
+        context,
+        Exception('Developer administrator accounts cannot be edited here.'),
+        title: 'Notice',
+      );
+      return;
+    }
     showDialog(
         context: context,
         barrierDismissible: false,
@@ -1082,7 +1101,22 @@ class _StaffDirectoryTable extends StatelessWidget {
     );
   }
 
-  void _confirmDelete(BuildContext context, String staffId, String name) {
+  Future<void> _confirmDelete(
+      BuildContext context, String staffId, String name) async {
+    final staffSnap =
+        await FirebaseFirestore.instance.collection('staff').doc(staffId).get();
+    final data = staffSnap.data();
+    if (data != null && _isDevAdminStaff(data)) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(
+              'Developer administrator accounts cannot be deactivated here.'),
+          title: 'Notice',
+        );
+      }
+      return;
+    }
     showDialog(
         context: context,
         builder: (ctx) => AlertDialog(

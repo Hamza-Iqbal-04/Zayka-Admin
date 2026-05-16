@@ -16,6 +16,8 @@ import '../../Widgets/OrderUIComponents.dart'; // ✅ Shared UI components
 import '../../Widgets/CancellationDialog.dart'; // ✅ Shared cancellation dialog
 import '../../utils/responsive_helper.dart'; // ✅ Responsive utility
 import '../../services/core/dashboard_theme_service.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/pos/pos_register_service.dart'; // ✅ Added for Dark/Light Theme
 import '../../services/aggregators/aggregator_service.dart';
 import '../large/DashboardScreenLarge.dart'; // ✅ Large Screen Implementation
@@ -74,12 +76,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return DashboardScreenLarge(onTabChange: widget.onTabChange);
     }
 
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final featureService = context.watch<AppFeatureService>();
 
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
@@ -89,6 +92,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ? const Color(0xFF303134)
         : Colors.white;
     final textColor = Theme.of(context).colorScheme.primary;
+    final showAiInsights = userScope.isDevAdmin ||
+        featureService.isSubFeatureEnabled('ai', 'ai_insights');
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -115,14 +120,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const AnomalyAlertsBanner(),
-                MorningBriefingCard(
-                  branchIds: context
-                      .read<BranchFilterService>()
-                      .getFilterBranchIds(
-                          context.read<UserScopeService>().branchIds),
-                ),
-                const SizedBox(height: 16),
+                if (showAiInsights) ...[
+                  const AnomalyAlertsBanner(),
+                  MorningBriefingCard(
+                    branchIds: context
+                        .read<BranchFilterService>()
+                        .getFilterBranchIds(
+                            context.read<UserScopeService>().branchIds),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 _buildEnhancedStatCardsGrid(context),
                 const SizedBox(height: 32),
                 BusinessPerformancePanel(
@@ -289,15 +296,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _navigateToOrders(BuildContext context) {
-    widget.onTabChange(AppTab.orders, rememberDashboardReturn: true);
+    _navigateToFeatureTarget(context, AppTab.orders);
   }
 
   void _navigateToRiders(BuildContext context) {
-    widget.onTabChange(AppTab.riders, rememberDashboardReturn: true);
+    _navigateToFeatureTarget(context, AppTab.riders);
   }
 
   void _navigateToMenuManagement(BuildContext context) {
-    widget.onTabChange(AppTab.inventory, rememberDashboardReturn: true);
+    _navigateToFeatureTarget(context, AppTab.inventory);
+  }
+
+  void _navigateToFeatureTarget(BuildContext context, AppTab tab) {
+    final scope = context.read<UserScopeService>();
+    final features = context.read<AppFeatureService>();
+    final requirement = FeatureAccessMatrix.requirementForDashboardTarget(tab);
+    if (!requirement.allows(features, isDevAdmin: scope.isDevAdmin)) {
+      showAppErrorDialog(
+        context,
+        Exception(FeatureAccessMatrix.unavailableMessage(requirement)),
+        title: 'Notice',
+      );
+      return;
+    }
+    widget.onTabChange(tab, rememberDashboardReturn: true);
   }
 
   Widget _buildStatCardWrapper({

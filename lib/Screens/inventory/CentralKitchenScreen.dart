@@ -56,7 +56,7 @@ class _CentralKitchenScreenState extends State<CentralKitchenScreen>
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    final isDesktop = ResponsiveHelper.isDesktop(context);
+    final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
     final actionService = context.watch<ScreenActionService>();
     final searchService = context.watch<GlobalSearchService>();
     final currentSearchQuery = searchService.query;
@@ -479,11 +479,12 @@ class _PendingApprovalTab extends StatelessWidget {
         roleFilter: 'source',
       ),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildEmptyState(context, 'Transfers unavailable',
+              'Pending transfers could not be refreshed. Please try again.');
+        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(child: Text('Error: ${snapshot.error}'));
         }
         final transfers = snapshot.data!;
         if (transfers.isEmpty) {
@@ -531,11 +532,12 @@ class _IncomingTab extends StatelessWidget {
         roleFilter: 'destination',
       ),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildEmptyState(context, 'Incoming transfers unavailable',
+              'Incoming transfers could not be refreshed. Please try again.');
+        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(child: Text('Error: ${snapshot.error}'));
         }
         final transfers = snapshot.data!;
         if (transfers.isEmpty) {
@@ -576,11 +578,12 @@ class _HistoryTab extends StatelessWidget {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: ckService.streamTransfers(branchIds, isSuperAdmin: isSuperAdmin),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildEmptyState(context, 'History unavailable',
+              'Transfer history could not be refreshed. Please try again.');
+        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(child: Text('Error: ${snapshot.error}'));
         }
         // Only completed/cancelled transfers
         final transfers = snapshot.data!

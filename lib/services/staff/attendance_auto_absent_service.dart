@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import 'attendance_config_service.dart';
 import 'staff_service.dart';
 
@@ -121,17 +122,18 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
     try {
       // Fetch today's shifts and yesterday's overnight shifts. That prevents
       // night-shift staff from being missed after midnight.
-      Query query = _db.collection('shifts').where('dayOfWeek',
+      final query = _db.collection('shifts').where('dayOfWeek',
           whereIn: [todayDow, previousDow]).where('isOff', isEqualTo: false);
 
-      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
-        query = query.where('branchIds', arrayContainsAny: normalizedBranchIds);
-      }
+      final shiftDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: query,
+        branchIds: normalizedBranchIds,
+        isSuperAdmin: normalizedBranchIds.isEmpty,
+        operation: 'AttendanceAutoAbsentService._checkAndMarkAbsent',
+      );
 
-      final shiftsSnap = await query.get();
-
-      for (final shiftDoc in shiftsSnap.docs) {
-        final sd = shiftDoc.data() as Map<String, dynamic>;
+      for (final shiftDoc in shiftDocs) {
+        final sd = shiftDoc.data();
         if (normalizedBranchIds.isNotEmpty &&
             !_hasBranchOverlap(sd['branchIds'], normalizedBranchIds)) {
           continue;

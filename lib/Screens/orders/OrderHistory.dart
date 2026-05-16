@@ -8,8 +8,10 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../utils/web_download.dart';
 import '../../utils/order_address_formatter.dart';
+import '../../utils/responsive_helper.dart';
 import 'dart:convert';
 import '../../services/core/global_search_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 
 class OrderHistoryScreen extends StatefulWidget {
   const OrderHistoryScreen({super.key});
@@ -24,9 +26,9 @@ class OrderHistoryScreen extends StatefulWidget {
 class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   final int _ordersPerPage = 10;
   List<DocumentSnapshot> _orders = [];
+  List<DocumentSnapshot> _allFetchedOrders = [];
   bool _isLoading = false;
   bool _hasMore = true;
-  DocumentSnapshot? _lastDocument;
   String _errorMessage = '';
 
   // State for date filtering
@@ -48,7 +50,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   void _resetAndFetchOrders() {
     setState(() {
       _orders = [];
-      _lastDocument = null;
+      _allFetchedOrders = [];
       _hasMore = true;
     });
     _fetchOrders();
@@ -66,15 +68,18 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       final userScope = Provider.of<UserScopeService>(context, listen: false);
       final branchFilter =
           Provider.of<BranchFilterService>(context, listen: false);
-      Query query = FirebaseFirestore.instance.collection('Orders');
+      final collection = FirebaseFirestore.instance.collection('Orders');
 
       // 1. Branch Filtering
       final selectedId = branchFilter.selectedBranchId;
+      final filterBranchIds = selectedId != null && selectedId.trim().isNotEmpty
+          ? <String>[selectedId.trim()]
+          : BranchQuerySnapshotHelper.normalizeBranchIds(userScope.branchIds);
       if (selectedId != null) {
-        query = query.where('branchIds', arrayContains: selectedId);
-      } else if (userScope.branchIds.isNotEmpty) {
-        query = query.where('branchIds', arrayContainsAny: userScope.branchIds);
-      } else if (!userScope.isSuperAdmin) {
+        // handled by branch-safe query helper below
+      } else if (filterBranchIds.isNotEmpty) {
+        // handled by branch-safe query helper below
+      } else if (!userScope.isSuperAdmin && !userScope.isDevAdmin) {
         // If not a super admin and no branchIds are associated,
         // then the user should not see any orders.
         setState(() {
@@ -84,37 +89,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         return;
       }
 
-      List<String> statusList = [];
-      if (_statusFilter == 'All') {
-        // Expand All to include all terminal statuses for various order types
-        statusList = [
-          AppConstants.statusDelivered,
-          AppConstants.statusCancelled,
-          AppConstants.statusRefunded,
-          AppConstants.statusPending,
-          AppConstants.statusPaid,
-          AppConstants.statusCollected,
-          AppConstants.statusPickedUp,
-        ];
-      } else {
-        statusList = [_statusFilter.toLowerCase()];
-      }
-
-      query = query.where('status', whereIn: statusList);
-
-      if (_sourceFilter != 'All') {
-        query =
-            query.where('Order_source', isEqualTo: _sourceFilter.toUpperCase());
-      }
-
-      // Add Order Type filtering
-      if (_orderTypeFilter != 'All') {
-        final normalizedType =
-            AppConstants.normalizeOrderType(_orderTypeFilter);
-        query = query.where('Order_type', isEqualTo: normalizedType);
-      }
-
-      query = query.orderBy('timestamp', descending: true);
+      Query<Map<String, dynamic>> query =
+          collection.orderBy('timestamp', descending: true);
 
       if (_startDate != null) {
         query = query.where('timestamp', isGreaterThanOrEqualTo: _startDate);
@@ -126,22 +102,27 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         query = query.where('timestamp', isLessThanOrEqualTo: inclusiveEndDate);
       }
 
-      query = query.limit(_ordersPerPage);
+      final docs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: query.limit(1500),
+        branchIds: filterBranchIds,
+        isSuperAdmin:
+            filterBranchIds.isEmpty && (userScope.isSuperAdmin || userScope.isDevAdmin),
+        sort: _sortOrderDocsDesc,
+        operation: 'OrderHistory.fetchOrders',
+      );
 
-      if (_lastDocument != null) {
-        query = query.startAfterDocument(_lastDocument!);
-      }
-
-      final querySnapshot = await query.get();
-
-      if (querySnapshot.docs.isNotEmpty) {
-        _lastDocument = querySnapshot.docs.last;
-      }
-
+      _allFetchedOrders = docs
+          .where(_matchesOrderFilters)
+          .take(1500)
+          .cast<DocumentSnapshot>()
+          .toList();
+      final nextCount = (_orders.length + _ordersPerPage)
+          .clamp(0, _allFetchedOrders.length)
+          .toInt();
       if (mounted) {
         setState(() {
-          _orders.addAll(querySnapshot.docs);
-          _hasMore = querySnapshot.docs.length == _ordersPerPage;
+          _orders = _allFetchedOrders.take(nextCount).toList();
+          _hasMore = _orders.length < _allFetchedOrders.length;
         });
       }
     } catch (e) {
@@ -166,7 +147,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   int _successfulDeliveries = 0;
 
   void _calculateMetrics() {
-    final filtered = _filteredOrders;
+    final filtered = _allFilteredOrders;
     if (filtered.isEmpty) {
       setState(() {
         _totalSalesMTD = 0;
@@ -201,9 +182,9 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     setState(() {
       _totalSalesMTD = total;
       _successfulDeliveries = successfulCount;
-      _avgOrderValue = _orders.isNotEmpty ? total / _orders.length : 0;
+      _avgOrderValue = filtered.isNotEmpty ? total / filtered.length : 0;
       _fulfillmentRate =
-          _orders.isNotEmpty ? (successfulCount / _orders.length) * 100 : 0;
+          filtered.isNotEmpty ? (successfulCount / filtered.length) * 100 : 0;
     });
   }
 
@@ -214,17 +195,101 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         : _searchQuery.toLowerCase();
     if (query.isEmpty) return _orders;
 
-    return _orders.where((doc) {
+    return _orders.where(_searchMatchesOrder).toList();
+  }
+
+  List<DocumentSnapshot> get _allFilteredOrders {
+    final query = _globalSearchQuery.isNotEmpty
+        ? _globalSearchQuery
+        : _searchQuery.toLowerCase();
+    if (query.isEmpty) return _allFetchedOrders;
+    return _allFetchedOrders.where(_searchMatchesOrder).toList();
+  }
+
+  bool _searchMatchesOrder(DocumentSnapshot doc) {
+      final query = _globalSearchQuery.isNotEmpty
+          ? _globalSearchQuery
+          : _searchQuery.toLowerCase();
       final data = doc.data() as Map<String, dynamic>;
       final orderId = doc.id.toLowerCase();
       final customer = (data['customerName'] ?? '').toString().toLowerCase();
+      final phone = (data['customerPhone'] ??
+              data['phone'] ??
+              data['customer']?['phone'] ??
+              '')
+          .toString()
+          .toLowerCase();
+      final address = OrderAddressFormatter.fromOrder(data).toLowerCase();
+      final table = (data['tableName'] ?? data['tableId'] ?? '')
+          .toString()
+          .toLowerCase();
+      final source = (data['Order_source'] ?? data['source'] ?? '')
+          .toString()
+          .toLowerCase();
+      final external = (data['externalOrderId'] ??
+              data['aggregatorOrderId'] ??
+              data['aggregator']?['orderId'] ??
+              '')
+          .toString()
+          .toLowerCase();
+      final rider = (data['riderName'] ?? data['riderId'] ?? '')
+          .toString()
+          .toLowerCase();
+      final payment = (data['paymentMethod'] ?? data['paymentStatus'] ?? '')
+          .toString()
+          .toLowerCase();
       final orderNum = OrderNumberHelper.getDisplayNumber(data, orderId: doc.id)
           .toLowerCase();
 
       return orderId.contains(query) ||
           customer.contains(query) ||
+          phone.contains(query) ||
+          address.contains(query) ||
+          table.contains(query) ||
+          source.contains(query) ||
+          external.contains(query) ||
+          rider.contains(query) ||
+          payment.contains(query) ||
           orderNum.contains(query);
-    }).toList();
+  }
+
+  bool _matchesOrderFilters(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    final data = doc.data();
+    if (_statusFilter != 'All') {
+      final status = (data['status'] ?? '').toString().toLowerCase();
+      if (status != _statusFilter.toLowerCase()) return false;
+    }
+    if (_sourceFilter != 'All') {
+      final source = (data['Order_source'] ?? data['source'] ?? '')
+          .toString()
+          .toUpperCase();
+      if (source != _sourceFilter.toUpperCase()) return false;
+    }
+    if (_orderTypeFilter != 'All') {
+      final normalizedType = AppConstants.normalizeOrderType(_orderTypeFilter);
+      final type = (data['Order_type'] ?? data['orderType'] ?? '')
+          .toString()
+          .toLowerCase();
+      if (type != normalizedType.toLowerCase()) return false;
+    }
+    return true;
+  }
+
+  int _sortOrderDocsDesc(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    return _orderTimestampMs(b.data()).compareTo(_orderTimestampMs(a.data()));
+  }
+
+  int _orderTimestampMs(Map<String, dynamic> data) {
+    final value = data['timestamp'] ?? data['createdAt'] ?? data['created_at'];
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return 0;
   }
 
   Future<void> _selectDateRange(BuildContext context) async {
@@ -270,7 +335,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     // Wire up global search service
     _globalSearchQuery =
         context.watch<GlobalSearchService>().query.toLowerCase();
-    final isLarge = MediaQuery.of(context).size.width > 900;
+    final isLarge = ResponsiveHelper.isLargeWorkspace(context);
 
     if (isLarge) {
       return _buildZenithLayout();

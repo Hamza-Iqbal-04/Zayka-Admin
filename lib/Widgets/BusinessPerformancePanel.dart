@@ -1,4 +1,6 @@
 // lib/Widgets/BusinessPerformancePanel.dart
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../constants.dart';
@@ -12,6 +14,9 @@ class BusinessPerformancePanel extends StatelessWidget {
   final Color? primaryColor;
   final Color surfaceColor;
   final Color textColor;
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>>? ordersOverride;
+  final bool isOrdersLoading;
+  final Object? ordersError;
 
   const BusinessPerformancePanel({
     super.key,
@@ -20,169 +25,311 @@ class BusinessPerformancePanel extends StatelessWidget {
     this.primaryColor,
     this.surfaceColor = Colors.white,
     this.textColor = Colors.black87,
+    this.ordersOverride,
+    this.isOrdersLoading = false,
+    this.ordersError,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final accent = primaryColor ?? colors.primary;
     final today = DateTime.now();
     final startOfDay = DateTime(today.year, today.month, today.day);
 
-    Query<Map<String, dynamic>> ordersQuery = FirebaseFirestore.instance
+    if (ordersOverride != null || isOrdersLoading || ordersError != null) {
+      return _buildContent(
+        context,
+        ordersOverride ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+        isLoading: isOrdersLoading,
+        error: ordersError,
+      );
+    }
+
+    final ordersQuery = FirebaseFirestore.instance
         .collection(AppConstants.collectionOrders)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
         .orderBy('timestamp', descending: true);
 
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        ordersQuery =
-            ordersQuery.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        ordersQuery = ordersQuery.where('branchIds',
-            arrayContainsAny: branchIds.take(10).toList());
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      stream: _ordersStream(ordersQuery, branchIds),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildContent(
+            context,
+            const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            error: snapshot.error,
+          );
+        }
+        if (!snapshot.hasData || snapshot.data == null) {
+          return _buildContent(
+            context,
+            const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            isLoading: true,
+          );
+        }
+
+        return _buildContent(context, snapshot.data ?? const []);
+      },
+    );
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _ordersStream(
+    Query<Map<String, dynamic>> base,
+    List<String> rawBranchIds,
+  ) {
+    final scoped = rawBranchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false)
+      ..sort();
+
+    if (scoped.isEmpty) {
+      return base.limit(500).snapshots().map((snapshot) => snapshot.docs);
+    }
+
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (var i = 0; i < scoped.length; i += 10) {
+      final end = i + 10 > scoped.length ? scoped.length : i + 10;
+      final chunk = scoped.sublist(i, end);
+      queries.add(
+        (chunk.length == 1
+                ? base.where('branchIds', arrayContains: chunk.first)
+                : base.where('branchIds', arrayContainsAny: chunk))
+            .limit(500),
+      );
+    }
+
+    if (queries.length == 1) {
+      return queries.first.snapshots().map((snapshot) => snapshot.docs);
+    }
+
+    final controller =
+        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
+    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+    final subscriptions =
+        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+    void emit() {
+      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final snapshot in latest.values) {
+        for (final doc in snapshot.docs) {
+          byId[doc.id] = doc;
+        }
+      }
+      final docs = byId.values.toList(growable: false)
+        ..sort((a, b) {
+          final aTs = _timestampMillis(a.data()['timestamp']);
+          final bTs = _timestampMillis(b.data()['timestamp']);
+          return bTs.compareTo(aTs);
+        });
+      if (!controller.isClosed) controller.add(docs);
+    }
+
+    for (var i = 0; i < queries.length; i++) {
+      subscriptions.add(
+        queries[i].snapshots().listen(
+          (snapshot) {
+            latest[i] = snapshot;
+            emit();
+          },
+          onError: (error, stackTrace) {
+            if (!controller.isClosed) controller.addError(error, stackTrace);
+          },
+        ),
+      );
+    }
+
+    controller.onCancel = () async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    };
+
+    return controller.stream;
+  }
+
+  int _timestampMillis(dynamic value) {
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return DateTime.tryParse(value?.toString() ?? '')?.millisecondsSinceEpoch ??
+        0;
+  }
+
+  Widget _buildContent(
+    BuildContext context,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> orders, {
+    bool isLoading = false,
+    Object? error,
+  }) {
+    final colors = context.appColors;
+    final accent = primaryColor ?? colors.primary;
+
+    double totalRevenue = 0;
+    int completed = 0;
+    int cancelled = 0;
+    Map<int, int> ordersByHour = {};
+
+    if (!isLoading && error == null) {
+      for (var doc in orders) {
+        final data = doc.data();
+        final status = (data['status']?.toString() ?? '').toLowerCase();
+        final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
+        final ts = data['timestamp'] as Timestamp?;
+
+        if (status == 'cancelled' || status == 'refunded') {
+          cancelled++;
+        } else {
+          totalRevenue += amount;
+          completed++;
+        }
+
+        if (ts != null) {
+          final h = ts.toDate().hour;
+          ordersByHour[h] = (ordersByHour[h] ?? 0) + 1;
+        }
       }
     }
 
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: ordersQuery.limit(500).snapshots(),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return Center(child: CircularProgressIndicator(color: accent));
-        }
+    final totalOrders = orders.length;
+    final avgOrderValue = completed > 0 ? (totalRevenue / completed) : 0.0;
+    final cancelRate = totalOrders > 0 ? (cancelled / totalOrders * 100) : 0.0;
 
-        final orders = snapshot.data!.docs;
+    int peakHour = 0;
+    int maxOrders = 0;
+    ordersByHour.forEach((h, c) {
+      if (c > maxOrders) {
+        maxOrders = c;
+        peakHour = h;
+      }
+    });
 
-        double totalRevenue = 0;
-        int completed = 0;
-        int cancelled = 0;
-        Map<int, int> ordersByHour = {};
-
-        for (var doc in orders) {
-          final data = doc.data();
-          final status = (data['status']?.toString() ?? '').toLowerCase();
-          final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
-          final ts = data['timestamp'] as Timestamp?;
-
-          if (status == 'cancelled' || status == 'refunded') {
-            cancelled++;
-          } else {
-            totalRevenue += amount;
-            completed++;
-          }
-
-          if (ts != null) {
-            final h = ts.toDate().hour;
-            ordersByHour[h] = (ordersByHour[h] ?? 0) + 1;
-          }
-        }
-
-        final totalOrders = orders.length;
-        final avgOrderValue = completed > 0 ? (totalRevenue / completed) : 0.0;
-        final cancelRate =
-            totalOrders > 0 ? (cancelled / totalOrders * 100) : 0.0;
-
-        int peakHour = 0;
-        int maxOrders = 0;
-        ordersByHour.forEach((h, c) {
-          if (c > maxOrders) {
-            maxOrders = c;
-            peakHour = h;
-          }
-        });
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 16),
-              child: Text(
-                'Business Performance (Today)',
-                style: TextStyle(
-                    fontSize: isMobile ? 18 : 20,
-                    fontWeight: FontWeight.bold,
-                    color: textColor),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 16),
+          child: Text(
+            'Business Performance (Today)',
+            style: TextStyle(
+                fontSize: isMobile ? 18 : 20,
+                fontWeight: FontWeight.bold,
+                color: textColor),
+          ),
+        ),
+        Container(
+          padding: EdgeInsets.all(isMobile ? 16 : 24),
+          decoration: BoxDecoration(
+            color: surfaceColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white.withOpacity(0.08)
+                    : Colors.black.withOpacity(0.07)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.06),
+                blurRadius: 16,
+                offset: const Offset(0, 4),
               ),
-            ),
-            Container(
-              padding: EdgeInsets.all(isMobile ? 16 : 24),
-              decoration: BoxDecoration(
-                color: surfaceColor,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white.withOpacity(0.08)
-                        : Colors.black.withOpacity(0.07)),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.06),
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (error != null) ...[
+                _buildPanelNotice(
+                  context,
+                  'Business performance could not refresh. Showing safe defaults.',
+                  Colors.orange,
+                ),
+                const SizedBox(height: 14),
+              ] else if (isLoading) ...[
+                SizedBox(
+                  height: 28,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: accent,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        'Loading performance...',
+                        style: TextStyle(
+                          color: textColor.withValues(alpha: 0.7),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (isMobile)
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 12,
-                      children: [
-                        _buildStatCard(
-                            'Avg Order',
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (isMobile)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _buildStatCard(
+                        'Avg Order',
+                        CurrencyFormatter.format(avgOrderValue),
+                        Icons.receipt_long,
+                        Colors.blue),
+                    _buildStatCard(
+                        'Cancel Rate',
+                        '${cancelRate.toStringAsFixed(1)}%',
+                        Icons.cancel_outlined,
+                        Colors.red),
+                    _buildStatCard('Peak Hour', '$peakHour:00',
+                        Icons.access_time, Colors.orange),
+                  ]
+                      .map((c) => SizedBox(
+                          width: (MediaQuery.of(context).size.width - 60) / 2,
+                          child: c))
+                      .toList(),
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                        child: _buildStatCard(
+                            'Avg Order Value',
                             CurrencyFormatter.format(avgOrderValue),
                             Icons.receipt_long,
-                            Colors.blue),
-                        _buildStatCard(
+                            Colors.blue)),
+                    const SizedBox(width: 16),
+                    Expanded(
+                        child: _buildStatCard(
                             'Cancel Rate',
                             '${cancelRate.toStringAsFixed(1)}%',
                             Icons.cancel_outlined,
-                            Colors.red),
-                        _buildStatCard('Peak Hour', '$peakHour:00',
-                            Icons.access_time, Colors.orange),
-                      ]
-                          .map((c) => SizedBox(
-                              width:
-                                  (MediaQuery.of(context).size.width - 60) / 2,
-                              child: c))
-                          .toList(),
-                    )
-                  else
-                    Row(
-                      children: [
-                        Expanded(
-                            child: _buildStatCard(
-                                'Avg Order Value',
-                                CurrencyFormatter.format(avgOrderValue),
-                                Icons.receipt_long,
-                                Colors.blue)),
-                        const SizedBox(width: 16),
-                        Expanded(
-                            child: _buildStatCard(
-                                'Cancel Rate',
-                                '${cancelRate.toStringAsFixed(1)}%',
-                                Icons.cancel_outlined,
-                                Colors.red)),
-                        const SizedBox(width: 16),
-                        Expanded(
-                            child: _buildStatCard(
-                                'Peak Hour',
-                                '$peakHour:00 ($maxOrders orders)',
-                                Icons.access_time,
-                                Colors.orange)),
-                      ],
-                    ),
-                  const SizedBox(height: 20),
-                  // ✅ FIX: Pass today's orders for accurate COGS-based margin
-                  _buildInventoryAndMarginPanel(orders),
-                ],
+                            Colors.red)),
+                    const SizedBox(width: 16),
+                    Expanded(
+                        child: _buildStatCard(
+                            'Peak Hour',
+                            '$peakHour:00 ($maxOrders orders)',
+                            Icons.access_time,
+                            Colors.orange)),
+                  ],
+                ),
+              const SizedBox(height: 20),
+              // ✅ FIX: Pass today's orders for accurate COGS-based margin
+              _buildInventoryAndMarginPanel(
+                error == null && !isLoading
+                    ? orders
+                    : const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
               ),
-            ),
-          ],
-        );
-      },
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -243,18 +390,32 @@ class BusinessPerformancePanel extends StatelessWidget {
       ]),
       builder: (context, snapshot) {
         final accent = primaryColor ?? context.appColors.primary;
-        if (!snapshot.hasData) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
           return const SizedBox(
               height: 60, child: Center(child: CircularProgressIndicator()));
         }
 
-        final stockInfo = snapshot.data![0] as Map<String, int>;
-        final marginData = snapshot.data![1] as _MarginData;
+        final raw = snapshot.data;
+        final hasError = snapshot.hasError || raw == null || raw.length < 2;
+        final stockInfo = !hasError && raw[0] is Map
+            ? Map<String, int>.from(raw[0] as Map)
+            : const <String, int>{'out': 0, 'low': 0};
+        final marginData = !hasError && raw[1] is _MarginData
+            ? raw[1] as _MarginData
+            : _MarginData.empty();
         final outStock = stockInfo['out'] ?? 0;
         final lowStock = stockInfo['low'] ?? 0;
 
         return Column(
           children: [
+            if (hasError) ...[
+              _buildPanelNotice(
+                context,
+                'Inventory and margin details are temporarily unavailable.',
+                Colors.orange,
+              ),
+              const SizedBox(height: 12),
+            ],
             Row(
               children: [
                 Expanded(
@@ -385,6 +546,34 @@ class BusinessPerformancePanel extends StatelessWidget {
         color: Colors.grey.withOpacity(0.2),
       );
 
+  Widget _buildPanelNotice(BuildContext context, String text, Color color) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline_rounded, color: color, size: 16),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: textColor.withValues(alpha: 0.78),
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMiniStat(String label, String value, Color color) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -414,7 +603,7 @@ class BusinessPerformancePanel extends StatelessWidget {
 
       int outStock = 0;
       int lowStock = 0;
-      final effectiveBranchIds = branchIds.isNotEmpty ? branchIds : ['default'];
+      final effectiveBranchIds = branchIds;
 
       for (var doc in snap.docs) {
         final ingredient = IngredientModel.fromFirestore(

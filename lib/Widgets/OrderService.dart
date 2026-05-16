@@ -72,9 +72,6 @@ class OrderService {
     Query<Map<String, dynamic>> arrayQuery =
         _db.collection(AppConstants.collectionOrders);
 
-    // Apply refined branch filtering
-    arrayQuery = _applyBranchFilter(arrayQuery, userScope, filterBranchIds);
-
     if (orderType != null && orderType != 'all') {
       arrayQuery = arrayQuery.where('Order_type', isEqualTo: orderType);
     }
@@ -94,7 +91,17 @@ class OrderService {
           .orderBy('timestamp', descending: false) // Oldest first for KDS
           .limit(200); // Safety net: prevent stuck orders from flooding KDS
 
-      return arrayQuery.snapshots().map((snapshot) => snapshot.docs);
+      return _mergeBranchScopedQueries(
+        arrayQuery,
+        userScope,
+        filterBranchIds,
+        perQueryLimit: 200,
+        sort: (a, b) {
+          final aTs = _timestampMillis(a.data()['timestamp']);
+          final bTs = _timestampMillis(b.data()['timestamp']);
+          return aTs.compareTo(bTs);
+        },
+      );
     } else {
       // Order screens should only show current day orders by default
       // Handled efficiently by querying the time slice and filtering status locally
@@ -108,17 +115,27 @@ class OrderService {
           .orderBy('timestamp', descending: true)
           .limit(500); // Safety net: cap reads per business day
 
-      return arrayQuery.snapshots().map((snapshot) {
+      return _mergeBranchScopedQueries(
+        arrayQuery,
+        userScope,
+        filterBranchIds,
+        perQueryLimit: 500,
+        sort: (a, b) {
+          final aTs = _timestampMillis(a.data()['timestamp']);
+          final bTs = _timestampMillis(b.data()['timestamp']);
+          return bTs.compareTo(aTs);
+        },
+      ).map((docs) {
         if (status != 'all') {
           final normalizedStatus = AppConstants.normalizeStatus(status);
-          return snapshot.docs.where((doc) {
+          return docs.where((doc) {
             final docData = doc.data();
             final docStatus = AppConstants.normalizeStatus(
                 (docData['status'] ?? '').toString());
             return docStatus == normalizedStatus;
           }).toList();
         }
-        return snapshot.docs;
+        return docs;
       });
     }
   }
@@ -139,6 +156,29 @@ class OrderService {
         .snapshots();
   }
 
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      getTodayOrderDocsStream({
+    required UserScopeService userScope,
+    List<String>? filterBranchIds,
+  }) {
+    final startOfShift = TimeUtils.getBusinessStartTimestamp();
+    final base = _db
+        .collection(AppConstants.collectionOrders)
+        .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+        .orderBy('timestamp', descending: true)
+        .limit(500);
+    return _mergeBranchScopedQueries(
+      base,
+      userScope,
+      filterBranchIds,
+      sort: (a, b) {
+        final aTs = _timestampMillis(a.data()['timestamp']);
+        final bTs = _timestampMillis(b.data()['timestamp']);
+        return bTs.compareTo(aTs);
+      },
+    );
+  }
+
   Stream<QuerySnapshot<Map<String, dynamic>>> getActiveRidersStream({
     required UserScopeService userScope,
     List<String>? filterBranchIds,
@@ -149,6 +189,27 @@ class OrderService {
         .where('isAvailable', isEqualTo: true);
     query = _applyBranchFilter(query, userScope, filterBranchIds);
     return query.snapshots();
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      getActiveRiderDocsStream({
+    required UserScopeService userScope,
+    List<String>? filterBranchIds,
+  }) {
+    final base = _db
+        .collection(AppConstants.collectionStaff)
+        .where('staffType', isEqualTo: 'rider')
+        .where('isAvailable', isEqualTo: true);
+    return _mergeBranchScopedQueries(
+      base,
+      userScope,
+      filterBranchIds,
+      sort: (a, b) {
+        final an = (a.data()['name'] ?? a.id).toString().toLowerCase();
+        final bn = (b.data()['name'] ?? b.id).toString().toLowerCase();
+        return an.compareTo(bn);
+      },
+    );
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> getAvailableMenuItemsStream({
@@ -228,6 +289,125 @@ class OrderService {
     }
 
     return query.where(FieldPath.documentId, isEqualTo: 'force_empty_result');
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _mergeBranchScopedQueries(
+    Query<Map<String, dynamic>> baseQuery,
+    UserScopeService userScope,
+    List<String>? filterBranchIds, {
+    int chunkSize = 10,
+    int perQueryLimit = 500,
+    int Function(
+      QueryDocumentSnapshot<Map<String, dynamic>>,
+      QueryDocumentSnapshot<Map<String, dynamic>>,
+    )? sort,
+  }) {
+    final queries = _branchScopedQueries(
+      baseQuery,
+      userScope,
+      filterBranchIds,
+      chunkSize: chunkSize,
+      perQueryLimit: perQueryLimit,
+    );
+    if (queries.isEmpty) return Stream.value(const []);
+    if (queries.length == 1) {
+      return queries.first.snapshots().map((snapshot) {
+        final docs = List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(
+          snapshot.docs,
+        );
+        if (sort != null) docs.sort(sort);
+        return docs;
+      });
+    }
+
+    final controller =
+        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
+    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+    final subscriptions =
+        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+    void emit() {
+      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final snapshot in latest.values) {
+        for (final doc in snapshot.docs) {
+          byId[doc.id] = doc;
+        }
+      }
+      final docs = byId.values.toList(growable: false);
+      if (sort != null) docs.sort(sort);
+      if (!controller.isClosed) controller.add(docs);
+    }
+
+    for (var i = 0; i < queries.length; i++) {
+      subscriptions.add(
+        queries[i].snapshots().listen(
+          (snapshot) {
+            latest[i] = snapshot;
+            emit();
+          },
+          onError: (error, stackTrace) {
+            if (!controller.isClosed) {
+              controller.addError(error, stackTrace);
+            }
+          },
+        ),
+      );
+    }
+
+    controller.onCancel = () async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    };
+
+    return controller.stream;
+  }
+
+  List<Query<Map<String, dynamic>>> _branchScopedQueries(
+    Query<Map<String, dynamic>> baseQuery,
+    UserScopeService userScope,
+    List<String>? filterBranchIds, {
+    required int chunkSize,
+    required int perQueryLimit,
+  }) {
+    final explicit = _normalizeBranchIds(filterBranchIds ?? const []);
+    final userBranches = _normalizeBranchIds(userScope.branchIds);
+    final scoped = explicit.isNotEmpty ? explicit : userBranches;
+
+    if (scoped.isEmpty) {
+      return userScope.isSuperAdmin
+          ? <Query<Map<String, dynamic>>>[baseQuery.limit(perQueryLimit)]
+          : const <Query<Map<String, dynamic>>>[];
+    }
+
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (var i = 0; i < scoped.length; i += chunkSize) {
+      final end = i + chunkSize > scoped.length ? scoped.length : i + chunkSize;
+      final chunk = scoped.sublist(i, end);
+      final query = chunk.length == 1
+          ? baseQuery.where('branchIds', arrayContains: chunk.first)
+          : baseQuery.where('branchIds', arrayContainsAny: chunk);
+      queries.add(query.limit(perQueryLimit));
+    }
+    return queries;
+  }
+
+  List<String> _normalizeBranchIds(Iterable<String> values) {
+    return values
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList(growable: false)
+      ..sort();
+  }
+
+  int _timestampMillis(dynamic value) {
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return DateTime.tryParse(value?.toString() ?? '')?.millisecondsSinceEpoch ??
+        0;
   }
 
   /// INDUSTRY GRADE FIX: Atomic Exchange Transaction.

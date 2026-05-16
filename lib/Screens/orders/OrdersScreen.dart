@@ -233,7 +233,7 @@ class _OrdersScreenState extends State<OrdersScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return OrdersScreenLarge(
         initialOrderType: widget.initialOrderType,
         initialOrderId: widget.initialOrderId,

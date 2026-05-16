@@ -220,6 +220,13 @@ class AppNotificationService extends ChangeNotifier {
 
   Future<void> markRead(String notificationId) async {
     if (_userKey.isEmpty) return;
+    final previous = _itemsById[notificationId];
+    if (previous != null && !previous.readBy.contains(_userKey)) {
+      _itemsById[notificationId] = previous.copyWith(
+        readBy: [...previous.readBy, _userKey]..sort(),
+      );
+      _notifySafely();
+    }
     try {
       await _db
           .collection(AppConstants.collectionAppNotifications)
@@ -229,6 +236,9 @@ class AppNotificationService extends ChangeNotifier {
         'lastReadAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     } catch (error) {
+      if (previous != null) {
+        _itemsById[notificationId] = previous;
+      }
       _lastError = 'Could not mark notification as read: $error';
       _notifySafely();
       rethrow;
@@ -240,6 +250,14 @@ class AppNotificationService extends ChangeNotifier {
     final unread =
         notifications.where((item) => !item.isReadBy(_userKey)).toList();
     if (unread.isEmpty) return;
+    final previous = <String, AppNotificationItem>{};
+    for (final item in unread.take(400)) {
+      previous[item.id] = item;
+      _itemsById[item.id] = item.copyWith(
+        readBy: [...item.readBy, _userKey]..sort(),
+      );
+    }
+    _notifySafely();
     final batch = _db.batch();
     for (final item in unread.take(400)) {
       batch.set(
@@ -254,6 +272,7 @@ class AppNotificationService extends ChangeNotifier {
     try {
       await batch.commit();
     } catch (error) {
+      previous.forEach((id, item) => _itemsById[id] = item);
       _lastError = 'Could not mark notifications as read: $error';
       _notifySafely();
       rethrow;
@@ -292,32 +311,9 @@ class AppNotificationService extends ChangeNotifier {
     required String body,
     String routeKey = '',
   }) async {
-    final scope = _scope;
-    if (scope == null || !scope.isLoaded || _userKey.isEmpty) return;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    await _db.collection(AppConstants.collectionAppNotifications).add({
-      'branchIds': scope.branchIds,
-      'type': 'app_error',
-      'category': 'system',
-      'severity': 'warning',
-      'title': title,
-      'body': body,
-      'entityType': 'local_error',
-      'entityId': _userKey,
-      'routeKey': routeKey,
-      'targetRoles': [scope.role],
-      'targetPermissions': <String>[],
-      'createdAt': FieldValue.serverTimestamp(),
-      'createdAtMs': nowMs,
-      'status': 'active',
-      'handledAt': null,
-      'handledBy': '',
-      'handledByName': '',
-      'handledAction': '',
-      'readBy': <String>[],
-      'dismissedBy': <String>[],
-      'dedupeKey': 'local_error:$_userKey:$nowMs',
-    });
+    debugPrint(
+      'Suppressed runtime app notification "$title": $body',
+    );
   }
 
   void _configureForScope(UserScopeService scope) {
@@ -386,6 +382,7 @@ class AppNotificationService extends ChangeNotifier {
   }
 
   bool _isVisibleForScope(AppNotificationItem item, UserScopeService scope) {
+    if (_isSystemRuntimeNotification(item)) return false;
     if (scope.isSuperAdmin) return true;
     final assignedBranches = scope.branchIds
         .map((id) => id.trim())
@@ -404,6 +401,26 @@ class AppNotificationService extends ChangeNotifier {
     final permissionAllowed =
         item.targetPermissions.isEmpty || item.targetPermissions.any(scope.can);
     return roleAllowed || permissionAllowed;
+  }
+
+  bool _isSystemRuntimeNotification(AppNotificationItem item) {
+    final type = item.type.trim().toLowerCase();
+    final category = item.category.trim().toLowerCase();
+    final entityType = item.entityType.trim().toLowerCase();
+    return type == 'app_error' ||
+        type == 'runtime_error' ||
+        type == 'flutter_error' ||
+        type == 'debug_error' ||
+        type == 'local_error' ||
+        type.startsWith('system_') ||
+        type.startsWith('debug_') ||
+        type.contains('runtime') ||
+        type.contains('flutter_error') ||
+        category == 'system' ||
+        category == 'debug' ||
+        category.startsWith('system_') ||
+        category.startsWith('debug_') ||
+        entityType == 'local_error';
   }
 
   String _resolveUserKey(UserScopeService scope) {

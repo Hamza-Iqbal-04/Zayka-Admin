@@ -349,7 +349,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final isDesktop = ResponsiveHelper.isDesktop(context);
+    final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
     final config = context.watch<PayrollConfigService>();
     final branchId = context.watch<BranchFilterService>().selectedBranchId;
     final cur = config.getConfigForBranch(branchId).currency;

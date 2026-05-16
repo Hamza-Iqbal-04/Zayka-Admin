@@ -65,6 +65,7 @@ enum AppTab {
   attendance,
   staffManagement,
   payroll,
+  devControlPanel,
 }
 
 typedef AppTabNavigator = void Function(

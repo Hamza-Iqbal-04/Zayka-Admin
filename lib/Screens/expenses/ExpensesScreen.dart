@@ -146,7 +146,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final expenseService = context.watch<ExpenseService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    final isDesktop = ResponsiveHelper.isDesktop(context);
+    final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
     final theme = Theme.of(context);
     final colors = context.appColors;
     final isDark = theme.brightness == Brightness.dark;

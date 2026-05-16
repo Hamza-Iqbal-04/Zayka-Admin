@@ -11,6 +11,7 @@ import '../../Widgets/IngredientFormSheet.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/responsive_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 
 class IngredientsScreen extends StatefulWidget {
@@ -48,7 +49,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
       backgroundColor: colors.pageBackground,
       body: LayoutBuilder(
         builder: (context, constraints) {
-          final isLargeScreen = constraints.maxWidth > 800;
+          final isLargeScreen = ResponsiveHelper.isLargeWorkspace(context);
           return Column(
             children: [
               if (!isLargeScreen) _buildSearchAndFilter(),
@@ -87,7 +88,9 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
       ),
       floatingActionButton: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth > 800) return const SizedBox.shrink();
+          if (ResponsiveHelper.isLargeWorkspace(context)) {
+            return const SizedBox.shrink();
+          }
           return FloatingActionButton.extended(
             onPressed: () => _openForm(context, userScope, branchIds),
             backgroundColor: colors.primary,

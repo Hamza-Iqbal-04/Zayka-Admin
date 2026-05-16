@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import '../firestore_index_logger.dart';
 import 'offline_attendance_queue.dart';
 
@@ -58,6 +59,39 @@ class StaffService {
     return stream.isBroadcast ? stream : stream.asBroadcastStream();
   }
 
+  Stream<QuerySnapshot<Map<String, dynamic>>> _branchSnapshotStream({
+    required Query<Map<String, dynamic>> baseQuery,
+    required List<String> branchIds,
+    String? selectedBranchId,
+    String field = 'branchIds',
+    BranchDocFilter? filter,
+    BranchDocComparator? sort,
+    String operation = 'StaffService.branchSnapshotStream',
+  }) {
+    final scoped = _scopeBranchIds(
+      selectedBranchId: selectedBranchId,
+      branchIds: branchIds,
+    );
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: baseQuery,
+      branchIds: scoped,
+      isSuperAdmin: scoped.isEmpty,
+      field: field,
+      filter: filter,
+      sort: sort,
+      operation: operation,
+    );
+  }
+
+  bool _isDevAdminData(Map<String, dynamic> data) {
+    final role = (data['role'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s\-]+'), '_');
+    return role == 'dev_admin' || role == 'devadmin';
+  }
+
   Stream<T> _withFirestoreIndexLogging<T>(
     Stream<T> stream,
     String operation,
@@ -103,25 +137,23 @@ class StaffService {
       selectedBranchId: selectedBranchId,
       branchIds: branchIds,
     );
-    Query query = _db.collection('staff');
-
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query
-          .where('branchIds', arrayContains: filterBranchIds.first)
-          .orderBy('name');
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query
-          .where('branchIds', arrayContainsAny: filterBranchIds)
-          .orderBy('name');
-    } else {
-      query = query.orderBy('name');
-    }
-
-    return _shareStream(query.limit(200).snapshots());
+    final query = _db.collection('staff').orderBy('name').limit(500);
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      filter: (doc) => !_isDevAdminData(doc.data()),
+      sort: _sortByName,
+      operation: 'StaffService.getStaffStream',
+    ));
   }
 
   Future<void> addStaff(Map<String, dynamic> data, String createdBy) async {
     final email = (data['email'] as String).trim().toLowerCase();
+    if (_isDevAdminData(data)) {
+      throw Exception(
+          'Developer administrator accounts must be created outside the app.');
+    }
     final branchIds = _normalizeBranchIds(
         (data['branchIds'] as List? ?? []).map((id) => id.toString()));
     if (branchIds.isEmpty) {
@@ -207,6 +239,10 @@ class StaffService {
 
   Future<void> updateStaff(
       String staffId, Map<String, dynamic> data, String updatedBy) async {
+    if (_isDevAdminData(data)) {
+      throw Exception(
+          'Developer administrator accounts cannot be edited here.');
+    }
     final String staffType = data['role'] == 'driver' ? 'driver' : 'staff';
     final branchIds = _normalizeBranchIds(
         (data['branchIds'] as List? ?? []).map((id) => id.toString()));
@@ -233,6 +269,10 @@ class StaffService {
     final docRef = _db.collection('staff').doc(staffId);
     final existing = await docRef.get();
     final existingData = existing.data() ?? {};
+    if (_isDevAdminData(existingData)) {
+      throw Exception(
+          'Developer administrator accounts cannot be edited here.');
+    }
     final previousSalary = _doubleFromValue(existingData['salary']);
     final salary = _doubleFromValue(data['salary']);
 
@@ -296,7 +336,13 @@ class StaffService {
       );
       return;
     }
-    await _db.collection('staff').doc(staffId).update({
+    final docRef = _db.collection('staff').doc(staffId);
+    final existing = await docRef.get();
+    if (existing.exists && _isDevAdminData(existing.data() ?? {})) {
+      throw Exception(
+          'Developer administrator accounts cannot be deactivated here.');
+    }
+    await docRef.update({
       'isActive': false,
       'lastUpdated': FieldValue.serverTimestamp(),
       'lastUpdatedBy': updatedBy,
@@ -314,7 +360,13 @@ class StaffService {
       );
       return;
     }
-    await _db.collection('staff').doc(staffId).delete();
+    final docRef = _db.collection('staff').doc(staffId);
+    final existing = await docRef.get();
+    if (existing.exists && _isDevAdminData(existing.data() ?? {})) {
+      throw Exception(
+          'Developer administrator accounts cannot be deleted here.');
+    }
+    await docRef.delete();
   }
 
   // ---------------------------------------------------------------------------
@@ -324,18 +376,14 @@ class StaffService {
   /// Stream shifts filtered by branch. Returns all 7-day schedules.
   Stream<QuerySnapshot> getShiftsStream(
       {String? selectedBranchId, List<String>? branchIds}) {
-    final filterBranchIds = _scopeBranchIds(
-      selectedBranchId: selectedBranchId,
+    final query = _db.collection('shifts').orderBy('staffName').orderBy('dayOfWeek');
+    return _shareStream(_branchSnapshotStream(
+      baseQuery: query,
       branchIds: branchIds ?? const [],
-    );
-    Query query = _db.collection('shifts');
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: filterBranchIds.first);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-    query = query.orderBy('staffName').orderBy('dayOfWeek');
-    return _shareStream(query.snapshots());
+      selectedBranchId: selectedBranchId,
+      sort: _sortShiftDocs,
+      operation: 'StaffService.getShiftsStream',
+    ));
   }
 
   /// Get shifts for a specific staff member.
@@ -1225,21 +1273,19 @@ class StaffService {
     try {
       // Fetch open sessions older than the cutoff.
       // Firestore does not support isNull queries, so we filter client-side.
-      Query query = _db
+      final query = _db
           .collection('attendance')
           .where('clockIn', isLessThanOrEqualTo: Timestamp.fromDate(cutoff));
 
-      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
-        query = query.where(
-          'branchIds',
-          arrayContainsAny: normalizedBranchIds,
-        );
-      }
+      final docs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: query,
+        branchIds: normalizedBranchIds,
+        isSuperAdmin: normalizedBranchIds.isEmpty,
+        operation: 'StaffService.autoForceClockOutStaleSessions',
+      );
 
-      final snap = await query.get();
-
-      for (final doc in snap.docs) {
-        final d = doc.data() as Map<String, dynamic>;
+      for (final doc in docs) {
+        final d = doc.data();
         if (normalizedBranchIds.isNotEmpty &&
             !_hasBranchOverlap(d['branchIds'], normalizedBranchIds)) {
           continue;
@@ -1324,17 +1370,18 @@ class StaffService {
       ));
     }
 
-    Query query = _db.collection('attendance').where('date', isEqualTo: today);
-
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: filterBranchIds.first);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
-    query = query.orderBy('clockIn', descending: true);
+    final query = _db
+        .collection('attendance')
+        .where('date', isEqualTo: today)
+        .orderBy('clockIn', descending: true);
     return _shareStream(_withFirestoreIndexLogging(
-      query.snapshots(),
+      BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: filterBranchIds.isEmpty,
+        sort: _sortAttendanceByClockInDesc,
+        operation: 'StaffService.getTodayAttendanceStream.branch',
+      ),
       'StaffService.getTodayAttendanceStream.branch',
     ));
   }
@@ -1349,17 +1396,17 @@ class StaffService {
       selectedBranchId: selectedBranchId,
       branchIds: branchIds ?? const [],
     );
-    Query query =
+    final query =
         _db.collection('attendance').where('date', isEqualTo: dateStr);
 
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: filterBranchIds.first);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
     return _shareStream(_withFirestoreIndexLogging(
-      query.snapshots(),
+      BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: filterBranchIds.isEmpty,
+        sort: _sortAttendanceByClockInDesc,
+        operation: 'StaffService.getAttendanceByDate',
+      ),
       'StaffService.getAttendanceByDate',
     ));
   }
@@ -1378,19 +1425,19 @@ class StaffService {
       branchIds: branchIds ?? const [],
     );
 
-    Query query = _db
+    final query = _db
         .collection('attendance')
         .where('date', isGreaterThanOrEqualTo: startStr)
         .where('date', isLessThanOrEqualTo: endStr);
 
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: filterBranchIds.first);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
     return _shareStream(_withFirestoreIndexLogging(
-      query.snapshots(),
+      BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: filterBranchIds.isEmpty,
+        sort: _sortAttendanceByDateDesc,
+        operation: 'StaffService.getAttendanceByDateRange',
+      ),
       'StaffService.getAttendanceByDateRange',
     ));
   }
@@ -1404,19 +1451,19 @@ class StaffService {
       selectedBranchId: selectedBranchId,
       branchIds: branchIds ?? const [],
     );
-    Query query = _db
+    final query = _db
         .collection('attendance')
         .where('status', isEqualTo: 'unscheduled_present')
         .where('isApproved', isEqualTo: false);
 
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: filterBranchIds.first);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
     return _shareStream(_withFirestoreIndexLogging(
-      query.snapshots(),
+      BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: filterBranchIds.isEmpty,
+        sort: _sortAttendanceByClockInDesc,
+        operation: 'StaffService.getPendingApprovalsStream',
+      ),
       'StaffService.getPendingApprovalsStream',
     ));
   }
@@ -2072,28 +2119,34 @@ class StaffService {
   /// Get total active staff count for given branches.
   Stream<int> getTotalActiveStaffCount(List<String> branchIds) {
     final filterBranchIds = _normalizeBranchIds(branchIds);
-    Query query = _db.collection('staff').where('isActive', isEqualTo: true);
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
-          return filterBranchIds.isEmpty ||
-              _hasBranchOverlap(data['branchIds'], filterBranchIds);
+    final query = _db.collection('staff').where('isActive', isEqualTo: true);
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getTotalActiveStaffCount',
+    ).map((snap) => snap.docs.where((doc) {
+          final data = doc.data();
+          return !_isDevAdminData(data) &&
+              (filterBranchIds.isEmpty ||
+                  _hasBranchOverlap(data['branchIds'], filterBranchIds));
         }).length));
   }
 
   /// Get total staff count (active + inactive).
   Stream<int> getTotalStaffCount(List<String> branchIds) {
     final filterBranchIds = _normalizeBranchIds(branchIds);
-    Query query = _db.collection('staff');
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
-          return filterBranchIds.isEmpty ||
-              _hasBranchOverlap(data['branchIds'], filterBranchIds);
+    final query = _db.collection('staff');
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getTotalStaffCount',
+    ).map((snap) => snap.docs.where((doc) {
+          final data = doc.data();
+          return !_isDevAdminData(data) &&
+              (filterBranchIds.isEmpty ||
+                  _hasBranchOverlap(data['branchIds'], filterBranchIds));
         }).length));
   }
 
@@ -2107,16 +2160,15 @@ class StaffService {
             : _normalizeBranchIds(branchIds ?? const []);
     // Firestore does not support isNull queries — fetch all today's records
     // and count the ones where clockOut is still null (active session).
-    Query query = _db.collection('attendance').where('date', isEqualTo: today);
+    final query = _db.collection('attendance').where('date', isEqualTo: today);
 
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: selectedBranchId);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((d) {
-          final data = d.data() as Map<String, dynamic>;
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getClockedInTodayCount',
+    ).map((snap) => snap.docs.where((d) {
+          final data = d.data();
           final matchesBranch = filterBranchIds.isEmpty ||
               _hasBranchOverlap(data['branchIds'], filterBranchIds);
           return matchesBranch &&
@@ -2133,16 +2185,15 @@ class StaffService {
         selectedBranchId != null && selectedBranchId.isNotEmpty
             ? _normalizeBranchIds([selectedBranchId])
             : _normalizeBranchIds(branchIds ?? const []);
-    Query query = _db.collection('attendance').where('date', isEqualTo: today);
+    final query = _db.collection('attendance').where('date', isEqualTo: today);
 
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: selectedBranchId);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getTotalAttendanceToday',
+    ).map((snap) => snap.docs.where((doc) {
+          final data = doc.data();
           return filterBranchIds.isEmpty ||
               _hasBranchOverlap(data['branchIds'], filterBranchIds);
         }).length));
@@ -2156,19 +2207,18 @@ class StaffService {
         selectedBranchId != null && selectedBranchId.isNotEmpty
             ? _normalizeBranchIds([selectedBranchId])
             : _normalizeBranchIds(branchIds ?? const []);
-    Query query = _db
+    final query = _db
         .collection('shifts')
         .where('dayOfWeek', isEqualTo: todayDow)
         .where('isOff', isEqualTo: false);
 
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query.where('branchIds', arrayContains: selectedBranchId);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getTodayShiftCount',
+    ).map((snap) => snap.docs.where((doc) {
+          final data = doc.data();
           return filterBranchIds.isEmpty ||
               _hasBranchOverlap(data['branchIds'], filterBranchIds);
         }).length));
@@ -2186,36 +2236,32 @@ class StaffService {
       selectedBranchId: selectedBranchId,
       branchIds: branchIds,
     );
-    Query query =
+    final query =
         _db.collection('staff').where('staffType', isEqualTo: 'driver');
-
-    if (selectedBranchId != null && selectedBranchId.isNotEmpty) {
-      query = query
-          .where('branchIds', arrayContains: filterBranchIds.first)
-          .orderBy('name');
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query
-          .where('branchIds', arrayContainsAny: filterBranchIds)
-          .orderBy('name');
-    } else {
-      query = query.orderBy('name');
-    }
-
-    return _shareStream(query.snapshots());
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query.orderBy('name'),
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      filter: (doc) => !_isDevAdminData(doc.data()),
+      sort: _sortByName,
+      operation: 'StaffService.getDriversStream',
+    ));
   }
 
   /// Get count of active (online/on_delivery) drivers.
   Stream<int> getActiveDriverCount(List<String> branchIds) {
     final filterBranchIds = _normalizeBranchIds(branchIds);
-    Query query = _db
+    final query = _db
         .collection('staff')
         .where('staffType', isEqualTo: 'driver')
         .where('status', whereIn: ['online', 'on_delivery']);
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getActiveDriverCount',
+    ).map((snap) => snap.docs.where((doc) {
+          final data = doc.data();
           return filterBranchIds.isEmpty ||
               _hasBranchOverlap(data['branchIds'], filterBranchIds);
         }).length));
@@ -2224,13 +2270,15 @@ class StaffService {
   /// Get total driver count for given branches.
   Stream<int> getTotalDriverCount(List<String> branchIds) {
     final filterBranchIds = _normalizeBranchIds(branchIds);
-    Query query =
+    final query =
         _db.collection('staff').where('staffType', isEqualTo: 'driver');
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-    }
-    return _shareStream(query.snapshots().map((snap) => snap.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'StaffService.getTotalDriverCount',
+    ).map((snap) => snap.docs.where((doc) {
+          final data = doc.data();
           return filterBranchIds.isEmpty ||
               _hasBranchOverlap(data['branchIds'], filterBranchIds);
         }).length));
@@ -2239,6 +2287,62 @@ class StaffService {
   // ---------------------------------------------------------------------------
   // HELPERS
   // ---------------------------------------------------------------------------
+
+  int _sortByName(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    final an = (a.data()['name'] ?? a.data()['staffName'] ?? a.id)
+        .toString()
+        .toLowerCase();
+    final bn = (b.data()['name'] ?? b.data()['staffName'] ?? b.id)
+        .toString()
+        .toLowerCase();
+    return an.compareTo(bn);
+  }
+
+  int _sortShiftDocs(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    final an = (a.data()['staffName'] ?? a.data()['name'] ?? a.id)
+        .toString()
+        .toLowerCase();
+    final bn = (b.data()['staffName'] ?? b.data()['name'] ?? b.id)
+        .toString()
+        .toLowerCase();
+    final nameCompare = an.compareTo(bn);
+    if (nameCompare != 0) return nameCompare;
+    final ad = (a.data()['dayOfWeek'] as num?)?.toInt() ?? 99;
+    final bd = (b.data()['dayOfWeek'] as num?)?.toInt() ?? 99;
+    return ad.compareTo(bd);
+  }
+
+  int _sortAttendanceByClockInDesc(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    return _timestampMs(b.data()['clockIn'])
+        .compareTo(_timestampMs(a.data()['clockIn']));
+  }
+
+  int _sortAttendanceByDateDesc(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    final dateCompare = (b.data()['date'] ?? '')
+        .toString()
+        .compareTo((a.data()['date'] ?? '').toString());
+    if (dateCompare != 0) return dateCompare;
+    return _sortAttendanceByClockInDesc(a, b);
+  }
+
+  int _timestampMs(dynamic value) {
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return 0;
+  }
 
   Future<DocumentSnapshot> _cachedDoc(DocumentReference ref) async {
     try {

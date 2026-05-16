@@ -1,15 +1,61 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 class ResponsiveHelper {
-  static bool isMobile(BuildContext context) =>
-      MediaQuery.of(context).size.width < 650;
+  static const double phoneShortestSideBreakpoint = 600;
+  static const double desktopWidthBreakpoint = 1100;
+  static bool debugLayoutLogging = false;
+
+  /// True phones keep the mobile app experience. Tablets and iPads use the
+  /// large workspace even when their portrait width is below desktop widths.
+  static bool isPhoneForSize(Size size) =>
+      size.shortestSide < phoneShortestSideBreakpoint;
+
+  static bool isLargeWorkspaceForSize(Size size) => !isPhoneForSize(size);
+
+  static bool isCompactWithinLargeForSize(Size size) =>
+      isLargeWorkspaceForSize(size) && size.width < desktopWidthBreakpoint;
+
+  static bool isDesktopForSize(Size size) =>
+      size.width >= desktopWidthBreakpoint;
+
+  static bool isTabletForSize(Size size) =>
+      isLargeWorkspaceForSize(size) && !isDesktopForSize(size);
+
+  static bool isPhone(BuildContext context) =>
+      isPhoneForSize(MediaQuery.sizeOf(context));
+
+  static bool isMobile(BuildContext context) => isPhone(context);
+
+  static bool isLargeWorkspace(BuildContext context) =>
+      isLargeWorkspaceForSize(MediaQuery.sizeOf(context));
 
   static bool isTablet(BuildContext context) =>
-      MediaQuery.of(context).size.width >= 650 &&
-      MediaQuery.of(context).size.width < 1100;
+      isTabletForSize(MediaQuery.sizeOf(context));
 
   static bool isDesktop(BuildContext context) =>
-      MediaQuery.of(context).size.width >= 1100;
+      isDesktopForSize(MediaQuery.sizeOf(context));
+
+  static bool isCompactWithinLarge(BuildContext context) =>
+      isCompactWithinLargeForSize(MediaQuery.sizeOf(context));
+
+  static String layoutModeForSize(Size size) {
+    if (isPhoneForSize(size)) return 'phone';
+    if (size.width >= desktopWidthBreakpoint) return 'desktop';
+    return 'large-tablet';
+  }
+
+  static String describeSize(Size size) {
+    return 'width=${size.width.toStringAsFixed(0)}, '
+        'height=${size.height.toStringAsFixed(0)}, '
+        'shortest=${size.shortestSide.toStringAsFixed(0)}, '
+        'mode=${layoutModeForSize(size)}';
+  }
+
+  static void debugLogLayout(BuildContext context, {String source = 'layout'}) {
+    if (!kDebugMode || !debugLayoutLogging) return;
+    debugPrint('[$source] ${describeSize(MediaQuery.sizeOf(context))}');
+  }
 
   static double getWidth(BuildContext context) =>
       MediaQuery.of(context).size.width;
@@ -36,11 +82,8 @@ class ResponsiveLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return desktop ?? tablet ?? mobile;
-    }
-    if (ResponsiveHelper.isTablet(context)) {
-      return tablet ?? mobile;
     }
     return mobile;
   }

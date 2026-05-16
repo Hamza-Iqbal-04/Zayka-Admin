@@ -1469,7 +1469,7 @@ class _BranchManagementScreenLargeState
         Provider.of<BranchFilterService>(context, listen: false);
     branchFilter.selectBranch(branchId);
 
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       Navigator.push(
         context,
         MaterialPageRoute(builder: (context) => const AnalyticsScreenLarge()),

@@ -47,7 +47,9 @@ class _RestaurantTimingScreenLargeState
   void initState() {
     super.initState();
     _currentBranchId = widget.branchId;
-    _templateService.seedDefaultTemplates(); // Ensure defaults exist
+    unawaited(_templateService.seedDefaultTemplates().catchError((error) {
+      debugPrint('Timing template seed skipped: $error');
+    }));
     _startSubscription();
   }
 
@@ -64,12 +66,29 @@ class _RestaurantTimingScreenLargeState
         .doc(_currentBranchId)
         .snapshots()
         .listen((snapshot) {
+      if (!mounted) return;
       if (snapshot.exists) {
         setState(() {
           _branchData = snapshot.data() ?? {};
           _isLoading = false;
         });
+      } else {
+        setState(() {
+          _branchData = {};
+          _isLoading = false;
+        });
       }
+    }, onError: (Object error) {
+      debugPrint('Timing branch subscription failed: $error');
+      if (!mounted) return;
+      setState(() {
+        _branchData = {};
+        _isLoading = false;
+      });
+      showAppErrorDialog(
+        context,
+        Exception('Timing settings could not be loaded. Please try again.'),
+      );
     });
   }
 
@@ -137,6 +156,7 @@ class _RestaurantTimingScreenLargeState
       return;
     }
 
+    var loadingOpen = true;
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -152,14 +172,20 @@ class _RestaurantTimingScreenLargeState
       }, 'Applied template: ${template.name}');
 
       if (mounted) {
-        Navigator.pop(context); // Close loading dialog
+        if (loadingOpen) {
+          loadingOpen = false;
+          Navigator.of(context, rootNavigator: true).pop();
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Applied "${template.name}" template')),
         );
       }
     } catch (e) {
       if (mounted) {
-        Navigator.pop(context); // Close loading dialog
+        if (loadingOpen) {
+          loadingOpen = false;
+          Navigator.of(context, rootNavigator: true).pop();
+        }
         showAppErrorDialog(
           context,
           Exception('Failed to apply template: $e'),
@@ -1963,6 +1989,11 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
                   if (snapshot.connectionState == ConnectionState.waiting)
                     return Center(
                         child: CircularProgressIndicator(color: primary));
+                  if (snapshot.hasError) {
+                    return Center(
+                        child: Text('Change logs could not be loaded.',
+                            style: TextStyle(color: theme.hintColor)));
+                  }
                   if (!snapshot.hasData || snapshot.data!.docs.isEmpty)
                     return Center(
                         child: Text('No change logs found.',

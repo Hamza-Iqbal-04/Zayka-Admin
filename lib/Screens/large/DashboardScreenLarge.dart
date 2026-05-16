@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -15,8 +17,11 @@ import '../../services/inventory/inventory_service.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Widgets/ai/morning_briefing_card.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../services/analytics/profit_loss_service.dart';
 import '../../services/staff/staff_service.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../Widgets/Permissions.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -29,42 +34,84 @@ class _HourlyOrderData {
   _HourlyOrderData(this.hour, this.revenue, this.orderCount);
 }
 
+class _DashboardOrderState {
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> docs;
+  final bool isLoading;
+  final Object? error;
+
+  const _DashboardOrderState({
+    required this.docs,
+    required this.isLoading,
+    this.error,
+  });
+
+  factory _DashboardOrderState.fromSnapshot(
+    AsyncSnapshot<List<QueryDocumentSnapshot<Map<String, dynamic>>>> snapshot,
+  ) {
+    if (snapshot.hasError) {
+      return _DashboardOrderState(
+        docs: const [],
+        isLoading: false,
+        error: snapshot.error,
+      );
+    }
+    final data = snapshot.data;
+    if (data == null) {
+      return const _DashboardOrderState(docs: [], isLoading: true);
+    }
+    return _DashboardOrderState(docs: data, isLoading: false);
+  }
+
+  bool get hasError => error != null;
+}
+
 class DashboardScreenLarge extends StatelessWidget {
   final AppTabNavigator onTabChange;
 
   const DashboardScreenLarge({super.key, required this.onTabChange});
 
-  void _openDashboardTarget(AppTab tab) {
+  void _openDashboardTarget(BuildContext context, AppTab tab) {
+    final userScope = context.read<UserScopeService>();
+    final features = context.read<AppFeatureService>();
+    final requirement = FeatureAccessMatrix.requirementForDashboardTarget(tab);
+    if (!requirement.allows(features, isDevAdmin: userScope.isDevAdmin)) {
+      showAppErrorDialog(
+        context,
+        Exception(FeatureAccessMatrix.unavailableMessage(requirement)),
+        title: 'Notice',
+      );
+      return;
+    }
     onTabChange(tab, rememberDashboardReturn: true);
   }
 
-  void _openClockedInStaff(UserScopeService userScope) {
+  void _openClockedInStaff(BuildContext context, UserScopeService userScope) {
     final target = userScope.can(Permissions.canManageAttendance)
         ? AppTab.attendance
         : AppTab.staffManagement;
-    _openDashboardTarget(target);
+    _openDashboardTarget(context, target);
   }
 
   // ─── Data Streams ───────────────────────────────────────────────────────
-  Stream<QuerySnapshot<Map<String, dynamic>>> _getTodayOrdersStream(
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _getTodayOrdersStream(
       BuildContext context) {
     final userScope = Provider.of<UserScopeService>(context, listen: true);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: true);
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    return OrderService().getTodayOrdersStream(
+    return OrderService().getTodayOrderDocsStream(
         userScope: userScope, filterBranchIds: filterBranchIds);
   }
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> _getActiveRidersStream(
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _getActiveRidersStream(
       BuildContext context) {
     final userScope = Provider.of<UserScopeService>(context, listen: true);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: true);
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    return OrderService().getActiveRidersStream(
+    return OrderService().getActiveRiderDocsStream(
         userScope: userScope, filterBranchIds: filterBranchIds);
   }
 
@@ -97,11 +144,98 @@ class DashboardScreenLarge extends StatelessWidget {
     );
   }
 
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _getPendingTransferDocsStream(
+    List<String> branchIds,
+    bool isSuperAdmin,
+  ) {
+    final cleanBranchIds = branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false)
+      ..sort();
+
+    final base = FirebaseFirestore.instance
+        .collection(AppConstants.collectionStockTransfers)
+        .limit(100);
+
+    if (cleanBranchIds.isEmpty) {
+      return isSuperAdmin
+          ? base.snapshots().map((snapshot) => snapshot.docs)
+          : Stream.value(
+              const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            );
+    }
+
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (var i = 0; i < cleanBranchIds.length; i += 10) {
+      final end =
+          i + 10 > cleanBranchIds.length ? cleanBranchIds.length : i + 10;
+      final chunk = cleanBranchIds.sublist(i, end);
+      queries.add(
+        (chunk.length == 1
+                ? FirebaseFirestore.instance
+                    .collection(AppConstants.collectionStockTransfers)
+                    .where('branchIds', arrayContains: chunk.first)
+                : FirebaseFirestore.instance
+                    .collection(AppConstants.collectionStockTransfers)
+                    .where('branchIds', arrayContainsAny: chunk))
+            .limit(100),
+      );
+    }
+
+    if (queries.length == 1) {
+      return queries.first.snapshots().map((snapshot) => snapshot.docs);
+    }
+
+    final controller =
+        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
+    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+    final subscriptions =
+        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+    void emit() {
+      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final snapshot in latest.values) {
+        for (final doc in snapshot.docs) {
+          byId[doc.id] = doc;
+        }
+      }
+      if (!controller.isClosed) {
+        controller.add(byId.values.toList(growable: false));
+      }
+    }
+
+    for (var i = 0; i < queries.length; i++) {
+      subscriptions.add(
+        queries[i].snapshots().listen(
+          (snapshot) {
+            latest[i] = snapshot;
+            emit();
+          },
+          onError: (error, stackTrace) {
+            if (!controller.isClosed) controller.addError(error, stackTrace);
+          },
+        ),
+      );
+    }
+
+    controller.onCancel = () async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    };
+
+    return controller.stream;
+  }
+
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final themeService = context.watch<DashboardThemeService>();
+    final featureService = context.watch<AppFeatureService>();
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
     final colors = context.appColors;
@@ -110,6 +244,8 @@ class DashboardScreenLarge extends StatelessWidget {
     final bool isDark = themeService.isDarkMode;
     final Color cardBg = colors.surface;
     final Color glassBorder = colors.border;
+    final showAiInsights = userScope.isDevAdmin ||
+        featureService.isSubFeatureEnabled('ai', 'ai_insights');
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: colors.shadow,
@@ -119,80 +255,86 @@ class DashboardScreenLarge extends StatelessWidget {
       )
     ];
 
-    // ✅ CONSOLIDATED STREAM: Single StreamProvider for today's orders
-    // This replaces 3 separate Firestore listeners with 1, cutting read costs by ~66%
     final todayOrdersStream = _getTodayOrdersStream(context);
 
-    return StreamProvider<QuerySnapshot<Map<String, dynamic>>?>.value(
-      value: todayOrdersStream,
-      initialData: null,
-      child: Scaffold(
-        backgroundColor:
-            Colors.transparent, // ✅ Let MainScreen canvas show through
-        body: Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(32),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1400),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // 1. AI Alerts & Briefing
-                        _buildPremiumWrapper(
-                            const AnomalyAlertsBanner(), premiumShadow, 24),
-                        const SizedBox(height: 16),
-                        _buildPremiumWrapper(
-                            MorningBriefingCard(
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      stream: todayOrdersStream,
+      builder: (context, orderSnapshot) {
+        final orderState = _DashboardOrderState.fromSnapshot(orderSnapshot);
+        return Scaffold(
+          backgroundColor:
+              Colors.transparent, // ✅ Let MainScreen canvas show through
+          body: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(32),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1400),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 1. AI Alerts & Briefing
+                          if (showAiInsights) ...[
+                            _buildPremiumWrapper(
+                                const AnomalyAlertsBanner(), premiumShadow, 24),
+                            const SizedBox(height: 16),
+                            _buildPremiumWrapper(
+                                MorningBriefingCard(
+                                    branchIds: branchFilter.getFilterBranchIds(
+                                        userScope.branchIds)),
+                                premiumShadow,
+                                24),
+                            const SizedBox(height: 32),
+                          ],
+
+                          // 2. Live Order Flow (Moved up as requested)
+                          _buildChartSection(context, primary, isDark, cardBg,
+                              glassBorder, premiumShadow, orderState),
+                          const SizedBox(height: 40),
+
+                          // 3. Grouped KPIs
+                          _buildSectionTitle(
+                              context, 'Key Performance Indicators', isDark),
+                          const SizedBox(height: 16),
+                          _buildKpiCardsRow(context, primary, isDark, cardBg,
+                              glassBorder, premiumShadow, orderState),
+                          const SizedBox(height: 40),
+
+                          // 4. Business Performance & Tables
+                          _buildPremiumWrapper(
+                              BusinessPerformancePanel(
                                 branchIds: branchFilter
-                                    .getFilterBranchIds(userScope.branchIds)),
-                            premiumShadow,
-                            24),
-                        const SizedBox(height: 32),
+                                    .getFilterBranchIds(userScope.branchIds),
+                                primaryColor: primary,
+                                surfaceColor: cardBg,
+                                textColor: theme.textTheme.bodyLarge?.color ??
+                                    Colors.black,
+                                ordersOverride: orderState.docs,
+                                isOrdersLoading: orderState.isLoading,
+                                ordersError: orderState.error,
+                              ),
+                              premiumShadow,
+                              24),
+                          const SizedBox(height: 32),
 
-                        // 2. Live Order Flow (Moved up as requested)
-                        _buildChartSection(context, primary, isDark, cardBg,
-                            glassBorder, premiumShadow),
-                        const SizedBox(height: 40),
-
-                        // 3. Grouped KPIs
-                        _buildSectionTitle(
-                            context, 'Key Performance Indicators', isDark),
-                        const SizedBox(height: 16),
-                        _buildKpiCardsRow(context, primary, isDark, cardBg,
-                            glassBorder, premiumShadow),
-                        const SizedBox(height: 40),
-
-                        // 4. Business Performance & Tables
-                        _buildPremiumWrapper(
-                            BusinessPerformancePanel(
-                              branchIds: branchFilter
-                                  .getFilterBranchIds(userScope.branchIds),
-                              primaryColor: primary,
-                              surfaceColor: cardBg,
-                              textColor: theme.textTheme.bodyLarge?.color ??
-                                  Colors.black,
-                            ),
-                            premiumShadow,
-                            24),
-                        const SizedBox(height: 32),
-
-                        _buildSectionTitle(context, 'Live Operations', isDark),
-                        const SizedBox(height: 16),
-                        _buildRecentOrdersTable(context, primary, isDark,
-                            cardBg, glassBorder, premiumShadow),
-                        const SizedBox(height: 40),
-                      ],
+                          _buildSectionTitle(
+                              context, 'Live Operations', isDark),
+                          const SizedBox(height: 16),
+                          _buildRecentOrdersTable(context, primary, isDark,
+                              cardBg, glassBorder, premiumShadow, orderState),
+                          const SizedBox(height: 40),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -230,8 +372,14 @@ class DashboardScreenLarge extends StatelessWidget {
   // ═══════════════════════════════════════════════════════════════════════════
   // KPI CARDS ROW (Streamlined & Grouped)
   // ═══════════════════════════════════════════════════════════════════════════
-  Widget _buildKpiCardsRow(BuildContext context, Color primary, bool isDark,
-      Color cardBg, Color glassBorder, List<BoxShadow> premiumShadow) {
+  Widget _buildKpiCardsRow(
+      BuildContext context,
+      Color primary,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      _DashboardOrderState orderState) {
     final ridersStream = _getActiveRidersStream(context);
     final ingredientsStream = _getIngredientsStream(context);
     final clockedInStream = _getClockedInStaffStream(context);
@@ -239,21 +387,10 @@ class DashboardScreenLarge extends StatelessWidget {
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
 
-    final ckTransfersStream = () {
-      Query<Map<String, dynamic>> ckQuery = FirebaseFirestore.instance
-          .collection(AppConstants.collectionStockTransfers);
-      // ✅ BRANCH FILTER: Non-SuperAdmin users should only see their own transfers
-      final filterIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-      if (filterIds.isNotEmpty && !userScope.isSuperAdmin) {
-        if (filterIds.length == 1) {
-          ckQuery = ckQuery.where('branchIds', arrayContains: filterIds.first);
-        } else {
-          ckQuery = ckQuery.where('branchIds',
-              arrayContainsAny: filterIds.take(10).toList());
-        }
-      }
-      return ckQuery.limit(100).snapshots();
-    }();
+    final ckTransfersStream = _getPendingTransferDocsStream(
+      branchFilter.getFilterBranchIds(userScope.branchIds),
+      userScope.isSuperAdmin,
+    );
 
     final now = TimeUtils.nowQatar();
     final pnlFuture = ProfitLossService().getPnLSnapshot(
@@ -261,260 +398,301 @@ class DashboardScreenLarge extends StatelessWidget {
         TimeUtils.restaurantDateTime(now.year, now.month, 1),
         now);
 
-    // ✅ CONSOLIDATED: Use the shared StreamProvider instead of creating a new listener
-    return Builder(
-      builder: (context) {
-        final snap = context.watch<QuerySnapshot<Map<String, dynamic>>?>();
-        final docs = snap?.docs ?? [];
-        final isLoading = snap == null;
+    final docs = orderState.docs;
+    final isLoading = orderState.isLoading;
+    final hasOrderError = orderState.hasError;
+    final totalOrders = docs.length;
+    final revenue = hasOrderError ? 0.0 : _safeRevenue(docs);
+    final pendingCount = hasOrderError
+        ? 0
+        : docs.where((d) {
+            final st = (d.data()['status'] ?? '').toString();
+            return st == AppConstants.statusPending || st == 'pending_payment';
+          }).length;
 
-        final totalOrders = docs.length;
-        final revenue =
-            snap != null ? OrderService.calculateRevenue(docs) : 0.0;
-        final pendingCount = docs.where((d) {
-          final st = d.data()['status'] as String? ?? '';
-          return st == AppConstants.statusPending || st == 'pending_payment';
-        }).length;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isMobile = constraints.maxWidth < 900;
+        final columns = isMobile ? 2 : 5;
+        final gap = 16.0;
+        final cardWidth =
+            (constraints.maxWidth - gap * (columns - 1)) / columns;
 
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final isMobile = constraints.maxWidth < 900;
-            final columns = isMobile ? 2 : 5;
-            final gap = 16.0;
-            final cardWidth =
-                (constraints.maxWidth - gap * (columns - 1)) / columns;
+        Widget box(Widget child) => SizedBox(width: cardWidth, child: child);
 
-            Widget box(Widget child) =>
-                SizedBox(width: cardWidth, child: child);
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── Group 1: Sales & Revenue ──
+            Padding(
+              padding: const EdgeInsets.only(left: 8, bottom: 12),
+              child: Text('SALES & REVENUE',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: primary.withOpacity(0.6),
+                      letterSpacing: 1.2)),
+            ),
+            Wrap(
+              spacing: gap,
+              runSpacing: gap,
               children: [
-                // ── Group 1: Sales & Revenue ──
-                Padding(
-                  padding: const EdgeInsets.only(left: 8, bottom: 12),
-                  child: Text('SALES & REVENUE',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: primary.withOpacity(0.6),
-                          letterSpacing: 1.2)),
-                ),
-                Wrap(
-                  spacing: gap,
-                  runSpacing: gap,
-                  children: [
-                    box(_PremiumKpiCard(
-                      title: "Today's Revenue",
-                      value:
-                          isLoading ? '...' : CurrencyFormatter.format(revenue),
-                      icon: Icons.attach_money_rounded,
-                      color: Colors.green,
-                      badge: isLoading ? null : 'Live',
-                      onTap: () => _openDashboardTarget(AppTab.orders),
-                      isDark: isDark,
-                      cardBg: cardBg,
-                      glassBorder: glassBorder,
-                      premiumShadow: premiumShadow,
-                    )),
-                    box(_PremiumKpiCard(
-                      title: "Today's Orders",
-                      value: isLoading ? '...' : totalOrders.toString(),
-                      icon: Icons.shopping_bag_outlined,
-                      color: Colors.blueAccent,
-                      badge: isLoading
+                box(_PremiumKpiCard(
+                  title: "Today's Revenue",
+                  value: hasOrderError
+                      ? '--'
+                      : (isLoading ? '...' : CurrencyFormatter.format(revenue)),
+                  icon: Icons.attach_money_rounded,
+                  color: Colors.green,
+                  badge: hasOrderError
+                      ? 'Unavailable'
+                      : (isLoading ? null : 'Live'),
+                  onTap: () => _openDashboardTarget(context, AppTab.orders),
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                )),
+                box(_PremiumKpiCard(
+                  title: "Today's Orders",
+                  value: hasOrderError
+                      ? '--'
+                      : (isLoading ? '...' : totalOrders.toString()),
+                  icon: Icons.shopping_bag_outlined,
+                  color: Colors.blueAccent,
+                  badge: hasOrderError
+                      ? 'Unavailable'
+                      : isLoading
                           ? null
                           : (pendingCount > 0
                               ? '$pendingCount pending'
                               : 'All handled'),
-                      onTap: () => _openDashboardTarget(AppTab.orders),
-                      isDark: isDark,
-                      cardBg: cardBg,
-                      glassBorder: glassBorder,
-                      premiumShadow: premiumShadow,
-                    )),
-                    box(_PremiumKpiCard(
-                      title: 'Pending Orders',
-                      value: isLoading ? '...' : pendingCount.toString(),
-                      icon: Icons.pending_actions_outlined,
-                      color: Colors.orange,
-                      badge: isLoading
+                  onTap: () => _openDashboardTarget(context, AppTab.orders),
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                )),
+                box(_PremiumKpiCard(
+                  title: 'Pending Orders',
+                  value: hasOrderError
+                      ? '--'
+                      : (isLoading ? '...' : pendingCount.toString()),
+                  icon: Icons.pending_actions_outlined,
+                  color: Colors.orange,
+                  badge: hasOrderError
+                      ? 'Unavailable'
+                      : isLoading
                           ? null
                           : (pendingCount > 0 ? 'Action needed' : 'Up to date'),
-                      onTap: () => _openDashboardTarget(AppTab.orders),
+                  onTap: () => _openDashboardTarget(context, AppTab.orders),
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                )),
+                box(FutureBuilder<ProfitLossSnapshot>(
+                  future: pnlFuture,
+                  builder: (context, snap) {
+                    final isPnlLoading =
+                        snap.connectionState == ConnectionState.waiting;
+                    final data = snap.data;
+                    final unavailable =
+                        snap.hasError || (!isPnlLoading && data == null);
+                    final profit = data?.netProfit ?? 0.0;
+                    return _PremiumKpiCard(
+                      title: 'Net Profit (MTD)',
+                      value: unavailable
+                          ? '--'
+                          : (isPnlLoading
+                              ? '...'
+                              : CurrencyFormatter.format(profit)),
+                      icon: Icons.account_balance_wallet_outlined,
+                      color: unavailable
+                          ? Colors.grey
+                          : (profit >= 0 ? Colors.teal : Colors.red),
+                      badge: unavailable
+                          ? 'Unavailable'
+                          : (isPnlLoading ? null : 'This Month'),
+                      subtitle: isPnlLoading || data == null
+                          ? null
+                          : 'After COGS + QAR ${(data.totalOperatingExpenses + data.totalLabourCost).toStringAsFixed(0)} expenses',
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.reportFinance),
                       isDark: isDark,
                       cardBg: cardBg,
                       glassBorder: glassBorder,
                       premiumShadow: premiumShadow,
-                    )),
-                    box(FutureBuilder<ProfitLossSnapshot>(
-                      future: pnlFuture,
-                      builder: (context, snap) {
-                        final isPnlLoading =
-                            snap.connectionState == ConnectionState.waiting;
-                        final profit =
-                            snap.hasData ? snap.data!.netProfit : 0.0;
-                        return _PremiumKpiCard(
-                          title: 'Net Profit (MTD)',
-                          value: isPnlLoading
+                    );
+                  },
+                )),
+                box(FutureBuilder<ProfitLossSnapshot>(
+                  future: pnlFuture,
+                  builder: (context, snap) {
+                    final isPnlLoading =
+                        snap.connectionState == ConnectionState.waiting;
+                    final data = snap.data;
+                    final unavailable =
+                        snap.hasError || (!isPnlLoading && data == null);
+                    final fcPct = data?.foodCostPct ?? 0.0;
+                    // A healthy food cost is typically 25% - 35%
+                    final isHealthy = fcPct > 0 && fcPct <= 35;
+                    return _PremiumKpiCard(
+                      title: 'Food Cost (MTD)',
+                      value: unavailable
+                          ? '--'
+                          : (isPnlLoading
                               ? '...'
-                              : CurrencyFormatter.format(profit),
-                          icon: Icons.account_balance_wallet_outlined,
-                          color: profit >= 0 ? Colors.teal : Colors.red,
-                          badge: isPnlLoading ? null : 'This Month',
-                          subtitle: isPnlLoading
-                              ? null
-                              : 'After COGS + QAR ${(snap.data!.totalOperatingExpenses + snap.data!.totalLabourCost).toStringAsFixed(0)} expenses',
-                          onTap: () =>
-                              _openDashboardTarget(AppTab.reportFinance),
-                          isDark: isDark,
-                          cardBg: cardBg,
-                          glassBorder: glassBorder,
-                          premiumShadow: premiumShadow,
-                        );
-                      },
-                    )),
-                    box(FutureBuilder<ProfitLossSnapshot>(
-                      future: pnlFuture,
-                      builder: (context, snap) {
-                        final isPnlLoading =
-                            snap.connectionState == ConnectionState.waiting;
-                        final fcPct =
-                            snap.hasData ? snap.data!.foodCostPct : 0.0;
-                        // A healthy food cost is typically 25% - 35%
-                        final isHealthy = fcPct > 0 && fcPct <= 35;
-                        return _PremiumKpiCard(
-                          title: 'Food Cost (MTD)',
-                          value: isPnlLoading
-                              ? '...'
-                              : '${fcPct.toStringAsFixed(1)}%',
-                          icon: Icons.restaurant_menu_outlined,
-                          color: isPnlLoading
+                              : '${fcPct.toStringAsFixed(1)}%'),
+                      icon: Icons.restaurant_menu_outlined,
+                      color: isPnlLoading
+                          ? Colors.grey
+                          : unavailable
                               ? Colors.grey
                               : (isHealthy ? Colors.teal : Colors.orange),
-                          badge: isPnlLoading ? null : 'Cost of Goods',
-                          onTap: () =>
-                              _openDashboardTarget(AppTab.reportFinance),
-                          isDark: isDark,
-                          cardBg: cardBg,
-                          glassBorder: glassBorder,
-                          premiumShadow: premiumShadow,
-                        );
-                      },
-                    )),
-                  ],
-                ),
-
-                const SizedBox(height: 24),
-
-                // ── Group 2: Operations & Logistics ──
-                Padding(
-                  padding: const EdgeInsets.only(left: 8, bottom: 12),
-                  child: Text('OPERATIONS & LOGISTICS',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: primary.withOpacity(0.6),
-                          letterSpacing: 1.2)),
-                ),
-                Wrap(
-                  spacing: gap,
-                  runSpacing: gap,
-                  children: [
-                    box(StreamBuilder<int>(
-                      stream: clockedInStream,
-                      builder: (context, snap) {
-                        final count = snap.hasData ? snap.data! : 0;
-                        return _PremiumKpiCard(
-                          title: 'Clocked-In Staff',
-                          value: !snap.hasData ? '...' : count.toString(),
-                          icon: Icons.badge_outlined,
-                          color: Colors.indigo,
-                          badge: !snap.hasData ? null : 'On shift',
-                          onTap: () => _openClockedInStaff(userScope),
-                          isDark: isDark,
-                          cardBg: cardBg,
-                          glassBorder: glassBorder,
-                          premiumShadow: premiumShadow,
-                        );
-                      },
-                    )),
-                    box(StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                      stream: ridersStream,
-                      builder: (context, snap) {
-                        final count = snap.hasData ? snap.data!.docs.length : 0;
-                        return _PremiumKpiCard(
-                          title: 'Active Riders',
-                          value: !snap.hasData ? '...' : count.toString(),
-                          icon: Icons.delivery_dining_outlined,
-                          color: primary,
-                          badge: !snap.hasData ? null : 'Online',
-                          onTap: () => _openDashboardTarget(AppTab.riders),
-                          isDark: isDark,
-                          cardBg: cardBg,
-                          glassBorder: glassBorder,
-                          premiumShadow: premiumShadow,
-                        );
-                      },
-                    )),
-                    box(StreamBuilder<List<IngredientModel>>(
-                      stream: ingredientsStream,
-                      builder: (context, snap) {
-                        int count = 0;
-                        if (snap.hasData) {
-                          final effectiveBranchIds = branchFilter
-                              .getFilterBranchIds(userScope.branchIds);
-                          count = snap.data!
-                              .where((ing) =>
-                                  ing.isLowStockInAnyBranch(
-                                      effectiveBranchIds) ||
-                                  ing.isOutOfStockInAnyBranch(
-                                      effectiveBranchIds))
-                              .length;
-                        }
-                        return _PremiumKpiCard(
-                          title: 'Low Stock Alerts',
-                          value: !snap.hasData ? '...' : count.toString(),
-                          icon: Icons.warning_amber_rounded,
-                          color: count > 0 ? Colors.redAccent : Colors.grey,
-                          badge: !snap.hasData ? null : 'Needs refill',
-                          onTap: () => _openDashboardTarget(AppTab.inventory),
-                          isDark: isDark,
-                          cardBg: cardBg,
-                          glassBorder: glassBorder,
-                          premiumShadow: premiumShadow,
-                        );
-                      },
-                    )),
-                    box(StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                      stream: ckTransfersStream,
-                      builder: (context, snap) {
-                        final count = snap.hasData
-                            ? snap.data!.docs
-                                .where((doc) =>
-                                    doc.data()['status'] ==
-                                    AppConstants.transferStatusPending)
-                                .length
-                            : 0;
-                        return _PremiumKpiCard(
-                          title: 'Pending Transfers',
-                          value: !snap.hasData ? '...' : count.toString(),
-                          icon: Icons.factory_outlined,
-                          color: Colors.brown,
-                          badge: !snap.hasData ? null : 'Action needed',
-                          onTap: () {},
-                          isDark: isDark,
-                          cardBg: cardBg,
-                          glassBorder: glassBorder,
-                          premiumShadow: premiumShadow,
-                        );
-                      },
-                    )),
-                  ],
-                ),
+                      badge: unavailable
+                          ? 'Unavailable'
+                          : (isPnlLoading ? null : 'Cost of Goods'),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.reportFinance),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    );
+                  },
+                )),
               ],
-            );
-          },
+            ),
+
+            const SizedBox(height: 24),
+
+            // ── Group 2: Operations & Logistics ──
+            Padding(
+              padding: const EdgeInsets.only(left: 8, bottom: 12),
+              child: Text('OPERATIONS & LOGISTICS',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: primary.withOpacity(0.6),
+                      letterSpacing: 1.2)),
+            ),
+            Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                box(StreamBuilder<int>(
+                  stream: clockedInStream,
+                  builder: (context, snap) {
+                    final hasError = snap.hasError;
+                    final count = snap.hasData ? (snap.data ?? 0) : 0;
+                    return _PremiumKpiCard(
+                      title: 'Clocked-In Staff',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.badge_outlined,
+                      color: Colors.indigo,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'On shift'),
+                      onTap: () => _openClockedInStaff(context, userScope),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    );
+                  },
+                )),
+                box(StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+                  stream: ridersStream,
+                  builder: (context, snap) {
+                    final hasError = snap.hasError;
+                    final count = snap.data?.length ?? 0;
+                    return _PremiumKpiCard(
+                      title: 'Active Riders',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.delivery_dining_outlined,
+                      color: primary,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'Online'),
+                      onTap: () => _openDashboardTarget(context, AppTab.riders),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    );
+                  },
+                )),
+                box(StreamBuilder<List<IngredientModel>>(
+                  stream: ingredientsStream,
+                  builder: (context, snap) {
+                    final hasError = snap.hasError;
+                    int count = 0;
+                    if (snap.hasData && snap.data != null) {
+                      final effectiveBranchIds =
+                          branchFilter.getFilterBranchIds(userScope.branchIds);
+                      count = snap.data!
+                          .where((ing) =>
+                              ing.isLowStockInAnyBranch(effectiveBranchIds) ||
+                              ing.isOutOfStockInAnyBranch(effectiveBranchIds))
+                          .length;
+                    }
+                    return _PremiumKpiCard(
+                      title: 'Low Stock Alerts',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.warning_amber_rounded,
+                      color: count > 0 ? Colors.redAccent : Colors.grey,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'Needs refill'),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.inventory),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    );
+                  },
+                )),
+                box(StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+                  stream: ckTransfersStream,
+                  builder: (context, snap) {
+                    final hasError = snap.hasError;
+                    final count = snap.hasData && snap.data != null
+                        ? snap.data!
+                            .where((doc) =>
+                                doc.data()['status'] ==
+                                AppConstants.transferStatusPending)
+                            .length
+                        : 0;
+                    return _PremiumKpiCard(
+                      title: 'Pending Transfers',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.factory_outlined,
+                      color: Colors.brown,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'Action needed'),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.centralKitchen),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    );
+                  },
+                )),
+              ],
+            ),
+          ],
         );
       },
     );
@@ -523,8 +701,14 @@ class DashboardScreenLarge extends StatelessWidget {
   // ═══════════════════════════════════════════════════════════════════════════
   // CHART SECTION (Live Order Flow)
   // ═══════════════════════════════════════════════════════════════════════════
-  Widget _buildChartSection(BuildContext context, Color primary, bool isDark,
-      Color cardBg, Color glassBorder, List<BoxShadow> premiumShadow) {
+  Widget _buildChartSection(
+      BuildContext context,
+      Color primary,
+      bool isDark,
+      Color cardBg,
+      Color glassBorder,
+      List<BoxShadow> premiumShadow,
+      _DashboardOrderState orderState) {
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -533,57 +717,48 @@ class DashboardScreenLarge extends StatelessWidget {
         boxShadow: premiumShadow,
       ),
       padding: const EdgeInsets.all(32),
-      // ✅ CONSOLIDATED: Uses shared StreamProvider instead of separate listener
       child: Builder(
         builder: (context) {
-          final snapshot =
-              context.watch<QuerySnapshot<Map<String, dynamic>>?>();
-          List<_HourlyOrderData> hourlyData = [];
-          double totalRevenue = 0;
-          int totalOrders = 0;
-          Map<int, int> hourlyCount = {};
+          final docs = orderState.docs;
+          final hourlyData = <_HourlyOrderData>[];
+          var totalRevenue = 0.0;
+          var totalOrders = 0;
+          final hourlyCount = <int, int>{};
+          final hourlyRevenue = <int, double>{};
 
-          if (snapshot != null) {
-            final docs = snapshot.docs;
+          if (!orderState.hasError && !orderState.isLoading) {
             totalOrders = docs.length;
-            totalRevenue = OrderService.calculateRevenue(docs);
-
-            Map<int, double> hourlyRevenue = {};
+            totalRevenue = _safeRevenue(docs);
             for (final doc in docs) {
               final data = doc.data();
-              final timestamp = data['timestamp'] as Timestamp?;
+              final timestamp = _dateValue(data['timestamp']);
               if (timestamp != null) {
-                final hour = timestamp.toDate().hour;
-                final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+                final hour = timestamp.hour;
+                final amount = _doubleValue(data['totalAmount']);
                 hourlyRevenue[hour] = (hourlyRevenue[hour] ?? 0) + amount;
                 hourlyCount[hour] = (hourlyCount[hour] ?? 0) + 1;
               }
             }
-
-            for (int h = 0; h < 24; h++) {
-              final label = '${h.toString().padLeft(2, '0')}:00';
-              hourlyData.add(_HourlyOrderData(
-                label,
-                hourlyRevenue[h] ?? 0,
-                hourlyCount[h] ?? 0,
-              ));
-            }
-          } else {
-            for (int h = 0; h < 24; h++) {
-              hourlyData.add(
-                  _HourlyOrderData('${h.toString().padLeft(2, '0')}:00', 0, 0));
-            }
           }
 
-          int peakHour = 0;
-          int peakHourCount = 0;
+          for (int h = 0; h < 24; h++) {
+            final label = '${h.toString().padLeft(2, '0')}:00';
+            hourlyData.add(_HourlyOrderData(
+              label,
+              hourlyRevenue[h] ?? 0,
+              hourlyCount[h] ?? 0,
+            ));
+          }
+
+          var peakHour = 0;
+          var peakHourCount = 0;
           for (int h = 0; h < 24; h++) {
             if ((hourlyCount[h] ?? 0) > peakHourCount) {
               peakHourCount = hourlyCount[h] ?? 0;
               peakHour = h;
             }
           }
-          double peakPercentage =
+          final peakPercentage =
               totalOrders > 0 ? (peakHourCount / totalOrders) * 100 : 0;
 
           return Column(
@@ -624,9 +799,11 @@ class DashboardScreenLarge extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        snapshot != null
-                            ? CurrencyFormatter.format(totalRevenue)
-                            : '...',
+                        orderState.hasError
+                            ? '--'
+                            : (orderState.isLoading
+                                ? '...'
+                                : CurrencyFormatter.format(totalRevenue)),
                         style: TextStyle(
                           fontSize: 28,
                           fontWeight: FontWeight.w900,
@@ -646,7 +823,9 @@ class DashboardScreenLarge extends StatelessWidget {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            '$totalOrders orders today',
+                            orderState.hasError
+                                ? 'Orders unavailable'
+                                : '$totalOrders orders today',
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.bold,
@@ -655,6 +834,13 @@ class DashboardScreenLarge extends StatelessWidget {
                           ),
                         ],
                       ),
+                      if (orderState.hasError) ...[
+                        const SizedBox(height: 10),
+                        _DashboardInlineNotice(
+                          text: 'Order flow could not refresh.',
+                          color: Colors.orange,
+                        ),
+                      ],
                       if (totalOrders > 0 && peakHourCount > 0) ...[
                         const SizedBox(height: 12),
                         Container(
@@ -758,6 +944,32 @@ class DashboardScreenLarge extends StatelessWidget {
     );
   }
 
+  double _safeRevenue(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    try {
+      return OrderService.calculateRevenue(docs);
+    } catch (error) {
+      debugPrint('Dashboard revenue calculation failed: $error');
+      return 0;
+    }
+  }
+
+  DateTime? _dateValue(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is num) {
+      return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+    }
+    return DateTime.tryParse(value?.toString() ?? '');
+  }
+
+  double _doubleValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   // RECENT ORDERS TABLE
   // ═══════════════════════════════════════════════════════════════════════════
@@ -767,7 +979,8 @@ class DashboardScreenLarge extends StatelessWidget {
       bool isDark,
       Color cardBg,
       Color glassBorder,
-      List<BoxShadow> premiumShadow) {
+      List<BoxShadow> premiumShadow,
+      _DashboardOrderState orderState) {
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -776,12 +989,9 @@ class DashboardScreenLarge extends StatelessWidget {
         boxShadow: premiumShadow,
       ),
       clipBehavior: Clip.antiAlias,
-      // ✅ CONSOLIDATED: Uses shared StreamProvider instead of separate listener
       child: Builder(
         builder: (context) {
-          final snapshot =
-              context.watch<QuerySnapshot<Map<String, dynamic>>?>();
-          if (snapshot == null) {
+          if (orderState.isLoading) {
             return Padding(
               padding: const EdgeInsets.all(48),
               child: Center(
@@ -792,7 +1002,43 @@ class DashboardScreenLarge extends StatelessWidget {
             );
           }
 
-          final orders = snapshot.docs.take(8).toList();
+          if (orderState.hasError) {
+            return Padding(
+              padding: const EdgeInsets.all(48),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.cloud_off_rounded,
+                        size: 48, color: Colors.orange.shade600),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Orders could not refresh',
+                      style: TextStyle(
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Please check the connection and try again.',
+                      style: TextStyle(
+                        color: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.color
+                            ?.withOpacity(0.65),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final orders = orderState.docs.take(8).toList();
           if (orders.isEmpty) {
             return Padding(
               padding: const EdgeInsets.all(48),
@@ -860,7 +1106,7 @@ class DashboardScreenLarge extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Showing ${orders.length} of ${snapshot.docs.length} orders',
+                      'Showing ${orders.length} of ${orderState.docs.length} orders',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
@@ -872,7 +1118,8 @@ class DashboardScreenLarge extends StatelessWidget {
                       ),
                     ),
                     TextButton.icon(
-                      onPressed: () => _openDashboardTarget(AppTab.orders),
+                      onPressed: () =>
+                          _openDashboardTarget(context, AppTab.orders),
                       icon: const Icon(Icons.arrow_forward_rounded, size: 16),
                       label: const Text('View All',
                           style: TextStyle(fontWeight: FontWeight.bold)),
@@ -932,7 +1179,7 @@ class DashboardScreenLarge extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => _openDashboardTarget(AppTab.orders),
+          onTap: () => _openDashboardTarget(context, AppTab.orders),
           hoverColor: primary.withOpacity(0.05),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -1056,7 +1303,8 @@ class DashboardScreenLarge extends StatelessWidget {
                   flex: 1,
                   child: Center(
                     child: IconButton(
-                      onPressed: () => _openDashboardTarget(AppTab.orders),
+                      onPressed: () =>
+                          _openDashboardTarget(context, AppTab.orders),
                       icon: Icon(
                         Icons.more_horiz_rounded,
                         color: Theme.of(context)
@@ -1134,6 +1382,43 @@ class DashboardScreenLarge extends StatelessWidget {
       default:
         return Colors.grey;
     }
+  }
+}
+
+class _DashboardInlineNotice extends StatelessWidget {
+  final String text;
+  final Color color;
+
+  const _DashboardInlineNotice({
+    required this.text,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.24)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 14, color: color),
+          const SizedBox(width: 6),
+          Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

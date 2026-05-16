@@ -11,6 +11,7 @@ import 'package:vibration/vibration.dart';
 import '../main.dart'; // Imports UserScopeService
 import '../services/aggregators/aggregator_service.dart';
 import '../utils/order_address_formatter.dart';
+import '../utils/responsive_helper.dart';
 import 'PrintingService.dart';
 import 'RiderAssignment.dart';
 
@@ -1194,7 +1195,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
 
   @override
   Widget build(BuildContext context) {
-    final bool isLargeScreen = MediaQuery.of(context).size.width > 600;
+    final bool isLargeScreen = ResponsiveHelper.isLargeWorkspace(context);
 
     return PopScope(
       canPop: _canPop,

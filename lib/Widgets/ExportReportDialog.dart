@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../services/export/export_report_service.dart';
+import '../services/core/app_feature_service.dart';
+import '../services/core/feature_access_matrix.dart';
 import '../theme/app_theme_tokens.dart';
 
 class ExportReportDialog extends StatefulWidget {
@@ -44,6 +46,12 @@ class ExportReportDialog extends StatefulWidget {
       ),
     );
   }
+
+  static Set<String> get allSectionKeys =>
+      _ExportReportDialogState.allSectionKeys;
+
+  static Set<String> normalizeSections(Set<String>? rawSections) =>
+      _ExportReportDialogState.normalizeSections(rawSections);
 
   @override
   State<ExportReportDialog> createState() => _ExportReportDialogState();
@@ -183,6 +191,8 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   static final Set<String> _sectionKeys =
       _allSections.map((s) => s['key'] as String).toSet();
 
+  static Set<String> get allSectionKeys => Set<String>.from(_sectionKeys);
+
   static const Map<String, Set<String>> _sectionAliases = {
     'orders': {
       'sales_summary',
@@ -232,6 +242,21 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     'customer_outreach': {'customer_summary', 'promotions_performance'},
   };
 
+  static Set<String> normalizeSections(Set<String>? rawSections) {
+    if (rawSections == null || rawSections.isEmpty) return {'sales_summary'};
+    final normalized = <String>{};
+    for (final raw in rawSections) {
+      final key = raw.trim().toLowerCase();
+      if (_sectionKeys.contains(key)) {
+        normalized.add(key);
+        continue;
+      }
+      final aliases = _sectionAliases[key];
+      if (aliases != null) normalized.addAll(aliases);
+    }
+    return normalized.isEmpty ? {'sales_summary'} : normalized;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -245,18 +270,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   }
 
   Set<String> _normalizeSelectedSections(Set<String>? rawSections) {
-    if (rawSections == null || rawSections.isEmpty) return {'sales_summary'};
-    final normalized = <String>{};
-    for (final raw in rawSections) {
-      final key = raw.trim().toLowerCase();
-      if (_sectionKeys.contains(key)) {
-        normalized.add(key);
-        continue;
-      }
-      final aliases = _sectionAliases[key];
-      if (aliases != null) normalized.addAll(aliases);
-    }
-    return normalized.isEmpty ? {'sales_summary'} : normalized;
+    return ExportReportDialog.normalizeSections(rawSections);
   }
 
   DateTimeRange _normalizeDateRange(DateTimeRange range) {
@@ -292,15 +306,27 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     }
   }
 
-  bool get _allSelected => _selectedSections.length == _allSections.length;
+  Set<String> _availableSectionKeys(BuildContext context) {
+    final userScope = context.read<UserScopeService>();
+    if (userScope.isDevAdmin) return Set<String>.from(_sectionKeys);
+    final features = context.read<AppFeatureService>();
+    return _allSections
+        .map((section) => section['key'] as String)
+        .where((key) => FeatureAccessMatrix.requirementForReportSection(key)
+            .allows(features, isDevAdmin: false))
+        .toSet();
+  }
 
   void _toggleAll() {
     if (_isGenerating) return;
+    final availableKeys = _availableSectionKeys(context);
+    final allSelected = availableKeys.isNotEmpty &&
+        availableKeys.every((key) => _selectedSections.contains(key));
     setState(() {
-      if (_allSelected) {
-        _selectedSections.clear();
+      if (allSelected) {
+        _selectedSections.removeAll(availableKeys);
       } else {
-        _selectedSections = _allSections.map((s) => s['key'] as String).toSet();
+        _selectedSections = Set<String>.from(availableKeys);
       }
     });
   }
@@ -327,6 +353,20 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             ? 'All Branches'
             : 'No Branch Access')
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
+    final availableKeys = _availableSectionKeys(context);
+    final availableSections = _allSections
+        .where((section) => availableKeys.contains(section['key'] as String))
+        .toList();
+    final effectiveSelectedSections =
+        _selectedSections.intersection(availableKeys);
+    final allSelected = availableKeys.isNotEmpty &&
+        availableKeys.every(effectiveSelectedSections.contains);
+    if (effectiveSelectedSections.length != _selectedSections.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _selectedSections = effectiveSelectedSections);
+      });
+    }
 
     return Dialog(
       insetPadding: EdgeInsets.symmetric(
@@ -477,11 +517,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                         TextButton.icon(
                           onPressed: _toggleAll,
                           icon: Icon(
-                            _allSelected ? Icons.deselect : Icons.select_all,
+                            allSelected ? Icons.deselect : Icons.select_all,
                             size: 16,
                           ),
                           label: Text(
-                            _allSelected ? 'Deselect All' : 'Select All',
+                            allSelected ? 'Deselect All' : 'Select All',
                             style: const TextStyle(fontSize: 12),
                           ),
                           style: TextButton.styleFrom(
@@ -495,22 +535,43 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${_selectedSections.length} of ${_allSections.length} selected',
+                      '${effectiveSelectedSections.length} of ${availableSections.length} selected',
                       style: TextStyle(fontSize: 12, color: colors.textMuted),
                     ),
                     const SizedBox(height: 8),
                     // Checkbox list
-                    ..._allSections.map((section) {
-                      final key = section['key'] as String;
-                      final isSelected = _selectedSections.contains(key);
-                      return _buildSectionCheckbox(
-                        key: key,
-                        label: section['label'] as String,
-                        desc: section['desc'] as String,
-                        icon: section['icon'] as IconData,
-                        isSelected: isSelected,
-                      );
-                    }),
+                    if (availableSections.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: colors.warning.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: colors.warning.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Text(
+                          'No report sections are enabled for this tier.',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      )
+                    else
+                      ...availableSections.map((section) {
+                        final key = section['key'] as String;
+                        final isSelected =
+                            effectiveSelectedSections.contains(key);
+                        return _buildSectionCheckbox(
+                          key: key,
+                          label: section['label'] as String,
+                          desc: section['desc'] as String,
+                          icon: section['icon'] as IconData,
+                          isSelected: isSelected,
+                        );
+                      }),
                     const SizedBox(height: 18),
 
                     // Format toggle
@@ -551,9 +612,10 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     width: double.infinity,
                     height: 48,
                     child: ElevatedButton.icon(
-                      onPressed: (_isGenerating || _selectedSections.isEmpty)
-                          ? null
-                          : _generate,
+                      onPressed:
+                          (_isGenerating || effectiveSelectedSections.isEmpty)
+                              ? null
+                              : _generate,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: primary,
                         foregroundColor: Colors.white,
@@ -571,9 +633,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       label: Text(
                         _isGenerating
                             ? 'Generating...'
-                            : _selectedSections.isEmpty
+                            : effectiveSelectedSections.isEmpty
                                 ? 'Select at least 1 section'
-                                : 'Generate Report (${_selectedSections.length} sections)',
+                                : 'Generate Report (${effectiveSelectedSections.length} sections)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -750,6 +812,13 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       setState(() => _error = 'Please select at least one report section.');
       return;
     }
+    final availableKeys = _availableSectionKeys(context);
+    final sectionsToExport = _selectedSections.intersection(availableKeys);
+    if (sectionsToExport.isEmpty) {
+      setState(() =>
+          _error = 'No selected report sections are enabled for this tier.');
+      return;
+    }
 
     final effectiveRange = _effectiveDateRange;
     if (effectiveRange.end.isBefore(effectiveRange.start)) {
@@ -780,7 +849,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         context: context,
         dateRange: effectiveRange,
         format: _format,
-        selectedSections: Set<String>.from(_selectedSections),
+        selectedSections: sectionsToExport,
         branchIds: branchIds,
         branchFilter: branchFilter,
         userScope: userScope,

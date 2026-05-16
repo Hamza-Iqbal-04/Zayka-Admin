@@ -2,10 +2,13 @@
 // Manages POS register opening/closing per day per branch (Odoo-style)
 // Industry-grade: session metrics, force-close, payment breakdowns
 
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import 'pos_order_query_service.dart';
 
 class PosRegisterSession {
   final String id;
@@ -202,16 +205,49 @@ class PosRegisterService {
 
   /// Stream count of currently open registers across branches
   Stream<int> streamOpenRegisterCount(List<String> branchIds) {
-    if (branchIds.isEmpty) return Stream.value(0);
+    final cleanBranchIds = PosOrderQueryService.normalizeBranchIds(branchIds);
+    if (cleanBranchIds.isEmpty) return Stream.value(0);
     final today = _todayString();
-    final ids = branchIds.take(10).toList();
-    return _db
-        .collection('pos_registers')
-        .where('branchIds', arrayContainsAny: ids)
-        .where('date', isEqualTo: today)
-        .where('closedAt', isNull: true)
-        .snapshots()
-        .map((snap) => snap.docs.length);
+    final queries = PosOrderQueryService.chunks(cleanBranchIds, 10)
+        .map((ids) => _db
+            .collection('pos_registers')
+            .where('branchIds', arrayContainsAny: ids)
+            .where('date', isEqualTo: today)
+            .where('closedAt', isNull: true))
+        .toList();
+    final controller = StreamController<int>();
+    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+    final subscriptions =
+        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+    void emit() {
+      final ids = <String>{};
+      for (final snap in latest.values) {
+        ids.addAll(snap.docs.map((doc) => doc.id));
+      }
+      if (!controller.isClosed) controller.add(ids.length);
+    }
+
+    for (var i = 0; i < queries.length; i++) {
+      subscriptions.add(queries[i].snapshots().listen((snap) {
+        latest[i] = snap;
+        emit();
+      }, onError: (Object error, StackTrace stackTrace) {
+        if (latest.isNotEmpty) {
+          emit();
+        } else if (!controller.isClosed) {
+          controller.addError(error, stackTrace);
+        }
+      }));
+    }
+
+    controller.onCancel = () async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    };
+
+    return controller.stream;
   }
 
   /// INDUSTRY GRADE: Atomic register open with Firestore transaction.
@@ -576,19 +612,35 @@ class PosRegisterService {
   }) async {
     if (branchIds.isEmpty) return [];
 
-    final query = await _db
-        .collection('pos_registers')
-        .where('branchIds', arrayContainsAny: branchIds.take(10).toList())
-        .where('openedAt',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
-        .where('openedAt',
-            isLessThanOrEqualTo: Timestamp.fromDate(
-                DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59)))
-        .orderBy('openedAt', descending: true)
-        .limit(limit)
-        .get();
+    final cleanBranchIds = PosOrderQueryService.normalizeBranchIds(branchIds);
+    final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    for (final ids in PosOrderQueryService.chunks(cleanBranchIds, 10)) {
+      final query = await _db
+          .collection('pos_registers')
+          .where('branchIds', arrayContainsAny: ids)
+          .where('openedAt',
+              isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
+          .where('openedAt',
+              isLessThanOrEqualTo: Timestamp.fromDate(DateTime(
+                  endDate.year, endDate.month, endDate.day, 23, 59, 59)))
+          .limit(limit)
+          .get();
+      for (final doc in query.docs) {
+        byId[doc.id] = doc;
+      }
+    }
 
-    return query.docs
+    final docs = byId.values.toList(growable: false)
+      ..sort((a, b) {
+        final aOpened = a.data()['openedAt'];
+        final bOpened = b.data()['openedAt'];
+        final aMs = aOpened is Timestamp ? aOpened.millisecondsSinceEpoch : 0;
+        final bMs = bOpened is Timestamp ? bOpened.millisecondsSinceEpoch : 0;
+        return bMs.compareTo(aMs);
+      });
+
+    return docs
+        .take(limit)
         .map((doc) => PosRegisterSession.fromFirestore(doc))
         .toList();
   }

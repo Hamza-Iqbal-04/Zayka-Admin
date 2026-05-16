@@ -161,7 +161,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
     }
 
     // ✅ RESPONSIVE SWITCH
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const ManualAssignmentScreenLarge();
     }
 

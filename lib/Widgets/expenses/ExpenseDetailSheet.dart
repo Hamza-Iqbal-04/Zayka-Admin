@@ -197,7 +197,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final expense = widget.expense;
-    final isDesktop = ResponsiveHelper.isDesktop(context);
+    final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);

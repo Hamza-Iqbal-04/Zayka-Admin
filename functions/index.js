@@ -352,6 +352,7 @@ function primaryBranchId(data) {
 
 const MENU_AVAILABILITY_VERSION = 1;
 const MENU_AVAILABILITY_SOURCE = 'backend_recipe_stock_v1';
+const LOW_STOCK_NOTIFICATION_SOURCE = 'backend_ingredient_low_stock_v1';
 const APP_NOTIFICATIONS_COLLECTION = 'app_notifications';
 const MENU_AVAILABILITY_FIELDS = [
     'computedAvailability',
@@ -400,11 +401,12 @@ function appNotificationPayload({
     targetPermissions = [],
     dedupeKey,
     metadata = {},
+    resetAudienceState = false,
 }) {
     const cleanBranchIds = normalizeIdList(branchIds);
     const cleanDedupeKey = (dedupeKey || `${type}:${entityType}:${entityId}:${cleanBranchIds.join(',')}`).toString();
     const nowMs = Date.now();
-    return {
+    const payload = {
         branchIds: cleanBranchIds,
         type: (type || 'general').toString(),
         category: (category || 'general').toString(),
@@ -426,6 +428,11 @@ function appNotificationPayload({
         handledByName: '',
         handledAction: '',
     };
+    if (resetAudienceState === true) {
+        payload.readBy = [];
+        payload.dismissedBy = [];
+    }
+    return payload;
 }
 
 function queueAppNotification(batch, notification) {
@@ -433,6 +440,40 @@ function queueAppNotification(batch, notification) {
     const ref = db.collection(APP_NOTIFICATIONS_COLLECTION)
         .doc(safeNotificationDocId(payload.dedupeKey));
     batch.set(ref, payload, { merge: true });
+}
+
+function queueAppNotificationHandled(batch, dedupeKey, {
+    handledBy = 'system',
+    handledByName = '',
+    handledAction = 'handled',
+} = {}) {
+    if (!dedupeKey) return false;
+    const ref = db.collection(APP_NOTIFICATIONS_COLLECTION)
+        .doc(safeNotificationDocId(dedupeKey));
+    batch.set(ref, {
+        status: 'handled',
+        handledAt: FieldValue.serverTimestamp(),
+        handledBy: (handledBy || 'system').toString(),
+        handledByName: (handledByName || handledBy || 'system').toString(),
+        handledAction: (handledAction || 'handled').toString(),
+    }, { merge: true });
+    return true;
+}
+
+function queueAppNotificationRefHandled(batch, ref, {
+    handledBy = 'system',
+    handledByName = '',
+    handledAction = 'handled',
+} = {}) {
+    if (!ref) return false;
+    batch.set(ref, {
+        status: 'handled',
+        handledAt: FieldValue.serverTimestamp(),
+        handledBy: (handledBy || 'system').toString(),
+        handledByName: (handledByName || handledBy || 'system').toString(),
+        handledAction: (handledAction || 'handled').toString(),
+    }, { merge: true });
+    return true;
 }
 
 async function writeAppNotification(notification) {
@@ -482,7 +523,16 @@ function normalizeIdList(value) {
 
 function safeStockNumber(value) {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-        return safeStockNumber(value.quantity ?? value.stock ?? value.value ?? value.available);
+        return safeStockNumber(
+            value.quantity ??
+            value.stock ??
+            value.value ??
+            value.available ??
+            value.threshold ??
+            value.min ??
+            value.minStock ??
+            value.reorderLevel
+        );
     }
     if (typeof value === 'number') return Number.isFinite(value) ? Math.max(0, value) : 0;
     if (typeof value === 'string') {
@@ -645,7 +695,13 @@ function branchMinThreshold(data, branchId) {
     }
     const branchIds = normalizeIdList(data?.branchIds);
     if (branchIds.length <= 1 || branchIds.includes(branchId)) {
-        return safeStockNumber(data?.minStockThreshold);
+        return safeStockNumber(
+            data?.minStockThreshold ??
+            data?.minThreshold ??
+            data?.reorderLevel ??
+            data?.reorderPoint ??
+            data?.minimumStock
+        );
     }
     return 0;
 }
@@ -980,6 +1036,419 @@ function branchDisplayName(branchDataMap, branchId) {
     return (data.name || data.branchName || branchId || 'branch').toString();
 }
 
+function ingredientDisplayName(data, ingredientId = '') {
+    return firstNonEmpty(
+        data?.name,
+        data?.itemName,
+        data?.ingredientName,
+        ingredientId,
+        'Ingredient'
+    );
+}
+
+function ingredientLowStockDedupeKey(ingredientId, branchId) {
+    return `ingredient_low_stock:${ingredientId}:${branchId}`;
+}
+
+function ingredientLowStockNotificationRef(ingredientId, branchId) {
+    return db.collection(APP_NOTIFICATIONS_COLLECTION)
+        .doc(safeNotificationDocId(ingredientLowStockDedupeKey(ingredientId, branchId)));
+}
+
+function ingredientNotificationBranchIds(data) {
+    if (!data) return [];
+    const branchSet = new Set(normalizeIdList(data.branchIds));
+    const mapFields = [
+        'branchStocks',
+        'branchMinThresholds',
+        'branchReservedStocks',
+        'branchExpiryBatches',
+        'branchParLevels',
+    ];
+    for (const field of mapFields) {
+        const map = data[field];
+        if (map && typeof map === 'object' && !Array.isArray(map)) {
+            Object.keys(map)
+                .map((id) => (id || '').toString().trim())
+                .filter(Boolean)
+                .forEach((id) => branchSet.add(id));
+        }
+    }
+    return [...branchSet].sort();
+}
+
+function evaluateIngredientLowStockForBranch(ingredientId, data, branchDataMap, branchId) {
+    const threshold = branchMinThreshold(data, branchId);
+    const unit = (data?.unit || '').toString().trim();
+    const branchData = branchDataMap?.[branchId] || {};
+
+    if (!data || data.isActive === false) {
+        return { shouldAlert: false, reason: 'inactive_or_deleted', threshold, unit };
+    }
+    const explicitBranches = normalizeIdList(data.branchIds);
+    if (explicitBranches.length > 0 && data.isGlobal !== true && !explicitBranches.includes(branchId)) {
+        return { shouldAlert: false, reason: 'branch_not_assigned', threshold, unit };
+    }
+    if (!isIngredientUsableForBranch({ id: ingredientId, ...data }, branchId)) {
+        return { shouldAlert: false, reason: 'branch_not_assigned', threshold, unit };
+    }
+    if (!(threshold > 0)) {
+        return { shouldAlert: false, reason: 'invalid_threshold', threshold, unit };
+    }
+
+    const usable = branchUsableStock(data, branchId);
+    const reserved = branchStockReserved({ id: ingredientId, ...data }, branchId, branchData);
+    const available = Math.max(0, usable - reserved);
+    const onHand = branchStockOnHand(data, branchId);
+    const isLow = available > 0 && available <= threshold;
+
+    return {
+        shouldAlert: isLow,
+        reason: available <= 0 ? 'out_of_stock' : isLow ? 'low_stock' : 'restored',
+        onHand,
+        usable,
+        reserved,
+        available,
+        threshold,
+        unit,
+    };
+}
+
+function queueIngredientLowStockNotification(batch, {
+    ingredientId,
+    ingredientData,
+    branchId,
+    branchDataMap,
+    status,
+    source,
+    resetAudienceState = false,
+}) {
+    const ingredientName = ingredientDisplayName(ingredientData, ingredientId);
+    const branchName = branchDisplayName(branchDataMap, branchId);
+    const unit = status.unit || ingredientData?.unit || '';
+    const available = roundMoney(status.available || 0);
+    const threshold = roundMoney(status.threshold || 0);
+    queueAppNotification(batch, {
+        branchIds: [branchId],
+        type: 'ingredient_low_stock',
+        category: 'inventory',
+        severity: 'warning',
+        title: `${ingredientName} is low on stock`,
+        body: `${ingredientName} at ${branchName} has ${available} ${unit} available. Minimum threshold is ${threshold} ${unit}.`,
+        entityType: 'ingredient',
+        entityId: ingredientId,
+        routeKey: 'inventory',
+        targetRoles: ['super_admin', 'branch_admin', 'branch_manager', 'manager'],
+        targetPermissions: ['canManageInventory', 'canManageIngredients'],
+        dedupeKey: ingredientLowStockDedupeKey(ingredientId, branchId),
+        resetAudienceState,
+        metadata: {
+            source,
+            ingredientId,
+            ingredientName,
+            branchId,
+            branchName,
+            unit,
+            onHand: roundMoney(status.onHand || 0),
+            usable: roundMoney(status.usable || 0),
+            available,
+            reserved: roundMoney(status.reserved || 0),
+            threshold,
+        },
+    });
+}
+
+async function syncIngredientLowStockNotifications(ingredientId, beforeData, afterData, {
+    source = LOW_STOCK_NOTIFICATION_SOURCE,
+} = {}) {
+    let branchIds = [...new Set([
+        ...ingredientNotificationBranchIds(beforeData),
+        ...ingredientNotificationBranchIds(afterData),
+    ])].filter(Boolean).sort();
+    if (branchIds.length === 0 && (beforeData?.isGlobal === true || afterData?.isGlobal === true)) {
+        branchIds = await allBranchIdsForAvailability();
+    }
+    if (branchIds.length === 0) return { scanned: 0, alerted: 0, handled: 0 };
+
+    const branchDataMap = await fetchBranchDataMap(branchIds);
+    let batch = db.batch();
+    let writes = 0;
+    let alerted = 0;
+    let handled = 0;
+
+    const commitIfNeeded = async (force = false) => {
+        if (writes === 0) return;
+        if (!force && writes < 420) return;
+        await batch.commit();
+        batch = db.batch();
+        writes = 0;
+    };
+
+    for (const branchId of branchIds) {
+        try {
+            const status = evaluateIngredientLowStockForBranch(
+                ingredientId,
+                afterData,
+                branchDataMap,
+                branchId
+            );
+            const beforeStatus = evaluateIngredientLowStockForBranch(
+                ingredientId,
+                beforeData,
+                branchDataMap,
+                branchId
+            );
+            if (status.shouldAlert) {
+                queueIngredientLowStockNotification(batch, {
+                    ingredientId,
+                    ingredientData: afterData,
+                    branchId,
+                    branchDataMap,
+                    status,
+                    source,
+                    resetAudienceState: !beforeStatus.shouldAlert,
+                });
+                alerted++;
+                writes++;
+            } else {
+                if (beforeStatus.shouldAlert || (beforeData && !afterData)) {
+                    if (queueAppNotificationHandled(batch, ingredientLowStockDedupeKey(ingredientId, branchId), {
+                        handledBy: 'system',
+                        handledByName: 'system',
+                        handledAction: status.reason || 'low_stock_resolved',
+                    })) {
+                        handled++;
+                        writes++;
+                    }
+                }
+            }
+            await commitIfNeeded();
+        } catch (error) {
+            logger.warn('[LowStock] Failed branch evaluation', {
+                ingredientId,
+                branchId,
+                message: error?.message || String(error),
+            });
+        }
+    }
+
+    await commitIfNeeded(true);
+    return { scanned: branchIds.length, alerted, handled };
+}
+
+function ingredientIdsFromBranchReservationData(...records) {
+    const ids = new Set();
+    records.forEach((data) => {
+        const reservations = data?.bulkIngredientReservations || {};
+        if (!reservations || typeof reservations !== 'object' || Array.isArray(reservations)) return;
+        Object.keys(reservations)
+            .map((id) => (id || '').toString().trim())
+            .filter(Boolean)
+            .forEach((id) => ids.add(id));
+    });
+    return [...ids].sort();
+}
+
+async function syncLowStockForReservationChange(branchId, beforeData, afterData, { source = 'branch_reservation_write' } = {}) {
+    const ingredientIds = ingredientIdsFromBranchReservationData(beforeData, afterData);
+    const result = { scanned: ingredientIds.length, alerted: 0, handled: 0, errors: [] };
+    const cleanBranchId = (branchId || '').toString().trim();
+    if (!cleanBranchId) return result;
+    for (const ingredientId of ingredientIds) {
+        try {
+            const ingredientSnap = await db.collection('ingredients').doc(ingredientId).get();
+            const ingredientData = ingredientSnap.exists ? ingredientSnap.data() || {} : null;
+            const beforeStatus = evaluateIngredientLowStockForBranch(
+                ingredientId,
+                ingredientData,
+                { [cleanBranchId]: beforeData || {} },
+                cleanBranchId
+            );
+            const afterStatus = evaluateIngredientLowStockForBranch(
+                ingredientId,
+                ingredientData,
+                { [cleanBranchId]: afterData || {} },
+                cleanBranchId
+            );
+            const batch = db.batch();
+            if (afterStatus.shouldAlert) {
+                queueIngredientLowStockNotification(batch, {
+                    ingredientId,
+                    ingredientData,
+                    branchId: cleanBranchId,
+                    branchDataMap: { [cleanBranchId]: afterData || {} },
+                    status: afterStatus,
+                    source,
+                    resetAudienceState: !beforeStatus.shouldAlert,
+                });
+                await batch.commit();
+                result.alerted += 1;
+            } else if (beforeStatus.shouldAlert) {
+                queueAppNotificationHandled(batch, ingredientLowStockDedupeKey(ingredientId, cleanBranchId), {
+                    handledBy: 'system',
+                    handledByName: 'system',
+                    handledAction: afterStatus.reason || 'low_stock_resolved',
+                });
+                await batch.commit();
+                result.handled += 1;
+            }
+        } catch (error) {
+            const message = error?.message || String(error);
+            result.errors.push({ ingredientId, message });
+            logger.warn('[LowStock] Failed reservation low-stock sync', { ingredientId, message });
+        }
+    }
+    return result;
+}
+
+async function sweepIngredientLowStockNotifications() {
+    const result = {
+        ingredientsScanned: 0,
+        activeNotificationsScanned: 0,
+        alerted: 0,
+        handled: 0,
+        errors: [],
+    };
+    const branchDataCache = {};
+    const fetchCachedBranchDataMap = async (branchIds) => {
+        const cleanBranchIds = normalizeIdList(branchIds);
+        const missingBranchIds = cleanBranchIds.filter((id) => {
+            return !Object.prototype.hasOwnProperty.call(branchDataCache, id);
+        });
+        if (missingBranchIds.length > 0) {
+            Object.assign(branchDataCache, await fetchBranchDataMap(missingBranchIds));
+        }
+        return cleanBranchIds.reduce((map, id) => {
+            map[id] = branchDataCache[id] || {};
+            return map;
+        }, {});
+    };
+
+    let batch = db.batch();
+    let writes = 0;
+    const commitIfNeeded = async (force = false) => {
+        if (writes === 0) return;
+        if (!force && writes < 420) return;
+        await batch.commit();
+        batch = db.batch();
+        writes = 0;
+    };
+
+    const ingredientsSnap = await db.collection('ingredients').get();
+    result.ingredientsScanned = ingredientsSnap.size;
+    for (const ingredientDoc of ingredientsSnap.docs) {
+        const ingredientId = ingredientDoc.id;
+        const ingredientData = ingredientDoc.data() || {};
+        if (ingredientData.isActive === false) continue;
+        let branchIds = ingredientNotificationBranchIds(ingredientData);
+        if (branchIds.length === 0 && ingredientData.isGlobal === true) {
+            branchIds = await allBranchIdsForAvailability();
+        }
+        if (branchIds.length === 0) continue;
+        const branchDataMap = await fetchCachedBranchDataMap(branchIds);
+
+        for (const branchId of branchIds) {
+            try {
+                const status = evaluateIngredientLowStockForBranch(
+                    ingredientId,
+                    ingredientData,
+                    branchDataMap,
+                    branchId
+                );
+                if (!status.shouldAlert) continue;
+
+                const notificationRef = ingredientLowStockNotificationRef(ingredientId, branchId);
+                const notificationSnap = await notificationRef.get();
+                const notificationData = notificationSnap.exists ? notificationSnap.data() || {} : {};
+                if (notificationSnap.exists && (notificationData.status || 'active') === 'active') {
+                    continue;
+                }
+
+                queueIngredientLowStockNotification(batch, {
+                    ingredientId,
+                    ingredientData,
+                    branchId,
+                    branchDataMap,
+                    status,
+                    source: 'scheduled_sweep',
+                    resetAudienceState: true,
+                });
+                result.alerted += 1;
+                writes += 1;
+                await commitIfNeeded();
+            } catch (error) {
+                const message = error?.message || String(error);
+                result.errors.push({ ingredientId, branchId, message });
+                logger.warn('[LowStock] Sweep ingredient evaluation failed', { ingredientId, branchId, message });
+            }
+        }
+    }
+
+    const notificationSnap = await db.collection(APP_NOTIFICATIONS_COLLECTION)
+        .where('type', '==', 'ingredient_low_stock')
+        .limit(1000)
+        .get();
+    const activeDocs = notificationSnap.docs.filter((doc) => {
+        const data = doc.data() || {};
+        return (data.status || 'active') === 'active';
+    });
+    result.activeNotificationsScanned = activeDocs.length;
+
+    for (const notificationDoc of activeDocs) {
+        const notificationData = notificationDoc.data() || {};
+        const metadata = notificationData.metadata && typeof notificationData.metadata === 'object'
+            ? notificationData.metadata
+            : {};
+        const ingredientId = firstNonEmpty(metadata.ingredientId, notificationData.entityId);
+        const branchId = firstNonEmpty(metadata.branchId, normalizeIdList(notificationData.branchIds)[0]);
+        try {
+            if (!ingredientId || !branchId) {
+                queueAppNotificationRefHandled(batch, notificationDoc.ref, {
+                    handledBy: 'system',
+                    handledByName: 'system',
+                    handledAction: 'malformed_low_stock_notification',
+                });
+                result.handled += 1;
+                writes += 1;
+                await commitIfNeeded();
+                continue;
+            }
+
+            const ingredientSnap = await db.collection('ingredients').doc(ingredientId).get();
+            const ingredientData = ingredientSnap.exists ? ingredientSnap.data() || {} : null;
+            const branchDataMap = await fetchCachedBranchDataMap([branchId]);
+            const status = evaluateIngredientLowStockForBranch(
+                ingredientId,
+                ingredientData,
+                branchDataMap,
+                branchId
+            );
+            if (!status.shouldAlert) {
+                queueAppNotificationRefHandled(batch, notificationDoc.ref, {
+                    handledBy: 'system',
+                    handledByName: 'system',
+                    handledAction: status.reason || 'low_stock_resolved',
+                });
+                result.handled += 1;
+                writes += 1;
+                await commitIfNeeded();
+            }
+        } catch (error) {
+            const message = error?.message || String(error);
+            result.errors.push({ notificationId: notificationDoc.id, ingredientId, branchId, message });
+            logger.warn('[LowStock] Sweep active notification validation failed', {
+                notificationId: notificationDoc.id,
+                ingredientId,
+                branchId,
+                message,
+            });
+        }
+    }
+
+    await commitIfNeeded(true);
+    return result;
+}
+
 function queueMenuAvailabilityNotifications(batch, menuItemId, beforeData, payload, branchDataMap = {}) {
     const menuName = (beforeData?.name || beforeData?.itemName || 'Menu item').toString();
     const previousIngredientOut = new Set(
@@ -1193,12 +1662,20 @@ function relevantIngredientAvailabilityData(data) {
         unit: source.unit || '',
         isActive: source.isActive !== false,
         isGlobal: source.isGlobal === true,
+        isPerishable: source.isPerishable === true,
         branchIds: normalizeIdList(source.branchIds),
         branchStocks: source.branchStocks || {},
         branchReservedStocks: source.branchReservedStocks || {},
+        branchExpiryBatches: source.branchExpiryBatches || {},
         branchMinThresholds: source.branchMinThresholds || {},
+        branchParLevels: source.branchParLevels || {},
         currentStock: safeStockNumber(source.currentStock),
         minStockThreshold: safeStockNumber(source.minStockThreshold),
+        minThreshold: safeStockNumber(source.minThreshold),
+        reorderLevel: safeStockNumber(source.reorderLevel),
+        reorderPoint: safeStockNumber(source.reorderPoint),
+        minimumStock: safeStockNumber(source.minimumStock),
+        expiryDateMs: timestampMillis(source.expiryDate),
     };
 }
 
@@ -1261,10 +1738,19 @@ exports.syncIngredientComputedAvailability = onDocumentWritten(
             return null;
         }
 
-        const menuIds = await menuItemIdsUsingIngredient(event.params.ingredientId);
+        const [menuIds, lowStockResult] = await Promise.all([
+            menuItemIdsUsingIngredient(event.params.ingredientId),
+            syncIngredientLowStockNotifications(
+                event.params.ingredientId,
+                beforeData,
+                afterData,
+                { source: 'ingredient_write' }
+            ),
+        ]);
         const result = await recomputeMenuItems(menuIds);
         logger.log('[MenuAvailability] ingredient sync complete', {
             ingredientId: event.params.ingredientId,
+            lowStock: lowStockResult,
             ...result,
         });
         return null;
@@ -1282,10 +1768,14 @@ exports.syncBranchReservationMenuAvailability = onDocumentWritten(
             return null;
         }
 
-        const menuIds = await menuItemIdsForBranch(event.params.branchId);
+        const [menuIds, lowStockResult] = await Promise.all([
+            menuItemIdsForBranch(event.params.branchId),
+            syncLowStockForReservationChange(event.params.branchId, beforeData, afterData, { source: 'branch_reservation_write' }),
+        ]);
         const result = await recomputeMenuItems(menuIds);
         logger.log('[MenuAvailability] branch reservation sync complete', {
             branchId: event.params.branchId,
+            lowStock: lowStockResult,
             ...result,
         });
         return null;
@@ -1339,6 +1829,15 @@ exports.refreshMenuAvailabilityMaterializedView = onSchedule(
         const snap = await db.collection('menu_items').get();
         const result = await recomputeMenuItems(snap.docs.map((doc) => doc.id));
         logger.log('[MenuAvailability] scheduled refresh complete', result);
+        return null;
+    }
+);
+
+exports.ingredientLowStockNotificationSweep = onSchedule(
+    { region: GCP_LOCATION, schedule: 'every 15 minutes', timeZone: 'Asia/Qatar', timeoutSeconds: 540, memory: '1GiB' },
+    async () => {
+        const result = await sweepIngredientLowStockNotifications();
+        logger.log('[LowStock] scheduled notification sweep complete', result);
         return null;
     }
 );
@@ -6898,6 +7397,48 @@ function cleanQrText(value, maxLength = 120) {
         .substring(0, maxLength);
 }
 
+function isQrOrderClosedForSession(order) {
+    const status = (order?.status || "").toString().toLowerCase();
+    const paymentStatus = (order?.paymentStatus || order?.payment_status || "").toString().toLowerCase();
+    if (["cancelled", "canceled", "void", "voided", "refunded", "failed", "rejected"].includes(status)) {
+        return true;
+    }
+    if (["paid", "collected", "settled", "closed", "completed", "delivered"].includes(status)) {
+        return true;
+    }
+    return ["paid", "collected", "settled"].includes(paymentStatus);
+}
+
+async function fetchQrSessionOrders(orderIds) {
+    const uniqueIds = [...new Set((orderIds || []).map((id) => cleanQrText(id, 160)).filter(Boolean))];
+    const orders = [];
+    for (const orderId of uniqueIds) {
+        const snap = await db.collection("Orders").doc(orderId).get();
+        if (snap.exists) orders.push({ id: snap.id, ref: snap.ref, data: snap.data() || {} });
+    }
+    return orders;
+}
+
+async function resolveQrSessionRequestsInBatch(batch, sessionId, actor, resolution) {
+    const serviceRequests = await db.collection('qr_service_requests')
+        .where('sessionId', '==', sessionId)
+        .where('status', 'in', ['pending', 'acknowledged'])
+        .get();
+    serviceRequests.forEach((doc) => {
+        batch.update(doc.ref, {
+            status: 'resolved',
+            resolvedAt: FieldValue.serverTimestamp(),
+            resolvedBy: actor,
+            resolution,
+            handledAt: FieldValue.serverTimestamp(),
+            handledBy: actor,
+            handledByName: actor,
+            handledAction: resolution,
+        });
+    });
+    return serviceRequests.size;
+}
+
 function normalizeQrCustomerPhone(value) {
     let phone = normalizePhone(value);
     if (phone.startsWith("00")) phone = `+${phone.substring(2)}`;
@@ -7809,6 +8350,46 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
                 }
             }
 
+            const requestSnap = await transaction.get(
+                db.collection('qr_service_requests').where('sessionId', '==', sessionId)
+            );
+            let activeRequest = null;
+            let recentRequestCount = 0;
+            requestSnap.forEach((doc) => {
+                const d = doc.data() || {};
+                if (d.type !== type) return;
+                const status = (d.status || '').toString();
+                if (['pending', 'acknowledged'].includes(status)) {
+                    activeRequest = activeRequest || { id: doc.id, ...d };
+                }
+                if ((d.createdAtMs || 0) > oneMinuteAgo) recentRequestCount++;
+            });
+            if (activeRequest) {
+                const sessionUpdate = {
+                    branchIds: [sessionBranchId],
+                    lastActivityAt: FieldValue.serverTimestamp(),
+                    serviceRequestIds: FieldValue.arrayUnion(activeRequest.id),
+                };
+                if (orderIds.length > 0) {
+                    sessionUpdate.orderIds = FieldValue.arrayUnion(...orderIds);
+                }
+                if (type === 'request_bill') {
+                    sessionUpdate.status = 'waiting_payment';
+                    sessionUpdate.billRequestedAt = FieldValue.serverTimestamp();
+                }
+                transaction.set(sessionRef, sessionUpdate, { merge: true });
+                return {
+                    requestId: activeRequest.id,
+                    tableId,
+                    branchId: sessionBranchId,
+                    status: activeRequest.status || 'pending',
+                    duplicate: true,
+                };
+            }
+            if (recentRequestCount >= 3) {
+                throw new HttpsError('resource-exhausted', 'Please wait before making another request');
+            }
+
             const requestData = {
                 sessionId,
                 branchIds: [sessionBranchId],
@@ -7831,6 +8412,7 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
                 orderIds,
                 createdByUid: request.auth?.uid || '',
                 deviceId: cleanQrText(data.deviceId, 120),
+                requestDedupeKey: `${sessionId}_${type}`,
             };
 
             transaction.set(requestRef, requestData);
@@ -7878,9 +8460,9 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
  * Input: { sessionId }
  */
 exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
-    // Allow both authenticated staff (POS) AND anonymous customers (payment detection)
-    // Validate by checking the session exists and isn't already closed
-    const { sessionId } = request.data;
+    // Anonymous QR customers may close only fully paid/cancelled sessions.
+    // Authenticated staff/POS calls use the same safety checks before table cleanup.
+    const sessionId = cleanQrText(request.data?.sessionId, 120);
     if (!sessionId) {
         throw new HttpsError('invalid-argument', 'sessionId is required');
     }
@@ -7898,39 +8480,55 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
         throw new HttpsError('failed-precondition', 'Session is missing branchIds');
     }
 
+    const tableId = cleanQrText(session.tableId, 120);
+    if (!tableId) {
+        throw new HttpsError('failed-precondition', 'Session is missing table information');
+    }
+
+    const orderIds = Array.isArray(session.orderIds)
+        ? session.orderIds.map((id) => cleanQrText(id, 160)).filter(Boolean)
+        : [];
+    const orders = await fetchQrSessionOrders(orderIds);
+    const hasOrders = orders.length > 0;
+    const allOrdersClosed = !hasOrders || orders.every((order) => isQrOrderClosedForSession(order.data));
+    if (!allOrdersClosed) {
+        throw new HttpsError('failed-precondition', 'This QR session still has unpaid or active orders.');
+    }
+
     const batch = db.batch();
+    const actor = request.auth?.token?.email || request.auth?.uid || 'system';
 
     batch.update(sessionRef, {
         status: 'closed',
         closedAt: FieldValue.serverTimestamp(),
         lastActivityAt: FieldValue.serverTimestamp(),
+        closedBy: actor,
     });
 
     // Reset table QR flags
-    batch.update(db.collection('Branch').doc(sessionBranchId), {
-        [`Tables.${session.tableId}.qrSessionActive`]: false,
-        [`Tables.${session.tableId}.qrSessionId`]: FieldValue.delete(),
-        [`Tables.${session.tableId}.status`]: 'dirty',
-        [`Tables.${session.tableId}.dirtyAt`]: FieldValue.serverTimestamp(),
-        [`Tables.${session.tableId}.currentOrderId`]: FieldValue.delete(),
-    });
+    const tableUpdate = {
+        [`Tables.${tableId}.qrSessionActive`]: false,
+        [`Tables.${tableId}.qrSessionId`]: FieldValue.delete(),
+    };
+    if (hasOrders) {
+        tableUpdate[`Tables.${tableId}.status`] = 'dirty';
+        tableUpdate[`Tables.${tableId}.dirtyAt`] = FieldValue.serverTimestamp();
+        tableUpdate[`Tables.${tableId}.currentOrderId`] = FieldValue.delete();
+    }
+    batch.update(db.collection('Branch').doc(sessionBranchId), tableUpdate);
 
-    const serviceRequests = await db.collection('qr_service_requests')
-        .where('sessionId', '==', sessionId)
-        .where('status', 'in', ['pending', 'acknowledged'])
-        .get();
-    serviceRequests.forEach((doc) => {
-        batch.update(doc.ref, {
-            status: 'resolved',
-            resolvedAt: FieldValue.serverTimestamp(),
-            resolvedBy: request.auth?.token?.email || request.auth?.uid || 'system',
-            resolution: 'session_closed',
-        });
+    await resolveQrSessionRequestsInBatch(batch, sessionId, actor, 'session_closed');
+
+    orders.forEach((order) => {
+        batch.set(order.ref, {
+            qrSessionClosedAt: FieldValue.serverTimestamp(),
+            qrSessionClosedBy: actor,
+        }, { merge: true });
     });
 
     await batch.commit();
 
-    logger.log(`[QR] Session ${sessionId} closed for table ${session.tableId}`);
+    logger.log(`[QR] Session ${sessionId} closed for table ${tableId}`);
     return { success: true };
 });
 
@@ -7969,12 +8567,27 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
         .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
         .get();
 
+    const closeBatch = db.batch();
+    const actor = request.auth.token.email || request.auth.uid;
     for (const doc of activeSessions.docs) {
-        await doc.ref.update({
+        const session = doc.data() || {};
+        closeBatch.update(doc.ref, {
             status: 'closed',
             closedAt: FieldValue.serverTimestamp(),
+            lastActivityAt: FieldValue.serverTimestamp(),
+            closedBy: actor,
+            closeReason: 'token_rotated',
+        });
+        await resolveQrSessionRequestsInBatch(closeBatch, doc.id, actor, 'token_rotated');
+        closeBatch.update(db.collection('Branch').doc(branchId), {
+            [`Tables.${tableId}.qrSessionActive`]: false,
+            [`Tables.${tableId}.qrSessionId`]: FieldValue.delete(),
+            ...(session.orderIds && session.orderIds.length
+                ? { [`Tables.${tableId}.status`]: 'dirty', [`Tables.${tableId}.dirtyAt`]: FieldValue.serverTimestamp() }
+                : {}),
         });
     }
+    if (!activeSessions.empty) await closeBatch.commit();
 
     logger.log(`[QR] Rotated token for table ${tableId}, deactivated ${existing.size} tokens, closed ${activeSessions.size} sessions`);
 
@@ -7992,7 +8605,7 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
         rotationKey,
         isActive: true,
         generatedAt: FieldValue.serverTimestamp(),
-        generatedBy: request.auth.token.email || request.auth.uid,
+        generatedBy: actor,
     };
 
     const tokenRef = await db.collection('qr_tokens').add(tokenData);
@@ -8031,6 +8644,7 @@ exports.qrSessionTimeoutCheck = onSchedule(
         for (const doc of staleSessions.docs) {
             const session = doc.data();
             const sessionBranchId = primaryBranchId(session);
+            const tableId = cleanQrText(session.tableId, 120);
             if (!sessionBranchId) {
                 continue;
             }
@@ -8039,14 +8653,19 @@ exports.qrSessionTimeoutCheck = onSchedule(
                 batch.update(doc.ref, {
                     status: 'closed',
                     closedAt: FieldValue.serverTimestamp(),
+                    closeReason: 'timeout_no_orders',
+                    lastActivityAt: FieldValue.serverTimestamp(),
                 });
 
                 // Reset table QR flags
-                const branchRef = db.collection('Branch').doc(sessionBranchId);
-                batch.update(branchRef, {
-                    [`Tables.${session.tableId}.qrSessionActive`]: false,
-                    [`Tables.${session.tableId}.qrSessionId`]: FieldValue.delete(),
-                });
+                if (tableId) {
+                    const branchRef = db.collection('Branch').doc(sessionBranchId);
+                    batch.update(branchRef, {
+                        [`Tables.${tableId}.qrSessionActive`]: false,
+                        [`Tables.${tableId}.qrSessionId`]: FieldValue.delete(),
+                    });
+                }
+                await resolveQrSessionRequestsInBatch(batch, doc.id, 'system', 'session_timeout');
                 count++;
             }
         }

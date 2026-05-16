@@ -338,6 +338,71 @@ class BulkOrderService {
     }
   }
 
+  Future<void> _assertImmediateReservationsAvailableInTransaction({
+    required Transaction txn,
+    required String branchId,
+    required DocumentSnapshot<Map<String, dynamic>> branchSnap,
+    required Map<String, double> requested,
+    List<BulkIngredientReservation> oldReservations = const [],
+  }) async {
+    if (requested.isEmpty) return;
+    final rawReserved = branchSnap.data()?['bulkIngredientReservations'];
+    final reservedMap = rawReserved is Map
+        ? rawReserved
+            .cast<String, dynamic>()
+            .map((key, value) => MapEntry(key, _safeDouble(value)))
+        : <String, double>{};
+    final oldImmediate = <String, double>{};
+    for (final reservation in oldReservations.where((r) => !r.isDeferred)) {
+      oldImmediate.update(
+        reservation.ingredientId,
+        (value) => value + reservation.totalQty,
+        ifAbsent: () => reservation.totalQty,
+      );
+    }
+
+    final shortages = <String>[];
+    for (final entry in requested.entries) {
+      final ingRef = _db.collection(_ingredientsCollection).doc(entry.key);
+      final ingSnap = await txn.get(ingRef);
+      final ingData = ingSnap.data() ?? <String, dynamic>{};
+      final branchStocks = ingData['branchStocks'];
+      final stock = branchStocks is Map
+          ? _safeDouble(branchStocks[branchId])
+          : _safeDouble(
+              ingData['currentStock'] ??
+                  ingData['stock'] ??
+                  ingData['quantity'] ??
+                  ingData['currentQuantity'],
+            );
+      final alreadyReserved =
+          (reservedMap[entry.key] ?? 0) - (oldImmediate[entry.key] ?? 0);
+      final available = stock - (alreadyReserved < 0 ? 0 : alreadyReserved);
+      if (entry.value > available + 0.0001) {
+        final name = (ingData['name'] ?? entry.key).toString();
+        final unit = (ingData['unit'] ?? '').toString();
+        shortages.add(
+          '$name needs ${entry.value.toStringAsFixed(2)} $unit, available ${available.clamp(0.0, double.infinity).toStringAsFixed(2)} $unit',
+        );
+      }
+    }
+
+    if (shortages.isNotEmpty) {
+      throw StateError(
+        'Insufficient stock for bulk reservation: ${shortages.join('; ')}',
+      );
+    }
+  }
+
+  String _reservationFingerprint(List<BulkIngredientReservation> reservations) {
+    final parts = reservations
+        .map((reservation) =>
+            '${reservation.ingredientId}:${reservation.totalQty.toStringAsFixed(4)}:${reservation.isDeferred}')
+        .toList()
+      ..sort();
+    return parts.join('|');
+  }
+
   // ── Create Bulk Order (Draft) ────────────────────────────────────────────────
 
   Future<String> createBulkOrder({
@@ -469,6 +534,13 @@ class BulkOrderService {
       if (order.isCancelled) {
         throw StateError('Cancelled bulk orders cannot be confirmed.');
       }
+      final branchSnap = await txn.get(branchRef);
+      await _assertImmediateReservationsAvailableInTransaction(
+        txn: txn,
+        branchId: branchId,
+        branchSnap: branchSnap,
+        requested: flatMap,
+      );
 
       // Update order: status = confirmed, attach ingredient reservations + procurement
       txn.update(orderRef, {
@@ -726,9 +798,6 @@ class BulkOrderService {
       );
     }
 
-    // Only old IMMEDIATE reservations need to be released from branch
-    final oldImmediate = oldReservations.where((r) => !r.isDeferred).toList();
-
     // Atomically: release old immediate reservations + apply new immediate ones
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
@@ -746,6 +815,19 @@ class BulkOrderService {
 
       if (isConfirmed) {
         final branchSnap = await txn.get(branchRef);
+        if (_reservationFingerprint(liveOrder.ingredientReservations) !=
+            _reservationFingerprint(oldReservations)) {
+          throw StateError(
+            'This bulk order changed on another device. Refresh and try again.',
+          );
+        }
+        await _assertImmediateReservationsAvailableInTransaction(
+          txn: txn,
+          branchId: branchId,
+          branchSnap: branchSnap,
+          requested: newFlatMap,
+          oldReservations: liveOrder.ingredientReservations,
+        );
         final branchData = branchSnap.data() ?? {};
         final rawRes = branchData['bulkIngredientReservations'];
         final currentRes = (rawRes is Map)
@@ -754,8 +836,9 @@ class BulkOrderService {
                 .map((k, v) => MapEntry(k, _safeDouble(v)))
             : <String, double>{};
 
-        // Decrement old immediate reservations first (clamped to 0)
-        for (final res in oldImmediate) {
+        // Decrement live old immediate reservations first (clamped to 0).
+        for (final res
+            in liveOrder.ingredientReservations.where((r) => !r.isDeferred)) {
           if (res.totalQty <= 0) continue;
           final current = currentRes[res.ingredientId] ?? 0.0;
           reservationUpdates['bulkIngredientReservations.${res.ingredientId}'] =

@@ -15,6 +15,8 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../Widgets/PrintingService.dart';
 import '../core/ConnectionUtils.dart';
@@ -107,10 +109,13 @@ class _PosScreenState extends State<PosScreen> {
     super.didChangeDependencies();
     final branchFilter = Provider.of<BranchFilterService>(context);
     final userScope = Provider.of<UserScopeService>(context);
+    final featureService = Provider.of<AppFeatureService>(context);
+    final cashRegisterEnabled = userScope.isDevAdmin ||
+        featureService.isSubFeatureEnabled('pos', 'cash_register');
     final globalBranchId = _resolveActiveBranchId(userScope, branchFilter);
     final isSingleBranch = globalBranchId != null;
 
-    if (isSingleBranch) {
+    if (isSingleBranch && cashRegisterEnabled) {
       // Sync PosService active branch without a postFrameCallback
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -160,7 +165,8 @@ class _PosScreenState extends State<PosScreen> {
         // Auto-show open register dialog when no session and user hasn't dismissed
         if (session == null &&
             !_isRegisterDialogOpen &&
-            !_optedOutRegisterOpen) {
+            !_optedOutRegisterOpen &&
+            _isPosSubFeatureEnabled('cash_register')) {
           final userScope = context.read<UserScopeService>();
           if (userScope.branchIds.length == 1) {
             _showOpenRegisterDialog(context);
@@ -194,6 +200,58 @@ class _PosScreenState extends State<PosScreen> {
     return selected;
   }
 
+  bool _isPosSubFeatureEnabled(String subFeature) {
+    final userScope = context.read<UserScopeService>();
+    return FeatureAccessMatrix.isPosSubFeatureAllowed(
+      context.read<AppFeatureService>(),
+      subFeature,
+      isDevAdmin: userScope.isDevAdmin,
+    );
+  }
+
+  Widget _featureDisabledView(String title, String message) {
+    final colors = context.appColors;
+    return Container(
+      key: ValueKey('feature-disabled-$title'),
+      color: colors.pageBackground,
+      child: Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 520),
+          padding: const EdgeInsets.all(32),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 20, y: 10),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.visibility_off_outlined,
+                  size: 46, color: colors.textMuted),
+              const SizedBox(height: 18),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: colors.textSecondary, height: 1.35),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _cancelRegisterSubscription() {
     _registerSubscription?.cancel();
     _registerSubscription = null;
@@ -211,6 +269,7 @@ class _PosScreenState extends State<PosScreen> {
         context.watch<BranchFilterService>().selectedBranchId;
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final featureService = context.watch<AppFeatureService>();
     final colors = context.appColors;
 
     final watcherBranchId = selectedBranchId != null &&
@@ -233,7 +292,10 @@ class _PosScreenState extends State<PosScreen> {
                 duration: const Duration(milliseconds: 300),
                 switchInCurve: Curves.easeInOut,
                 switchOutCurve: Curves.easeInOut,
-                child: _buildCurrentView(context, activeBranchId),
+                child: KeyedSubtree(
+                  key: ValueKey('${_viewMode.name}-${featureService.revision}'),
+                  child: _buildCurrentView(context, activeBranchId),
+                ),
               ),
             ),
           ),
@@ -245,6 +307,10 @@ class _PosScreenState extends State<PosScreen> {
   void _scheduleKitchenCancellationWatcher(String? activeBranchId) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (!_isPosSubFeatureEnabled('kitchen_display')) {
+        _configureKitchenCancellationWatcher(null);
+        return;
+      }
       _configureKitchenCancellationWatcher(activeBranchId);
     });
   }
@@ -381,11 +447,23 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildCurrentView(BuildContext context, String activeBranchId) {
     switch (_viewMode) {
       case PosViewMode.delivery:
+        if (!_isPosSubFeatureEnabled('delivery_orders')) {
+          return _featureDisabledView(
+            'Delivery Orders Disabled',
+            'The delivery order board is disabled for this installation.',
+          );
+        }
         return DeliveryOrdersPanel(
           key: const ValueKey('delivery'),
           onSwitchToPos: () => setState(() => _viewMode = PosViewMode.pos),
         );
       case PosViewMode.dineIn:
+        if (!_isPosSubFeatureEnabled('floor_management')) {
+          return _featureDisabledView(
+            'Floor Management Disabled',
+            'Dine-in floor management is disabled for this installation.',
+          );
+        }
         return DineInFloorPlanPanel(
           key: const ValueKey('dineIn'),
           onSwitchToPos: () {
@@ -393,9 +471,19 @@ class _PosScreenState extends State<PosScreen> {
           },
         );
       case PosViewMode.reservation:
+        if (!_isPosSubFeatureEnabled('table_reservations')) {
+          return _featureDisabledView(
+            'Table Reservations Disabled',
+            'Reservation management is disabled for this installation.',
+          );
+        }
         return TableReservationPanel(
           key: const ValueKey('reservation'),
-          onClose: () => setState(() => _viewMode = PosViewMode.dineIn),
+          onClose: () => setState(() {
+            _viewMode = _isPosSubFeatureEnabled('floor_management')
+                ? PosViewMode.dineIn
+                : PosViewMode.pos;
+          }),
           onSeatReservation: (tableId, tableName, partySize) {
             setState(() => _viewMode = PosViewMode.pos);
             final pos = context.read<PosService>();
@@ -558,6 +646,10 @@ class _PosScreenState extends State<PosScreen> {
     // ① No specific branch selected — must pick one first
     if (effectiveBranchId == null) {
       return _buildBranchSelectionRequired();
+    }
+
+    if (!_isPosSubFeatureEnabled('cash_register')) {
+      return builder(effectiveBranchId);
     }
 
     // ② Register check in progress — show spinner (prevents POS flash)
@@ -894,7 +986,9 @@ class _PosScreenState extends State<PosScreen> {
 
           const Spacer(),
           // ── Table Reservation Button (Dine In mode) ──
-          if (_viewMode == PosViewMode.dineIn && isSpecificBranchSelected) ...[
+          if (_viewMode == PosViewMode.dineIn &&
+              isSpecificBranchSelected &&
+              _isPosSubFeatureEnabled('table_reservations')) ...[
             const SizedBox(width: 12),
             ElevatedButton.icon(
               onPressed: () {
@@ -935,7 +1029,9 @@ class _PosScreenState extends State<PosScreen> {
             ),
           ],
           // ── Register Button ──
-          if (_viewMode == PosViewMode.pos && isSpecificBranchSelected) ...[
+          if (_viewMode == PosViewMode.pos &&
+              isSpecificBranchSelected &&
+              _isPosSubFeatureEnabled('cash_register')) ...[
             const SizedBox(width: 12),
             _buildRegisterButton(context),
           ],
@@ -1004,6 +1100,11 @@ class _PosScreenState extends State<PosScreen> {
   Future<void> _showOpenRegisterDialog(BuildContext context) async {
     if (_isRegisterDialogOpen) return;
     if (!mounted) return;
+    if (!_isPosSubFeatureEnabled('cash_register')) {
+      _showPosMessage(
+          'Cash register management is disabled for this installation.');
+      return;
+    }
     _isRegisterDialogOpen = true;
 
     try {
@@ -1068,6 +1169,11 @@ class _PosScreenState extends State<PosScreen> {
   Future<void> _showCloseRegisterDialog(BuildContext context) async {
     if (_currentRegisterSession == null) return;
     if (_isRegisterDialogOpen) return;
+    if (!_isPosSubFeatureEnabled('cash_register')) {
+      _showPosMessage(
+          'Cash register management is disabled for this installation.');
+      return;
+    }
 
     // ✅ NEW: Prevent closing register from "All Branches" view
     final branchFilter =
@@ -1179,6 +1285,18 @@ class _PosScreenState extends State<PosScreen> {
   // ── Animated POS / Delivery / Dine In / Reservations Toggle ─────────────────
   Widget _buildViewToggle() {
     final colors = context.appColors;
+    final showDelivery = _isPosSubFeatureEnabled('delivery_orders');
+    final showFloor = _isPosSubFeatureEnabled('floor_management');
+    final showReservations = _isPosSubFeatureEnabled('table_reservations');
+
+    if ((_viewMode == PosViewMode.delivery && !showDelivery) ||
+        (_viewMode == PosViewMode.dineIn && !showFloor) ||
+        (_viewMode == PosViewMode.reservation && !showReservations)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _viewMode = PosViewMode.pos);
+      });
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: colors.surfaceSubtle,
@@ -1195,27 +1313,30 @@ class _PosScreenState extends State<PosScreen> {
             color: colors.primary,
             onTap: () => setState(() => _viewMode = PosViewMode.pos),
           ),
-          _buildToggleButton(
-            label: 'Orders',
-            icon: Icons.receipt_long,
-            isSelected: _viewMode == PosViewMode.delivery,
-            color: const Color(0xFFFF6F00),
-            onTap: () => setState(() => _viewMode = PosViewMode.delivery),
-          ),
-          _buildToggleButton(
-            label: 'Floor',
-            icon: Icons.table_bar,
-            isSelected: _viewMode == PosViewMode.dineIn,
-            color: Colors.teal,
-            onTap: () => setState(() => _viewMode = PosViewMode.dineIn),
-          ),
-          _buildToggleButton(
-            label: 'Reservations',
-            icon: Icons.event_available_rounded,
-            isSelected: _viewMode == PosViewMode.reservation,
-            color: const Color(0xFFAB47BC),
-            onTap: () => setState(() => _viewMode = PosViewMode.reservation),
-          ),
+          if (showDelivery)
+            _buildToggleButton(
+              label: 'Orders',
+              icon: Icons.receipt_long,
+              isSelected: _viewMode == PosViewMode.delivery,
+              color: const Color(0xFFFF6F00),
+              onTap: () => setState(() => _viewMode = PosViewMode.delivery),
+            ),
+          if (showFloor)
+            _buildToggleButton(
+              label: 'Floor',
+              icon: Icons.table_bar,
+              isSelected: _viewMode == PosViewMode.dineIn,
+              color: Colors.teal,
+              onTap: () => setState(() => _viewMode = PosViewMode.dineIn),
+            ),
+          if (showReservations)
+            _buildToggleButton(
+              label: 'Reservations',
+              icon: Icons.event_available_rounded,
+              isSelected: _viewMode == PosViewMode.reservation,
+              color: const Color(0xFFAB47BC),
+              onTap: () => setState(() => _viewMode = PosViewMode.reservation),
+            ),
         ],
       ),
     );
@@ -1756,7 +1877,8 @@ class _PosScreenState extends State<PosScreen> {
                   chinColor: chinColor,
                   onLongPress: (isAvailable &&
                           !isMarkedOutOfStock &&
-                          !ingredientUnavailable)
+                          !ingredientUnavailable &&
+                          _isPosSubFeatureEnabled('bulk_orders'))
                       ? () async {
                           if (_isProductTapping) return;
                           setState(() => _isProductTapping = true);
@@ -2188,7 +2310,8 @@ class _PosScreenState extends State<PosScreen> {
   // ── Actions ─────────────────────────────────────────────────
   Future<void> _submitOrder(BuildContext context, String activeBranchId) async {
     // ── REGISTER GUARD: Block orders when register is closed ──
-    if (_currentRegisterSession == null) {
+    if (_isPosSubFeatureEnabled('cash_register') &&
+        _currentRegisterSession == null) {
       if (mounted) {
         _showMenuItemBlockedDialog(
           context,
@@ -2266,7 +2389,8 @@ class _PosScreenState extends State<PosScreen> {
   Future<void> _openPaymentDialog(
       BuildContext context, String activeBranchId) async {
     // ── REGISTER GUARD: Block payment when register is closed ──
-    if (_currentRegisterSession == null) {
+    if (_isPosSubFeatureEnabled('cash_register') &&
+        _currentRegisterSession == null) {
       if (mounted) {
         _showMenuItemBlockedDialog(
           context,

@@ -333,7 +333,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // ── Header (Hidden on Desktop because MainScreen has its own AppBar) ──
-          if (!ResponsiveHelper.isDesktop(context))
+          if (!ResponsiveHelper.isLargeWorkspace(context))
             _buildHeader(context, primaryColor, userScope, isDark),
 
           // ── Pending Alert Banner ─────────────────────────────────────────
@@ -3768,7 +3768,16 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
             StreamBuilder<QuerySnapshot>(
               stream: _activeStaffStream,
               builder: (ctx, snap) {
-                final staffList = snap.data?.docs ?? [];
+                final staffList = (snap.data?.docs ?? []).where((doc) {
+                  final data = doc.data();
+                  if (data is! Map<String, dynamic>) return false;
+                  final role = (data['role'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase()
+                      .replaceAll(RegExp(r'[\s\-]+'), '_');
+                  return role != 'dev_admin' && role != 'devadmin';
+                }).toList();
                 if (staffList.isEmpty) {
                   return TextField(
                     controller: _nameCtrl,

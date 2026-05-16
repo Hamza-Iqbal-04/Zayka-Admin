@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'AppErrorDialog.dart';
+import '../main.dart';
 import '../services/core/app_notification_service.dart';
+import '../services/core/app_feature_service.dart';
+import '../services/core/feature_access_matrix.dart';
 import '../theme/app_theme_tokens.dart';
 
 class AppNotificationBell extends StatelessWidget {
@@ -235,9 +238,24 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                       padding: const EdgeInsets.all(14),
                       itemBuilder: (context, index) {
                         final item = visible[index];
+                        final userScope = context.watch<UserScopeService>();
+                        final featureService =
+                            context.watch<AppFeatureService>();
+                        final requirement =
+                            FeatureAccessMatrix.requirementForRouteKey(
+                          item.routeKey,
+                        );
+                        final canOpen = item.routeKey.isNotEmpty &&
+                            requirement.allows(
+                              featureService,
+                              isDevAdmin: userScope.isDevAdmin,
+                            );
                         return _NotificationTile(
                           item: item,
                           isBusy: _busyIds.contains(item.id),
+                          canOpen: canOpen,
+                          disabledOpenLabel:
+                              '${requirement.label} is disabled for this tier',
                           onOpen: () => _runItemAction(item.id, () async {
                             await service.markRead(item.id);
                             widget.onNavigate(item.routeKey, item.entityId);
@@ -331,6 +349,8 @@ class _FilterChip extends StatelessWidget {
 class _NotificationTile extends StatelessWidget {
   final AppNotificationItem item;
   final bool isBusy;
+  final bool canOpen;
+  final String disabledOpenLabel;
   final Future<void> Function() onOpen;
   final Future<void> Function() onRead;
   final Future<void> Function() onDismiss;
@@ -338,6 +358,8 @@ class _NotificationTile extends StatelessWidget {
   const _NotificationTile({
     required this.item,
     required this.isBusy,
+    required this.canOpen,
+    required this.disabledOpenLabel,
     required this.onOpen,
     required this.onRead,
     required this.onDismiss,
@@ -434,14 +456,21 @@ class _NotificationTile extends StatelessWidget {
                       ),
                     if (item.routeKey.isNotEmpty)
                       TextButton.icon(
-                        onPressed: isBusy ? null : onOpen,
-                        icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                        label: const Text('Open'),
+                        onPressed: isBusy || !canOpen ? null : onOpen,
+                        icon: Icon(
+                          canOpen
+                              ? Icons.open_in_new_rounded
+                              : Icons.block_rounded,
+                          size: 15,
+                        ),
+                        label: Text(canOpen ? 'Open' : 'Disabled'),
                         style: TextButton.styleFrom(
                           visualDensity: VisualDensity.compact,
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                         ),
                       ),
+                    if (item.routeKey.isNotEmpty && !canOpen)
+                      _MetaPill(label: disabledOpenLabel),
                     if (!item.isReadBy(
                         context.read<AppNotificationService>().currentUserKey))
                       TextButton(

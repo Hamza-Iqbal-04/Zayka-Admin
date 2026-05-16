@@ -3310,6 +3310,7 @@ class PosService extends ChangeNotifier {
 
     int paidOrdersCompleted = 0;
     int unpaidOrdersCancelled = 0;
+    final inventoryRestoreTargets = <String, List<String>>{};
     final batch = FirebaseFirestore.instance.batch();
 
     for (final doc in candidates) {
@@ -3361,6 +3362,16 @@ class PosService extends ChangeNotifier {
         });
         paidOrdersCompleted++;
       } else {
+        if (data['inventoryDeducted'] == true &&
+            data['inventoryRestored'] != true) {
+          final restoreBranchIds = _branchIdsFromData(data);
+          inventoryRestoreTargets[doc.id] =
+              restoreBranchIds.isNotEmpty ? restoreBranchIds : [cleanBranchId];
+          updates.addAll({
+            'inventoryRestorePending': true,
+            'inventoryRestorePendingReason': 'table_force_clear',
+          });
+        }
         updates.addAll({
           'status': AppConstants.statusCancelled,
           'orderStatus': PosOrderLifecycle.stageCancelled,
@@ -3427,6 +3438,32 @@ class PosService extends ChangeNotifier {
     }
 
     await batch.commit().timeout(_firestoreWriteTimeout);
+
+    for (final entry in inventoryRestoreTargets.entries) {
+      await InventoryService().restoreForOrder(
+        orderId: entry.key,
+        branchIds: entry.value,
+        recordedBy: actor,
+      );
+      try {
+        final restoredSnap = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(entry.key)
+            .get()
+            .timeout(_firestoreWriteTimeout);
+        if (restoredSnap.data()?['inventoryRestored'] == true) {
+          await restoredSnap.reference.update({
+            'inventoryRestorePending': FieldValue.delete(),
+            'inventoryRestorePendingReason': FieldValue.delete(),
+            'inventoryRestoredFromForceClearAt': FieldValue.serverTimestamp(),
+          }).timeout(_firestoreWriteTimeout);
+        }
+      } catch (e) {
+        debugPrint(
+          '⚠️ POS: Could not verify force-clear inventory restoration for ${entry.key}: $e',
+        );
+      }
+    }
 
     if (_selectedTableId == cleanTableId) {
       _clearSelectedTableOccupancyIfCurrent(cleanTableId);

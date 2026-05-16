@@ -39,7 +39,7 @@ class _RidersScreenState extends State<RidersScreen> {
     final userScope = context.watch<UserScopeService>();
 
     // ✅ RESPONSIVE SWITCH
-    if (ResponsiveHelper.isDesktop(context)) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const RidersScreenLarge();
     }
 

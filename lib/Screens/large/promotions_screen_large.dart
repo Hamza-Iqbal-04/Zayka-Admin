@@ -13,6 +13,9 @@ import '../promotions/CouponsScreen.dart'; // For CouponAddEditScreen
 import '../../constants.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
   const PromotionsScreenLarge({super.key});
@@ -259,15 +262,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         !_lastKPIBranchIds!.every((id) => filterBranchIds.contains(id));
 
     if (branchIdsChanged) {
-      Query orderQuery = FirebaseFirestore.instance
+      final orderQuery = FirebaseFirestore.instance
           .collection(AppConstants.collectionOrders)
           .orderBy('timestamp', descending: true)
           .limit(500);
-      if (filterBranchIds.isNotEmpty) {
-        orderQuery =
-            orderQuery.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-      _orderKPIStream = orderQuery.snapshots();
+      _orderKPIStream = BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: orderQuery,
+        branchIds: filterBranchIds,
+        isSuperAdmin: filterBranchIds.isEmpty,
+        sort: _sortDocsByTimestampDesc,
+        operation: 'PromotionsScreenLarge.orderKPIStream',
+      );
       _comboKPIStream = FirebaseFirestore.instance
           .collection('combos')
           .where('isActive', isEqualTo: true)
@@ -314,6 +319,21 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
   }
 
+  int _sortDocsByTimestampDesc(
+    QueryDocumentSnapshot<Map<String, dynamic>> a,
+    QueryDocumentSnapshot<Map<String, dynamic>> b,
+  ) {
+    int timestampMs(dynamic value) {
+      if (value is Timestamp) return value.millisecondsSinceEpoch;
+      if (value is DateTime) return value.millisecondsSinceEpoch;
+      if (value is num) return value.toInt();
+      return 0;
+    }
+
+    return timestampMs(b.data()['timestamp'])
+        .compareTo(timestampMs(a.data()['timestamp']));
+  }
+
   String _normalizePromotionCategory(String? category) {
     switch ((category ?? _selectedCategory).trim().toLowerCase()) {
       case 'combo':
@@ -332,6 +352,52 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       default:
         return _selectedCategory;
     }
+  }
+
+  FeatureAccessRequirement _requirementForCategory(String category) {
+    switch (_normalizePromotionCategory(category)) {
+      case 'combos':
+        return const FeatureAccessRequirement(
+          label: 'Combo Meals',
+          anyOf: [FeatureKey('promotions', 'combo_meals')],
+        );
+      case 'coupons':
+        return const FeatureAccessRequirement(
+          label: 'Coupons',
+          anyOf: [FeatureKey('promotions', 'coupons')],
+        );
+      case 'sales':
+      default:
+        return const FeatureAccessRequirement(
+          label: 'Promo Sales',
+          anyOf: [FeatureKey('promotions', 'promo_sales')],
+        );
+    }
+  }
+
+  bool _categoryEnabled(String category) {
+    final scope = context.read<UserScopeService>();
+    return _requirementForCategory(category).allows(
+      context.read<AppFeatureService>(),
+      isDevAdmin: scope.isDevAdmin,
+    );
+  }
+
+  bool _guardCategory(String category) {
+    final requirement = _requirementForCategory(category);
+    final scope = context.read<UserScopeService>();
+    if (requirement.allows(
+      context.read<AppFeatureService>(),
+      isDevAdmin: scope.isDevAdmin,
+    )) {
+      return true;
+    }
+    showAppErrorDialog(
+      context,
+      Exception(FeatureAccessMatrix.unavailableMessage(requirement)),
+      title: 'Notice',
+    );
+    return false;
   }
 
   String _createLabelForCategory(String category) {
@@ -363,6 +429,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
   void _launchCreateFlow({String? category}) {
     final targetCategory = _normalizePromotionCategory(category);
+    if (!_guardCategory(targetCategory)) return;
     if (targetCategory != _selectedCategory) {
       setState(() {
         _selectedCategory = targetCategory;
@@ -393,6 +460,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
   void _editPromo(String id, Map<String, dynamic> data) {
     try {
+      if (!_guardCategory(_selectedCategory)) return;
       if (_selectedCategory == 'combos') {
         final combo = ComboModel.fromMap(data, id);
         Navigator.push(
@@ -515,6 +583,19 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       Color innerBoxBg,
       Color glassBorder,
       List<BoxShadow> premiumShadow) {
+    final enabledCategories =
+        ['combos', 'sales', 'coupons'].where(_categoryEnabled).toList();
+    if (enabledCategories.isNotEmpty &&
+        !enabledCategories.contains(_selectedCategory)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _selectedCategory = enabledCategories.first;
+          _selectedPromoId = null;
+          _selectedPromoData = null;
+        });
+      });
+    }
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
@@ -527,8 +608,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       child: Row(
         children: [
           // ✅ Clean Category Pills
-          _buildPillToggle(['combos', 'sales', 'coupons'], _selectedCategory,
+          _buildPillToggle(enabledCategories, _selectedCategory,
               (v) {
+            if (!_guardCategory(v)) return;
             setState(() {
               _selectedCategory = v;
               _selectedPromoId = null; // Clear selection on category change
@@ -1116,16 +1198,23 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     final itemNames = List<String>.from(
                         data['itemNames'] ?? data['targetItemIds'] ?? []);
                     if (itemNames.isNotEmpty) {
-                      final itemsQuery = await FirebaseFirestore.instance
-                          .collection('menuItems')
-                          .where('name', whereIn: itemNames.take(10).toList())
-                          .get();
-
                       final batch = FirebaseFirestore.instance.batch();
-                      for (var itemDoc in itemsQuery.docs) {
-                        batch.update(itemDoc.reference, {
-                          'discountedPrice': FieldValue.delete(),
-                        });
+                      final uniqueNames = itemNames
+                          .map((name) => name.toString().trim())
+                          .where((name) => name.isNotEmpty)
+                          .toSet()
+                          .toList();
+                      for (final chunk
+                          in BranchQuerySnapshotHelper.chunks(uniqueNames)) {
+                        final itemsQuery = await FirebaseFirestore.instance
+                            .collection('menuItems')
+                            .where('name', whereIn: chunk)
+                            .get();
+                        for (var itemDoc in itemsQuery.docs) {
+                          batch.update(itemDoc.reference, {
+                            'discountedPrice': FieldValue.delete(),
+                          });
+                        }
                       }
                       await batch.commit();
                     }

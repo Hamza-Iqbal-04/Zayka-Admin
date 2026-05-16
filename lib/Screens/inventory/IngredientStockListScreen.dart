@@ -14,6 +14,7 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/responsive_helper.dart';
 import '../../Widgets/SafeDropdown.dart';
 
 class IngredientStockListScreen extends StatefulWidget {
@@ -90,7 +91,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isLargeScreen = constraints.maxWidth > 800;
+        final isLargeScreen = ResponsiveHelper.isLargeWorkspace(context);
 
         return StreamBuilder<Map<String, dynamic>>(
           stream: _dataStream,

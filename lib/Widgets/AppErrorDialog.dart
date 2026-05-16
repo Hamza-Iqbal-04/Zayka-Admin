@@ -209,6 +209,14 @@ class AppErrorDialog {
         normalized.contains('connection')) {
       return 'Network issue. Please check the connection and try again.';
     }
+    if ((normalized.contains('minified:') &&
+            normalized.contains('listened by')) ||
+        normalized.contains('exception was thrown by minified')) {
+      return 'This dashboard section could not refresh. Please reload or try again.';
+    }
+    if (normalized.contains('null check operator used on a null value')) {
+      return 'This screen could not refresh safely. Please reload or try again.';
+    }
     if (normalized.contains('already has a completed attendance record')) {
       return 'This staff member already clocked out for this attendance date. To change the time or status, open Attendance and regularize the existing record.';
     }

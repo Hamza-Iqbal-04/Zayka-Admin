@@ -47,6 +47,15 @@ List<Map<String, dynamic>> _payrollMapListFromValue(dynamic value) {
       .toList();
 }
 
+bool _payrollIsDevAdminData(Map<String, dynamic>? data) {
+  final role = (data?['role'] ?? '')
+      .toString()
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s\-]+'), '_');
+  return role == 'dev_admin' || role == 'devadmin';
+}
+
 class HRAnalyticsSnapshot {
   final int staffCount;
   final double totalPayrollCost;
@@ -547,7 +556,10 @@ class PayrollService {
     List<QueryDocumentSnapshot> allStaffDocs = [];
     if (normalizedBranchIds.isEmpty) {
       final snap = await _db.collection('staff').get();
-      allStaffDocs = snap.docs;
+      allStaffDocs = snap.docs
+          .where((doc) =>
+              !_payrollIsDevAdminData(doc.data() as Map<String, dynamic>?))
+          .toList();
     } else {
       for (var i = 0; i < normalizedBranchIds.length; i += 10) {
         final chunk = normalizedBranchIds.sublist(
@@ -558,7 +570,9 @@ class PayrollService {
             .get();
         // Deduplicate by doc ID (staff may belong to multiple branches in different chunks)
         final existing = allStaffDocs.map((d) => d.id).toSet();
-        allStaffDocs.addAll(snap.docs.where((d) => !existing.contains(d.id)));
+        allStaffDocs.addAll(snap.docs.where((d) =>
+            !existing.contains(d.id) &&
+            !_payrollIsDevAdminData(d.data() as Map<String, dynamic>?)));
       }
     }
 
@@ -1530,7 +1544,10 @@ class PayrollService {
           .collection('staff')
           .where('isActive', isEqualTo: true)
           .get();
-      return snap.docs;
+      return snap.docs
+          .where((doc) =>
+              !_payrollIsDevAdminData(doc.data() as Map<String, dynamic>?))
+          .toList();
     }
 
     final docsById = <String, QueryDocumentSnapshot>{};
@@ -1545,7 +1562,9 @@ class PayrollService {
           .where('branchIds', arrayContainsAny: chunk)
           .get();
       for (final doc in snap.docs) {
-        docsById[doc.id] = doc;
+        if (!_payrollIsDevAdminData(doc.data() as Map<String, dynamic>?)) {
+          docsById[doc.id] = doc;
+        }
       }
     }
     return docsById.values.toList();

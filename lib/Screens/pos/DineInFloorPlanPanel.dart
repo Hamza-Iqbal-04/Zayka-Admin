@@ -11,6 +11,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
+import '../../services/pos/pos_order_query_service.dart';
 import '../../services/pos/reservation_model.dart';
 import '../../services/pos/reservation_service.dart';
 import '../../services/qr/qr_token_service.dart';
@@ -292,13 +293,15 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
               // ── Floor Plan Grid ──
               Expanded(
-                child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                child: StreamBuilder<
+                    List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
                   stream:
                       _getActiveTableOrdersStream(context, effectiveBranchIds),
                   builder: (context, ordersSnapshot) {
+                    final ordersStreamHealthy = !ordersSnapshot.hasError;
                     final occupiedTableIds = <String>{};
                     if (ordersSnapshot.hasData) {
-                      for (final doc in ordersSnapshot.data!.docs) {
+                      for (final doc in ordersSnapshot.data!) {
                         final data = doc.data();
                         final tid = data['tableId']?.toString();
                         if (tid != null &&
@@ -345,6 +348,14 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                               stream:
                                   _getTablesStream(context, effectiveBranchIds),
                               builder: (context, AsyncSnapshot snapshot) {
+                                if (ordersSnapshot.hasError) {
+                                  return _buildEmptyState(
+                                    'Could not verify active table orders',
+                                    PosService.displayError(
+                                      ordersSnapshot.error,
+                                    ),
+                                  );
+                                }
                                 if (snapshot.connectionState ==
                                         ConnectionState.waiting &&
                                     !snapshot.hasData) {
@@ -495,6 +506,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                             reservations: reservationsByTable[
                                                     entry.key] ??
                                                 const [],
+                                            orderStreamHealthy:
+                                                ordersStreamHealthy,
                                             isEditMode: _isEditMode,
                                             branchId: currentBranchId,
                                             onSelect: (tableId, tableName) {
@@ -639,21 +652,13 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     }
   }
 
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _getActiveTableOrdersStream(
-      BuildContext context, List<String> branchIds) {
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
+      _getActiveTableOrdersStream(
+          BuildContext context, List<String> branchIds) {
     try {
       if (branchIds.isEmpty) return null;
 
-      return FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .where('branchIds', arrayContainsAny: branchIds)
-          .where('Order_type', isEqualTo: 'dine_in')
-          .where('status', whereIn: [
-        AppConstants.statusPending,
-        AppConstants.statusPreparing,
-        AppConstants.statusPrepared,
-        AppConstants.statusServed,
-      ]).snapshots();
+      return PosOrderQueryService.activeDineInOrdersStream(branchIds);
     } catch (e) {
       return null;
     }
@@ -1328,6 +1333,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final Set<String> occupiedTableIds;
   final List<Map<String, dynamic>> serviceRequests;
   final List<TableReservation> reservations;
+  final bool orderStreamHealthy;
   final bool isEditMode;
   final String branchId;
   final void Function(String tableId, String tableName) onSelect;
@@ -1340,6 +1346,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.occupiedTableIds,
     required this.serviceRequests,
     required this.reservations,
+    required this.orderStreamHealthy,
     required this.isEditMode,
     required this.branchId,
     required this.onSelect,
@@ -1370,7 +1377,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final bool isDirty = tableStatus == 'dirty';
     final bool isQrActive = tableData['qrSessionActive'] == true;
     final bool isStaleOccupied =
-        tableStatus == 'occupied' && !isOccupiedByOrder;
+        orderStreamHealthy && tableStatus == 'occupied' && !isOccupiedByOrder;
     final bool isOccupied =
         (isOccupiedByOrder || isStaleOccupied) && !isReserved && !isDirty;
     final bool isAvailable = !isOccupiedByOrder &&

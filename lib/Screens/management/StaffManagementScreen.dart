@@ -222,9 +222,15 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                 final allStaff = snapshot.data?.docs ?? [];
                 final staffMembers = allStaff.where((doc) {
                   final data = doc.data() as Map<String, dynamic>;
+                  final normalizedRole = (data['role'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase()
+                      .replaceAll(RegExp(r'[\s\-]+'), '_');
+                  if (normalizedRole == 'dev_admin') return false;
                   final name = (data['name'] ?? '').toString().toLowerCase();
                   final email = (doc.id).toLowerCase();
-                  final role = (data['role'] ?? '').toString().toLowerCase();
+                  final role = normalizedRole;
                   // Active/inactive filter
                   final isActive = data['isActive'] ?? true;
                   if (!_showInactive && !isActive) return false;
@@ -453,6 +459,19 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
   void _showEditStaffDialog(
       String staffId, Map<String, dynamic> currentData, bool isSelf) {
+    final role = (currentData['role'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s\-]+'), '_');
+    if (role == 'dev_admin') {
+      showAppErrorDialog(
+        context,
+        Exception('Developer administrator accounts cannot be edited here.'),
+        title: 'Notice',
+      );
+      return;
+    }
     showDialog(
       context: context,
       barrierDismissible: false,

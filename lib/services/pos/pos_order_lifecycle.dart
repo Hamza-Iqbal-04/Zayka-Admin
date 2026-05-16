@@ -86,7 +86,63 @@ class PosOrderLifecycle {
 
   static double outstandingAmount(Map<String, dynamic> data) {
     if (isPaymentCaptured(data)) return 0;
-    return (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+    final explicitBalance = _firstPositive([
+      data['balanceDue'],
+      data['remainingBalance'],
+      data['outstandingAmount'],
+      data['amountDue'],
+    ]);
+    if (explicitBalance > 0) return explicitBalance;
+
+    final total = totalAmountFromData(data);
+    final paid = paidAmountFromData(data);
+    final due = total - paid;
+    return due > 0 ? _roundMoney(due) : 0.0;
+  }
+
+  static double totalAmountFromData(Map<String, dynamic> data) {
+    return _firstPositive([
+      data['totalAmount'],
+      data['grandTotal'],
+      data['netTotal'],
+      data['amount'],
+      data['total'],
+    ]);
+  }
+
+  static double paidAmountFromData(Map<String, dynamic> data) {
+    final explicit = _firstPositive([
+      data['paidAmount'],
+      data['amountPaid'],
+      data['collectedAmount'],
+      data['receivedAmount'],
+    ]);
+    if (explicit > 0) return explicit;
+
+    final history = data['paymentHistory'];
+    if (history is Iterable) {
+      return _roundMoney(
+        history.fold<double>(0, (sum, payment) {
+          if (payment is! Map) return sum;
+          return sum + _money(payment['amount']);
+        }),
+      );
+    }
+    return 0;
+  }
+
+  static List<String> branchIdsFromData(Map<String, dynamic> data) {
+    final raw = data['branchIds'];
+    if (raw is Iterable) {
+      return raw
+          .map((value) => value.toString().trim())
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .toList(growable: false)
+        ..sort();
+    }
+    final legacy = data['branchId']?.toString().trim() ?? '';
+    return legacy.isEmpty ? const <String>[] : <String>[legacy];
   }
 
   static bool shouldFinalizeOnPayment(Map<String, dynamic> data) {
@@ -104,7 +160,7 @@ class PosOrderLifecycle {
         // kitchen processes them — they should complete immediately.
         // Orders in 'preparing' or 'prepared' stay active until served.
         return stage == AppConstants.statusServed ||
-               stage == AppConstants.statusPending;
+            stage == AppConstants.statusPending;
       case AppConstants.orderTypeTakeaway:
       case AppConstants.orderTypePickup:
         return stage == AppConstants.statusPrepared;
@@ -199,6 +255,27 @@ class PosOrderLifecycle {
     final decision = data['kitchenDecisionStatus']?.toString().toLowerCase();
     return decision == kitchenDecisionRejected ||
         data['cancelledFromKitchen'] == true;
+  }
+
+  static double _firstPositive(Iterable<dynamic> values) {
+    for (final value in values) {
+      final parsed = _money(value);
+      if (parsed > 0) return parsed;
+    }
+    return 0;
+  }
+
+  static double _money(dynamic value) {
+    if (value is num) return value.toDouble();
+    final text = value?.toString().replaceAll(',', '').trim() ?? '';
+    final parsed = double.tryParse(text);
+    if (parsed == null || !parsed.isFinite || parsed < 0) return 0;
+    return parsed;
+  }
+
+  static double _roundMoney(double value) {
+    if (!value.isFinite) return 0;
+    return (value * 100).roundToDouble() / 100;
   }
 
   static Map<String, String>? kdsPrimaryAction(

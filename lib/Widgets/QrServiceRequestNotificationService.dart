@@ -7,6 +7,8 @@ import 'package:provider/provider.dart';
 
 import '../Screens/pos/TableOrdersDialog.dart';
 import '../main.dart';
+import '../services/core/app_feature_service.dart';
+import '../services/core/feature_access_matrix.dart';
 import '../services/pos/pos_service.dart';
 import '../services/qr/qr_token_service.dart';
 import 'AppErrorDialog.dart';
@@ -22,22 +24,39 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   final Set<String> _seenRequestIds = {};
 
   UserScopeService? _scopeService;
+  AppFeatureService? _featureService;
   GlobalKey<NavigatorState>? _navigatorKey;
   VoidCallback? _scopeListener;
+  VoidCallback? _featureListener;
   List<String> _lastBranchIds = const [];
+  bool? _lastQrEnabled;
   bool _isDialogOpen = false;
   bool _isProcessingQueue = false;
   int _startedAtMs = DateTime.now().millisecondsSinceEpoch;
 
-  void init(UserScopeService scopeService, GlobalKey<NavigatorState> key) {
+  void init(
+    UserScopeService scopeService,
+    GlobalKey<NavigatorState> key, {
+    AppFeatureService? featureService,
+  }) {
     _navigatorKey = key;
+    final previousFeatureService = _featureService;
     _scopeService = scopeService;
+    _featureService = featureService;
 
     if (_scopeListener != null) {
       scopeService.removeListener(_scopeListener!);
     }
     _scopeListener = () => _onScopeChanged(scopeService);
     scopeService.addListener(_scopeListener!);
+
+    if (_featureListener != null && previousFeatureService != null) {
+      previousFeatureService.removeListener(_featureListener!);
+    }
+    if (featureService != null) {
+      _featureListener = () => _onFeatureChanged(scopeService);
+      featureService.addListener(_featureListener!);
+    }
 
     _startListeners(scopeService);
   }
@@ -56,19 +75,32 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     if (_scopeService != null && _scopeListener != null) {
       _scopeService!.removeListener(_scopeListener!);
     }
+    if (_featureService != null && _featureListener != null) {
+      _featureService!.removeListener(_featureListener!);
+    }
     _scopeService = null;
+    _featureService = null;
     _scopeListener = null;
+    _featureListener = null;
     _queue.clear();
     _seenRequestIds.clear();
     _isDialogOpen = false;
     _isProcessingQueue = false;
     _lastBranchIds = const [];
+    _lastQrEnabled = null;
   }
 
   void _onScopeChanged(UserScopeService scopeService) {
     if (!scopeService.isLoaded) return;
     final nextBranchIds = List<String>.from(scopeService.branchIds)..sort();
     if (_sameBranchIds(_lastBranchIds, nextBranchIds)) return;
+    _startListeners(scopeService);
+  }
+
+  void _onFeatureChanged(UserScopeService scopeService) {
+    if (!scopeService.isLoaded) return;
+    final enabled = _qrOrderingEnabled(scopeService);
+    if (_lastQrEnabled == enabled) return;
     _startListeners(scopeService);
   }
 
@@ -88,6 +120,13 @@ class QrServiceRequestNotificationService with ChangeNotifier {
 
     _startedAtMs = DateTime.now().millisecondsSinceEpoch;
     _lastBranchIds = List<String>.from(scopeService.branchIds)..sort();
+    _lastQrEnabled = _qrOrderingEnabled(scopeService);
+    if (_lastQrEnabled != true) {
+      _queue.clear();
+      _isDialogOpen = false;
+      _isProcessingQueue = false;
+      return;
+    }
 
     try {
       if (_lastBranchIds.isEmpty) {
@@ -125,6 +164,16 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     } catch (e) {
       debugPrint('QR request listener failed to start: $e');
     }
+  }
+
+  bool _qrOrderingEnabled(UserScopeService scopeService) {
+    final features = _featureService;
+    if (features == null) return true;
+    return FeatureAccessMatrix.isPosSubFeatureAllowed(
+      features,
+      'qr_ordering',
+      isDevAdmin: scopeService.isDevAdmin,
+    );
   }
 
   void _handleSnapshot(
@@ -171,6 +220,10 @@ class QrServiceRequestNotificationService with ChangeNotifier {
 
   Future<void> _processQueue(UserScopeService scopeService) async {
     if (_isDialogOpen || _isProcessingQueue || _queue.isEmpty) return;
+    if (!_qrOrderingEnabled(scopeService)) {
+      _queue.clear();
+      return;
+    }
     _isProcessingQueue = true;
     final requestId = _queue.removeFirst();
 

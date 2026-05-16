@@ -191,7 +191,11 @@ class CentralKitchenService {
           subscriptions.add(queries[i].snapshots().listen((snap) {
             latest[i] = snap.docs.map(_docDataWithCanonicalId).toList();
             emit();
-          }, onError: controller.addError));
+          }, onError: (Object error, StackTrace stackTrace) {
+            debugPrint('Central kitchen transfer stream chunk failed: $error');
+            latest[i] = <Map<String, dynamic>>[];
+            emit();
+          }));
         }
       },
       onCancel: () async {
@@ -985,19 +989,7 @@ class CentralKitchenService {
       return;
     }
     final transferRef = _transfersCol.doc(transferId);
-    final transferSnap = await transferRef.get();
-
-    if (!transferSnap.exists) throw Exception('Transfer not found');
-
-    final data = transferSnap.data()!;
-    final status = data['status'] as String? ?? '';
-
-    if (status == AppConstants.transferStatusReceived) {
-      throw Exception('Cannot cancel a received transfer');
-    }
-    if (status == AppConstants.transferStatusCancelled) {
-      throw Exception('Transfer is already cancelled');
-    }
+    var finalStatus = '';
 
     // If in-transit, rollback stock
     await _db.runTransaction((transaction) async {
@@ -1013,6 +1005,7 @@ class CentralKitchenService {
       if (status == AppConstants.transferStatusCancelled) {
         throw Exception('Transfer is already cancelled');
       }
+      finalStatus = status;
 
       final sourceBranchId = data['sourceBranchId'] as String;
       final destBranchId = data['destinationBranchId'] as String;
@@ -1124,7 +1117,7 @@ class CentralKitchenService {
       });
     });
 
-    debugPrint('✅ Transfer $transferId cancelled (was: $status)');
+    debugPrint('✅ Transfer $transferId cancelled (was: $finalStatus)');
   }
 
   // ─── BRANCH REQUESTS ─────────────────────────────────────────────────────

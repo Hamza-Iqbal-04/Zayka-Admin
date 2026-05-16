@@ -13,8 +13,8 @@ import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/OrderUIComponents.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../../../Widgets/RafeeqDeliveryStatusCard.dart';
-import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/aggregators/aggregator_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
 
@@ -27,31 +27,6 @@ bool _isDeliveryOrderPaymentCaptured(Map<String, dynamic> data) {
       status == AppConstants.statusPaid ||
       status == AppConstants.statusCollected;
 }
-
-const List<String> _activeOperationalOrderStatuses = <String>[
-  AppConstants.statusPending,
-  AppConstants.statusPreparing,
-  AppConstants.statusPrepared,
-  AppConstants.statusServed,
-  AppConstants.statusNeedsAssignment,
-  AppConstants.statusRiderAssigned,
-  AppConstants.statusPickedUp,
-  AppConstants.statusPickedUpLegacy,
-  'ready',
-  'placed',
-  'accepted',
-  'waiting_payment',
-  'open',
-];
-
-const List<String> _todaySettledOrderStatuses = <String>[
-  AppConstants.statusPaid,
-  AppConstants.statusCollected,
-  AppConstants.statusDelivered,
-  'completed',
-  'closed',
-  'settled',
-];
 
 const int _staleWarningMinutes = 120;
 const int _staleCriticalMinutes = 24 * 60;
@@ -733,120 +708,17 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   // ── Firestore Stream ───────────────────────────────────────────
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
       _getDeliveryOrdersStream(List<String> branchIds) {
-    final cleanBranchIds = branchIds
-        .map((id) => id.trim())
-        .where((id) => id.isNotEmpty)
-        .toSet()
-        .toList(growable: false);
+    final cleanBranchIds = PosOrderQueryService.normalizeBranchIds(branchIds);
     if (cleanBranchIds.isEmpty) return Stream.value(const []);
 
-    final queries = _buildOrderBoardQueries(cleanBranchIds);
-    if (queries.isEmpty) return Stream.value(const []);
-
-    final controller =
-        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
-    final latestSnapshots = <int, QuerySnapshot<Map<String, dynamic>>>{};
-    final subscriptions =
-        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
-
-    void emitMergedOrders() {
-      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      for (final snapshot in latestSnapshots.values) {
-        for (final doc in snapshot.docs) {
-          byId[doc.id] = doc;
-        }
-      }
-      final orders = byId.values
+    return PosOrderQueryService.deliveryBoardOrdersStream(cleanBranchIds)
+        .map((docs) {
+      final orders = docs
           .where((doc) => _isActiveOrder(doc.data()))
           .toList(growable: true)
         ..sort(_compareOrderDocs);
-      if (!controller.isClosed) controller.add(orders);
-    }
-
-    for (var i = 0; i < queries.length; i++) {
-      subscriptions.add(
-        queries[i].snapshots().listen(
-          (snapshot) {
-            latestSnapshots[i] = snapshot;
-            emitMergedOrders();
-          },
-          onError: (error, stackTrace) {
-            if (!controller.isClosed) controller.addError(error, stackTrace);
-          },
-        ),
-      );
-    }
-
-    controller.onCancel = () async {
-      for (final subscription in subscriptions) {
-        await subscription.cancel();
-      }
-    };
-
-    return controller.stream;
-  }
-
-  List<Query<Map<String, dynamic>>> _buildOrderBoardQueries(
-    List<String> branchIds,
-  ) {
-    final ordersRef = FirebaseFirestore.instance
-        .collection(AppConstants.collectionOrders)
-        .withConverter<Map<String, dynamic>>(
-          fromFirestore: (snapshot, _) => snapshot.data() ?? {},
-          toFirestore: (value, _) => value,
-        );
-    final queries = <Query<Map<String, dynamic>>>[];
-    final branchChunks = <List<String>>[];
-    for (var i = 0; i < branchIds.length; i += 10) {
-      branchChunks.add(
-        branchIds.sublist(
-            i, i + 10 > branchIds.length ? branchIds.length : i + 10),
-      );
-    }
-    final activeStatusChunks =
-        _chunkValues(_activeOperationalOrderStatuses, 10);
-
-    final startOfShift = TimeUtils.getBusinessStartTimestamp();
-    final endOfShift = TimeUtils.getBusinessEndTimestamp();
-
-    for (final chunk in branchChunks) {
-      for (final statusChunk in activeStatusChunks) {
-        final activeBase = _applyBranchFilter(ordersRef, chunk)
-            .where('status', whereIn: statusChunk)
-            .limit(500);
-        queries.add(activeBase);
-      }
-
-      final settledBase = _applyBranchFilter(ordersRef, chunk)
-          .where('status', whereIn: _todaySettledOrderStatuses)
-          .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
-          .where('timestamp', isLessThan: endOfShift)
-          .orderBy('timestamp', descending: true)
-          .limit(500);
-      queries.add(settledBase);
-    }
-
-    return queries;
-  }
-
-  List<List<T>> _chunkValues<T>(List<T> values, int size) {
-    final chunks = <List<T>>[];
-    for (var i = 0; i < values.length; i += size) {
-      chunks.add(
-        values.sublist(i, i + size > values.length ? values.length : i + size),
-      );
-    }
-    return chunks;
-  }
-
-  Query<Map<String, dynamic>> _applyBranchFilter(
-    Query<Map<String, dynamic>> query,
-    List<String> branchIds,
-  ) {
-    if (branchIds.length == 1) {
-      return query.where('branchIds', arrayContains: branchIds.first);
-    }
-    return query.where('branchIds', arrayContainsAny: branchIds);
+      return orders;
+    });
   }
 
   int _compareOrderDocs(

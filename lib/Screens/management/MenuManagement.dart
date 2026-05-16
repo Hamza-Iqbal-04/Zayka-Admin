@@ -53,7 +53,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   @override
   Widget build(BuildContext context) {
     // Responsive Switch
-    if (MediaQuery.of(context).size.width >= 900) {
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const MenuManagementScreenLarge();
     }
 

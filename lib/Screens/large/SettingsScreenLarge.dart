@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/core/global_search_service.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 
 import '../../Widgets/Authorization.dart'; // For AuthService
 import '../../Widgets/AppErrorDialog.dart';
@@ -46,6 +48,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
+    context.watch<AppFeatureService>();
     final authService = context.read<AuthService>();
     final allowedSections = _availableSections(userScope);
     final colors = context.appColors;
@@ -127,21 +130,36 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
 
   List<String> _availableSections(UserScopeService userScope) {
     final sections = <String>[];
+    final features = context.read<AppFeatureService>();
 
-    if (userScope.isSuperAdmin) {
+    bool allowed(String section) =>
+        FeatureAccessMatrix.requirementForSettingsSection(section).allows(
+          features,
+          isDevAdmin: userScope.isDevAdmin,
+        );
+
+    final isAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
+
+    if (isAdmin && allowed('timings')) {
       sections.add('timings');
     }
-    if (userScope.isSuperAdmin ||
-        userScope.role.toLowerCase().contains('branch')) {
+    if ((isAdmin || userScope.role.toLowerCase().contains('branch')) &&
+        allowed('history')) {
       sections.add('history');
     }
-    if (userScope.isSuperAdmin) {
-      sections.addAll(['branches', 'aggregators', 'app_theme']);
+    if (isAdmin && allowed('branches')) {
+      sections.add('branches');
     }
-    if (userScope.can(Permissions.canManageCoupons)) {
+    if (isAdmin && allowed('aggregators')) {
+      sections.add('aggregators');
+    }
+    if (isAdmin && allowed('app_theme')) {
+      sections.add('app_theme');
+    }
+    if (userScope.can(Permissions.canManageCoupons) && allowed('promotions')) {
       sections.add('promotions');
     }
-    if (userScope.isSuperAdmin || userScope.role == 'branch_admin') {
+    if ((isAdmin || userScope.role == 'branch_admin') && allowed('tables')) {
       sections.add('tables');
     }
 
@@ -552,6 +570,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       UserScopeService userScope, AuthService authService) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = context.appColors;
+    final allowedSections = _availableSections(userScope).toSet();
 
     final Color sidebarBg = colors.surface;
     final Color glassBorder = colors.border;
@@ -591,7 +610,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 ),
                 children: [
                   _buildSidebarSectionHeader('Administration', isDark),
-                  if (userScope.isSuperAdmin)
+                  if (allowedSections.contains('timings'))
                     _buildSettingsNavItem(
                       icon: Icons.access_time_rounded,
                       label: 'Timings',
@@ -600,8 +619,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       isDark: isDark,
                       onTap: () => setState(() => _selectedSection = 'timings'),
                     ),
-                  if (userScope.isSuperAdmin ||
-                      userScope.role.toLowerCase().contains('branch'))
+                  if (allowedSections.contains('history'))
                     _buildSettingsNavItem(
                       icon: Icons.history_edu_rounded,
                       label: 'Order History',
@@ -610,7 +628,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       isDark: isDark,
                       onTap: () => setState(() => _selectedSection = 'history'),
                     ),
-                  if (userScope.isSuperAdmin) ...[
+                  if (allowedSections.contains('branches'))
                     _buildSettingsNavItem(
                       icon: Icons.business_outlined,
                       label: 'Branches',
@@ -620,6 +638,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () =>
                           setState(() => _selectedSection = 'branches'),
                     ),
+                  if (allowedSections.contains('aggregators'))
                     _buildSettingsNavItem(
                       icon: Icons.hub_outlined,
                       label: 'Aggregators',
@@ -629,6 +648,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () =>
                           setState(() => _selectedSection = 'aggregators'),
                     ),
+                  if (allowedSections.contains('app_theme'))
                     _buildSettingsNavItem(
                       icon: Icons.color_lens_outlined,
                       label: 'App Theme',
@@ -638,8 +658,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () =>
                           setState(() => _selectedSection = 'app_theme'),
                     ),
-                  ],
-                  if (userScope.can(Permissions.canManageCoupons))
+                  if (allowedSections.contains('promotions'))
                     _buildSettingsNavItem(
                       icon: Icons.local_offer_rounded,
                       label: 'Promotions',
@@ -649,8 +668,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () =>
                           setState(() => _selectedSection = 'promotions'),
                     ),
-                  if (userScope.isSuperAdmin ||
-                      userScope.role == 'branch_admin')
+                  if (allowedSections.contains('tables'))
                     _buildSettingsNavItem(
                       icon: Icons.table_restaurant_rounded,
                       label: 'Tables',

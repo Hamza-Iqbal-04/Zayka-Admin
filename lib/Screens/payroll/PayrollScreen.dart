@@ -89,7 +89,7 @@ class _PayrollScreenState extends State<PayrollScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // ── Header (Hidden on Desktop because MainScreen has its own AppBar) ──
-          if (!ResponsiveHelper.isDesktop(context))
+          if (!ResponsiveHelper.isLargeWorkspace(context))
             _buildHeader(context, primaryColor),
 
           // ── Tab Bar ──────────────────────────────────────────────────────
