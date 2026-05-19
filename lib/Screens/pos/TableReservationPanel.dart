@@ -67,14 +67,24 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     final pos = context.read<PosService>();
     final branchFilter = context.read<BranchFilterService>();
     final userScope = context.read<UserScopeService>();
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final branchId = pos.activeBranchId ??
-        branchFilter.selectedBranchId ??
-        (branchIds.isNotEmpty ? branchIds.first : null);
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
 
-    if (branchId != null &&
-        branchId.isNotEmpty &&
-        branchId != _activeBranchId) {
+    if (branchId == null || branchId.isEmpty) {
+      if (_activeBranchId != null) {
+        setState(() {
+          _activeBranchId = null;
+          _currentStream = null;
+          _availableTables = <String, dynamic>{};
+          _isLoadingTables = false;
+          _selectedTableId = null;
+          _selectedTableName = null;
+        });
+      }
+      return;
+    }
+
+    if (branchId != _activeBranchId) {
       _activeBranchId = branchId;
       _updateStream();
       _loadTables(branchId);

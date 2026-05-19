@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:rxdart/rxdart.dart';
 
 class InventoryBranchQueryHelper {
@@ -58,7 +59,13 @@ class InventoryBranchQueryHelper {
     if (normalized.length == 1) {
       return query.where(field, arrayContains: normalized.first);
     }
-    return query.where(field, arrayContainsAny: normalized.take(10).toList());
+    if (normalized.length > 10) {
+      throw ArgumentError(
+        'applyBranchFilter supports at most 10 branch ids. Use the chunked '
+        'streamBranchDocs/getBranchDocs helpers for larger branch scopes.',
+      );
+    }
+    return query.where(field, arrayContainsAny: normalized);
   }
 
   static Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
@@ -73,19 +80,32 @@ class InventoryBranchQueryHelper {
       return Stream.value(<QueryDocumentSnapshot<Map<String, dynamic>>>[]);
     }
     if (normalized.isEmpty) {
-      return baseQuery.snapshots().map((snap) => snap.docs);
+      return baseQuery.snapshots().map((snap) => snap.docs).onErrorReturnWith(
+        (error, stackTrace) {
+          debugPrint('Inventory branch query failed: $error');
+          return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+        },
+      );
     }
     if (normalized.length <= 10) {
       return applyBranchFilter(baseQuery, normalized, field: field)
           .snapshots()
-          .map((snap) => snap.docs);
+          .map((snap) => snap.docs)
+          .onErrorReturnWith((error, stackTrace) {
+        debugPrint('Inventory branch query failed: $error');
+        return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+      });
     }
 
     final streams = chunks(normalized)
         .map(
           (chunk) => applyBranchFilter(baseQuery, chunk, field: field)
               .snapshots()
-              .map((snap) => snap.docs),
+              .map((snap) => snap.docs)
+              .onErrorReturnWith((error, stackTrace) {
+            debugPrint('Inventory branch query chunk failed: $error');
+            return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+          }),
         )
         .toList();
 
@@ -118,19 +138,34 @@ class InventoryBranchQueryHelper {
       return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
     }
     if (normalized.isEmpty) {
-      final snap = await baseQuery.get();
-      return snap.docs;
+      try {
+        final snap = await baseQuery.get();
+        return snap.docs;
+      } catch (error) {
+        debugPrint('Inventory branch query failed: $error');
+        return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+      }
     }
     if (normalized.length <= 10) {
-      final snap =
-          await applyBranchFilter(baseQuery, normalized, field: field).get();
-      return snap.docs;
+      try {
+        final snap =
+            await applyBranchFilter(baseQuery, normalized, field: field).get();
+        return snap.docs;
+      } catch (error) {
+        debugPrint('Inventory branch query failed: $error');
+        return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+      }
     }
 
     final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
     for (final chunk in chunks(normalized)) {
-      final snap =
-          await applyBranchFilter(baseQuery, chunk, field: field).get();
+      QuerySnapshot<Map<String, dynamic>> snap;
+      try {
+        snap = await applyBranchFilter(baseQuery, chunk, field: field).get();
+      } catch (error) {
+        debugPrint('Inventory branch query chunk failed: $error');
+        continue;
+      }
       for (final doc in snap.docs) {
         final data = doc.data();
         if (branchMatches(

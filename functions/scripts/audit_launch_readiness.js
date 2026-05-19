@@ -85,6 +85,18 @@ function resolveCredential(args) {
 
   if (credentialPath) {
     const absolutePath = path.resolve(credentialPath);
+    if (credentialPath.includes("/absolute/path/") || credentialPath === "/absolute/path/service-account.json") {
+      throw new Error(
+        "Replace /absolute/path/service-account.json with the real downloaded Firebase service account JSON path, " +
+          "or omit --service-account after running `gcloud auth application-default login`."
+      );
+    }
+    if (!fs.existsSync(absolutePath)) {
+      throw new Error(
+        `Service account file not found: ${absolutePath}\n` +
+          "Use the real path to the downloaded Firebase service account JSON file."
+      );
+    }
     const serviceAccount = JSON.parse(fs.readFileSync(absolutePath, "utf8"));
     return {
       credential: admin.credential.cert(serviceAccount),
@@ -134,6 +146,11 @@ function branchIds(data) {
   return legacy ? [legacy] : [];
 }
 
+function isDevAdminStaff(data) {
+  return lower(data && data.role) === "dev_admin" ||
+    lower(data && data.staffType) === "developer";
+}
+
 function toMillis(value) {
   if (!value) return 0;
   if (typeof value === "number") return value;
@@ -169,6 +186,33 @@ function paymentHistoryTotal(history) {
   return money(history.reduce((sum, payment) => sum + money(payment && payment.amount), 0));
 }
 
+function diffGreaterThan(a, b, tolerance = 0.05) {
+  return Math.abs(money(a) - money(b)) > tolerance;
+}
+
+function paymentState(data) {
+  const total = money(data.totalAmount || data.grandTotal || data.amount || data.total);
+  const paid = money(data.paidAmount) || paymentHistoryTotal(data.paymentHistory);
+  const explicitBalance = money(data.balanceDue);
+  const balance = explicitBalance > 0 ? explicitBalance : Math.max(0, money(total - paid));
+  return { total, paid, balance };
+}
+
+function recommendedOrderAction(data) {
+  const status = lower(data.status || data.orderStatus || "");
+  const orderType = lower(data.Order_type || data.orderType || "");
+  const payment = paymentState(data);
+  if (payment.balance > 0.01 && ["served", "waiting_payment", "open"].includes(status)) {
+    return "Collect Payment";
+  }
+  if (payment.balance > 0.01 && (orderType.includes("dine") || stringValue(data.tableId))) {
+    return "Force Clear Table after manager confirms cancellation/payment status";
+  }
+  if (payment.balance > 0.01) return "Cancel Unpaid";
+  if (orderType.includes("delivery") || stringValue(data.riderId)) return "Mark Delivered/Handed";
+  return "Manager Review";
+}
+
 function issue(issues, severity, area, id, message, details = {}) {
   issues.push({
     severity,
@@ -188,7 +232,9 @@ async function getAll(db, collection, limit) {
 
 async function auditBranchIds(issues, docs, collection, severity = "P1") {
   for (const doc of docs) {
-    const ids = branchIds(doc.data());
+    const data = doc.data();
+    if (collection === "staff" && isDevAdminStaff(data)) continue;
+    const ids = branchIds(data);
     if (!ids.length) {
       issue(issues, severity, collection, `${collection}/${doc.id}`, "Missing canonical branchIds.", {
         collection,
@@ -228,6 +274,12 @@ async function auditOrders(issues, docs) {
           ageMinutes,
           branchIds: ids,
           orderType: data.Order_type || data.orderType || "",
+          orderNumber: data.orderNumber || data.orderNo || data.displayOrderNumber || "",
+          tableId: data.tableId || data.tableName || data.tableNumber || "",
+          customerName: data.customerName || (data.customer && data.customer.name) || "",
+          customerPhone: data.customerPhone || data.phone || (data.customer && data.customer.phone) || "",
+          payment: paymentState(data),
+          recommendedAction: recommendedOrderAction(data),
         });
     }
     if (total < 0 || paid < 0 || balance < 0) {
@@ -276,16 +328,33 @@ async function auditExpenses(issues, docs) {
     if (sourceType === "payroll" && paid > 0 && (!Array.isArray(payments) || payments.length === 0)) {
       issue(issues, "P2", "expenses", `expenses/${doc.id}`, "Payroll expense shows paidAmount without payment history.");
     }
+    if (Array.isArray(payments) && money(data.paidAmount) > 0 &&
+        diffGreaterThan(money(data.paidAmount), paymentHistoryTotal(payments))) {
+      issue(issues, "P1", "expenses", `expenses/${doc.id}`,
+        "Expense paidAmount does not match paymentHistory total.", {
+          paidAmount: money(data.paidAmount),
+          paymentHistoryTotal: paymentHistoryTotal(payments),
+        });
+    }
+    if (amount > 0 && diffGreaterThan(balance, Math.max(0, amount - paid))) {
+      issue(issues, "P1", "expenses", `expenses/${doc.id}`,
+        "Expense balanceDue does not match amount minus paidAmount.", {
+          amount,
+          paid,
+          balance,
+          expectedBalanceDue: Math.max(0, money(amount - paid)),
+        });
+    }
   }
 }
 
 async function auditPayroll(issues, payrollDocs, expenseDocs) {
-  const payrollExpenseIds = new Set();
+  const payrollExpensesByRun = new Map();
   for (const expenseDoc of expenseDocs) {
     const data = expenseDoc.data();
     const linked = stringValue(data.linkedPayrollRunId) ||
       stringValue(data.extraFields && data.extraFields.linkedPayrollRunId);
-    if (linked) payrollExpenseIds.add(linked);
+    if (linked) payrollExpensesByRun.set(linked, { id: expenseDoc.id, data });
   }
   for (const doc of payrollDocs) {
     const data = doc.data();
@@ -294,20 +363,32 @@ async function auditPayroll(issues, payrollDocs, expenseDocs) {
     if (!branchIds(data).length) {
       issue(issues, "P1", "payroll", `payroll_runs/${doc.id}`, "Payroll run is missing branchIds.");
     }
-    if (locked && total > 0 && !payrollExpenseIds.has(doc.id)) {
+    const linkedExpense = payrollExpensesByRun.get(doc.id);
+    if (locked && total > 0 && !linkedExpense) {
       issue(issues, "P1", "payroll", `payroll_runs/${doc.id}`, "Locked payroll run has no linked payroll expense/payable.");
+    }
+    if (locked && total > 0 && linkedExpense) {
+      const expenseAmount = money(linkedExpense.data.amount);
+      if (diffGreaterThan(expenseAmount, total)) {
+        issue(issues, "P1", "payroll", `payroll_runs/${doc.id}`,
+          "Linked payroll expense amount does not match locked payroll total.", {
+            linkedExpenseId: linkedExpense.id,
+            payrollTotal: total,
+            expenseAmount,
+          });
+      }
     }
   }
 }
 
 async function auditPurchaseOrders(issues, poDocs, expenseDocs) {
-  const expenseByPo = new Set();
+  const expenseByPo = new Map();
   for (const expenseDoc of expenseDocs) {
     const data = expenseDoc.data();
     const linked = stringValue(data.linkedPurchaseOrderId) ||
       stringValue(data.extraFields && data.extraFields.linkedPurchaseOrderId) ||
       (expenseDoc.id.startsWith("po_") ? expenseDoc.id.slice(3) : "");
-    if (linked) expenseByPo.add(linked);
+    if (linked) expenseByPo.set(linked, { id: expenseDoc.id, data });
   }
 
   for (const doc of poDocs) {
@@ -347,6 +428,31 @@ async function auditPurchaseOrders(issues, poDocs, expenseDocs) {
         "Received purchase order has no linked supplier payable expense.", {
           receivedValue: money(receivedValue),
         });
+    }
+    const linkedExpense = expenseByPo.get(doc.id);
+    if (linkedExpense && receivedValue > 0) {
+      const expenseAmount = money(linkedExpense.data.amount);
+      const paid = money(linkedExpense.data.paidAmount) || paymentHistoryTotal(linkedExpense.data.paymentHistory);
+      const balance = money(linkedExpense.data.balanceDue);
+      const expectedBalance = Math.max(0, money(receivedValue - paid));
+      if (diffGreaterThan(expenseAmount, receivedValue)) {
+        issue(issues, "P1", "procurement", `purchase_orders/${doc.id}`,
+          "Supplier payable amount does not match received PO value.", {
+            linkedExpenseId: linkedExpense.id,
+            receivedValue: money(receivedValue),
+            expenseAmount,
+          });
+      }
+      if (diffGreaterThan(balance, expectedBalance)) {
+        issue(issues, "P1", "procurement", `purchase_orders/${doc.id}`,
+          "Supplier payable balanceDue does not match received value minus payments.", {
+            linkedExpenseId: linkedExpense.id,
+            receivedValue: money(receivedValue),
+            paid,
+            balance,
+            expectedBalanceDue: expectedBalance,
+          });
+      }
     }
   }
 }
@@ -453,6 +559,9 @@ async function main() {
   console.log("Project:", projectId);
   console.log("Credential:", credential.source);
   console.log("Mode: READ ONLY");
+  if (parseBoolFlag("dry-run")) {
+    console.log("Dry run: no writes are possible in this audit script.");
+  }
   if (limit > 0) console.log("Per-collection limit:", limit);
 
   const [
@@ -516,6 +625,47 @@ async function main() {
     }
   }
 
+  const staleOrders = issues.filter((item) =>
+    item.area === "orders" && item.message.includes("stale"));
+  if (staleOrders.length) {
+    console.log("\nStale order manager review:");
+    console.table(staleOrders.slice(0, 50).map((item) => ({
+      id: item.id,
+      status: item.status,
+      ageMinutes: item.ageMinutes,
+      orderType: item.orderType,
+      table: item.tableId,
+      customer: item.customerName,
+      phone: item.customerPhone,
+      total: item.payment && item.payment.total,
+      paid: item.payment && item.payment.paid,
+      balance: item.payment && item.payment.balance,
+      recommendedAction: item.recommendedAction,
+    })));
+  }
+
+  const cleanupNotifications = issues.filter((item) => item.area === "notifications" &&
+    item.message.includes("system/debug"));
+  if (cleanupNotifications.length) {
+    console.log("\nLegacy system/debug notifications eligible for cleanup preview:");
+    console.table(cleanupNotifications.slice(0, 50).map((item) => ({
+      id: item.id,
+      type: item.type,
+      category: item.category,
+      status: item.status,
+    })));
+  }
+
+  const missingStaffBranches = issues.filter((item) =>
+    item.area === "staff" && item.message.includes("branchIds"));
+  if (missingStaffBranches.length) {
+    console.log("\nStaff documents missing branchIds:");
+    console.table(missingStaffBranches.slice(0, 50).map((item) => ({
+      id: item.id,
+      action: "Review user; assign branchIds if operational staff, or confirm global/dev account.",
+    })));
+  }
+
   if (json) {
     console.log(JSON.stringify({ projectId, generatedAt: new Date().toISOString(), issues }, null, 2));
   }
@@ -526,6 +676,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(`Error: ${error && error.message ? error.message : String(error)}`);
   process.exit(1);
 });

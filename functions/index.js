@@ -2,8 +2,10 @@ const { onDocumentUpdated, onDocumentCreated, onDocumentWritten } = require("fir
 const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler"); // <--- V2 Scheduler
 const { setGlobalOptions } = require("firebase-functions/v2"); // <--- Import Global Options
-const { getFirestore, FieldValue, GeoPoint } = require("firebase-admin/firestore");
+const { defineSecret } = require("firebase-functions/params");
+const { getFirestore, FieldValue, GeoPoint, Timestamp } = require("firebase-admin/firestore");
 const { CloudTasksClient } = require("@google-cloud/tasks");
+const { OAuth2Client } = require("google-auth-library");
 const { logger } = require("firebase-functions");
 const admin = require("firebase-admin");
 const { DateTime } = require("luxon"); // <--- Timezone handling
@@ -52,6 +54,13 @@ const WHATSAPP_TEMPLATE_MEDIA_HEADER = (process.env.WHATSAPP_TEMPLATE_MEDIA_HEAD
 const WHATSAPP_TEMPLATE_LANGUAGE = process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en_US";
 const TWILIO_ENABLE_MMS = (process.env.TWILIO_ENABLE_MMS || "false").toLowerCase() === "true";
 const SENDGRID_FROM_NAME = process.env.SENDGRID_FROM_NAME || "Zayka";
+const MYFATOORAH_API_KEY_SECRET = defineSecret("MYFATOORAH_API_KEY");
+const MYFATOORAH_BASE_URL_SECRET = defineSecret("MYFATOORAH_BASE_URL");
+const MYFATOORAH_SECRET_OPTIONS = [
+    MYFATOORAH_API_KEY_SECRET,
+    MYFATOORAH_BASE_URL_SECRET,
+];
+const taskAuthClient = new OAuth2Client();
 
 async function loadCallableStaffData(auth) {
     if (!auth) return null;
@@ -3087,7 +3096,7 @@ function resolveKitchenAutoAcceptDelaySeconds(data) {
     return seconds > 0 ? seconds : 0;
 }
 
-function validateTaskAuth(req, res, handlerName) {
+async function validateTaskAuth(req, res, handlerName) {
     const authHeader = req.headers.authorization || '';
 
     if (!authHeader.startsWith('Bearer ')) {
@@ -3117,9 +3126,2665 @@ function validateTaskAuth(req, res, handlerName) {
         return false;
     }
 
-    logger.log(`✅ ${handlerName} request authenticated via OIDC token`);
+    const expectedAudience = handlerName === 'processKitchenResponseTask'
+        ? KITCHEN_TASK_HANDLER_URL
+        : TASK_HANDLER_URL;
+
+    try {
+        const ticket = await taskAuthClient.verifyIdToken({
+            idToken: token,
+            audience: expectedAudience,
+        });
+        const payload = ticket.getPayload() || {};
+        const issuer = payload.iss;
+        const email = (payload.email || '').toString();
+        const issuerOk = issuer === 'https://accounts.google.com' || issuer === 'accounts.google.com';
+        if (!issuerOk) {
+            throw new Error(`Unexpected issuer: ${issuer || 'missing'}`);
+        }
+        if (email !== SERVICE_ACCOUNT_EMAIL) {
+            throw new Error('Unexpected service account');
+        }
+        if (payload.email_verified === false) {
+            throw new Error('Service account email is not verified');
+        }
+        logger.log(`✅ ${handlerName} request authenticated via verified Cloud Tasks OIDC token`);
+        return true;
+    } catch (error) {
+        logger.error(`🔒 SECURITY: OIDC verification failed for ${handlerName}`, {
+            message: error?.message || String(error),
+            expectedAudience,
+            expectedServiceAccount: SERVICE_ACCOUNT_EMAIL,
+            ip: req.ip || req.headers['x-forwarded-for'],
+            userAgent: req.headers['user-agent'],
+        });
+        res.status(401).json({
+            error: 'Unauthorized',
+            message: 'Invalid task authentication token'
+        });
+        return false;
+    }
+}
+
+function posPaymentMoney(value) {
+    const n = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function posPaymentNormalizeStage(raw) {
+    const value = (raw || '').toString().trim();
+    const lower = value.toLowerCase();
+    if (lower === 'paid' || lower === 'collected' || lower === 'delivered' || lower === 'completed') return 'completed';
+    if (lower === 'cancelled' || lower === 'canceled' || lower === 'refunded') return 'cancelled';
+    if (['pending', 'preparing', 'prepared', 'served'].includes(lower)) return lower;
+    return 'pending';
+}
+
+function posPaymentOrderType(data) {
+    const raw = (data?.Order_type || data?.orderType || data?.type || '').toString().trim().toLowerCase();
+    if (raw === 'dinein' || raw === 'dine-in') return 'dine_in';
+    if (raw === 'take_away' || raw === 'take-away') return 'takeaway';
+    return raw || 'takeaway';
+}
+
+function posPaymentStageFromOrder(data) {
+    return posPaymentNormalizeStage(data?.orderStatus || data?.status);
+}
+
+function posPaymentIsCaptured(data) {
+    const status = (data?.paymentStatus || '').toString().trim().toLowerCase();
+    return status === 'paid' || data?.isPaid === true;
+}
+
+function posPaymentTerminalStatus(orderType) {
+    if (orderType === 'pickup') return 'collected';
+    if (orderType === 'delivery') return 'delivered';
+    return 'paid';
+}
+
+function posPaymentShouldFinalize(data) {
+    const stage = posPaymentStageFromOrder(data);
+    if (stage === 'completed' || stage === 'cancelled') return false;
+    const orderType = posPaymentOrderType(data);
+    if (orderType === 'dine_in') return stage === 'served' || stage === 'pending';
+    if (orderType === 'takeaway' || orderType === 'pickup') return stage === 'prepared';
+    return false;
+}
+
+function posPaymentTableId(data) {
+    return firstNonEmpty(data?.tableId);
+}
+
+function posPaymentWillOccupyTableAfterPayment(data, willFinalize) {
+    if (willFinalize || posPaymentOrderType(data) !== 'dine_in') return false;
+    if (data?.forceCleared === true || data?.tableForceCleared === true) return false;
+    const stage = posPaymentStageFromOrder(data);
+    if (stage === 'completed' || stage === 'cancelled' || stage === 'served') return false;
+    return Boolean(posPaymentTableId(data));
+}
+
+function posPaymentTableRootKey(branchData) {
+    if (branchData && Object.prototype.hasOwnProperty.call(branchData, 'Tables')) return 'Tables';
+    if (branchData && Object.prototype.hasOwnProperty.call(branchData, 'tables')) return 'tables';
+    return 'Tables';
+}
+
+function posPaymentPaidAmount(data) {
+    for (const key of ['paidAmount', 'amountPaid', 'collectedAmount', 'receivedAmount', 'paymentAppliedAmount']) {
+        const amount = posPaymentMoney(data?.[key]);
+        if (amount > 0) return amount;
+    }
+    const payments = Array.isArray(data?.payments) ? data.payments : [];
+    return posPaymentMoney(payments.reduce((sum, payment) => sum + posPaymentMoney(payment?.appliedAmount || payment?.amount), 0));
+}
+
+function posPaymentOrderBranchIds(data) {
+    const ids = normalizeIdList(data?.branchIds);
+    if (ids.length) return ids;
+    return normalizeIdList(data?.branchId);
+}
+
+function posPaymentAssertStaffCanAccess(staff, branchIds) {
+    const staffData = staff?.data || {};
+    if (!staff || staffData.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    if (!branchIds.length) {
+        throw new HttpsError('failed-precondition', 'Order is missing branch scope.');
+    }
+    const role = normalizeStaffRole(staffData.role);
+    if (['dev_admin', 'super_admin', 'superadmin'].includes(role)) return;
+    const assigned = normalizeIdList(staffData.branchIds);
+    if (!branchIds.every((branchId) => assigned.includes(branchId))) {
+        throw new HttpsError('permission-denied', 'You can only finalize payments for assigned branches.');
+    }
+}
+
+function posPaymentItemId(item) {
+    return firstNonEmpty(item?.menuItemId, item?.productId, item?.itemId, item?.id);
+}
+
+function posPaymentDocPrice(data) {
+    for (const key of ['price', 'sellingPrice', 'basePrice', 'regularPrice']) {
+        const price = posPaymentMoney(data?.[key]);
+        if (price > 0) return price;
+    }
+    return 0;
+}
+
+async function posPaymentTrustedLinePrice(transaction, item, strictMenuPrice = false) {
+    const id = posPaymentItemId(item);
+    if (id && !id.includes('/') && id.length <= 180) {
+        const snap = await transaction.get(db.collection('menu_items').doc(id));
+        if (snap.exists) {
+            const trusted = posPaymentDocPrice(snap.data() || {});
+            if (trusted > 0) return trusted;
+        }
+    }
+    if (strictMenuPrice) {
+        throw new HttpsError(
+            'failed-precondition',
+            'A menu item on this order is no longer available. Refresh POS and add the item again.',
+        );
+    }
+    return posPaymentMoney(item?.price);
+}
+
+async function posPaymentTrustedOrderTotal(transaction, data) {
+    const rawItems = Array.isArray(data?.items)
+        ? data.items
+        : Array.isArray(data?.orderItems)
+            ? data.orderItems
+            : [];
+    const source = firstNonEmpty(data?.source, data?.orderSource).toLowerCase();
+    const strictMenuPrice = data?.posOrder === true || source === 'pos';
+    if (!rawItems.length) {
+        if (strictMenuPrice) {
+            throw new HttpsError('failed-precondition', 'POS order has no billable items.');
+        }
+        return posPaymentMoney(data?.totalAmount || data?.grandTotal || data?.netTotal || data?.total || data?.amount);
+    }
+    let subtotal = 0;
+    for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue;
+        const qty = Math.max(posPaymentMoney(item.quantity || 1), 0);
+        const price = await posPaymentTrustedLinePrice(transaction, item, strictMenuPrice);
+        const addonTotal = Array.isArray(item.addons)
+            ? item.addons.reduce((sum, addon) => sum + posPaymentMoney(addon?.price), 0) * qty
+            : 0;
+        const itemDiscountPercent = Math.max(0, Math.min(100, posPaymentMoney(item.discountPercent)));
+        subtotal += (price * qty) - ((price * qty) * itemDiscountPercent / 100) + addonTotal;
+    }
+    subtotal = posPaymentMoney(subtotal);
+    const orderDiscountPercent = Math.max(0, Math.min(100, posPaymentMoney(data?.discountPercent)));
+    const discount = orderDiscountPercent > 0
+        ? posPaymentMoney(subtotal * orderDiscountPercent / 100)
+        : posPaymentMoney(data?.discount);
+    return posPaymentMoney(Math.max(0, subtotal - discount));
+}
+
+function posPaymentSourceParts(payment) {
+    const source = payment && typeof payment === 'object' ? payment : {};
+    const parts = Array.isArray(source.payments) && source.payments.length ? source.payments : [source];
+    return parts.map((part) => {
+        const method = firstNonEmpty(part?.method, source.method, 'cash').toLowerCase();
+        const amount = posPaymentMoney(part?.amount);
+        const change = posPaymentMoney(part?.change);
+        const appliedAmount = posPaymentMoney(part?.appliedAmount || Math.max(0, amount - change));
+        return {
+            method,
+            label: firstNonEmpty(part?.label, source.label),
+            amount,
+            change,
+            appliedAmount,
+        };
+    }).filter((part) => part.appliedAmount > 0 || part.amount > 0);
+}
+
+function posPaymentAllocate(payment, dueAmounts) {
+    const dues = dueAmounts.map((amount) => posPaymentMoney(amount));
+    const totalDue = posPaymentMoney(dues.reduce((sum, amount) => sum + amount, 0));
+    const parts = posPaymentSourceParts(payment);
+    const clientApplied = posPaymentMoney(parts.reduce((sum, part) => sum + part.appliedAmount, 0));
+    if (Math.abs(clientApplied - totalDue) > 0.02) {
+        throw new HttpsError('failed-precondition', 'Collected amount does not match the server-calculated bill total.');
+    }
+    if (dues.length === 1) {
+        const source = payment && typeof payment === 'object' ? payment : {};
+        return [[{
+            method: firstNonEmpty(source.method, parts[0]?.method, 'cash').toLowerCase(),
+            label: firstNonEmpty(source.label),
+            amount: posPaymentMoney(source.amount || parts.reduce((sum, part) => sum + part.amount, 0)),
+            change: posPaymentMoney(source.change),
+            appliedAmount: totalDue,
+        }]];
+    }
+    const allocations = dues.map(() => []);
+    const remaining = [...dues];
+    let orderIndex = 0;
+    for (const part of parts) {
+        let available = part.appliedAmount;
+        while (available > 0.001 && orderIndex < remaining.length) {
+            if (remaining[orderIndex] <= 0.001) {
+                orderIndex += 1;
+                continue;
+            }
+            const slice = posPaymentMoney(Math.min(available, remaining[orderIndex]));
+            allocations[orderIndex].push({
+                method: part.method,
+                label: part.label,
+                amount: slice,
+                change: 0,
+                appliedAmount: slice,
+            });
+            remaining[orderIndex] = posPaymentMoney(remaining[orderIndex] - slice);
+            available = posPaymentMoney(available - slice);
+        }
+    }
+    return allocations;
+}
+
+function posPaymentWriteFields(paymentParts, sourcePayment = {}, recordedAt = Timestamp.now()) {
+    const methods = [...new Set(paymentParts.map((part) => part.method).filter(Boolean))];
+    const appliedAmount = posPaymentMoney(paymentParts.reduce((sum, part) => sum + posPaymentMoney(part.appliedAmount), 0));
+    const amount = posPaymentMoney(paymentParts.reduce((sum, part) => sum + posPaymentMoney(part.amount), 0));
+    const change = posPaymentMoney(paymentParts.reduce((sum, part) => sum + posPaymentMoney(part.change), 0));
+    const isSplit = (sourcePayment?.method || '').toString().toLowerCase() === 'split' || methods.length > 1 || paymentParts.length > 1;
+    return {
+        paymentMethod: isSplit ? 'split' : (methods[0] || 'cash'),
+        paymentMethods: methods.length ? methods : ['cash'],
+        paymentAmount: amount,
+        paymentAppliedAmount: appliedAmount,
+        paymentChange: change,
+        payments: paymentParts.map((part) => ({
+            method: part.method || 'cash',
+            ...(part.label ? { label: part.label } : {}),
+            amount: posPaymentMoney(part.amount),
+            change: posPaymentMoney(part.change),
+            appliedAmount: posPaymentMoney(part.appliedAmount),
+            timestamp: recordedAt,
+        })),
+    };
+}
+
+async function myFatoorahRequest(path, payload) {
+    const apiKey = process.env.MYFATOORAH_API_KEY || MYFATOORAH_API_KEY_SECRET.value();
+    const baseUrl = (
+        process.env.MYFATOORAH_BASE_URL ||
+        MYFATOORAH_BASE_URL_SECRET.value() ||
+        "https://api.myfatoorah.com"
+    ).replace(/\/+$/, "");
+    if (!apiKey || !baseUrl) {
+        throw new HttpsError('failed-precondition', 'MyFatoorah is not configured.');
+    }
+    const response = await fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.IsSuccess === false) {
+        throw new HttpsError('failed-precondition', body.Message || `MyFatoorah request failed (${response.status}).`);
+    }
+    return body.Data || body;
+}
+
+async function posPaymentVerifyProviderIfNeeded(payment, provider) {
+    const method = (payment?.method || '').toString().toLowerCase();
+    const providerPaymentId = firstNonEmpty(provider?.paymentId, provider?.invoiceId, payment?.providerPaymentId, payment?.invoiceId);
+    const providerRequired = method === 'online' || method === 'myfatoorah' || provider?.provider === 'myfatoorah';
+    if (providerRequired && !providerPaymentId) {
+        throw new HttpsError('invalid-argument', 'Provider payment id is required for online payment finalization.');
+    }
+    const shouldVerify = providerRequired && providerPaymentId;
+    if (!shouldVerify) return null;
+    const keyType = firstNonEmpty(provider?.keyType, provider?.paymentId ? 'PaymentId' : 'InvoiceId');
+    const status = await myFatoorahRequest('/v2/GetPaymentStatus', {
+        Key: providerPaymentId,
+        KeyType: keyType,
+    });
+    const invoiceStatus = (status.InvoiceStatus || '').toString().toLowerCase();
+    if (invoiceStatus !== 'paid') {
+        throw new HttpsError('failed-precondition', 'Payment provider has not confirmed this invoice as paid.');
+    }
+    return status;
+}
+
+exports.myFatoorahInitiatePayment = onCall({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    const invoiceAmount = posPaymentMoney(request.data?.invoiceAmount);
+    if (invoiceAmount <= 0) {
+        throw new HttpsError('invalid-argument', 'A valid invoice amount is required.');
+    }
+    const data = await myFatoorahRequest('/v2/InitiatePayment', {
+        InvoiceAmount: invoiceAmount,
+        CurrencyIso: firstNonEmpty(request.data?.currencyIso, 'KWD'),
+    });
+    return { paymentMethods: data.PaymentMethods || [] };
+});
+
+exports.myFatoorahExecutePayment = onCall({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    const orderIds = normalizeIdList(request.data?.orderIds || request.data?.customerReference);
+    if (!orderIds.length) {
+        throw new HttpsError('invalid-argument', 'Order id is required before executing payment.');
+    }
+    const paymentMethodId = Number(request.data?.paymentMethodId);
+    if (!Number.isInteger(paymentMethodId) || paymentMethodId <= 0) {
+        throw new HttpsError('invalid-argument', 'Valid payment method is required.');
+    }
+    const result = await db.runTransaction(async (transaction) => {
+        const snaps = [];
+        const allBranchIds = new Set();
+        let serverTotal = 0;
+        for (const orderId of orderIds) {
+            const snap = await transaction.get(db.collection('Orders').doc(orderId));
+            if (!snap.exists) throw new HttpsError('not-found', `Order ${orderId} was not found.`);
+            const data = snap.data() || {};
+            posPaymentOrderBranchIds(data).forEach((id) => allBranchIds.add(id));
+            if (!posPaymentIsCaptured(data)) {
+                const trustedTotal = await posPaymentTrustedOrderTotal(transaction, data);
+                serverTotal += Math.max(0, trustedTotal - posPaymentPaidAmount(data));
+            }
+            snaps.push(snap);
+        }
+        posPaymentAssertStaffCanAccess(staff, [...allBranchIds]);
+        return { serverTotal: posPaymentMoney(serverTotal), primaryOrderId: snaps[0]?.id };
+    });
+    if (result.serverTotal <= 0) {
+        throw new HttpsError('failed-precondition', 'Nothing left to pay for this bill.');
+    }
+    const data = await myFatoorahRequest('/v2/ExecutePayment', {
+        PaymentMethodId: paymentMethodId,
+        InvoiceValue: result.serverTotal,
+        DisplayCurrencyIso: firstNonEmpty(request.data?.displayCurrencyIso, 'KWD'),
+        CustomerName: firstNonEmpty(request.data?.customerName, 'Customer'),
+        CustomerEmail: firstNonEmpty(request.data?.customerEmail),
+        CustomerMobile: firstNonEmpty(request.data?.customerMobile),
+        CustomerReference: result.primaryOrderId,
+        CallBackUrl: firstNonEmpty(request.data?.callbackUrl),
+        ErrorUrl: firstNonEmpty(request.data?.errorUrl),
+        Language: firstNonEmpty(request.data?.language, 'EN'),
+    });
+    return {
+        paymentUrl: data.PaymentURL || data.paymentUrl || null,
+        invoiceId: data.InvoiceId || data.InvoiceID || null,
+        serverAmount: result.serverTotal,
+    };
+});
+
+exports.myFatoorahGetPaymentStatus = onCall({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    const paymentId = firstNonEmpty(request.data?.paymentId);
+    if (!paymentId) throw new HttpsError('invalid-argument', 'Payment id is required.');
+    const keyType = firstNonEmpty(request.data?.keyType, 'PaymentId');
+    const data = await myFatoorahRequest('/v2/GetPaymentStatus', {
+        Key: paymentId,
+        KeyType: keyType,
+    });
+    return {
+        invoiceStatus: data.InvoiceStatus || '',
+        invoiceValue: data.InvoiceValue || null,
+        invoiceId: data.InvoiceId || data.InvoiceID || null,
+        raw: data,
+    };
+});
+
+exports.posFinalizePayment = onCall({
+    region: GCP_LOCATION,
+    timeoutSeconds: 60,
+    secrets: MYFATOORAH_SECRET_OPTIONS,
+}, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        const orderIds = normalizeIdList(request.data?.orderIds);
+        if (!orderIds.length || orderIds.length > 20) {
+            throw new HttpsError('invalid-argument', 'One to twenty order ids are required.');
+        }
+        const payment = request.data?.payment && typeof request.data.payment === 'object' ? request.data.payment : {};
+        const keepOpenOrderIds = new Set(normalizeIdList(request.data?.keepOpenOrderIds));
+        const providerStatus = await posPaymentVerifyProviderIfNeeded(payment, request.data?.provider || {});
+        const paymentRecordedAt = Timestamp.now();
+        const result = await db.runTransaction(async (transaction) => {
+            const rows = [];
+            const allBranchIds = new Set();
+            const dueAmounts = [];
+            for (const orderId of orderIds) {
+                const ref = db.collection('Orders').doc(orderId);
+                const snap = await transaction.get(ref);
+                if (!snap.exists) throw new HttpsError('not-found', `Order ${orderId} was not found.`);
+                const data = snap.data() || {};
+                const branchIds = posPaymentOrderBranchIds(data);
+                branchIds.forEach((id) => allBranchIds.add(id));
+                if (posPaymentIsCaptured(data)) {
+                    rows.push({ ref, id: orderId, data, branchIds, alreadyPaid: true, due: 0 });
+                    continue;
+                }
+                const stage = posPaymentStageFromOrder(data);
+                if (stage === 'cancelled') {
+                    throw new HttpsError('failed-precondition', `Order ${orderId} is already closed.`);
+                }
+                const trustedTotal = await posPaymentTrustedOrderTotal(transaction, data);
+                const due = posPaymentMoney(Math.max(0, trustedTotal - posPaymentPaidAmount(data)));
+                if (due <= 0) throw new HttpsError('failed-precondition', `Order ${orderId} has no outstanding balance.`);
+                rows.push({ ref, id: orderId, data, branchIds, alreadyPaid: false, due });
+                dueAmounts.push(due);
+            }
+            posPaymentAssertStaffCanAccess(staff, [...allBranchIds]);
+            const tableRepairs = [];
+            for (const row of rows) {
+                const willFinalize = !row.alreadyPaid &&
+                    !keepOpenOrderIds.has(row.id) &&
+                    posPaymentShouldFinalize(row.data);
+                if (!posPaymentWillOccupyTableAfterPayment(row.data, willFinalize)) continue;
+                const branchId = row.branchIds[0] || '';
+                const tableId = posPaymentTableId(row.data);
+                if (!branchId || !tableId) continue;
+                tableRepairs.push({ branchId, tableId, orderId: row.id });
+            }
+            const branchSnaps = new Map();
+            for (const branchId of [...new Set(tableRepairs.map((repair) => repair.branchId))]) {
+                branchSnaps.set(branchId, await transaction.get(db.collection('Branch').doc(branchId)));
+            }
+            const writeTableRepairs = () => {
+                const repairedTableIds = [];
+                for (const repair of tableRepairs) {
+                    const branchSnap = branchSnaps.get(repair.branchId);
+                    if (!branchSnap?.exists) continue;
+                    const branchData = branchSnap.data() || {};
+                    const tableRootKey = posPaymentTableRootKey(branchData);
+                    const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object'
+                        ? branchData[tableRootKey]
+                        : {};
+                    const tableData = tables[repair.tableId] && typeof tables[repair.tableId] === 'object'
+                        ? tables[repair.tableId]
+                        : {};
+                    const update = {
+                        [`${tableRootKey}.${repair.tableId}.status`]: 'occupied',
+                        [`${tableRootKey}.${repair.tableId}.currentOrderId`]: repair.orderId,
+                    };
+                    if (!tableData.occupiedAt) {
+                        update[`${tableRootKey}.${repair.tableId}.occupiedAt`] = FieldValue.serverTimestamp();
+                    }
+                    transaction.update(branchSnap.ref, update);
+                    repairedTableIds.push(repair.tableId);
+                }
+                return repairedTableIds;
+            };
+            if (!dueAmounts.length) {
+                const repairedTableIds = writeTableRepairs();
+                return {
+                    finalizedOrderIds: [],
+                    alreadyPaidOrderIds: rows.filter((row) => row.alreadyPaid).map((row) => row.id),
+                    tableIds: [],
+                    repairedTableIds,
+                    alreadyHandled: true,
+                };
+            }
+            const allocations = posPaymentAllocate(payment, dueAmounts);
+            let allocationIndex = 0;
+            const finalizedOrderIds = [];
+            const tableIds = new Set();
+            for (const row of rows) {
+                if (row.alreadyPaid) continue;
+                const parts = allocations[allocationIndex++] || [];
+                const orderType = posPaymentOrderType(row.data);
+                const shouldFinalize = !keepOpenOrderIds.has(row.id) && posPaymentShouldFinalize(row.data);
+                const update = {
+                    ...posPaymentWriteFields(parts, payment, paymentRecordedAt),
+                    isPaid: true,
+                    paidAt: FieldValue.serverTimestamp(),
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    paymentStatus: 'paid',
+                    'timestamps.paid': FieldValue.serverTimestamp(),
+                    paymentFinalizedBy: staff.id,
+                    paymentFinalizedByUid: request.auth.uid,
+                    paymentFinalizedAt: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                    ...(providerStatus ? {
+                        paymentProvider: 'myfatoorah',
+                        paymentProviderStatus: providerStatus.InvoiceStatus || 'Paid',
+                        paymentProviderInvoiceId: providerStatus.InvoiceId || providerStatus.InvoiceID || null,
+                    } : {}),
+                };
+                if (shouldFinalize) {
+                    const terminalStatus = posPaymentTerminalStatus(orderType);
+                    update.status = terminalStatus;
+                    update.orderStatus = 'completed';
+                    update.completedAt = FieldValue.serverTimestamp();
+                    if (terminalStatus === 'collected') {
+                        update.collectedAt = FieldValue.serverTimestamp();
+                        update['timestamps.collected'] = FieldValue.serverTimestamp();
+                    }
+                    if (orderType === 'dine_in' && row.data.tableId) {
+                        tableIds.add(row.data.tableId.toString());
+                    }
+                }
+                transaction.update(row.ref, update);
+                finalizedOrderIds.push(row.id);
+            }
+            const repairedTableIds = writeTableRepairs();
+            return {
+                finalizedOrderIds,
+                alreadyPaidOrderIds: rows.filter((row) => row.alreadyPaid).map((row) => row.id),
+                tableIds: [...tableIds],
+                repairedTableIds,
+                alreadyHandled: finalizedOrderIds.length === 0,
+            };
+        });
+        return result;
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posFinalizePayment failed', {
+            message: error?.message || String(error),
+            stack: error?.stack,
+        });
+        throw new HttpsError(
+            'internal',
+            'Payment could not be finalized. Please retry from the active table or order.',
+        );
+    }
+});
+
+function posKdsActor(staff, auth) {
+    const data = staff?.data || {};
+    return firstNonEmpty(data.name, data.displayName, data.email, staff?.id, auth?.token?.email, auth?.uid, 'staff');
+}
+
+function posKdsCanApproveCancellation(staff) {
+    const role = normalizeStaffRole(staff?.data?.role);
+    return ['dev_admin', 'super_admin', 'superadmin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager', 'admin'].includes(role);
+}
+
+function posKdsRawItems(data) {
+    const raw = Array.isArray(data?.items) ? data.items : Array.isArray(data?.orderItems) ? data.orderItems : [];
+    return raw.filter((item) => item && typeof item === 'object');
+}
+
+function posKdsItemLineId(item) {
+    return firstNonEmpty(item?.lineId, item?.itemLineId, item?.orderLineId, item?.cartLineId);
+}
+
+function posKdsStatusHistory(status, actor, reason, source = 'kds') {
+    return {
+        status,
+        timestamp: Timestamp.now(),
+        by: actor,
+        source,
+        ...(reason ? { reason } : {}),
+    };
+}
+
+function posKdsTableName(data) {
+    return firstNonEmpty(data?.tableName, data?.tableNumber, data?.table);
+}
+
+function posKdsMatchesTable(data, tableId, tableName) {
+    const candidates = [
+        data?.tableId,
+        data?.tableName,
+        data?.tableNumber,
+        data?.table,
+    ].map((value) => firstNonEmpty(value).trim()).filter(Boolean);
+    const id = firstNonEmpty(tableId).trim();
+    const name = firstNonEmpty(tableName).trim();
+    return Boolean((id && candidates.includes(id)) || (name && candidates.includes(name)));
+}
+
+function posKdsIsActiveTableOccupying(data) {
+    if (posPaymentOrderType(data) !== 'dine_in') return false;
+    if (data?.forceCleared === true || data?.tableForceCleared === true) return false;
+    const stage = posPaymentStageFromOrder(data);
+    if (stage === 'cancelled' || stage === 'completed') return false;
+    if (stage === 'served') return !posPaymentIsCaptured(data);
+    return ['pending', 'preparing', 'prepared'].includes(stage);
+}
+
+function posKdsTerminalPayload(data, status, actor) {
+    const update = {
+        status,
+        orderStatus: 'completed',
+        completedAt: FieldValue.serverTimestamp(),
+        lastUpdated: FieldValue.serverTimestamp(),
+        [`timestamps.${status}`]: FieldValue.serverTimestamp(),
+        statusHistory: FieldValue.arrayUnion(posKdsStatusHistory(status, actor)),
+        _cloudFunctionUpdate: true,
+    };
+    if (status === 'collected') update.collectedAt = FieldValue.serverTimestamp();
+    if (status === 'delivered') update.deliveredAt = FieldValue.serverTimestamp();
+    return update;
+}
+
+async function posKdsReadTableCleanup(transaction, branchId, tableId, tableName, currentOrderId, currentOrderDataAfter) {
+    const branchRef = db.collection('Branch').doc(branchId);
+    const reads = {
+        branchSnap: await transaction.get(branchRef),
+        orderSnaps: [],
+        sessionSnaps: [],
+        requestSnaps: [],
+    };
+    const found = new Map();
+    const orders = db.collection('Orders');
+    const collectByField = async (field, value) => {
+        const clean = firstNonEmpty(value).trim();
+        if (!clean) return;
+        const snap = await transaction.get(
+            orders
+                .where('branchIds', 'array-contains', branchId)
+                .where(field, '==', clean)
+                .limit(100),
+        );
+        snap.docs.forEach((doc) => found.set(doc.id, doc));
+    };
+    await collectByField('tableId', tableId);
+    await collectByField('tableId', tableName);
+    await collectByField('tableName', tableName);
+    await collectByField('tableName', tableId);
+    await collectByField('tableNumber', tableName);
+    await collectByField('tableNumber', tableId);
+    const cleanOrderId = firstNonEmpty(currentOrderId).trim();
+    if (cleanOrderId) {
+        const current = await transaction.get(orders.doc(cleanOrderId));
+        if (current.exists) found.set(current.id, current);
+    }
+    reads.orderSnaps = [...found.values()];
+    reads.sessionSnaps = (await transaction.get(
+        db.collection('qr_sessions')
+            .where('branchIds', 'array-contains', branchId)
+            .where('tableId', '==', tableId)
+            .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
+            .limit(100),
+    )).docs;
+    reads.requestSnaps = (await transaction.get(
+        db.collection('qr_service_requests')
+            .where('branchIds', 'array-contains', branchId)
+            .where('tableId', '==', tableId)
+            .where('status', 'in', ['pending', 'acknowledged'])
+            .limit(100),
+    )).docs;
+    reads.branchRef = branchRef;
+    reads.tableId = tableId;
+    reads.tableName = tableName;
+    reads.currentOrderId = cleanOrderId;
+    reads.currentOrderDataAfter = currentOrderDataAfter || null;
+    return reads;
+}
+
+function posKdsApplyDirtyIfTableEmpty(transaction, cleanup, actor, reason = 'order_completed') {
+    if (!cleanup || !cleanup.branchSnap?.exists || !cleanup.tableId) return false;
+    const hasActiveOrder = cleanup.orderSnaps.some((snap) => {
+        const data = snap.id === cleanup.currentOrderId && cleanup.currentOrderDataAfter
+            ? cleanup.currentOrderDataAfter
+            : (snap.data() || {});
+        if (!posKdsMatchesTable(data, cleanup.tableId, cleanup.tableName)) return false;
+        return posKdsIsActiveTableOccupying(data);
+    });
+    if (hasActiveOrder) return false;
+    const branchData = cleanup.branchSnap.data() || {};
+    const tableRootKey = posPaymentTableRootKey(branchData);
+    transaction.update(cleanup.branchRef, {
+        [`${tableRootKey}.${cleanup.tableId}.status`]: 'dirty',
+        [`${tableRootKey}.${cleanup.tableId}.dirtyAt`]: FieldValue.serverTimestamp(),
+        [`${tableRootKey}.${cleanup.tableId}.currentOrderId`]: FieldValue.delete(),
+        [`${tableRootKey}.${cleanup.tableId}.occupiedAt`]: FieldValue.delete(),
+        [`${tableRootKey}.${cleanup.tableId}.qrSessionActive`]: false,
+        [`${tableRootKey}.${cleanup.tableId}.qrSessionId`]: FieldValue.delete(),
+        [`${tableRootKey}.${cleanup.tableId}.lastCleanupReason`]: reason,
+        [`${tableRootKey}.${cleanup.tableId}.lastCleanupBy`]: actor,
+    });
+    cleanup.sessionSnaps.forEach((doc) => transaction.update(doc.ref, {
+        status: 'closed',
+        closedAt: FieldValue.serverTimestamp(),
+        closedBy: actor,
+    }));
+    cleanup.requestSnaps.forEach((doc) => transaction.update(doc.ref, {
+        status: 'resolved',
+        resolvedAt: FieldValue.serverTimestamp(),
+        resolvedBy: actor,
+        resolution: reason,
+    }));
     return true;
 }
+
+function posKdsBuildCancelledPayload(data, actor, reason, source = 'kds') {
+    return {
+        status: 'cancelled',
+        orderStatus: 'cancelled',
+        paymentStatus: posPaymentIsCaptured(data) ? 'paid' : 'unpaid',
+        cancelledAt: FieldValue.serverTimestamp(),
+        cancelledBy: actor,
+        cancellationReason: reason,
+        cancellationSource: source,
+        cancellationRequestStatus: 'approved',
+        cancellationApprovedAt: FieldValue.serverTimestamp(),
+        cancellationApprovedBy: actor,
+        'cancellationRequest.status': 'approved',
+        'cancellationRequest.approvedAt': FieldValue.serverTimestamp(),
+        'cancellationRequest.approvedBy': actor,
+        lastUpdated: FieldValue.serverTimestamp(),
+        'timestamps.cancelled': FieldValue.serverTimestamp(),
+        statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('cancelled', actor, reason, source)),
+        _cloudFunctionUpdate: true,
+    };
+}
+
+exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        const orderId = firstNonEmpty(request.data?.orderId).trim();
+        const action = firstNonEmpty(request.data?.action, request.data?.newStatus).trim();
+        const reason = firstNonEmpty(request.data?.reason).trim();
+        if (!orderId || !action) throw new HttpsError('invalid-argument', 'Order id and action are required.');
+        const actor = posKdsActor(staff, request.auth);
+        return await db.runTransaction(async (transaction) => {
+            const orderRef = db.collection('Orders').doc(orderId);
+            const snap = await transaction.get(orderRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Order was not found.');
+            const data = snap.data() || {};
+            const branchIds = posPaymentOrderBranchIds(data);
+            posPaymentAssertStaffCanAccess(staff, branchIds);
+            const orderType = posPaymentOrderType(data);
+            const currentStage = posPaymentStageFromOrder(data);
+            const currentStatus = firstNonEmpty(data.status, currentStage).toLowerCase();
+            const captured = posPaymentIsCaptured(data);
+            const rawItems = posKdsRawItems(data);
+            const allItemIndexes = rawItems.map((_, index) => index);
+            const branchId = branchIds[0] || '';
+            const tableId = posPaymentTableId(data);
+            const tableName = posKdsTableName(data);
+            let update = {};
+            let cleanup = null;
+            let alreadyHandled = false;
+            let message = `Order -> ${action.toUpperCase()}`;
+
+            if (action === 'dismiss_cancelled') {
+                if (data.isKdsDismissed === true) {
+                    return { orderId, status: currentStatus, orderStatus: currentStage, alreadyHandled: true, message: 'Cancelled ticket already dismissed' };
+                }
+                update = {
+                    isKdsDismissed: true,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    offlineUpdated: false,
+                    offlineSyncStatus: 'synced',
+                    offlineSyncedAt: FieldValue.serverTimestamp(),
+                    offlineSyncedBy: actor,
+                    _cloudFunctionUpdate: true,
+                };
+                message = 'Cancelled ticket dismissed';
+            } else if (action === '__kds_cancel_order__' || action === '__kds_reject_pending__') {
+                if (!reason) throw new HttpsError('invalid-argument', 'Cancellation reason is required.');
+                if (currentStage === 'cancelled') {
+                    alreadyHandled = true;
+                    message = 'Order is already cancelled';
+                } else if (posKdsCanApproveCancellation(staff)) {
+                    update = posKdsBuildCancelledPayload(data, actor, reason, action === '__kds_reject_pending__' ? 'kds_reject' : 'kds');
+                    if (action === '__kds_reject_pending__') update.kitchenDecisionStatus = 'rejected';
+                    if (orderType === 'dine_in' && branchId && tableId) {
+                        const afterData = { ...data, status: 'cancelled', orderStatus: 'cancelled' };
+                        cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, orderId, afterData);
+                    }
+                    message = 'Order cancelled';
+                } else {
+                    update = {
+                        cancellationRequestStatus: 'pending',
+                        cancellationRequestedAt: FieldValue.serverTimestamp(),
+                        cancellationRequestedBy: actor,
+                        cancellationRequestedByUid: request.auth.uid,
+                        cancellationReason: reason,
+                        'cancellationRequest.status': 'pending',
+                        'cancellationRequest.reason': reason,
+                        'cancellationRequest.requestedAt': FieldValue.serverTimestamp(),
+                        'cancellationRequest.requestedBy': actor,
+                        'cancellationRequest.requestedByUid': request.auth.uid,
+                        lastUpdated: FieldValue.serverTimestamp(),
+                        _cloudFunctionUpdate: true,
+                    };
+                    if (action === '__kds_reject_pending__') update.kitchenDecisionStatus = 'rejected';
+                    message = 'Cancellation request sent for manager approval';
+                }
+            } else if (action === '__kds_approve_cancellation__') {
+                if (!posKdsCanApproveCancellation(staff)) {
+                    throw new HttpsError('permission-denied', 'Manager approval is required.');
+                }
+                if (currentStage === 'cancelled') {
+                    alreadyHandled = true;
+                    message = 'Order is already cancelled';
+                } else {
+                    update = posKdsBuildCancelledPayload(data, actor, firstNonEmpty(data.cancellationReason, data?.cancellationRequest?.reason, 'Cancellation approved'), 'kds_manager');
+                    if (orderType === 'dine_in' && branchId && tableId) {
+                        const afterData = { ...data, status: 'cancelled', orderStatus: 'cancelled' };
+                        cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, orderId, afterData);
+                    }
+                    message = 'Cancellation approved and order cancelled';
+                }
+            } else if (action === '__kds_reject_cancellation__') {
+                if (!posKdsCanApproveCancellation(staff)) {
+                    throw new HttpsError('permission-denied', 'Manager approval is required.');
+                }
+                if (!reason) throw new HttpsError('invalid-argument', 'Rejection reason is required.');
+                update = {
+                    cancellationRequestStatus: 'rejected',
+                    cancellationRejectedAt: FieldValue.serverTimestamp(),
+                    cancellationRejectedBy: actor,
+                    cancellationRejectionReason: reason,
+                    'cancellationRequest.status': 'rejected',
+                    'cancellationRequest.rejectedAt': FieldValue.serverTimestamp(),
+                    'cancellationRequest.rejectedBy': actor,
+                    'cancellationRequest.rejectionReason': reason,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                };
+                message = 'Cancellation request rejected';
+            } else if (action === 'preparing' || action === 'pending') {
+                if (currentStage === 'cancelled' || currentStage === 'completed') {
+                    throw new HttpsError('failed-precondition', 'Order has already been closed.');
+                }
+                if (currentStage === 'preparing' && action === 'preparing') {
+                    alreadyHandled = true;
+                } else {
+                    update = {
+                        status: 'preparing',
+                        orderStatus: 'preparing',
+                        kitchenDecisionStatus: 'accepted',
+                        kitchenAcceptedAt: FieldValue.serverTimestamp(),
+                        lastUpdated: FieldValue.serverTimestamp(),
+                        'timestamps.preparing': FieldValue.serverTimestamp(),
+                        completedItems: [],
+                        completedItemLineIds: [],
+                        statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('preparing', actor)),
+                        _cloudFunctionUpdate: true,
+                    };
+                    message = currentStage === 'prepared' || currentStage === 'served'
+                        ? 'Order recalled to kitchen'
+                        : 'Order -> PREPARING';
+                }
+            } else if (action === 'prepared') {
+                if (currentStage === 'cancelled' || currentStage === 'completed') {
+                    throw new HttpsError('failed-precondition', 'Order has already been closed.');
+                }
+                if (currentStage === 'prepared') {
+                    alreadyHandled = true;
+                } else {
+                    update = {
+                        status: 'prepared',
+                        orderStatus: 'prepared',
+                        preparedAt: FieldValue.serverTimestamp(),
+                        lastUpdated: FieldValue.serverTimestamp(),
+                        'timestamps.prepared': FieldValue.serverTimestamp(),
+                        completedItems: allItemIndexes,
+                        completedItemLineIds: rawItems.map(posKdsItemLineId).filter(Boolean),
+                        statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('prepared', actor)),
+                        _cloudFunctionUpdate: true,
+                    };
+                }
+            } else if (action === 'served') {
+                if (orderType !== 'dine_in') {
+                    throw new HttpsError('failed-precondition', 'Only dine-in orders can be marked served.');
+                }
+                if (currentStage === 'cancelled' || currentStage === 'completed') {
+                    alreadyHandled = true;
+                } else if (captured) {
+                    update = {
+                        ...posKdsTerminalPayload(data, 'paid', actor),
+                        servedAt: FieldValue.serverTimestamp(),
+                        'timestamps.served': FieldValue.serverTimestamp(),
+                        completedItems: allItemIndexes,
+                        completedItemLineIds: rawItems.map(posKdsItemLineId).filter(Boolean),
+                    };
+                    if (branchId && tableId) {
+                        const afterData = { ...data, status: 'paid', orderStatus: 'completed' };
+                        cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, orderId, afterData);
+                    }
+                    message = 'Order served and table marked dirty';
+                } else {
+                    update = {
+                        status: 'served',
+                        orderStatus: 'served',
+                        servedAt: FieldValue.serverTimestamp(),
+                        lastUpdated: FieldValue.serverTimestamp(),
+                        'timestamps.served': FieldValue.serverTimestamp(),
+                        completedItems: allItemIndexes,
+                        completedItemLineIds: rawItems.map(posKdsItemLineId).filter(Boolean),
+                        statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('served', actor)),
+                        _cloudFunctionUpdate: true,
+                    };
+                }
+            } else if (['paid', 'collected', 'delivered'].includes(action)) {
+                if (!captured) {
+                    throw new HttpsError('failed-precondition', 'Payment must be captured before this order can be closed.');
+                }
+                const terminal = posPaymentTerminalStatus(orderType);
+                const closeStatus = action === terminal ? action : terminal;
+                if (currentStage === 'completed' && currentStatus === closeStatus) {
+                    alreadyHandled = true;
+                } else {
+                    update = posKdsTerminalPayload(data, closeStatus, actor);
+                    if (orderType === 'dine_in' && branchId && tableId) {
+                        const afterData = { ...data, status: closeStatus, orderStatus: 'completed' };
+                        cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, orderId, afterData);
+                    }
+                    message = `Order -> ${closeStatus.toUpperCase()}`;
+                }
+            } else {
+                throw new HttpsError('invalid-argument', 'Unsupported KDS action.');
+            }
+
+            if (Object.keys(update).length > 0) transaction.update(orderRef, update);
+            const tableMarkedDirty = cleanup ? posKdsApplyDirtyIfTableEmpty(transaction, cleanup, actor, 'kds_order_closed') : false;
+            return {
+                orderId,
+                status: update.status || currentStatus,
+                orderStatus: update.orderStatus || currentStage,
+                alreadyHandled,
+                tableMarkedDirty,
+                message,
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posKdsTransitionOrder failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Order action could not be completed. Please refresh KDS and retry.');
+    }
+});
+
+exports.posUpdateKdsItemStatus = onCall({ region: GCP_LOCATION, timeoutSeconds: 30 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        const orderId = firstNonEmpty(request.data?.orderId).trim();
+        const rawIndex = Number(request.data?.itemIndex);
+        const itemIndex = Number.isInteger(rawIndex) ? rawIndex : -1;
+        const lineId = firstNonEmpty(request.data?.lineId).trim();
+        const completed = request.data?.completed === true;
+        if (!orderId || itemIndex < 0) throw new HttpsError('invalid-argument', 'Order id and item index are required.');
+        return await db.runTransaction(async (transaction) => {
+            const ref = db.collection('Orders').doc(orderId);
+            const snap = await transaction.get(ref);
+            if (!snap.exists) throw new HttpsError('not-found', 'Order was not found.');
+            const data = snap.data() || {};
+            posPaymentAssertStaffCanAccess(staff, posPaymentOrderBranchIds(data));
+            const stage = posPaymentStageFromOrder(data);
+            if (stage === 'completed' || stage === 'cancelled') {
+                throw new HttpsError('failed-precondition', 'Closed orders cannot be changed.');
+            }
+            const items = posKdsRawItems(data);
+            if (itemIndex >= items.length) throw new HttpsError('failed-precondition', 'This dish is no longer on the order.');
+            const matchedLineId = lineId && items.some((item) => posKdsItemLineId(item) === lineId) ? lineId : '';
+            const update = {
+                lastUpdated: FieldValue.serverTimestamp(),
+                _cloudFunctionUpdate: true,
+            };
+            if (matchedLineId) {
+                update.completedItemLineIds = completed
+                    ? FieldValue.arrayUnion(matchedLineId)
+                    : FieldValue.arrayRemove(matchedLineId);
+            } else {
+                update.completedItems = completed
+                    ? FieldValue.arrayUnion(itemIndex)
+                    : FieldValue.arrayRemove(itemIndex);
+            }
+            transaction.update(ref, update);
+            return { orderId, itemIndex, lineId: matchedLineId || null, completed };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posUpdateKdsItemStatus failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Dish status could not be updated. Please refresh KDS and retry.');
+    }
+});
+
+exports.posForceClearTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const tableId = firstNonEmpty(request.data?.tableId).trim();
+        const tableName = firstNonEmpty(request.data?.tableName).trim();
+        const reason = firstNonEmpty(request.data?.reason, 'Table forcefully cleared').trim();
+        if (!branchId || !tableId) throw new HttpsError('invalid-argument', 'Branch and table are required.');
+        const actor = posKdsActor(staff, request.auth);
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const inventoryRestoreTargets = {};
+        return await db.runTransaction(async (transaction) => {
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            if (!branchSnap.exists) throw new HttpsError('not-found', 'Branch was not found.');
+            const branchData = branchSnap.data() || {};
+            const tableRootKey = posPaymentTableRootKey(branchData);
+            const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object' ? branchData[tableRootKey] : {};
+            const tableData = tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : {};
+            const currentOrderId = firstNonEmpty(tableData.currentOrderId);
+            const cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, currentOrderId, null);
+            let paidOrdersCompleted = 0;
+            let unpaidOrdersCancelled = 0;
+            const statusHistory = posKdsStatusHistory('table_force_cleared', actor, reason, 'pos_floor_plan');
+            for (const doc of cleanup.orderSnaps) {
+                const data = doc.data() || {};
+                const isCurrent = currentOrderId && currentOrderId === doc.id;
+                if (data.forceCleared === true || data.tableForceCleared === true) continue;
+                if (posPaymentOrderType(data) !== 'dine_in') continue;
+                if (!isCurrent && !posKdsMatchesTable(data, tableId, tableName)) continue;
+                const stage = posPaymentStageFromOrder(data);
+                if (!isCurrent && (stage === 'completed' || stage === 'cancelled')) continue;
+                const captured = posPaymentIsCaptured(data);
+                const update = {
+                    forceCleared: true,
+                    tableForceCleared: true,
+                    forceClearedAt: FieldValue.serverTimestamp(),
+                    forceClearedBy: actor,
+                    forceClearedReason: reason,
+                    tableReleasedAt: FieldValue.serverTimestamp(),
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    statusHistory: FieldValue.arrayUnion(statusHistory),
+                    _cloudFunctionUpdate: true,
+                };
+                if (captured) {
+                    Object.assign(update, {
+                        status: 'paid',
+                        orderStatus: 'completed',
+                        completedAt: FieldValue.serverTimestamp(),
+                        'timestamps.paid': FieldValue.serverTimestamp(),
+                    });
+                    paidOrdersCompleted += 1;
+                } else {
+                    Object.assign(update, {
+                        status: 'cancelled',
+                        orderStatus: 'cancelled',
+                        paymentStatus: 'unpaid',
+                        cancelledAt: FieldValue.serverTimestamp(),
+                        cancelledBy: actor,
+                        cancellationReason: reason,
+                        cancellationSource: 'table_force_clear',
+                        'timestamps.cancelled': FieldValue.serverTimestamp(),
+                    });
+                    if (data.inventoryDeducted === true && data.inventoryRestored !== true) {
+                        update.inventoryRestorePending = true;
+                        update.inventoryRestorePendingReason = 'table_force_clear';
+                        const restoreBranchIds = posPaymentOrderBranchIds(data);
+                        inventoryRestoreTargets[doc.id] = restoreBranchIds.length ? restoreBranchIds : [branchId];
+                    }
+                    unpaidOrdersCancelled += 1;
+                }
+                transaction.update(doc.ref, update);
+            }
+            transaction.update(branchRef, {
+                [`${tableRootKey}.${tableId}.status`]: 'available',
+                [`${tableRootKey}.${tableId}.currentOrderId`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.qrSessionActive`]: false,
+                [`${tableRootKey}.${tableId}.qrSessionId`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.occupiedAt`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.forceClearedAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${tableId}.forceClearedBy`]: actor,
+            });
+            cleanup.sessionSnaps.forEach((doc) => transaction.update(doc.ref, {
+                status: 'closed',
+                closedAt: FieldValue.serverTimestamp(),
+                closedBy: actor,
+                forceCleared: true,
+            }));
+            cleanup.requestSnaps.forEach((doc) => transaction.update(doc.ref, {
+                status: 'resolved',
+                resolvedAt: FieldValue.serverTimestamp(),
+                resolvedBy: actor,
+                resolution: 'table_force_cleared',
+            }));
+            return {
+                ordersClosed: paidOrdersCompleted + unpaidOrdersCancelled,
+                paidOrdersCompleted,
+                unpaidOrdersCancelled,
+                qrSessionsClosed: cleanup.sessionSnaps.length,
+                serviceRequestsResolved: cleanup.requestSnaps.length,
+                inventoryRestoreTargets,
+                alreadyHandled: paidOrdersCompleted + unpaidOrdersCancelled === 0,
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posForceClearTable failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Table could not be force-cleared. Please refresh POS and retry.');
+    }
+});
+
+function bulkOrderLineItems(data) {
+    const rawItems = Array.isArray(data?.lineItems) ? data.lineItems : [];
+    return rawItems
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => ({
+            menuItemId: firstNonEmpty(item.menuItemId, item.productId, item.itemId, item.id),
+            menuItemName: firstNonEmpty(item.menuItemName, item.name, 'Item'),
+            categoryName: firstNonEmpty(item.categoryName, item.category),
+            quantity: Math.max(1, Math.floor(safeStockNumber(item.quantity) || 1)),
+            unitPrice: posPaymentMoney(item.unitPrice ?? item.price),
+        }))
+        .filter((item) => item.menuItemId && item.quantity > 0);
+}
+
+function bulkOrderTrustedTotal(data) {
+    const items = bulkOrderLineItems(data);
+    const itemTotal = posPaymentMoney(items.reduce(
+        (sum, item) => sum + (item.unitPrice * item.quantity),
+        0,
+    ));
+    if (itemTotal > 0) return itemTotal;
+    return posPaymentMoney(data?.totalAmount ?? data?.total ?? data?.amount);
+}
+
+function bulkOrderPaidAmount(data, totalAmount) {
+    const payments = Array.isArray(data?.paymentHistory) ? data.paymentHistory : [];
+    const historyTotal = posPaymentMoney(payments.reduce(
+        (sum, payment) => sum + posPaymentMoney(payment?.appliedAmount ?? payment?.amount),
+        0,
+    ));
+    const explicit = Math.max(
+        historyTotal,
+        posPaymentMoney(data?.advanceDeposit),
+        posPaymentMoney(data?.paidAmount),
+    );
+    return posPaymentMoney(Math.min(Math.max(0, explicit), Math.max(0, totalAmount)));
+}
+
+function bulkImmediateReservations(data) {
+    const raw = Array.isArray(data?.ingredientReservations) ? data.ingredientReservations : [];
+    return raw
+        .filter((entry) => entry && typeof entry === 'object' && entry.isDeferred !== true)
+        .map((entry) => ({
+            ingredientId: firstNonEmpty(entry.ingredientId),
+            totalQty: safeStockNumber(entry.totalQty ?? entry.quantity ?? entry.qty),
+        }))
+        .filter((entry) => entry.ingredientId && entry.totalQty > 0);
+}
+
+async function bulkRecipeForMenuItem(transaction, itemId, menuData) {
+    const recipeId = firstNonEmpty(menuData?.recipeId);
+    if (recipeId) {
+        const snap = await transaction.get(db.collection('recipes').doc(recipeId));
+        if (snap.exists && (snap.data() || {}).isActive !== false) {
+            return { id: snap.id, data: snap.data() || {} };
+        }
+    }
+    const linkedSnap = await transaction.get(
+        db.collection('recipes').where('linkedMenuItemId', '==', itemId).limit(5),
+    );
+    const match = linkedSnap.docs.find((doc) => (doc.data() || {}).isActive !== false);
+    return match ? { id: match.id, data: match.data() || {} } : null;
+}
+
+async function bulkDeductInventoryInTransaction(transaction, {
+    branchId,
+    items,
+    orderRef,
+    orderId,
+    recordedBy,
+}) {
+    const operationRef = orderRef.collection('inventoryOperations')
+        .doc('order_deduction_bulk_fulfillment');
+    const operationSnap = await transaction.get(operationRef);
+    if (operationSnap.exists && operationSnap.data()?.applied === true) {
+        return false;
+    }
+
+    const runningBalances = {};
+    const pendingWrites = [];
+    let movementCount = 0;
+
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+        const item = items[itemIndex];
+        const menuItemId = firstNonEmpty(item.menuItemId, item.productId, item.itemId);
+        if (!menuItemId) continue;
+        const quantity = Math.max(1, Math.floor(safeStockNumber(item.quantity) || 1));
+        const menuRef = db.collection('menu_items').doc(menuItemId);
+        const menuSnap = await transaction.get(menuRef);
+        if (!menuSnap.exists) continue;
+        const menuData = menuSnap.data() || {};
+        const recipe = await bulkRecipeForMenuItem(transaction, menuItemId, menuData);
+        const lines = recipeIngredientLines(recipe?.data);
+        if (!lines.length) continue;
+
+        for (const line of lines) {
+            const ingredientId = firstNonEmpty(line?.ingredientId);
+            if (!ingredientId) continue;
+            const recipeQty = safeStockNumber(line?.quantity);
+            if (recipeQty <= 0) continue;
+
+            const ingRef = db.collection('ingredients').doc(ingredientId);
+            const ingSnap = await transaction.get(ingRef);
+            if (!ingSnap.exists) continue;
+            const ingData = { id: ingSnap.id, ...(ingSnap.data() || {}) };
+            const ingredientUnit = firstNonEmpty(ingData.unit, 'pieces');
+            const lineUnit = firstNonEmpty(line?.unit, ingredientUnit);
+            const converted = convertStockUnit(recipeQty * quantity, lineUnit, ingredientUnit);
+            if (converted === null) {
+                throw new HttpsError(
+                    'failed-precondition',
+                    `Cannot convert ${lineUnit} to ${ingredientUnit} for ${ingData.name || ingredientId}.`,
+                );
+            }
+            if (converted <= 0) continue;
+
+            const before = Object.prototype.hasOwnProperty.call(runningBalances, ingredientId)
+                ? runningBalances[ingredientId]
+                : branchStockOnHand(ingData, branchId);
+            const after = Math.max(0, posPaymentMoney(before - converted));
+            runningBalances[ingredientId] = after;
+            movementCount += 1;
+
+            pendingWrites.push(() => {
+                transaction.update(ingRef, {
+                    [`branchStocks.${branchId}`]: after,
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+                transaction.set(db.collection('stock_movements').doc(), {
+                    branchIds: [branchId],
+                    ingredientId,
+                    ingredientName: firstNonEmpty(ingData.name, ingredientId),
+                    movementType: 'order_deduction',
+                    operationId: `bulk_${orderId}_${itemIndex}_${ingredientId}`,
+                    sourceType: 'order_inventory',
+                    sourceScreen: 'bulk_order_fulfillment',
+                    quantity: -converted,
+                    balanceBefore: before,
+                    balanceAfter: after,
+                    referenceId: orderId,
+                    batchKey: 'bulk_fulfillment',
+                    itemIndex,
+                    menuItemId,
+                    recipeId: recipe?.id || '',
+                    reason: 'Bulk order fulfillment',
+                    recordedBy,
+                    createdAt: FieldValue.serverTimestamp(),
+                });
+            });
+        }
+    }
+
+    pendingWrites.forEach((write) => write());
+    transaction.set(operationRef, {
+        applied: true,
+        movementType: 'order_deduction',
+        batchKey: 'bulk_fulfillment',
+        itemCount: items.length,
+        movementCount,
+        recordedBy,
+        createdAt: FieldValue.serverTimestamp(),
+        reason: 'Bulk order fulfillment',
+    }, { merge: true });
+    return true;
+}
+
+exports.posFulfillBulkOrder = onCall({
+    region: GCP_LOCATION,
+    timeoutSeconds: 60,
+    secrets: MYFATOORAH_SECRET_OPTIONS,
+}, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+
+    const branchId = firstNonEmpty(request.data?.branchId);
+    const orderId = firstNonEmpty(request.data?.orderId);
+    if (!branchId || !orderId) {
+        throw new HttpsError('invalid-argument', 'Branch id and bulk order id are required.');
+    }
+    posPaymentAssertStaffCanAccess(staff, [branchId]);
+
+    const payment = request.data?.payment && typeof request.data.payment === 'object'
+        ? request.data.payment
+        : null;
+    const providerStatus = payment
+        ? await posPaymentVerifyProviderIfNeeded(payment, request.data?.provider || {})
+        : null;
+
+    return db.runTransaction(async (transaction) => {
+        const bulkRef = db.collection('Branch').doc(branchId)
+            .collection('bulkOrders').doc(orderId);
+        const branchRef = db.collection('Branch').doc(branchId);
+        const posOrderId = `bulk_${orderId}`;
+        const posOrderRef = db.collection('Orders').doc(posOrderId);
+
+        const [bulkSnap, branchSnap, posOrderSnap] = await Promise.all([
+            transaction.get(bulkRef),
+            transaction.get(branchRef),
+            transaction.get(posOrderRef),
+        ]);
+        if (!bulkSnap.exists) throw new HttpsError('not-found', 'Bulk order no longer exists.');
+        if (!branchSnap.exists) throw new HttpsError('not-found', 'Selected branch no longer exists.');
+
+        const bulkData = bulkSnap.data() || {};
+        const status = (bulkData.status || '').toString().toLowerCase();
+        if (status === 'fulfilled') {
+            return { fulfilledOrderId: firstNonEmpty(bulkData.fulfilledOrderId, posOrderId), alreadyFulfilled: true };
+        }
+        if (status === 'cancelled' || status === 'canceled') {
+            throw new HttpsError('failed-precondition', 'Cancelled bulk orders cannot be fulfilled.');
+        }
+        if (status !== 'confirmed') {
+            throw new HttpsError('failed-precondition', 'Only confirmed bulk orders can be fulfilled.');
+        }
+
+        const items = bulkOrderLineItems(bulkData);
+        if (!items.length) throw new HttpsError('failed-precondition', 'Bulk order has no valid line items.');
+        const totalAmount = bulkOrderTrustedTotal(bulkData);
+        if (totalAmount <= 0) throw new HttpsError('failed-precondition', 'Bulk order total is invalid.');
+        const paidBefore = bulkOrderPaidAmount(bulkData, totalAmount);
+        const due = posPaymentMoney(Math.max(0, totalAmount - paidBefore));
+        if (due > 0 && !payment) {
+            throw new HttpsError('failed-precondition', 'Balance payment is required before fulfillment.');
+        }
+
+        const balanceParts = due > 0 ? (posPaymentAllocate(payment, [due])[0] || []) : [];
+        const priorPart = paidBefore > 0
+            ? [{ method: 'advance_deposit', amount: paidBefore, change: 0, appliedAmount: paidBefore }]
+            : [];
+        const paymentParts = [...priorPart, ...balanceParts];
+        const paymentFields = posPaymentWriteFields(
+            paymentParts,
+            payment || { method: paidBefore > 0 ? 'advance_deposit' : 'cash' },
+        );
+        const paymentTimestamp = Timestamp.now();
+        if (Array.isArray(paymentFields.payments)) {
+            paymentFields.payments = paymentFields.payments.map((entry) => ({
+                ...entry,
+                timestamp: paymentTimestamp,
+            }));
+        }
+        paymentFields.paymentAmount = totalAmount;
+        paymentFields.paymentAppliedAmount = totalAmount;
+
+        await bulkDeductInventoryInTransaction(transaction, {
+            branchId,
+            items,
+            orderRef: posOrderRef,
+            orderId: posOrderId,
+            recordedBy: staff.id,
+        });
+
+        const reservations = bulkImmediateReservations(bulkData);
+        const branchData = branchSnap.data() || {};
+        const currentReservations = branchData.bulkIngredientReservations || {};
+        const branchUpdates = {};
+        for (const reservation of reservations) {
+            const current = safeStockNumber(currentReservations[reservation.ingredientId]);
+            branchUpdates[`bulkIngredientReservations.${reservation.ingredientId}`] =
+                Math.max(0, posPaymentMoney(current - reservation.totalQty));
+        }
+
+        const orderPayload = {
+            branchIds: [branchId],
+            source: 'bulk_order',
+            bulkOrderId: orderId,
+            eventName: firstNonEmpty(bulkData.eventName, 'Bulk Order'),
+            Order_type: 'bulk_order',
+            orderType: 'bulk_order',
+            status: 'paid',
+            orderStatus: 'completed',
+            paymentStatus: 'paid',
+            isPaid: true,
+            customerName: firstNonEmpty(bulkData.customerName, 'Guest'),
+            ...(firstNonEmpty(bulkData.customerPhone) ? { customerPhone: firstNonEmpty(bulkData.customerPhone) } : {}),
+            items: items.map((item) => ({
+                productId: item.menuItemId,
+                menuItemId: item.menuItemId,
+                itemId: item.menuItemId,
+                name: item.menuItemName,
+                category: item.categoryName,
+                price: item.unitPrice,
+                quantity: item.quantity,
+                total: posPaymentMoney(item.unitPrice * item.quantity),
+            })),
+            subtotal: totalAmount,
+            totalAmount,
+            discount: 0,
+            discountPercent: 0,
+            itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
+            ...paymentFields,
+            paidAt: FieldValue.serverTimestamp(),
+            createdBy: staff.id,
+            fulfilledBy: staff.id,
+            fulfilledAt: FieldValue.serverTimestamp(),
+            completedAt: FieldValue.serverTimestamp(),
+            'timestamps.completed': FieldValue.serverTimestamp(),
+            inventoryDeducted: true,
+            inventoryRestored: false,
+            deductionOperationId: posOrderId,
+            posOrder: true,
+            kotPrinted: true,
+            lastUpdated: FieldValue.serverTimestamp(),
+            ...(posOrderSnap.exists ? {} : {
+                timestamp: FieldValue.serverTimestamp(),
+                createdAt: FieldValue.serverTimestamp(),
+            }),
+            ...(providerStatus ? {
+                paymentProvider: 'myfatoorah',
+                paymentProviderStatus: providerStatus.InvoiceStatus || 'Paid',
+                paymentProviderInvoiceId: providerStatus.InvoiceId || providerStatus.InvoiceID || null,
+            } : {}),
+        };
+        transaction.set(posOrderRef, orderPayload, { merge: true });
+
+        const historyUpdates = balanceParts.map((part) => ({
+            ...part,
+            type: 'bulk_fulfillment_balance',
+            recordedBy: staff.id,
+            createdAt: Timestamp.now(),
+        }));
+        transaction.update(bulkRef, {
+            status: 'fulfilled',
+            fulfilledAt: FieldValue.serverTimestamp(),
+            fulfilledOrderId: posOrderId,
+            fulfilledBy: staff.id,
+            paidAmount: totalAmount,
+            balanceDue: 0,
+            paymentStatus: 'paid',
+            ...(historyUpdates.length ? { paymentHistory: FieldValue.arrayUnion(...historyUpdates) } : {}),
+            lastUpdated: FieldValue.serverTimestamp(),
+        });
+        if (Object.keys(branchUpdates).length) {
+            transaction.update(branchRef, branchUpdates);
+        }
+
+        return { fulfilledOrderId: posOrderId, alreadyFulfilled: false };
+    });
+});
+
+const CK_TRANSFER_STATUS = {
+    PENDING: 'pending',
+    IN_TRANSIT: 'in_transit',
+    RECEIVED: 'received',
+    CANCELLED: 'cancelled',
+};
+
+const CK_TRANSFER_TYPE = {
+    INGREDIENT: 'ingredient_transfer',
+    PRODUCTION: 'production_distribution',
+    BRANCH_REQUEST: 'branch_request',
+    DISH: 'dish_transfer',
+};
+
+const CK_ITEM_TYPE = {
+    INGREDIENT: 'ingredient',
+    DISH: 'dish',
+};
+
+function ckIsPrivilegedRole(role) {
+    return ['dev_admin', 'super_admin', 'superadmin'].includes(normalizeStaffRole(role));
+}
+
+function ckStaffBranchIds(staffData) {
+    return normalizeIdList(staffData?.branchIds);
+}
+
+function ckCanUseCentralKitchen(staffData) {
+    if (!staffData || staffData.isActive === false) return false;
+    const role = normalizeStaffRole(staffData.role);
+    if (ckIsPrivilegedRole(role) || ['branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role)) {
+        return true;
+    }
+    return hasTruthyPermission(staffData.permissions, [
+        'canManageCentralKitchen',
+        'canManageInventory',
+        'canManageIngredients',
+        'central_kitchen',
+        'inventory',
+    ]);
+}
+
+async function ckLoadStaff(request) {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    if (!ckCanUseCentralKitchen(staff.data)) {
+        throw new HttpsError('permission-denied', 'Central Kitchen permission is required.');
+    }
+    return staff;
+}
+
+function ckAssertBranchAccess(staff, branchIds, actionLabel) {
+    const ids = normalizeIdList(branchIds);
+    if (!ids.length) throw new HttpsError('failed-precondition', 'Transfer is missing branch scope.');
+    if (ckIsPrivilegedRole(staff?.data?.role)) return;
+    const assigned = ckStaffBranchIds(staff?.data);
+    if (!ids.every((id) => assigned.includes(id))) {
+        throw new HttpsError('permission-denied', `You can only ${actionLabel} transfers for assigned branches.`);
+    }
+}
+
+function ckAssertAnyBranchAccess(staff, branchIds, actionLabel) {
+    const ids = normalizeIdList(branchIds);
+    if (!ids.length) throw new HttpsError('failed-precondition', 'Transfer is missing branch scope.');
+    if (ckIsPrivilegedRole(staff?.data?.role)) return;
+    const assigned = ckStaffBranchIds(staff?.data);
+    if (!ids.some((id) => assigned.includes(id))) {
+        throw new HttpsError('permission-denied', `You can only ${actionLabel} transfers for assigned branches.`);
+    }
+}
+
+function ckStaffName(staff, auth) {
+    return firstNonEmpty(
+        staff?.data?.name,
+        staff?.data?.email,
+        staff?.id,
+        auth?.token?.email,
+        auth?.uid,
+        'staff',
+    );
+}
+
+function ckBranchName(data, fallback) {
+    return firstNonEmpty(data?.name, data?.branchName, data?.displayName, fallback);
+}
+
+function ckBranchActive(data) {
+    return data && data.isActive !== false && data.disabled !== true;
+}
+
+function ckTransferType(raw) {
+    const value = firstNonEmpty(raw, CK_TRANSFER_TYPE.INGREDIENT);
+    if ([CK_TRANSFER_TYPE.INGREDIENT, CK_TRANSFER_TYPE.PRODUCTION, CK_TRANSFER_TYPE.BRANCH_REQUEST, CK_TRANSFER_TYPE.DISH].includes(value)) {
+        return value;
+    }
+    throw new HttpsError('invalid-argument', 'Invalid transfer type.');
+}
+
+function ckSanitizeTransferItems(rawItems, transferType) {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        throw new HttpsError('invalid-argument', 'Transfer must contain at least one item.');
+    }
+    if (rawItems.length > 100) {
+        throw new HttpsError('invalid-argument', 'A transfer cannot contain more than 100 items.');
+    }
+    return rawItems.map((raw, index) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new HttpsError('invalid-argument', `Item ${index + 1} is invalid.`);
+        }
+        const requestedType = firstNonEmpty(raw.itemType, CK_ITEM_TYPE.INGREDIENT);
+        const itemType = transferType === CK_TRANSFER_TYPE.PRODUCTION || transferType === CK_TRANSFER_TYPE.DISH
+            ? CK_ITEM_TYPE.DISH
+            : CK_ITEM_TYPE.INGREDIENT;
+        if (requestedType !== itemType && requestedType !== CK_ITEM_TYPE.INGREDIENT && requestedType !== CK_ITEM_TYPE.DISH) {
+            throw new HttpsError('invalid-argument', `Item ${index + 1} has an invalid item type.`);
+        }
+        const quantity = Number(raw.quantity);
+        if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 999999) {
+            throw new HttpsError('invalid-argument', `Item ${index + 1}: quantity must be greater than 0.`);
+        }
+        if (itemType === CK_ITEM_TYPE.DISH) {
+            const menuItemId = firstNonEmpty(raw.menuItemId, raw.itemId, raw.productId);
+            if (!menuItemId) throw new HttpsError('invalid-argument', `Item ${index + 1}: menu item is required.`);
+            return {
+                itemType,
+                menuItemId,
+                itemName: firstNonEmpty(raw.itemName, raw.menuItemName, raw.name),
+                quantity,
+                unit: firstNonEmpty(raw.unit, 'portions'),
+                pricePerUnit: posPaymentMoney(raw.pricePerUnit ?? raw.costPerUnit ?? raw.price),
+            };
+        }
+        const ingredientId = firstNonEmpty(raw.ingredientId, raw.itemId);
+        if (!ingredientId) throw new HttpsError('invalid-argument', `Item ${index + 1}: ingredient is required.`);
+        return {
+            itemType,
+            ingredientId,
+            ingredientName: firstNonEmpty(raw.ingredientName, raw.itemName, raw.name),
+            quantity,
+            unit: firstNonEmpty(raw.unit, 'pieces'),
+            costPerUnit: posPaymentMoney(raw.costPerUnit ?? raw.pricePerUnit ?? raw.cost),
+        };
+    });
+}
+
+function ckIngredientQuantities(items) {
+    const totals = {};
+    for (const item of items) {
+        if (item.itemType !== CK_ITEM_TYPE.INGREDIENT) continue;
+        totals[item.ingredientId] = posPaymentMoney((totals[item.ingredientId] || 0) + safeStockNumber(item.quantity));
+    }
+    return totals;
+}
+
+function ckDishItems(items) {
+    return items.filter((item) => item.itemType === CK_ITEM_TYPE.DISH);
+}
+
+function ckTotalCost(items) {
+    return posPaymentMoney(items.reduce((sum, item) => {
+        const price = item.itemType === CK_ITEM_TYPE.DISH ? item.pricePerUnit : item.costPerUnit;
+        return sum + (safeStockNumber(item.quantity) * posPaymentMoney(price));
+    }, 0));
+}
+
+function ckTransferDocItems(items) {
+    return items.map((item) => {
+        if (item.itemType === CK_ITEM_TYPE.DISH) {
+            return {
+                itemType: CK_ITEM_TYPE.DISH,
+                menuItemId: item.menuItemId,
+                itemName: item.itemName,
+                quantity: item.quantity,
+                unit: item.unit || 'portions',
+                pricePerUnit: posPaymentMoney(item.pricePerUnit),
+            };
+        }
+        return {
+            itemType: CK_ITEM_TYPE.INGREDIENT,
+            ingredientId: item.ingredientId,
+            ingredientName: item.ingredientName,
+            quantity: item.quantity,
+            unit: item.unit || 'pieces',
+            costPerUnit: posPaymentMoney(item.costPerUnit),
+        };
+    });
+}
+
+function ckIngredientIds(items) {
+    return Object.keys(ckIngredientQuantities(items)).sort();
+}
+
+function ckDishIds(items) {
+    return [...new Set(ckDishItems(items).map((item) => item.menuItemId).filter(Boolean))].sort();
+}
+
+function ckIngredientQuantitiesInStockUnit(items, ingredientSnaps) {
+    const totals = {};
+    for (const item of items) {
+        if (item.itemType !== CK_ITEM_TYPE.INGREDIENT) continue;
+        const ingredientId = item.ingredientId;
+        const ingredient = ingredientSnaps[ingredientId]?.data;
+        if (!ingredient) {
+            throw new HttpsError('failed-precondition', `Ingredient ${ingredientId} was not found.`);
+        }
+        const converted = convertStockUnit(safeStockNumber(item.quantity), item.unit, ingredient.unit || item.unit);
+        if (converted === null) {
+            throw new HttpsError('failed-precondition', `Cannot convert ${item.unit || ''} to ${ingredient.unit || ''} for ${ingredient.name || ingredientId}.`);
+        }
+        totals[ingredientId] = posPaymentMoney((totals[ingredientId] || 0) + converted);
+    }
+    return totals;
+}
+
+function ckTransferItemsFromData(data) {
+    return ckSanitizeTransferItems(Array.isArray(data?.items) ? data.items : [], ckTransferType(data?.transferType));
+}
+
+function ckRequireBranchStockKey(ingredientData, branchId, ingredientId, label) {
+    if (!branchStockMapHasKey(ingredientData, 'branchStocks', branchId)) {
+        throw new HttpsError(
+            'failed-precondition',
+            `${label} branch is missing stock setup for ${ingredientData?.name || ingredientId}.`,
+        );
+    }
+}
+
+function ckTransferNumberCounterId(now = new Date()) {
+    const year = now.getUTCFullYear();
+    const month = `${now.getUTCMonth() + 1}`.padStart(2, '0');
+    return `stock_transfer_${year}_${month}`;
+}
+
+function ckTransferNumberFromCounter(counterId, sequence) {
+    const parts = counterId.split('_');
+    const year = parts[2];
+    const month = parts[3];
+    return `TRF-${year}-${month}-${sequence.toString().padStart(4, '0')}`;
+}
+
+async function ckValidateDishItems(transaction, items) {
+    const dishIds = ckDishIds(items);
+    const menuDataById = {};
+    for (const menuItemId of dishIds) {
+        const snap = await transaction.get(db.collection('menu_items').doc(menuItemId));
+        if (!snap.exists) throw new HttpsError('failed-precondition', `Menu item ${menuItemId} was not found.`);
+        const data = snap.data() || {};
+        if (data.isActive === false || data.isAvailable === false) {
+            throw new HttpsError('failed-precondition', `${data.name || menuItemId} is not active.`);
+        }
+        menuDataById[menuItemId] = data;
+    }
+    return menuDataById;
+}
+
+function ckExpiryMillis(batch) {
+    return timestampMillis(batch?.expiryDate || batch?.expiryAt);
+}
+
+function ckFormatBatch(batch) {
+    const result = { ...batch, quantity: posPaymentMoney(batch.quantity) };
+    if (result.initialQuantity !== undefined) result.initialQuantity = posPaymentMoney(result.initialQuantity);
+    return result;
+}
+
+function ckFormatAllocation(batch, quantity) {
+    return {
+        batchId: firstNonEmpty(batch.batchId),
+        quantity: posPaymentMoney(quantity),
+        ...(batch.expiryDate ? { expiryDate: batch.expiryDate } : {}),
+        ...(batch.receivedAt ? { receivedAt: batch.receivedAt } : {}),
+        shelfLifeDaysSnapshot: batch.shelfLifeDaysSnapshot || null,
+        sourceType: batch.sourceType || null,
+        sourceId: batch.sourceId || null,
+        unit: batch.unit || null,
+        costPerUnit: posPaymentMoney(batch.costPerUnit),
+        status: batch.status || null,
+    };
+}
+
+function ckConsumePerishableFifo(ingredientData, branchId, quantity) {
+    const nowMs = Date.now();
+    const batches = branchExpiryBatchRows(ingredientData, branchId)
+        .map((entry) => ({ ...entry }))
+        .sort((a, b) => {
+            const am = ckExpiryMillis(a);
+            const bm = ckExpiryMillis(b);
+            if (!am && !bm) return firstNonEmpty(a.batchId).localeCompare(firstNonEmpty(b.batchId));
+            if (!am) return 1;
+            if (!bm) return -1;
+            return am - bm;
+        });
+    let remaining = posPaymentMoney(quantity);
+    const allocations = [];
+    for (const batch of batches) {
+        if (remaining <= 0.0001) break;
+        const qty = safeStockNumber(batch.quantity);
+        if (qty <= 0) continue;
+        const expiryMs = ckExpiryMillis(batch);
+        const status = firstNonEmpty(batch.status);
+        if (!expiryMs || status === 'unknown_expiry') continue;
+        if (expiryMs < nowMs || status === 'expired') continue;
+        const take = posPaymentMoney(Math.min(qty, remaining));
+        batch.quantity = posPaymentMoney(qty - take);
+        remaining = posPaymentMoney(remaining - take);
+        allocations.push(ckFormatAllocation(batch, take));
+    }
+    if (remaining > 0.0001) {
+        return {
+            appliedQuantity: posPaymentMoney(quantity - remaining),
+            clamped: true,
+            batches: batches.filter((batch) => safeStockNumber(batch.quantity) > 0).map(ckFormatBatch),
+            allocations,
+        };
+    }
+    return {
+        appliedQuantity: posPaymentMoney(quantity),
+        clamped: false,
+        batches: batches.filter((batch) => safeStockNumber(batch.quantity) > 0).map(ckFormatBatch),
+        allocations,
+    };
+}
+
+function ckRestorePerishableAllocations(ingredientData, branchId, allocations, fallbackQuantity, sourceType, transferId) {
+    const batches = branchExpiryBatchRows(ingredientData, branchId).map((entry) => ({ ...entry }));
+    const restored = [];
+    for (const raw of Array.isArray(allocations) ? allocations : []) {
+        if (!raw || typeof raw !== 'object') continue;
+        const qty = safeStockNumber(raw.quantity);
+        if (qty <= 0) continue;
+        const batchId = firstNonEmpty(raw.batchId);
+        const existing = batches.find((batch) => batchId && firstNonEmpty(batch.batchId) === batchId);
+        if (existing) {
+            existing.quantity = posPaymentMoney(safeStockNumber(existing.quantity) + qty);
+            existing.initialQuantity = Math.max(safeStockNumber(existing.initialQuantity), safeStockNumber(existing.quantity));
+        } else {
+            batches.push({
+                batchId: batchId || `${branchId}_${sourceType}_${transferId}_${Date.now()}`,
+                quantity: qty,
+                initialQuantity: qty,
+                receivedAt: raw.receivedAt || Timestamp.now(),
+                ...(raw.expiryDate ? { expiryDate: raw.expiryDate } : {}),
+                shelfLifeDaysSnapshot: raw.shelfLifeDaysSnapshot || null,
+                sourceType: raw.sourceType || sourceType,
+                sourceId: raw.sourceId || transferId,
+                unit: raw.unit || ingredientData.unit || '',
+                costPerUnit: posPaymentMoney(raw.costPerUnit || ingredientData.costPerUnit),
+                status: raw.status || (raw.expiryDate ? 'active' : 'unknown_expiry'),
+                ...(!raw.expiryDate ? { warning: 'Expiry date is unknown. This stock is not orderable.' } : {}),
+            });
+        }
+        restored.push(ckFormatAllocation(raw, qty));
+    }
+    if (!restored.length && fallbackQuantity > 0) {
+        const qty = posPaymentMoney(fallbackQuantity);
+        const fallback = {
+            batchId: `${branchId}_${sourceType}_${transferId}_${Date.now()}`,
+            quantity: qty,
+            initialQuantity: qty,
+            receivedAt: Timestamp.now(),
+            sourceType,
+            sourceId: transferId,
+            unit: ingredientData.unit || '',
+            costPerUnit: posPaymentMoney(ingredientData.costPerUnit),
+            status: 'unknown_expiry',
+            warning: 'Expiry date is unknown. This stock is not orderable.',
+        };
+        batches.push(fallback);
+        restored.push(ckFormatAllocation(fallback, qty));
+    }
+    return {
+        batches: batches.filter((batch) => safeStockNumber(batch.quantity) > 0).map(ckFormatBatch),
+        allocations: restored,
+    };
+}
+
+function ckBatchAllocationsByIngredient(raw) {
+    const result = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+    for (const [ingredientId, value] of Object.entries(raw)) {
+        if (!Array.isArray(value)) continue;
+        result[ingredientId] = value.filter((entry) => entry && typeof entry === 'object').map((entry) => ({ ...entry }));
+    }
+    return result;
+}
+
+function ckTransferResult(transferId, data, alreadyHandled = false) {
+    return {
+        transferId,
+        transferNumber: firstNonEmpty(data?.transferNumber, transferId),
+        status: firstNonEmpty(data?.status),
+        alreadyHandled,
+    };
+}
+
+function inventoryCanManageWaste(staffData) {
+    if (!staffData || staffData.isActive === false) return false;
+    const role = normalizeStaffRole(staffData.role);
+    if (['dev_admin', 'super_admin', 'superadmin', 'admin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role)) {
+        return true;
+    }
+    return hasTruthyPermission(staffData, [
+        'inventory',
+        'waste',
+        'stock_management',
+        'canManageInventory',
+        'canManageIngredients',
+        'canRecordWaste',
+    ]);
+}
+
+async function inventoryLoadWasteStaff(request) {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || !inventoryCanManageWaste(staff.data || {})) {
+        throw new HttpsError('permission-denied', 'Waste management permission is required.');
+    }
+    return staff;
+}
+
+function inventoryAssertBranchAccess(staff, branchId) {
+    if (!branchId) throw new HttpsError('invalid-argument', 'Branch is required.');
+    const role = normalizeStaffRole(staff?.data?.role);
+    if (['dev_admin', 'super_admin', 'superadmin'].includes(role)) return;
+    const assigned = normalizeIdList(staff?.data?.branchIds);
+    if (!assigned.includes(branchId)) {
+        throw new HttpsError('permission-denied', 'You can only write off stock for assigned branches.');
+    }
+}
+
+function inventoryExpiredWriteOffId(ingredientId, branchId, batchId) {
+    return `expired_${ingredientId}_${branchId}_${batchId}`
+        .replace(/[^A-Za-z0-9_-]/g, '_')
+        .replace(/_+/g, '_');
+}
+
+function inventoryCleanFirestoreValue(value) {
+    if (value === undefined) return null;
+    if (value === null) return null;
+    if (value instanceof Timestamp) return value;
+    if (value instanceof Date) return Timestamp.fromDate(value);
+    if (Array.isArray(value)) return value.map(inventoryCleanFirestoreValue);
+    if (typeof value === 'object') {
+        const out = {};
+        Object.entries(value).forEach(([key, entry]) => {
+            if (entry !== undefined && typeof entry !== 'function') {
+                out[key] = inventoryCleanFirestoreValue(entry);
+            }
+        });
+        return out;
+    }
+    return value;
+}
+
+function inventoryFormatBatch(batch) {
+    return inventoryCleanFirestoreValue({
+        ...batch,
+        quantity: posPaymentMoney(batch.quantity),
+        ...(batch.initialQuantity !== undefined ? { initialQuantity: posPaymentMoney(batch.initialQuantity) } : {}),
+    });
+}
+
+function inventoryFormatAllocation(batch, quantity) {
+    return inventoryCleanFirestoreValue({
+        batchId: firstNonEmpty(batch.batchId),
+        quantity: posPaymentMoney(quantity),
+        ...(batch.expiryDate ? { expiryDate: batch.expiryDate } : {}),
+        ...(batch.receivedAt ? { receivedAt: batch.receivedAt } : {}),
+        shelfLifeDaysSnapshot: batch.shelfLifeDaysSnapshot || null,
+        sourceType: batch.sourceType || null,
+        sourceId: batch.sourceId || null,
+        unit: batch.unit || null,
+        costPerUnit: posPaymentMoney(batch.costPerUnit),
+        status: batch.status || null,
+    });
+}
+
+function inventoryStaffName(staff, auth, fallback = '') {
+    return firstNonEmpty(
+        fallback,
+        staff?.data?.name,
+        staff?.data?.displayName,
+        staff?.data?.email,
+        auth?.token?.email,
+        auth?.uid,
+        'system',
+    );
+}
+
+exports.inventoryWriteOffExpiredBatch = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await inventoryLoadWasteStaff(request);
+        const ingredientId = firstNonEmpty(request.data?.ingredientId);
+        const branchId = firstNonEmpty(request.data?.branchId);
+        const batchId = firstNonEmpty(request.data?.batchId);
+        if (!ingredientId || !branchId || !batchId) {
+            throw new HttpsError('invalid-argument', 'Expired stock row is incomplete.');
+        }
+        inventoryAssertBranchAccess(staff, branchId);
+
+        const recordedBy = inventoryStaffName(staff, request.auth, request.data?.recordedBy);
+        const operationId = inventoryExpiredWriteOffId(ingredientId, branchId, batchId);
+        const ingredientRef = db.collection('ingredients').doc(ingredientId);
+        const wasteRef = db.collection('waste_entries').doc(operationId);
+
+        return await db.runTransaction(async (transaction) => {
+            const existingWaste = await transaction.get(wasteRef);
+            if (existingWaste.exists) {
+                const data = existingWaste.data() || {};
+                return {
+                    wasteEntryId: wasteRef.id,
+                    operationId,
+                    ingredientId,
+                    branchId,
+                    batchId,
+                    quantity: safeStockNumber(data.quantity || data.actualDeducted),
+                    estimatedLoss: posPaymentMoney(data.estimatedLoss),
+                    alreadyHandled: true,
+                };
+            }
+
+            const ingredientSnap = await transaction.get(ingredientRef);
+            if (!ingredientSnap.exists) {
+                throw new HttpsError('not-found', 'This ingredient no longer exists.');
+            }
+            const ingredient = ingredientSnap.data() || {};
+            if (ingredient.isActive === false) {
+                throw new HttpsError('failed-precondition', 'This ingredient is inactive.');
+            }
+            if (ingredient.isPerishable !== true) {
+                throw new HttpsError('failed-precondition', 'This ingredient is no longer tracked as perishable.');
+            }
+
+            const rawExpiryMap = ingredient.branchExpiryBatches && typeof ingredient.branchExpiryBatches === 'object'
+                ? ingredient.branchExpiryBatches
+                : {};
+            const rawBatches = Array.isArray(rawExpiryMap[branchId]) ? rawExpiryMap[branchId] : [];
+            const batches = rawBatches.map((raw, index) => {
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+                return {
+                    ...raw,
+                    batchId: firstNonEmpty(raw.batchId, `batch_${index}`),
+                    quantity: safeStockNumber(raw.quantity),
+                };
+            });
+            const batchIndex = batches.findIndex((batch) => batch && firstNonEmpty(batch.batchId) === batchId);
+            if (batchIndex < 0) {
+                throw new HttpsError('failed-precondition', 'Expired batch was already handled.');
+            }
+
+            const batch = { ...batches[batchIndex] };
+            const quantity = safeStockNumber(batch.quantity);
+            const expiryMs = timestampMillis(batch.expiryDate || batch.expiryAt);
+            const batchStatus = firstNonEmpty(batch.status);
+            if (quantity <= 0 || !expiryMs || (expiryMs >= Date.now() && batchStatus !== 'expired')) {
+                throw new HttpsError('failed-precondition', 'Expired batch was already handled.');
+            }
+
+            const branchStocks = ingredient.branchStocks && typeof ingredient.branchStocks === 'object'
+                ? { ...ingredient.branchStocks }
+                : {};
+            const currentStock = safeStockNumber(branchStocks[branchId]);
+            const unit = firstNonEmpty(batch.unit, ingredient.unit);
+            const unitCost = safeStockNumber(batch.costPerUnit) > 0
+                ? safeStockNumber(batch.costPerUnit)
+                : safeStockNumber(ingredient.costPerUnit);
+            const estimatedLoss = posPaymentMoney(quantity * unitCost);
+            const newStock = posPaymentMoney(Math.max(0, currentStock - quantity));
+
+            batches[batchIndex] = { ...batch, quantity: 0 };
+            const nextExpiryMap = { ...rawExpiryMap };
+            nextExpiryMap[branchId] = batches
+                .filter((entry) => entry && safeStockNumber(entry.quantity) > 0)
+                .map(inventoryFormatBatch);
+            branchStocks[branchId] = newStock;
+
+            const allocation = inventoryFormatAllocation(batch, quantity);
+            transaction.update(ingredientRef, {
+                branchStocks,
+                branchExpiryBatches: nextExpiryMap,
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+
+            const movementRef = db.collection('stock_movements').doc();
+            transaction.set(movementRef, {
+                branchIds: [branchId],
+                ingredientId,
+                ingredientName: firstNonEmpty(ingredient.name, 'Ingredient'),
+                movementType: 'waste',
+                operationId,
+                sourceType: 'expired_stock_write_off',
+                sourceScreen: 'inventory_waste',
+                quantity: -quantity,
+                unit,
+                unitCost,
+                balanceBefore: currentStock,
+                balanceAfter: newStock,
+                referenceId: operationId,
+                reason: 'Expired stock write-off',
+                batchAllocations: [allocation],
+                recordedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+
+            transaction.set(wasteRef, {
+                branchIds: [branchId],
+                itemType: 'ingredient',
+                itemId: ingredientId,
+                itemName: firstNonEmpty(ingredient.name, 'Ingredient'),
+                unit,
+                quantity,
+                actualDeducted: quantity,
+                batchAllocations: [allocation],
+                reason: 'expired',
+                reasonNote: 'Expired batch write-off',
+                estimatedLoss,
+                wasteDate: FieldValue.serverTimestamp(),
+                recordedBy,
+                notes: `Expired batch ${batchId} written off. This is a non-cash inventory write-off.`,
+                photoUrls: [],
+                createdAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+                inventoryDeducted: true,
+                operationId,
+                sourceType: 'expired_stock_write_off',
+                sourceScreen: 'inventory_waste',
+            });
+
+            return {
+                wasteEntryId: wasteRef.id,
+                operationId,
+                ingredientId,
+                branchId,
+                batchId,
+                quantity,
+                estimatedLoss,
+                alreadyHandled: false,
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('inventoryWriteOffExpiredBatch failed', {
+            message: error?.message,
+            stack: error?.stack,
+            ingredientId: request.data?.ingredientId,
+            branchId: request.data?.branchId,
+            batchId: request.data?.batchId,
+            uid: request.auth?.uid,
+        });
+        throw new HttpsError('internal', 'Waste could not be saved right now. Please try again.');
+    }
+});
+
+async function ckReadIngredientSnaps(transaction, ingredientIds) {
+    const snaps = {};
+    for (const ingredientId of ingredientIds) {
+        const snap = await transaction.get(db.collection('ingredients').doc(ingredientId));
+        if (!snap.exists) throw new HttpsError('failed-precondition', `Ingredient ${ingredientId} was not found.`);
+        const data = { id: snap.id, ...(snap.data() || {}) };
+        if (data.isActive === false) {
+            throw new HttpsError('failed-precondition', `${data.name || ingredientId} is inactive.`);
+        }
+        snaps[ingredientId] = { snap, data };
+    }
+    return snaps;
+}
+
+exports.ckCreateTransfer = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    const staff = await ckLoadStaff(request);
+    const sourceBranchId = firstNonEmpty(request.data?.sourceBranchId);
+    const destinationBranchId = firstNonEmpty(request.data?.destinationBranchId);
+    if (!sourceBranchId || !destinationBranchId) {
+        throw new HttpsError('invalid-argument', 'Source and destination branches are required.');
+    }
+    if (sourceBranchId === destinationBranchId) {
+        throw new HttpsError('invalid-argument', 'Source and destination branches must be different.');
+    }
+    const transferType = ckTransferType(request.data?.transferType);
+    if (transferType === CK_TRANSFER_TYPE.BRANCH_REQUEST) {
+        ckAssertBranchAccess(staff, [destinationBranchId], 'request');
+    } else {
+        ckAssertBranchAccess(staff, [sourceBranchId, destinationBranchId], 'create');
+    }
+    const items = ckSanitizeTransferItems(request.data?.items, transferType);
+    const ingredientIds = ckIngredientIds(items);
+    const createdBy = firstNonEmpty(request.data?.createdBy, ckStaffName(staff, request.auth));
+    const now = new Date();
+    const counterId = ckTransferNumberCounterId(now);
+
+    return db.runTransaction(async (transaction) => {
+        const sourceRef = db.collection('Branch').doc(sourceBranchId);
+        const destRef = db.collection('Branch').doc(destinationBranchId);
+        const counterRef = db.collection('system_counters').doc(counterId);
+        const transferRef = db.collection('stock_transfers').doc();
+        const [sourceSnap, destSnap, counterSnap] = await Promise.all([
+            transaction.get(sourceRef),
+            transaction.get(destRef),
+            transaction.get(counterRef),
+        ]);
+        if (!sourceSnap.exists) throw new HttpsError('not-found', 'Source branch was not found.');
+        if (!destSnap.exists) throw new HttpsError('not-found', 'Destination branch was not found.');
+        const sourceData = sourceSnap.data() || {};
+        const destData = destSnap.data() || {};
+        if (!ckBranchActive(sourceData) || !ckBranchActive(destData)) {
+            throw new HttpsError('failed-precondition', 'Source and destination branches must be active.');
+        }
+        const sourceIsCentralKitchen = sourceData.isCentralKitchen === true;
+        const destinationIsCentralKitchen = destData.isCentralKitchen === true;
+        if (transferType === CK_TRANSFER_TYPE.BRANCH_REQUEST) {
+            if (!sourceIsCentralKitchen) {
+                throw new HttpsError('failed-precondition', 'Branch requests must be sourced from a central kitchen.');
+            }
+            if (destinationIsCentralKitchen) {
+                throw new HttpsError('failed-precondition', 'Branch requests must be sent to a regular branch.');
+            }
+        }
+
+        const ingredientSnaps = await ckReadIngredientSnaps(transaction, ingredientIds);
+        const ingredientQtyById = ckIngredientQuantitiesInStockUnit(items, ingredientSnaps);
+        await ckValidateDishItems(transaction, items);
+
+        for (const [ingredientId, qty] of Object.entries(ingredientQtyById)) {
+            const { data } = ingredientSnaps[ingredientId];
+            ckRequireBranchStockKey(data, sourceBranchId, ingredientId, 'Source');
+            ckRequireBranchStockKey(data, destinationBranchId, ingredientId, 'Destination');
+            const reserved = branchStockReserved(data, sourceBranchId, sourceData);
+            const usable = branchUsableStock(data, sourceBranchId);
+            const available = posPaymentMoney(usable - reserved);
+            if (available + 0.0001 < qty) {
+                throw new HttpsError('failed-precondition', `Insufficient stock for ${data.name || ingredientId}: available ${available}, requested ${qty}.`);
+            }
+        }
+
+        const nextSequence = (safeStockNumber(counterSnap.data()?.nextSequence) || 1);
+        const transferNumber = ckTransferNumberFromCounter(counterId, nextSequence);
+        transaction.set(counterRef, {
+            nextSequence: nextSequence + 1,
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        const transferData = {
+            transferNumber,
+            sourceBranchId,
+            sourceBranchName: firstNonEmpty(request.data?.sourceBranchName, ckBranchName(sourceData, sourceBranchId)),
+            sourceIsCentralKitchen,
+            destinationBranchId,
+            destinationBranchName: firstNonEmpty(request.data?.destinationBranchName, ckBranchName(destData, destinationBranchId)),
+            destinationIsCentralKitchen,
+            transferType,
+            status: CK_TRANSFER_STATUS.PENDING,
+            items: ckTransferDocItems(items),
+            totalCost: ckTotalCost(items),
+            notes: firstNonEmpty(request.data?.notes),
+            createdBy,
+            createdByUid: request.auth.uid,
+            createdAt: FieldValue.serverTimestamp(),
+            lastStatusChangedAt: FieldValue.serverTimestamp(),
+            statusRevision: 1,
+            lastOperationId: `create:${request.auth.uid}:${Date.now()}`,
+            approvedBy: null,
+            approvedAt: null,
+            receivedBy: null,
+            receivedAt: null,
+            branchIds: normalizeIdList([sourceBranchId, destinationBranchId]),
+            recordLabel: `${ckBranchName(sourceData, sourceBranchId)} -> ${ckBranchName(destData, destinationBranchId)} (${transferNumber})`,
+        };
+
+        for (const [ingredientId, qty] of Object.entries(ingredientQtyById)) {
+            transaction.update(db.collection('ingredients').doc(ingredientId), {
+                [`branchReservedStocks.${sourceBranchId}`]: FieldValue.increment(qty),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+        }
+        transaction.set(transferRef, transferData);
+        return ckTransferResult(transferRef.id, transferData, false);
+    });
+});
+
+exports.ckApproveDispatchTransfer = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    const staff = await ckLoadStaff(request);
+    const transferId = firstNonEmpty(request.data?.transferId);
+    if (!transferId) throw new HttpsError('invalid-argument', 'Transfer id is required.');
+    const approvedBy = firstNonEmpty(request.data?.approvedBy, ckStaffName(staff, request.auth));
+
+    return db.runTransaction(async (transaction) => {
+        const transferRef = db.collection('stock_transfers').doc(transferId);
+        const transferSnap = await transaction.get(transferRef);
+        if (!transferSnap.exists) throw new HttpsError('not-found', 'Transfer not found.');
+        const transfer = transferSnap.data() || {};
+        const status = firstNonEmpty(transfer.status);
+        if (status === CK_TRANSFER_STATUS.IN_TRANSIT || status === CK_TRANSFER_STATUS.RECEIVED) {
+            return ckTransferResult(transferId, transfer, true);
+        }
+        if (status === CK_TRANSFER_STATUS.CANCELLED) {
+            throw new HttpsError('failed-precondition', 'Cancelled transfers cannot be dispatched.');
+        }
+        if (status !== CK_TRANSFER_STATUS.PENDING) {
+            throw new HttpsError('failed-precondition', `Transfer must be pending. Current: ${status || 'unknown'}.`);
+        }
+        const sourceBranchId = firstNonEmpty(transfer.sourceBranchId);
+        const destBranchId = firstNonEmpty(transfer.destinationBranchId);
+        ckAssertBranchAccess(staff, [sourceBranchId], 'dispatch');
+
+        const items = ckTransferItemsFromData(transfer);
+        const ingredientSnaps = await ckReadIngredientSnaps(transaction, ckIngredientIds(items));
+        const ingredientQtyById = ckIngredientQuantitiesInStockUnit(items, ingredientSnaps);
+        const batchAllocationsByIngredient = {};
+
+        for (const [ingredientId, qty] of Object.entries(ingredientQtyById)) {
+            const { data } = ingredientSnaps[ingredientId];
+            ckRequireBranchStockKey(data, sourceBranchId, ingredientId, 'Source');
+            ckRequireBranchStockKey(data, destBranchId, ingredientId, 'Destination');
+            const sourceStock = branchStockOnHand(data, sourceBranchId);
+            const sourceReserved = branchStockValue(data, 'branchReservedStocks', sourceBranchId);
+            const usable = branchUsableStock(data, sourceBranchId);
+            if (usable + 0.0001 < qty || sourceStock + 0.0001 < qty) {
+                throw new HttpsError('failed-precondition', `Insufficient usable stock for ${data.name || ingredientId}.`);
+            }
+            const update = {
+                [`branchStocks.${sourceBranchId}`]: FieldValue.increment(-qty),
+                [`branchReservedStocks.${sourceBranchId}`]: Math.max(0, posPaymentMoney(sourceReserved - qty)),
+                [`branchInTransitStocks.${destBranchId}`]: FieldValue.increment(qty),
+                updatedAt: FieldValue.serverTimestamp(),
+            };
+            let allocations = [];
+            if (data.isPerishable === true) {
+                const mutation = ckConsumePerishableFifo(data, sourceBranchId, qty);
+                if (mutation.clamped) {
+                    throw new HttpsError('failed-precondition', `Insufficient non-expired stock for ${data.name || ingredientId}.`);
+                }
+                allocations = mutation.allocations;
+                update[`branchExpiryBatches.${sourceBranchId}`] = mutation.batches;
+                if (allocations.length) batchAllocationsByIngredient[ingredientId] = allocations;
+            }
+            transaction.update(db.collection('ingredients').doc(ingredientId), update);
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [sourceBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                ingredientId,
+                ingredientName: data.name || ingredientId,
+                movementType: 'transfer_out',
+                itemType: CK_ITEM_TYPE.INGREDIENT,
+                quantity: -qty,
+                balanceBefore: sourceStock,
+                balanceAfter: posPaymentMoney(sourceStock - qty),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: destBranchId,
+                counterpartBranchName: transfer.destinationBranchName || '',
+                reason: `Stock transfer to ${transfer.destinationBranchName || destBranchId}`,
+                ...(allocations.length ? { batchAllocations: allocations } : {}),
+                recordedBy: approvedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [destBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                ingredientId,
+                ingredientName: data.name || ingredientId,
+                movementType: 'transfer_in_transit',
+                itemType: CK_ITEM_TYPE.INGREDIENT,
+                quantity: qty,
+                balanceBefore: branchStockOnHand(data, destBranchId),
+                balanceAfter: branchStockOnHand(data, destBranchId),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: sourceBranchId,
+                counterpartBranchName: transfer.sourceBranchName || '',
+                reason: `Stock dispatched from ${transfer.sourceBranchName || sourceBranchId} and awaiting receipt`,
+                ...(allocations.length ? { batchAllocations: allocations } : {}),
+                recordedBy: approvedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        for (const item of ckDishItems(items)) {
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [sourceBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                menuItemId: item.menuItemId,
+                ingredientName: item.itemName || item.menuItemId,
+                movementType: 'dish_transfer_out',
+                itemType: CK_ITEM_TYPE.DISH,
+                quantity: -safeStockNumber(item.quantity),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: destBranchId,
+                counterpartBranchName: transfer.destinationBranchName || '',
+                reason: `Dish dispatch to ${transfer.destinationBranchName || destBranchId}`,
+                recordedBy: approvedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [destBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                menuItemId: item.menuItemId,
+                ingredientName: item.itemName || item.menuItemId,
+                movementType: 'dish_transfer_in_transit',
+                itemType: CK_ITEM_TYPE.DISH,
+                quantity: safeStockNumber(item.quantity),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: sourceBranchId,
+                counterpartBranchName: transfer.sourceBranchName || '',
+                reason: `Dish sent from ${transfer.sourceBranchName || sourceBranchId} and awaiting receipt`,
+                recordedBy: approvedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        const update = {
+            status: CK_TRANSFER_STATUS.IN_TRANSIT,
+            approvedBy,
+            approvedByUid: request.auth.uid,
+            approvedAt: FieldValue.serverTimestamp(),
+            lastOperationId: `approve:${request.auth.uid}:${Date.now()}`,
+            lastStatusChangedAt: FieldValue.serverTimestamp(),
+            statusRevision: FieldValue.increment(1),
+            ...(Object.keys(batchAllocationsByIngredient).length ? { batchAllocationsByIngredient } : {}),
+        };
+        transaction.update(transferRef, update);
+        return ckTransferResult(transferId, { ...transfer, ...update, status: CK_TRANSFER_STATUS.IN_TRANSIT }, false);
+    });
+});
+
+exports.ckReceiveTransfer = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    const staff = await ckLoadStaff(request);
+    const transferId = firstNonEmpty(request.data?.transferId);
+    if (!transferId) throw new HttpsError('invalid-argument', 'Transfer id is required.');
+    const receivedBy = firstNonEmpty(request.data?.receivedBy, ckStaffName(staff, request.auth));
+
+    return db.runTransaction(async (transaction) => {
+        const transferRef = db.collection('stock_transfers').doc(transferId);
+        const transferSnap = await transaction.get(transferRef);
+        if (!transferSnap.exists) throw new HttpsError('not-found', 'Transfer not found.');
+        const transfer = transferSnap.data() || {};
+        const status = firstNonEmpty(transfer.status);
+        if (status === CK_TRANSFER_STATUS.RECEIVED) return ckTransferResult(transferId, transfer, true);
+        if (status === CK_TRANSFER_STATUS.CANCELLED) throw new HttpsError('failed-precondition', 'Cancelled transfers cannot be received.');
+        if (status !== CK_TRANSFER_STATUS.IN_TRANSIT) {
+            throw new HttpsError('failed-precondition', `Transfer must be in transit. Current: ${status || 'unknown'}.`);
+        }
+        const sourceBranchId = firstNonEmpty(transfer.sourceBranchId);
+        const destBranchId = firstNonEmpty(transfer.destinationBranchId);
+        ckAssertBranchAccess(staff, [destBranchId], 'receive');
+
+        const items = ckTransferItemsFromData(transfer);
+        const ingredientSnaps = await ckReadIngredientSnaps(transaction, ckIngredientIds(items));
+        const ingredientQtyById = ckIngredientQuantitiesInStockUnit(items, ingredientSnaps);
+        const transferAllocations = ckBatchAllocationsByIngredient(transfer.batchAllocationsByIngredient);
+
+        for (const [ingredientId, qty] of Object.entries(ingredientQtyById)) {
+            const { data } = ingredientSnaps[ingredientId];
+            ckRequireBranchStockKey(data, destBranchId, ingredientId, 'Destination');
+            const inTransit = branchStockValue(data, 'branchInTransitStocks', destBranchId);
+            if (inTransit + 0.0001 < qty) {
+                throw new HttpsError('failed-precondition', `In-transit stock for ${data.name || ingredientId} is lower than this transfer quantity.`);
+            }
+            const destStock = branchStockOnHand(data, destBranchId);
+            const update = {
+                [`branchInTransitStocks.${destBranchId}`]: Math.max(0, posPaymentMoney(inTransit - qty)),
+                [`branchStocks.${destBranchId}`]: FieldValue.increment(qty),
+                updatedAt: FieldValue.serverTimestamp(),
+            };
+            let allocations = [];
+            if (data.isPerishable === true) {
+                const restored = ckRestorePerishableAllocations(
+                    data,
+                    destBranchId,
+                    transferAllocations[ingredientId] || [],
+                    qty,
+                    'transfer_in',
+                    transferId,
+                );
+                update[`branchExpiryBatches.${destBranchId}`] = restored.batches;
+                allocations = restored.allocations;
+            }
+            transaction.update(db.collection('ingredients').doc(ingredientId), update);
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [destBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                ingredientId,
+                ingredientName: data.name || ingredientId,
+                movementType: 'transfer_in',
+                itemType: CK_ITEM_TYPE.INGREDIENT,
+                quantity: qty,
+                balanceBefore: destStock,
+                balanceAfter: posPaymentMoney(destStock + qty),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: sourceBranchId,
+                counterpartBranchName: transfer.sourceBranchName || '',
+                reason: `Stock received from ${transfer.sourceBranchName || sourceBranchId}`,
+                ...(allocations.length ? { batchAllocations: allocations } : {}),
+                recordedBy: receivedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        for (const item of ckDishItems(items)) {
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [destBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                menuItemId: item.menuItemId,
+                ingredientName: item.itemName || item.menuItemId,
+                movementType: 'dish_transfer_in',
+                itemType: CK_ITEM_TYPE.DISH,
+                quantity: safeStockNumber(item.quantity),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: sourceBranchId,
+                counterpartBranchName: transfer.sourceBranchName || '',
+                reason: `Dish received from ${transfer.sourceBranchName || sourceBranchId}`,
+                recordedBy: receivedBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        const update = {
+            status: CK_TRANSFER_STATUS.RECEIVED,
+            receivedBy,
+            receivedByUid: request.auth.uid,
+            receivedAt: FieldValue.serverTimestamp(),
+            lastOperationId: `receive:${request.auth.uid}:${Date.now()}`,
+            lastStatusChangedAt: FieldValue.serverTimestamp(),
+            statusRevision: FieldValue.increment(1),
+            ...(firstNonEmpty(request.data?.notes) ? { receiveNotes: firstNonEmpty(request.data.notes) } : {}),
+        };
+        transaction.update(transferRef, update);
+        return ckTransferResult(transferId, { ...transfer, ...update, status: CK_TRANSFER_STATUS.RECEIVED }, false);
+    });
+});
+
+exports.ckCancelTransfer = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    const staff = await ckLoadStaff(request);
+    const transferId = firstNonEmpty(request.data?.transferId);
+    if (!transferId) throw new HttpsError('invalid-argument', 'Transfer id is required.');
+    const cancelledBy = firstNonEmpty(request.data?.cancelledBy, ckStaffName(staff, request.auth));
+
+    return db.runTransaction(async (transaction) => {
+        const transferRef = db.collection('stock_transfers').doc(transferId);
+        const transferSnap = await transaction.get(transferRef);
+        if (!transferSnap.exists) throw new HttpsError('not-found', 'Transfer not found.');
+        const transfer = transferSnap.data() || {};
+        const status = firstNonEmpty(transfer.status);
+        if (status === CK_TRANSFER_STATUS.CANCELLED) return ckTransferResult(transferId, transfer, true);
+        if (status === CK_TRANSFER_STATUS.RECEIVED) throw new HttpsError('failed-precondition', 'Received transfers cannot be cancelled.');
+        if (status !== CK_TRANSFER_STATUS.PENDING && status !== CK_TRANSFER_STATUS.IN_TRANSIT) {
+            throw new HttpsError('failed-precondition', `Transfer cannot be cancelled from status: ${status || 'unknown'}.`);
+        }
+        const sourceBranchId = firstNonEmpty(transfer.sourceBranchId);
+        const destBranchId = firstNonEmpty(transfer.destinationBranchId);
+        if (status === CK_TRANSFER_STATUS.PENDING) {
+            ckAssertAnyBranchAccess(staff, [sourceBranchId, destBranchId], 'cancel');
+        } else {
+            ckAssertBranchAccess(staff, [sourceBranchId], 'cancel in-transit');
+        }
+
+        const items = ckTransferItemsFromData(transfer);
+        const ingredientSnaps = await ckReadIngredientSnaps(transaction, ckIngredientIds(items));
+        const ingredientQtyById = ckIngredientQuantitiesInStockUnit(items, ingredientSnaps);
+        const transferAllocations = ckBatchAllocationsByIngredient(transfer.batchAllocationsByIngredient);
+
+        for (const [ingredientId, qty] of Object.entries(ingredientQtyById)) {
+            const { data } = ingredientSnaps[ingredientId];
+            const sourceReserved = branchStockValue(data, 'branchReservedStocks', sourceBranchId);
+            const sourceStock = branchStockOnHand(data, sourceBranchId);
+            const destInTransit = branchStockValue(data, 'branchInTransitStocks', destBranchId);
+            if (status === CK_TRANSFER_STATUS.PENDING) {
+                transaction.update(db.collection('ingredients').doc(ingredientId), {
+                    [`branchReservedStocks.${sourceBranchId}`]: Math.max(0, posPaymentMoney(sourceReserved - qty)),
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+                continue;
+            }
+            const update = {
+                [`branchStocks.${sourceBranchId}`]: FieldValue.increment(qty),
+                [`branchInTransitStocks.${destBranchId}`]: Math.max(0, posPaymentMoney(destInTransit - qty)),
+                updatedAt: FieldValue.serverTimestamp(),
+            };
+            let allocations = [];
+            if (data.isPerishable === true) {
+                const restored = ckRestorePerishableAllocations(
+                    data,
+                    sourceBranchId,
+                    transferAllocations[ingredientId] || [],
+                    qty,
+                    'transfer_cancel_rollback',
+                    transferId,
+                );
+                update[`branchExpiryBatches.${sourceBranchId}`] = restored.batches;
+                allocations = restored.allocations;
+            }
+            transaction.update(db.collection('ingredients').doc(ingredientId), update);
+            transaction.set(db.collection('stock_movements').doc(), {
+                branchIds: [sourceBranchId],
+                relatedBranchIds: normalizeIdList([sourceBranchId, destBranchId]),
+                sourceBranchId,
+                sourceBranchName: transfer.sourceBranchName || '',
+                destinationBranchId: destBranchId,
+                destinationBranchName: transfer.destinationBranchName || '',
+                ingredientId,
+                ingredientName: data.name || ingredientId,
+                movementType: 'transfer_rollback',
+                itemType: CK_ITEM_TYPE.INGREDIENT,
+                quantity: qty,
+                balanceBefore: sourceStock,
+                balanceAfter: posPaymentMoney(sourceStock + qty),
+                referenceId: transferId,
+                transferId,
+                transferNumber: transfer.transferNumber || transferId,
+                counterpartBranchId: destBranchId,
+                counterpartBranchName: transfer.destinationBranchName || '',
+                reason: `Transfer #${transfer.transferNumber || transferId} cancelled - stock restored`,
+                ...(allocations.length ? { batchAllocations: allocations } : {}),
+                recordedBy: cancelledBy,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+        }
+
+        const update = {
+            status: CK_TRANSFER_STATUS.CANCELLED,
+            cancelledBy,
+            cancelledByUid: request.auth.uid,
+            cancelledAt: FieldValue.serverTimestamp(),
+            cancelReason: firstNonEmpty(request.data?.reason, 'Cancelled by admin'),
+            lastOperationId: `cancel:${request.auth.uid}:${Date.now()}`,
+            lastStatusChangedAt: FieldValue.serverTimestamp(),
+            statusRevision: FieldValue.increment(1),
+        };
+        transaction.update(transferRef, update);
+        return ckTransferResult(transferId, { ...transfer, ...update, status: CK_TRANSFER_STATUS.CANCELLED }, false);
+    });
+});
 
 async function scheduleKitchenResponseTimeoutTask(orderId, data) {
     const status = normalizeStatus(data?.status);
@@ -3961,10 +6626,35 @@ exports.notifyStockTransferChange = onDocumentWritten(
     }
 );
 
+async function isAppFeatureExplicitlyDisabled(module, subFeature) {
+    try {
+        const snap = await db.collection('config').doc('app_features').get();
+        if (!snap.exists) return false;
+        const data = snap.data() || {};
+        const moduleData = data[module];
+        if (!moduleData || typeof moduleData !== 'object' || Array.isArray(moduleData)) {
+            return false;
+        }
+        if (moduleData.enabled === false) return true;
+        if (subFeature && moduleData[subFeature] === false) return true;
+        return false;
+    } catch (error) {
+        logger.warn('Feature flag read failed; continuing notification trigger', {
+            module,
+            subFeature,
+            message: error?.message,
+        });
+        return false;
+    }
+}
+
 exports.notifyAttendanceChange = onDocumentWritten(
     { document: "attendance/{attendanceId}", region: GCP_LOCATION },
     async (event) => {
         if (!event.data?.after?.exists) return null;
+        if (await isAppFeatureExplicitlyDisabled('human_resources', 'attendance')) {
+            return null;
+        }
         const beforeData = event.data.before.exists ? event.data.before.data() || {} : {};
         const afterData = event.data.after.data() || {};
         const attendanceId = event.params.attendanceId;
@@ -4405,7 +7095,7 @@ exports.processKitchenResponseTask = onRequest({ region: GCP_LOCATION }, async (
         validationErrors.push(`Unexpected fields: ${unexpectedFields.join(', ')}`);
     }
 
-    if (!validateTaskAuth(req, res, 'processKitchenResponseTask')) {
+    if (!(await validateTaskAuth(req, res, 'processKitchenResponseTask'))) {
         return;
     }
 
@@ -4531,7 +7221,7 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
     // ===============================================================
     // SECURITY: OIDC Token Verification (BUG FIX #9: Use shared helper)
     // ===============================================================
-    if (!validateTaskAuth(req, res, 'processAssignmentTask')) {
+    if (!(await validateTaskAuth(req, res, 'processAssignmentTask'))) {
         return; // Response already sent by validateTaskAuth
     }
 

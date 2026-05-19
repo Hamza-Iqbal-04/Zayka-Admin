@@ -63,6 +63,11 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     });
   }
 
+  // Cached QR streams to avoid recreating on every build (M4 fix).
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _pendingRequestsStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _allPendingRequestsStream;
+  String _streamBranchId = '';
+
   @override
   void dispose() {
     _reservationHoldTimer?.cancel();
@@ -76,15 +81,45 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
           Provider.of<BranchFilterService>(context, listen: false);
       final userScope = Provider.of<UserScopeService>(context, listen: false);
       return pos.activeBranchId ??
-          (branchFilter.getFilterBranchIds(userScope.branchIds).isNotEmpty
-              ? branchFilter.getFilterBranchIds(userScope.branchIds).first
-              : '');
+          branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
+          '';
     } catch (_) {
       return '';
     }
   }
 
   bool _isEditMode = false;
+
+  /// Returns a cached pending-requests stream, recreating only when branch changes.
+  Stream<QuerySnapshot<Map<String, dynamic>>> _getPendingRequestsStream(
+      String branchId) {
+    if (branchId != _streamBranchId || _pendingRequestsStream == null) {
+      _streamBranchId = branchId;
+      _pendingRequestsStream =
+          QrTokenService().pendingServiceRequestsStream(branchId);
+      _allPendingRequestsStream =
+          QrTokenService().pendingServiceRequestsStream(branchId);
+    }
+    return _pendingRequestsStream!;
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _getAllPendingRequestsStream(
+      String branchId) {
+    if (branchId != _streamBranchId || _allPendingRequestsStream == null) {
+      _streamBranchId = branchId;
+      _pendingRequestsStream =
+          QrTokenService().pendingServiceRequestsStream(branchId);
+      _allPendingRequestsStream =
+          QrTokenService().pendingServiceRequestsStream(branchId);
+    }
+    return _allPendingRequestsStream!;
+  }
+
+  Map<String, dynamic> _asStringMap(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return <String, dynamic>{};
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -96,18 +131,25 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
     // Prioritize the explicitly selected POS branch for the floor plan
     final currentBranchId = pos.activeBranchId ??
-        (branchFilter.getFilterBranchIds(userScope.branchIds).isNotEmpty
-            ? branchFilter.getFilterBranchIds(userScope.branchIds).first
-            : '');
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
+        '';
 
-    final effectiveBranchIds = currentBranchId.isNotEmpty
-        ? [currentBranchId]
-        : branchFilter.getFilterBranchIds(userScope.branchIds);
+    final effectiveBranchIds =
+        currentBranchId.isNotEmpty ? [currentBranchId] : <String>[];
 
     final colors = context.appColors;
     final Color cardBg = colors.surface;
     final Color glassBorder = colors.border;
     final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
+    if (currentBranchId.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: _buildEmptyState(
+          'No branch selected',
+          'Select one branch from the appbar before using the floor plan.',
+        ),
+      );
+    }
     _queueReservationHoldSync(currentBranchId);
 
     return Padding(
@@ -160,8 +202,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                   const Spacer(),
                   // ── Service Requests Button ──
                   StreamBuilder<QuerySnapshot>(
-                    stream: QrTokenService()
-                        .pendingServiceRequestsStream(_currentBranchId),
+                    stream: _getPendingRequestsStream(currentBranchId),
                     builder: (context, snapshot) {
                       final pendingCount = snapshot.data?.docs.length ?? 0;
                       return Stack(
@@ -316,9 +357,14 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     }
 
                     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                      stream: QrTokenService()
-                          .pendingServiceRequestsStream(currentBranchId),
+                      stream: _getAllPendingRequestsStream(currentBranchId),
                       builder: (context, requestSnapshot) {
+                        if (requestSnapshot.hasError) {
+                          return _buildEmptyState(
+                            'Could not load floor plan',
+                            PosService.displayError(requestSnapshot.error),
+                          );
+                        }
                         final requestsByTable =
                             <String, List<Map<String, dynamic>>>{};
                         for (final doc in requestSnapshot.data?.docs ?? []) {
@@ -334,6 +380,14 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                           stream: _reservationService
                               .streamFloorReservations(currentBranchId),
                           builder: (context, reservationSnapshot) {
+                            if (reservationSnapshot.hasError) {
+                              return _buildEmptyState(
+                                'Could not load floor plan',
+                                PosService.displayError(
+                                  reservationSnapshot.error,
+                                ),
+                              );
+                            }
                             final reservationsByTable =
                                 <String, List<TableReservation>>{};
                             for (final reservation
@@ -356,6 +410,12 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                     ),
                                   );
                                 }
+                                if (snapshot.hasError) {
+                                  return _buildEmptyState(
+                                    'Could not load floor plan',
+                                    PosService.displayError(snapshot.error),
+                                  );
+                                }
                                 if (snapshot.connectionState ==
                                         ConnectionState.waiting &&
                                     !snapshot.hasData) {
@@ -371,33 +431,36 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                       'Set up tables to start managing dine-in orders');
                                 }
 
-                                final branchData = snapshot.data!.data()
-                                    as Map<String, dynamic>?;
-                                final tables = (branchData?['Tables'] ??
-                                            branchData?['tables'])
-                                        as Map<String, dynamic>? ??
-                                    {};
+                                final branchData =
+                                    _asStringMap(snapshot.data!.data());
+                                final rawTables = branchData['Tables'] ??
+                                    branchData['tables'];
+                                final tables = _asStringMap(rawTables);
 
                                 if (tables.isEmpty) {
                                   return _buildEmptyState('No tables found',
                                       'Use the Edit Floor Plan button to add tables');
                                 }
 
-                                final tableEntries = tables.entries.toList()
-                                  ..sort((a, b) => (a.value['name'] ?? a.key)
-                                      .toString()
-                                      .compareTo((b.value['name'] ?? b.key)
-                                          .toString()));
+                                final tableEntries = tables.entries
+                                    .where((entry) =>
+                                        _asStringMap(entry.value).isNotEmpty)
+                                    .toList()
+                                  ..sort((a, b) {
+                                    final dataA = _asStringMap(a.value);
+                                    final dataB = _asStringMap(b.value);
+                                    return (dataA['name'] ?? a.key)
+                                        .toString()
+                                        .compareTo((dataB['name'] ?? b.key)
+                                            .toString());
+                                  });
 
                                 // Extract unique zones/floors
                                 final zones = <String>{'All'};
                                 for (final entry in tableEntries) {
-                                  final zone = (entry.value
-                                              as Map<String, dynamic>)['zone']
-                                          ?.toString() ??
-                                      (entry.value
-                                              as Map<String, dynamic>)['floor']
-                                          ?.toString() ??
+                                  final data = _asStringMap(entry.value);
+                                  final zone = data['zone']?.toString() ??
+                                      data['floor']?.toString() ??
                                       '';
                                   if (zone.isNotEmpty) zones.add(zone);
                                 }
@@ -406,8 +469,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                 final filtered = _selectedFloor == 'All'
                                     ? tableEntries
                                     : tableEntries.where((e) {
-                                        final data =
-                                            e.value as Map<String, dynamic>;
+                                        final data = _asStringMap(e.value);
                                         final zone = data['zone']?.toString() ??
                                             data['floor']?.toString() ??
                                             '';
@@ -494,8 +556,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                         itemCount: filtered.length,
                                         itemBuilder: (context, index) {
                                           final entry = filtered[index];
-                                          final tableData = entry.value
-                                              as Map<String, dynamic>;
+                                          final tableData =
+                                              _asStringMap(entry.value);
                                           return _FullScreenFloorPlanTable(
                                             tableId: entry.key,
                                             tableData: tableData,
@@ -642,10 +704,13 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
   Stream? _getTablesStream(BuildContext context, List<String> branchIds) {
     try {
-      if (branchIds.isEmpty) return null;
+      final branchId = branchIds
+          .map((id) => id.trim())
+          .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+      if (branchId.isEmpty) return null;
       return FirebaseFirestore.instance
           .collection('Branch')
-          .doc(branchIds.first)
+          .doc(branchId)
           .snapshots();
     } catch (e) {
       return null;
@@ -726,8 +791,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
     if (confirmed == true && context.mounted) {
       final pos = context.read<PosService>();
-      pos.clearCart();
-      pos.loadTableContext(tableId, tableName,
+      // H3 FIX: Use switchToTable for atomic clear+load (no empty-cart flash)
+      await pos.switchToTable(tableId, tableName,
           guestCount: guestCount, branchIds: [branchId]);
       widget.onSwitchToPos();
     }
@@ -736,8 +801,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   void _handleOccupiedTableTap(
       BuildContext context, String tableId, String tableName, String branchId) {
     final pos = context.read<PosService>();
-    pos.clearCart();
-    pos.loadTableContext(tableId, tableName, branchIds: [branchId]);
+    // H3 FIX: Use switchToTable for atomic clear+load (no empty-cart flash)
+    pos.switchToTable(tableId, tableName, branchIds: [branchId]);
     widget.onSwitchToPos();
   }
 
@@ -1135,32 +1200,14 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   Future<Map<String, dynamic>> _readActionableServiceRequest(
     String requestId, {
     bool allowAcknowledged = false,
-  }) async {
-    final snap = await FirebaseFirestore.instance
-        .collection('qr_service_requests')
-        .doc(requestId)
-        .get();
-    if (!snap.exists) throw StateError('Request not found.');
-    final data = snap.data() ?? <String, dynamic>{};
-    final status = (data['status'] ?? '').toString();
-    final isActionable =
-        status == 'pending' || (allowAcknowledged && status == 'acknowledged');
-    if (!isActionable) {
-      throw QrRequestAlreadyHandledException(_handledRequestByLabel(data));
-    }
-    return data;
-  }
+  }) =>
+      QrTokenService().readActionableRequest(
+        requestId,
+        allowAcknowledged: allowAcknowledged,
+      );
 
-  String _handledRequestByLabel(Map<String, dynamic> data) {
-    return [
-      data['handledByName'],
-      data['handledBy'],
-      data['resolvedBy'],
-      data['acknowledgedBy'],
-    ]
-        .map((value) => value?.toString().trim() ?? '')
-        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
-  }
+  String _handledRequestByLabel(Map<String, dynamic> data) =>
+      QrTokenService.handledByLabel(data);
 
   List<String> _serviceRequestBranchIds(Map<String, dynamic> data) {
     final raw = data['branchIds'];
@@ -1376,10 +1423,16 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final bool isReserved = tableStatus == 'reserved' || isReservationHold;
     final bool isDirty = tableStatus == 'dirty';
     final bool isQrActive = tableData['qrSessionActive'] == true;
-    final bool isStaleOccupied =
-        orderStreamHealthy && tableStatus == 'occupied' && !isOccupiedByOrder;
+    final bool isReservationOccupied =
+        tableData['occupiedSource']?.toString() == 'reservation';
+    final bool isStaleOccupied = orderStreamHealthy &&
+        tableStatus == 'occupied' &&
+        !isOccupiedByOrder &&
+        !isReservationOccupied;
     final bool isOccupied =
-        (isOccupiedByOrder || isStaleOccupied) && !isReserved && !isDirty;
+        (isOccupiedByOrder || isStaleOccupied || isReservationOccupied) &&
+            !isReserved &&
+            !isDirty;
     final bool isAvailable = !isOccupiedByOrder &&
         !isReserved &&
         !isDirty &&
@@ -1448,7 +1501,9 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                       ? 'Reserved'
                       : isStaleOccupied
                           ? 'Stuck occupied - tap to force clear'
-                          : 'Occupied',
+                          : isReservationOccupied
+                              ? 'Reservation seated - tap to open'
+                              : 'Occupied',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -1556,6 +1611,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                   onSelect(tableId, tableName);
                 }
               }
+            } else if (isReservationOccupied && !isOccupiedByOrder) {
+              onSelect(tableId, tableName);
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
             } else if (isStaleOccupied && onLongPress != null) {
@@ -1693,16 +1750,21 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                               onLongPress!(tableId, tableName);
                               return;
                             }
-                            final userScope = context.read<UserScopeService>();
-                            final branchFilter =
-                                context.read<BranchFilterService>();
-                            final effectiveBranchIds = branchFilter
-                                .getFilterBranchIds(userScope.branchIds);
+                            final safeBranchId = branchId.trim();
+                            if (safeBranchId.isEmpty) {
+                              showAppErrorDialog(
+                                context,
+                                Exception(
+                                    'Cannot print this table because the branch is missing.'),
+                                title: 'Notice',
+                              );
+                              return;
+                            }
                             try {
                               final snapshot = await FirebaseFirestore.instance
                                   .collection(AppConstants.collectionOrders)
                                   .where('branchIds',
-                                      arrayContainsAny: effectiveBranchIds)
+                                      arrayContains: safeBranchId)
                                   .where('tableId', isEqualTo: tableId)
                                   .where('Order_type', isEqualTo: 'dine_in')
                                   .where('status', whereIn: [

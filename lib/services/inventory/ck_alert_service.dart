@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import '../../constants.dart';
 
@@ -52,27 +51,55 @@ class CKAlertService extends ChangeNotifier {
   /// Start listening for alerts for a list of branch IDs.
   /// No-ops when called with the same branch set to avoid unnecessary
   /// stop/restart cycles which can crash the Firestore Web SDK.
-  void startListening(List<String> branchIds) {
+  void startListening(List<String> branchIds,
+      {bool includeAllBranches = false}) {
     // Skip if the branch set has not changed – avoids tearing down and
     // re-creating streams on every didChangeDependencies call.
     final sortedNew = List<String>.from(branchIds)..sort();
     final sortedOld = List<String>.from(_lastBranchIds)..sort();
-    if (sortedNew.toString() == sortedOld.toString()) return;
+    final newKey = includeAllBranches ? ['__all__', ...sortedNew] : sortedNew;
+    final oldKey = _lastBranchIds.contains('__all__')
+        ? ['__all__', ...sortedOld.where((id) => id != '__all__')]
+        : sortedOld;
+    if (newKey.toString() == oldKey.toString()) return;
 
-    _lastBranchIds = List<String>.from(branchIds);
+    _lastBranchIds = includeAllBranches
+        ? ['__all__', ...branchIds]
+        : List<String>.from(branchIds);
     _stopListeningAsync();
     _activeAlertsById.clear();
     _alertQueryKeys.clear();
     _initializedQueries.clear();
     _notifySafely();
 
-    if (branchIds.isEmpty) return;
+    if (branchIds.isEmpty && !includeAllBranches) return;
 
     final uniqueBranchIds = branchIds
         .map((id) => id.trim())
         .where((id) => id.isNotEmpty)
         .toSet()
         .toList();
+
+    if (includeAllBranches && uniqueBranchIds.isEmpty) {
+      final pendingKey = '__all__:${CKAlertType.inboundRequest.name}';
+      final sub1 = _db
+          .collection(AppConstants.collectionStockTransfers)
+          .where('status', isEqualTo: AppConstants.transferStatusPending)
+          .snapshots()
+          .listen((snap) =>
+              _handleSnapshot(snap, CKAlertType.inboundRequest, pendingKey));
+
+      final inTransitKey = '__all__:${CKAlertType.inTransit.name}';
+      final sub2 = _db
+          .collection(AppConstants.collectionStockTransfers)
+          .where('status', isEqualTo: AppConstants.transferStatusInTransit)
+          .snapshots()
+          .listen((snap) =>
+              _handleSnapshot(snap, CKAlertType.inTransit, inTransitKey));
+
+      _subscriptions.addAll([sub1, sub2]);
+      return;
+    }
 
     for (final branchId in uniqueBranchIds) {
       // Alert 1: Someone requested from this branch (this branch is source/CK).
@@ -147,10 +174,7 @@ class CKAlertService extends ChangeNotifier {
       if (_dismissedIds.contains(id)) continue;
       currentIds.add(id);
 
-      final items = List<Map<String, dynamic>>.from(
-        (data['items'] as List? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map)),
-      );
+      final items = _safeItems(data['items']);
 
       // Build a summary string: "3x Pizza, 2x Burger"
       final summary = items.take(3).map((item) {
@@ -254,6 +278,14 @@ class CKAlertService extends ChangeNotifier {
     _newAlertController.close();
     super.dispose();
   }
+}
+
+List<Map<String, dynamic>> _safeItems(dynamic raw) {
+  if (raw is! Iterable) return <Map<String, dynamic>>[];
+  return raw
+      .whereType<Map>()
+      .map((entry) => Map<String, dynamic>.from(entry))
+      .toList();
 }
 
 // ── Data Models ──────────────────────────────────────────────────────────────

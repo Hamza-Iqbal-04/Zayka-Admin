@@ -10,6 +10,7 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -164,11 +165,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   bool get _isSplitBill => _paymentMode == _BillPaymentMode.splitBill;
 
   bool get _splitBillingEnabled {
-    final userScope = context.read<UserScopeService>();
-    if (userScope.isDevAdmin) return true;
-    return context
-        .read<AppFeatureService>()
-        .isSubFeatureEnabled('pos', 'split_billing');
+    return FeatureAccessMatrix.requirementForPosSubFeature(
+      'split_billing',
+    ).allowsOperational(context.read<AppFeatureService>());
   }
 
   double get _grandTotal =>
@@ -1872,6 +1871,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           (_isSplitBill ? _buildSplitSummaryPayment() : _buildSinglePayment());
       final orderId = await _submitPayment(payment);
 
+      // C1 FIX: If returnPaymentOnly, _submitPayment already popped the dialog.
+      // Return early to prevent a double-pop that would close the parent.
+      if (widget.returnPaymentOnly) return;
+
       if (mounted) {
         setState(() => _isSuccess = true);
         await Future.delayed(const Duration(milliseconds: 1500));
@@ -1881,7 +1884,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         }
       }
     } catch (e) {
-      final errorMessage = PosService.displayError(e);
+      final errorMessage = PosService.displayPaymentError(e);
       if (mounted) {
         showAppErrorDialog(
           context,
@@ -1970,12 +1973,15 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     final pos = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
+    final liveExistingOrders = pos.ongoingOrders.isNotEmpty
+        ? pos.ongoingOrders
+        : widget.existingOrders;
 
     final orderId = await pos.submitOrderWithPayment(
       userScope: userScope,
       branchIds: widget.branchIds,
       payment: payment,
-      existingOrders: widget.existingOrders,
+      existingOrders: liveExistingOrders,
     );
 
     return orderId;

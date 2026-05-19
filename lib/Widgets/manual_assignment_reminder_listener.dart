@@ -9,6 +9,8 @@ import '../constants.dart';
 import '../main.dart';
 import '../services/aggregators/aggregator_service.dart';
 import '../services/core/app_notification_service.dart';
+import '../services/core/app_feature_service.dart';
+import '../services/core/feature_access_matrix.dart';
 import '../theme/app_theme_tokens.dart';
 import '../utils/order_address_formatter.dart';
 import 'AppErrorDialog.dart';
@@ -50,6 +52,13 @@ class _ManualAssignmentReminderListenerState
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final featureDependency = context.select<AppFeatureService, String>(
+      (service) => [
+        service.featureSignature('orders', 'manual_assignment'),
+        service.featureSignature('delivery', 'manual_assignment'),
+      ].join('|'),
+    );
+    final _ = featureDependency;
     final nextService = context.read<AppNotificationService>();
     if (_service == nextService && _serviceListener != null) return;
     _service?.removeListener(_serviceListener!);
@@ -74,7 +83,11 @@ class _ManualAssignmentReminderListenerState
     final service = _service;
     if (service == null) return;
     final userScope = context.read<UserScopeService>();
-    if (!_canReceiveManualAssignmentAlerts(userScope)) return;
+    if (!_canReceiveManualAssignmentAlerts(userScope)) {
+      _queue.clear();
+      _queuedKeys.clear();
+      return;
+    }
 
     final activeId = _activeNotificationId;
     if (_dialogOpen &&
@@ -107,6 +120,11 @@ class _ManualAssignmentReminderListenerState
 
   bool _canReceiveManualAssignmentAlerts(UserScopeService scope) {
     if (!scope.isLoaded) return false;
+    final features = context.read<AppFeatureService>();
+    final enabled = FeatureAccessMatrix.requirementForRouteKey(
+      'manual_assignment',
+    ).allowsOperational(features);
+    if (!enabled) return false;
     if (scope.isSuperAdmin) return true;
     return scope.can(Permissions.canManageManualAssignment) ||
         scope.can(Permissions.canManageOrders) ||

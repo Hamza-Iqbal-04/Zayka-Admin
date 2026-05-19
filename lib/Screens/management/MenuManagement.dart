@@ -19,6 +19,17 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/core/feature_access_matrix.dart';
+
+String? _firstScopedBranch(UserScopeService userScope) {
+  for (final id in userScope.branchIds) {
+    final clean = id.trim();
+    if (clean.isNotEmpty) return clean;
+  }
+  return null;
+}
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
@@ -31,12 +42,23 @@ class _InventoryScreenState extends State<InventoryScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   String _searchQuery = '';
+  bool _showAiTrendingTab = true;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(_handleTabSelection);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final aiTrendingEnabled = context.select<AppFeatureService, bool>(
+      (features) => FeatureAccessMatrix.requirementForRouteKey('ai_trending')
+          .allowsOperational(features),
+    );
+    _syncTabController(aiTrendingEnabled);
   }
 
   @override
@@ -48,6 +70,26 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   void _handleTabSelection() {
     setState(() {});
+  }
+
+  int get _tabCount => _showAiTrendingTab ? 3 : 2;
+
+  void _syncTabController(bool showAiTrending) {
+    if (_showAiTrendingTab == showAiTrending &&
+        _tabController.length == (showAiTrending ? 3 : 2)) {
+      return;
+    }
+    final oldIndex = _tabController.index;
+    _tabController.removeListener(_handleTabSelection);
+    _tabController.dispose();
+    _showAiTrendingTab = showAiTrending;
+    final safeIndex = oldIndex >= _tabCount ? 0 : oldIndex;
+    _tabController = TabController(
+      length: _tabCount,
+      vsync: this,
+      initialIndex: safeIndex,
+    );
+    _tabController.addListener(_handleTabSelection);
   }
 
   @override
@@ -72,7 +114,7 @@ class _InventoryScreenState extends State<InventoryScreen>
         backgroundColor: Colors.white,
         elevation: 0,
         actions: [
-          if (_tabController.index != 2)
+          if (!_showAiTrendingTab || _tabController.index != 2)
             Container(
               margin: const EdgeInsets.only(right: 16),
               decoration: BoxDecoration(
@@ -100,12 +142,14 @@ class _InventoryScreenState extends State<InventoryScreen>
           labelColor: const Color(0xFF8AB4F8),
           unselectedLabelColor: Colors.grey,
           labelStyle: const TextStyle(fontWeight: FontWeight.bold),
-          tabs: const [
-            Tab(icon: Icon(Icons.category_outlined), text: 'Categories'),
-            Tab(icon: Icon(Icons.restaurant_menu_outlined), text: 'Menu Items'),
-            Tab(
-                icon: Icon(Icons.trending_up, color: Colors.purple),
-                text: 'Trending'),
+          tabs: [
+            const Tab(icon: Icon(Icons.category_outlined), text: 'Categories'),
+            const Tab(
+                icon: Icon(Icons.restaurant_menu_outlined), text: 'Menu Items'),
+            if (_showAiTrendingTab)
+              const Tab(
+                  icon: Icon(Icons.trending_up, color: Colors.purple),
+                  text: 'Trending'),
           ],
         ),
       ),
@@ -129,7 +173,9 @@ class _InventoryScreenState extends State<InventoryScreen>
               decoration: InputDecoration(
                 hintText: _tabController.index == 0
                     ? 'Search categories by name...'
-                    : 'Search menu items by name...',
+                    : _tabController.index == 1
+                        ? 'Search menu items by name...'
+                        : 'Search trending suggestions...',
                 hintStyle: TextStyle(color: Colors.grey[400]),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
@@ -161,7 +207,7 @@ class _InventoryScreenState extends State<InventoryScreen>
               children: [
                 _CategoriesTab(searchQuery: _searchQuery),
                 _MenuItemsTab(searchQuery: _searchQuery),
-                const TrendingSuggestionsPanel(),
+                if (_showAiTrendingTab) const TrendingSuggestionsPanel(),
               ],
             ),
           ),
@@ -200,20 +246,16 @@ class _CategoriesTabState extends State<_CategoriesTab> {
     final userScope = context.watch<UserScopeService>();
     final db = FirebaseFirestore.instance;
 
-    Query query;
-    if (userScope.isSuperAdmin) {
-      query = db.collection('menu_categories').orderBy('sortOrder');
-    } else if (userScope.branchIds.isNotEmpty) {
-      query = db
-          .collection('menu_categories')
-          .where('branchIds', arrayContainsAny: userScope.branchIds)
-          .orderBy('sortOrder');
-    } else {
-      return const Center(child: Text("Error: User scope not loaded."));
-    }
+    final query = db.collection('menu_categories').orderBy('sortOrder');
+    final stream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: userScope.branchIds,
+      isSuperAdmin: userScope.isSuperAdmin || userScope.isDevAdmin,
+      operation: 'Menu categories',
+    );
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: stream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Center(
@@ -1120,20 +1162,16 @@ class _MenuItemsTabState extends State<_MenuItemsTab> {
     final userScope = context.watch<UserScopeService>();
     final db = FirebaseFirestore.instance;
 
-    Query query;
-    if (userScope.isSuperAdmin) {
-      query = db.collection('menu_items').orderBy('sortOrder');
-    } else if (userScope.branchIds.isNotEmpty) {
-      query = db
-          .collection('menu_items')
-          .where('branchIds', arrayContainsAny: userScope.branchIds)
-          .orderBy('sortOrder');
-    } else {
-      return const Center(child: Text("Error: User scope not loaded."));
-    }
+    final query = db.collection('menu_items').orderBy('sortOrder');
+    final stream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: userScope.branchIds,
+      isSuperAdmin: userScope.isSuperAdmin || userScope.isDevAdmin,
+      operation: 'Menu items',
+    );
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: stream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Center(
@@ -2502,8 +2540,7 @@ class _CategoryDialogState extends State<_CategoryDialog> {
       }
     } else {
       // ✅ CRITICAL FIX: Safe null handling for branchId
-      final branchId =
-          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId = _firstScopedBranch(userScope);
       if (branchId == null) {
         if (!mounted) return;
         _showError('No branch assigned. Please contact administrator.');
@@ -2825,8 +2862,8 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                                     ),
                                   ),
                                   Text(
-                                    userScope.branchIds.isNotEmpty
-                                        ? userScope.branchIds.first
+                                    _firstScopedBranch(userScope) != null
+                                        ? _firstScopedBranch(userScope)!
                                         : 'Not assigned',
                                     style: TextStyle(
                                       color: Colors.blue[600],
@@ -3071,8 +3108,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     });
 
     final userScope = context.read<UserScopeService>();
-    final currentBranch =
-        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    final currentBranch = _firstScopedBranch(userScope);
     _isOutOfStock = currentBranch != null &&
         MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
           data,
@@ -3280,8 +3316,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       }
     } else {
       // ✅ CRITICAL FIX: Safe null handling for branchId
-      final branchId =
-          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId = _firstScopedBranch(userScope);
       if (branchId == null) {
         if (!mounted) return;
         _showError('No branch assigned. Please contact administrator.');
@@ -3920,8 +3955,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
   Widget _buildInventoryForecastCard() {
     final userScope = context.watch<UserScopeService>();
-    final branchId =
-        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : 'default';
+    final branchId = _firstScopedBranch(userScope) ?? '';
     final hasRecipe = _ingredientLines.isNotEmpty;
 
     int? maxServings;
@@ -4823,8 +4857,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                     ),
                                   ),
                                   Text(
-                                    userScope.branchIds.isNotEmpty
-                                        ? userScope.branchIds.first
+                                    _firstScopedBranch(userScope) != null
+                                        ? _firstScopedBranch(userScope)!
                                         : 'Not assigned',
                                     style: TextStyle(
                                       color: Colors.blue[600],
@@ -5029,7 +5063,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                                   ? 'Auto: $_autoOutOfStockReason'
                                                   : 'Auto: ingredient stock is blocking this dish')
                                               : _isOutOfStock
-                                                  ? 'This item will be hidden from ${userScope.branchIds.isNotEmpty ? userScope.branchIds.first : "current branch"}'
+                                                  ? 'This item will be hidden from ${_firstScopedBranch(userScope) ?? "current branch"}'
                                                   : 'Item is available for order',
                                           style: TextStyle(
                                             fontSize: 12,
@@ -5282,23 +5316,22 @@ class _CategoryDropdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Query query;
-    if (userScope.isSuperAdmin) {
-      query = FirebaseFirestore.instance.collection('menu_categories');
-    } else {
-      query = FirebaseFirestore.instance
-          .collection('menu_categories')
-          .where('branchIds', arrayContainsAny: userScope.branchIds);
-    }
+    final query = FirebaseFirestore.instance.collection('menu_categories');
+    final stream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: userScope.branchIds,
+      isSuperAdmin: userScope.isSuperAdmin || userScope.isDevAdmin,
+      operation: 'Menu category dropdown',
+    );
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: stream,
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
         final items = SafeDropdown.uniqueItems(snapshot.data!.docs.map((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+          final data = doc.data();
           return DropdownMenuItem<String>(
             value: doc.id,
             child: Text(data['name'] ?? '...'),

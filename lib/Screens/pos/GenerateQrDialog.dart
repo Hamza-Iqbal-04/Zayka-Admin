@@ -63,15 +63,26 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
         tableId: widget.tableId,
       );
       if (token != null) {
-        // Reconstruct QR URL from stored token data
-        final payload = token['payload'] as String?;
-        if (payload != null) {
+        // Prefer the canonical qrUrl stored by the Cloud Function.
+        // Fallback to reconstructing only if qrUrl is missing (legacy tokens).
+        final storedUrl = token['qrUrl'] as String?;
+        if (storedUrl != null && storedUrl.trim().isNotEmpty) {
+          _qrUrl = storedUrl;
+          _tokenId = token['id'] as String?;
+        } else {
+          // Legacy fallback: reconstruct from token fields
+          final payload = token['payload'] as String?;
           final sig = token['token'] as String?;
           final rotKey = token['rotationKey'];
-          if (sig != null && rotKey != null) {
+          if (payload != null && sig != null && rotKey != null) {
             _qrUrl =
                 'https://qr-mddprod-2954f.web.app/?token=$sig&t=${widget.tableId}&b=${widget.branchId}&r=$rotKey';
             _tokenId = token['id'] as String?;
+          } else {
+            // Token exists but is corrupted — flag it so staff knows to rotate
+            _error =
+                'A QR token exists for this table but its data is incomplete. '
+                'Use "Rotate QR" to generate a fresh, valid code.';
           }
         }
       }

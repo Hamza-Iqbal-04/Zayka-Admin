@@ -14,6 +14,7 @@ import '../constants.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../services/inventory/CentralKitchenService.dart';
+import 'core/branch_query_snapshot_helper.dart';
 
 class ExportReportService {
   static Future<void> generateReport({
@@ -57,9 +58,34 @@ class ExportReportService {
     }
 
     if (format == 'pdf') {
-      await _generatePdf(context, orders, dateRange, selectedSections, branchFilter, branchIds, stats, marginData, inventoryData, staffData, promoData, expenseData, transferData);
+      await _generatePdf(
+          context,
+          orders,
+          dateRange,
+          selectedSections,
+          branchFilter,
+          branchIds,
+          stats,
+          marginData,
+          inventoryData,
+          staffData,
+          promoData,
+          expenseData,
+          transferData);
     } else {
-      await _generateExcel(orders, dateRange, selectedSections, branchFilter, branchIds, stats, marginData, inventoryData, staffData, promoData, expenseData, transferData);
+      await _generateExcel(
+          orders,
+          dateRange,
+          selectedSections,
+          branchFilter,
+          branchIds,
+          stats,
+          marginData,
+          inventoryData,
+          staffData,
+          promoData,
+          expenseData,
+          transferData);
     }
   }
 
@@ -71,17 +97,23 @@ class ExportReportService {
   ) async {
     Query<Map<String, dynamic>> query = FirebaseFirestore.instance
         .collection(AppConstants.collectionOrders)
-        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(dateRange.start))
-        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(
-            dateRange.end.add(const Duration(days: 1)).subtract(const Duration(seconds: 1))))
+        .where('timestamp',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(dateRange.start))
+        .where('timestamp',
+            isLessThanOrEqualTo: Timestamp.fromDate(dateRange.end
+                .add(const Duration(days: 1))
+                .subtract(const Duration(seconds: 1))))
         .orderBy('timestamp', descending: true);
 
-    if (branchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: branchIds);
-    }
-
-    final snapshot = await query.limit(2000).get();
-    return snapshot.docs.map((d) {
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: query.limit(2000),
+      branchIds: branchIds,
+      isSuperAdmin: userScope.isSuperAdmin,
+      operation: 'export report orders',
+      sort: (a, b) => _timestampMillis(b.data()['timestamp'])
+          .compareTo(_timestampMillis(a.data()['timestamp'])),
+    );
+    return docs.map((d) {
       final data = d.data();
       data['docId'] = d.id;
       return data;
@@ -102,16 +134,17 @@ class ExportReportService {
         isSuperAdmin: userScope.isSuperAdmin,
       );
 
-      // Fetch raw transfer docs for the detail table
-      Query<Map<String, dynamic>> q = FirebaseFirestore.instance
-          .collection(AppConstants.collectionStockTransfers);
-      if (branchIds.isNotEmpty && !userScope.isSuperAdmin) {
-        q = branchIds.length == 1
-            ? q.where('branchIds', arrayContains: branchIds.first)
-            : q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-      final snap = await q.get();
-      final transfers = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      // Fetch raw transfer docs for the detail table. Use branch chunking so
+      // large multi-branch exports do not silently drop branches after 10 IDs.
+      final transferDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: FirebaseFirestore.instance
+            .collection(AppConstants.collectionStockTransfers),
+        branchIds: branchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+        operation: 'export report stock transfers',
+      );
+      final transfers =
+          transferDocs.map((d) => {'id': d.id, ...d.data()}).toList();
 
       // Filter by date
       final filtered = transfers.where((t) {
@@ -138,14 +171,17 @@ class ExportReportService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchExpenseData(DateTimeRange dateRange, List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchExpenseData(
+      DateTimeRange dateRange, List<String> branchIds) async {
     try {
-      final snap = await FirebaseFirestore.instance.collection(AppConstants.collectionExpenses).get();
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionExpenses)
+          .get();
       final List<Map<String, dynamic>> result = [];
 
       for (var doc in snap.docs) {
         final data = doc.data();
-        
+
         // Branch filtering in memory (handles branchIds, branchids, branchId)
         bool branchMatch = branchIds.isEmpty;
         if (!branchMatch) {
@@ -154,7 +190,8 @@ class ExportReportService {
             docBranches = List<String>.from(data['branchIds']);
           } else if (data['branchids'] is List) {
             docBranches = List<String>.from(data['branchids']);
-          } else if (data['branchId'] is String && (data['branchId'] as String).isNotEmpty) {
+          } else if (data['branchId'] is String &&
+              (data['branchId'] as String).isNotEmpty) {
             docBranches = [data['branchId'] as String];
           }
           branchMatch = docBranches.any((id) => branchIds.contains(id));
@@ -163,13 +200,14 @@ class ExportReportService {
         if (!branchMatch) continue;
 
         final payments = data['paymentHistory'] as List? ?? [];
-        
+
         for (var p in payments) {
           if (p is Map<String, dynamic>) {
             final ts = p['paidAt'] as Timestamp?;
             if (ts != null) {
               final paidAt = ts.toDate();
-              if (paidAt.isAfter(dateRange.start) && paidAt.isBefore(dateRange.end.add(const Duration(days: 1)))) {
+              if (paidAt.isAfter(dateRange.start) &&
+                  paidAt.isBefore(dateRange.end.add(const Duration(days: 1)))) {
                 result.add({
                   'title': data['title'] ?? 'Unknown',
                   'category': data['category'] ?? '-',
@@ -189,15 +227,21 @@ class ExportReportService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchMenuItemsWithMargin(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchMenuItemsWithMargin(
+      List<String> branchIds) async {
     try {
       // Fetch menu items
-      final menuSnap = await FirebaseFirestore.instance.collection('menu_items').get();
+      final menuSnap =
+          await FirebaseFirestore.instance.collection('menu_items').get();
       // Fetch recipes for cost data
-      final recipeSnap = await FirebaseFirestore.instance.collection(AppConstants.collectionRecipes).get();
+      final recipeSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionRecipes)
+          .get();
       // Fetch categories for name mapping
-      final catSnap = await FirebaseFirestore.instance.collection(AppConstants.collectionMenuCategories).get();
-      
+      final catSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuCategories)
+          .get();
+
       final Map<String, String> catMap = {};
       for (final doc in catSnap.docs) {
         catMap[doc.id] = doc.data()['name']?.toString() ?? 'Unknown';
@@ -223,7 +267,8 @@ class ExportReportService {
         final profit = price - cost;
 
         final catId = data['categoryId']?.toString() ?? '';
-        final categoryName = catMap[catId] ?? data['category']?.toString() ?? '-';
+        final categoryName =
+            catMap[catId] ?? data['category']?.toString() ?? '-';
 
         result.add({
           'name': data['name'] ?? 'Unknown',
@@ -236,7 +281,8 @@ class ExportReportService {
       }
 
       // Sort by margin ascending (worst margin first)
-      result.sort((a, b) => (a['margin'] as double).compareTo(b['margin'] as double));
+      result.sort(
+          (a, b) => (a['margin'] as double).compareTo(b['margin'] as double));
       return result;
     } catch (e) {
       debugPrint('Error fetching margin data: $e');
@@ -244,9 +290,12 @@ class ExportReportService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchInventoryData(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchInventoryData(
+      List<String> branchIds) async {
     try {
-      final snap = await FirebaseFirestore.instance.collection(AppConstants.collectionIngredients).get();
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionIngredients)
+          .get();
       final branchId = branchIds.isNotEmpty ? branchIds.first : 'default';
 
       final List<Map<String, dynamic>> result = [];
@@ -254,13 +303,18 @@ class ExportReportService {
         final data = doc.data();
         // Branch-specific stock
         final stockMap = data['stock'] as Map<String, dynamic>? ?? {};
-        final stock = (stockMap[branchId] as num?)?.toDouble() ?? (data['currentStock'] as num?)?.toDouble() ?? 0;
+        final stock = (stockMap[branchId] as num?)?.toDouble() ??
+            (data['currentStock'] as num?)?.toDouble() ??
+            0;
         final unit = data['unit']?.toString() ?? '-';
         final costPerUnit = (data['costPerUnit'] as num?)?.toDouble() ?? 0;
         final value = stock * costPerUnit;
 
-        final minThresholdMap = data['minThreshold'] as Map<String, dynamic>? ?? {};
-        final minThreshold = (minThresholdMap[branchId] as num?)?.toDouble() ?? (data['minThreshold'] as num?)?.toDouble() ?? 0;
+        final minThresholdMap =
+            data['minThreshold'] as Map<String, dynamic>? ?? {};
+        final minThreshold = (minThresholdMap[branchId] as num?)?.toDouble() ??
+            (data['minThreshold'] as num?)?.toDouble() ??
+            0;
 
         final bool isLow = minThreshold > 0 && stock <= minThreshold;
         final bool isOut = stock <= 0;
@@ -278,7 +332,8 @@ class ExportReportService {
         });
       }
 
-      result.sort((a, b) => (a['stock'] as double).compareTo(b['stock'] as double));
+      result.sort(
+          (a, b) => (a['stock'] as double).compareTo(b['stock'] as double));
       return result;
     } catch (e) {
       debugPrint('Error fetching inventory data: $e');
@@ -286,15 +341,23 @@ class ExportReportService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _fetchStaffData(List<String> branchIds) async {
+  static Future<List<Map<String, dynamic>>> _fetchStaffData(
+      List<String> branchIds) async {
     try {
-      Query<Map<String, dynamic>> query = FirebaseFirestore.instance.collection(AppConstants.collectionStaff);
-      if (branchIds.isNotEmpty) {
-        query = query.where('branchIds', arrayContainsAny: branchIds);
-      }
-      final snap = await query.get();
+      final docs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery:
+            FirebaseFirestore.instance.collection(AppConstants.collectionStaff),
+        branchIds: branchIds,
+        isSuperAdmin: branchIds.isEmpty,
+        operation: 'export report staff',
+        sort: (a, b) {
+          final an = (a.data()['name'] ?? a.id).toString().toLowerCase();
+          final bn = (b.data()['name'] ?? b.id).toString().toLowerCase();
+          return an.compareTo(bn);
+        },
+      );
 
-      return snap.docs.map((doc) {
+      return docs.map((doc) {
         final data = doc.data();
         return {
           'name': data['name'] ?? 'Unknown',
@@ -311,11 +374,21 @@ class ExportReportService {
     }
   }
 
-  static Future<Map<String, dynamic>> _fetchPromotionsData(List<String> branchIds) async {
+  static Future<Map<String, dynamic>> _fetchPromotionsData(
+      List<String> branchIds) async {
     try {
-      final comboSnap = await FirebaseFirestore.instance.collection('combos').where('isActive', isEqualTo: true).get();
-      final saleSnap = await FirebaseFirestore.instance.collection('promoSales').where('isActive', isEqualTo: true).get();
-      final couponSnap = await FirebaseFirestore.instance.collection(AppConstants.collectionCoupons).where('active', isEqualTo: true).get();
+      final comboSnap = await FirebaseFirestore.instance
+          .collection('combos')
+          .where('isActive', isEqualTo: true)
+          .get();
+      final saleSnap = await FirebaseFirestore.instance
+          .collection('promoSales')
+          .where('isActive', isEqualTo: true)
+          .get();
+      final couponSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionCoupons)
+          .where('active', isEqualTo: true)
+          .get();
 
       final combos = comboSnap.docs.map((d) {
         final data = d.data();
@@ -333,7 +406,8 @@ class ExportReportService {
         return {
           'type': 'Sale',
           'name': data['name'] ?? '-',
-          'discount': '${data['discountValue'] ?? 0}${data['discountType'] == 'percentage' ? '%' : ' QAR'}',
+          'discount':
+              '${data['discountValue'] ?? 0}${data['discountType'] == 'percentage' ? '%' : ' QAR'}',
           'active': data['isActive'] ?? false,
         };
       }).toList();
@@ -343,7 +417,8 @@ class ExportReportService {
         return {
           'type': 'Coupon',
           'code': data['code'] ?? '-',
-          'value': '${data['value'] ?? 0}${data['type'] == 'percentage' ? '%' : ' QAR'}',
+          'value':
+              '${data['value'] ?? 0}${data['type'] == 'percentage' ? '%' : ' QAR'}',
           'uses': (data['usageCount'] as num?)?.toInt() ?? 0,
           'active': data['active'] ?? false,
         };
@@ -383,10 +458,15 @@ class ExportReportService {
     for (final order in orders) {
       final amount = (order['totalAmount'] as num?)?.toDouble() ?? 0;
       final status = order['status']?.toString() ?? '';
-      final source = (order['source']?.toString() ?? order['Order_source']?.toString() ?? 'app').toUpperCase();
+      final source = (order['source']?.toString() ??
+              order['Order_source']?.toString() ??
+              'app')
+          .toUpperCase();
       final branchList = order['branchIds'] as List<dynamic>? ?? [];
-      final branch = branchList.isNotEmpty ? branchList.first.toString() : 'Unknown';
-      final orderType = AppConstants.normalizeOrderType(order['Order_type']?.toString());
+      final branch =
+          branchList.isNotEmpty ? branchList.first.toString() : 'Unknown';
+      final orderType =
+          AppConstants.normalizeOrderType(order['Order_type']?.toString());
       final ts = order['timestamp'] as Timestamp?;
 
       if (!['cancelled', 'refunded'].contains(status.toLowerCase())) {
@@ -408,7 +488,9 @@ class ExportReportService {
 
       // Tax & discount
       totalTax += (order['tax'] as num?)?.toDouble() ?? 0;
-      totalDiscount += (order['discountAmount'] as num?)?.toDouble() ?? (order['discount'] as num?)?.toDouble() ?? 0;
+      totalDiscount += (order['discountAmount'] as num?)?.toDouble() ??
+          (order['discount'] as num?)?.toDouble() ??
+          0;
 
       revenueBySource[source] = (revenueBySource[source] ?? 0) + amount;
       countBySource[source] = (countBySource[source] ?? 0) + 1;
@@ -425,13 +507,16 @@ class ExportReportService {
           if (!itemSales.containsKey(name)) {
             itemSales[name] = {'name': name, 'quantity': 0, 'revenue': 0.0};
           }
-          itemSales[name]!['quantity'] = (itemSales[name]!['quantity'] as int) + qty;
-          itemSales[name]!['revenue'] = (itemSales[name]!['revenue'] as double) + (price * qty);
+          itemSales[name]!['quantity'] =
+              (itemSales[name]!['quantity'] as int) + qty;
+          itemSales[name]!['revenue'] =
+              (itemSales[name]!['revenue'] as double) + (price * qty);
         }
       }
     }
 
-    final avgOrderValue = completedOrders > 0 ? totalRevenue / completedOrders : 0.0;
+    final avgOrderValue =
+        completedOrders > 0 ? totalRevenue / completedOrders : 0.0;
 
     // Peak hour
     int peakHour = 0;
@@ -448,13 +533,15 @@ class ExportReportService {
     for (final item in itemSales.values) {
       totalItems += item['quantity'] as int;
     }
-    final avgItemsPerOrder = completedOrders > 0 ? totalItems / completedOrders : 0.0;
+    final avgItemsPerOrder =
+        completedOrders > 0 ? totalItems / completedOrders : 0.0;
 
     return {
       'totalOrders': orders.length,
       'completedOrders': completedOrders,
       'cancelledOrders': cancelledOrders,
-      'cancellationRate': orders.isNotEmpty ? (cancelledOrders / orders.length * 100) : 0.0,
+      'cancellationRate':
+          orders.isNotEmpty ? (cancelledOrders / orders.length * 100) : 0.0,
       'totalRevenue': totalRevenue,
       'avgOrderValue': avgOrderValue,
       'totalTax': totalTax,
@@ -467,8 +554,17 @@ class ExportReportService {
       'peakHour': peakHour,
       'peakHourOrders': peakOrders,
       'avgItemsPerOrder': avgItemsPerOrder,
-      'itemSales': itemSales.values.toList()..sort((a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int)),
+      'itemSales': itemSales.values.toList()
+        ..sort(
+            (a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int)),
     };
+  }
+
+  static int _timestampMillis(dynamic value) {
+    if (value is Timestamp) return value.millisecondsSinceEpoch;
+    if (value is DateTime) return value.millisecondsSinceEpoch;
+    if (value is num) return value.toInt();
+    return 0;
   }
 
   // ─── PDF Generation ─────────────────────────────────────────
@@ -489,7 +585,8 @@ class ExportReportService {
   ) async {
     final pdf = pw.Document();
     final dateFmt = DateFormat('MMM dd, yyyy');
-    final dateStr = '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
+    final dateStr =
+        '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
     final branchLabel = branchFilter.selectedBranchId == null
         ? 'All Branches'
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
@@ -540,11 +637,21 @@ class ExportReportService {
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Qore Operations Intelligence', style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold, color: PdfColors.deepPurple)),
+                    pw.Text('Qore Operations Intelligence',
+                        style: pw.TextStyle(
+                            fontSize: 18,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.deepPurple)),
                     pw.SizedBox(height: 4),
-                    pw.Text('Business Performance Report', style: const pw.TextStyle(fontSize: 12, color: PdfColors.grey800)),
-                    pw.Text(dateStr, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-                    pw.Text('Branch: $branchLabel', style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
+                    pw.Text('Business Performance Report',
+                        style: const pw.TextStyle(
+                            fontSize: 12, color: PdfColors.grey800)),
+                    pw.Text(dateStr,
+                        style: const pw.TextStyle(
+                            fontSize: 10, color: PdfColors.grey700)),
+                    pw.Text('Branch: $branchLabel',
+                        style: const pw.TextStyle(
+                            fontSize: 9, color: PdfColors.grey600)),
                   ],
                 ),
               ],
@@ -561,13 +668,24 @@ class ExportReportService {
             style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey),
           ),
         ),
-        build: (ctx) => _buildPdfContent(selectedSections, stats, orders, branchFilter, marginData, inventoryData, staffData, promoData, expenseData, transferData),
+        build: (ctx) => _buildPdfContent(
+            selectedSections,
+            stats,
+            orders,
+            branchFilter,
+            marginData,
+            inventoryData,
+            staffData,
+            promoData,
+            expenseData,
+            transferData),
       ),
     );
 
     await Printing.layoutPdf(
       onLayout: (format) async => pdf.save(),
-      name: 'Business_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.pdf',
+      name:
+          'Business_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.pdf',
     );
   }
 
@@ -588,14 +706,24 @@ class ExportReportService {
     // Always show summary KPIs
     widgets.add(pw.Container(
       padding: const pw.EdgeInsets.all(16),
-      decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(8)),
+      decoration: pw.BoxDecoration(
+          color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(8)),
       child: pw.Row(
         mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
         children: [
           _pdfKpi('Total Orders', '${stats['totalOrders']}', PdfColors.blue),
-          _pdfKpi('Revenue', 'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(0)}', PdfColors.green),
-          _pdfKpi('Avg Order', 'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(0)}', PdfColors.orange),
-          _pdfKpi('Cancel Rate', '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%', PdfColors.red),
+          _pdfKpi(
+              'Revenue',
+              'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(0)}',
+              PdfColors.green),
+          _pdfKpi(
+              'Avg Order',
+              'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(0)}',
+              PdfColors.orange),
+          _pdfKpi(
+              'Cancel Rate',
+              '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%',
+              PdfColors.red),
         ],
       ),
     ));
@@ -668,7 +796,8 @@ class ExportReportService {
       _pdfSection('Sales Summary'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(8),
         cellAlignment: pw.Alignment.center,
@@ -677,31 +806,65 @@ class ExportReportService {
           ['Total Orders', '${stats['totalOrders']}'],
           ['Completed Orders', '${stats['completedOrders']}'],
           ['Cancelled Orders', '${stats['cancelledOrders']}'],
-          ['Cancellation Rate', '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%'],
-          ['Total Revenue', 'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(2)}'],
-          ['Avg Order Value', 'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(2)}'],
-          ['Total Tax', 'QAR ${(stats['totalTax'] as double).toStringAsFixed(2)}'],
-          ['Total Discounts', 'QAR ${(stats['totalDiscount'] as double).toStringAsFixed(2)}'],
-          ['Peak Hour', '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)'],
-          ['Avg Items/Order', '${(stats['avgItemsPerOrder'] as double).toStringAsFixed(1)}'],
-          ...ordersByType.entries.map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
+          [
+            'Cancellation Rate',
+            '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%'
+          ],
+          [
+            'Total Revenue',
+            'QAR ${(stats['totalRevenue'] as double).toStringAsFixed(2)}'
+          ],
+          [
+            'Avg Order Value',
+            'QAR ${(stats['avgOrderValue'] as double).toStringAsFixed(2)}'
+          ],
+          [
+            'Total Tax',
+            'QAR ${(stats['totalTax'] as double).toStringAsFixed(2)}'
+          ],
+          [
+            'Total Discounts',
+            'QAR ${(stats['totalDiscount'] as double).toStringAsFixed(2)}'
+          ],
+          [
+            'Peak Hour',
+            '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)'
+          ],
+          [
+            'Avg Items/Order',
+            '${(stats['avgItemsPerOrder'] as double).toStringAsFixed(1)}'
+          ],
+          ...ordersByType.entries
+              .map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
         ],
       ),
     ];
   }
 
-  static List<pw.Widget> _buildOrderDetailsTable(List<Map<String, dynamic>> orders) {
+  static List<pw.Widget> _buildOrderDetailsTable(
+      List<Map<String, dynamic>> orders) {
     final dateFmt = DateFormat('dd/MM HH:mm');
     return [
       _pdfSection('Order Details'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         cellStyle: const pw.TextStyle(fontSize: 9),
         cellAlignment: pw.Alignment.center,
-        headers: ['#', 'Date', 'Customer', 'Source', 'Items', 'Total', 'Status'],
+        headers: [
+          '#',
+          'Date',
+          'Customer',
+          'Source',
+          'Items',
+          'Total',
+          'Status'
+        ],
         data: orders.take(100).toList().asMap().entries.map((e) {
           final o = e.value;
           final ts = o['timestamp'] as Timestamp?;
@@ -712,7 +875,9 @@ class ExportReportService {
             '${e.key + 1}',
             date,
             o['customerName'] ?? 'Guest',
-            (o['source'] ?? o['Order_source'] ?? 'App').toString().toUpperCase(),
+            (o['source'] ?? o['Order_source'] ?? 'App')
+                .toString()
+                .toUpperCase(),
             '$items',
             'QAR ${amount.toStringAsFixed(2)}',
             (o['status'] ?? '-').toString(),
@@ -730,21 +895,29 @@ class ExportReportService {
       _pdfSection('Revenue by Source'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(8),
         cellAlignment: pw.Alignment.center,
         headers: ['Source', 'Orders', 'Revenue', '% of Total'],
         data: revenueBySource.entries.map((e) {
           final total = stats['totalRevenue'] as double;
-          final pct = total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
-          return [e.key, '${countBySource[e.key] ?? 0}', 'QAR ${e.value.toStringAsFixed(2)}', '$pct%'];
+          final pct =
+              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+          return [
+            e.key,
+            '${countBySource[e.key] ?? 0}',
+            'QAR ${e.value.toStringAsFixed(2)}',
+            '$pct%'
+          ];
         }).toList(),
       ),
     ];
   }
 
-  static List<pw.Widget> _buildRevenueByBranch(Map<String, dynamic> stats, BranchFilterService branchFilter) {
+  static List<pw.Widget> _buildRevenueByBranch(
+      Map<String, dynamic> stats, BranchFilterService branchFilter) {
     final revenueByBranch = stats['revenueByBranch'] as Map<String, double>;
     final countByBranch = stats['countByBranch'] as Map<String, int>;
     if (revenueByBranch.isEmpty) return [];
@@ -752,16 +925,23 @@ class ExportReportService {
       _pdfSection('Revenue by Branch'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold, color: PdfColors.white),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(8),
         cellAlignment: pw.Alignment.center,
         headers: ['Branch', 'Orders', 'Revenue', '% of Total'],
         data: revenueByBranch.entries.map((e) {
           final total = stats['totalRevenue'] as double;
-          final pct = total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+          final pct =
+              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
           final name = branchFilter.getBranchName(e.key);
-          return [name, '${countByBranch[e.key] ?? 0}', 'QAR ${e.value.toStringAsFixed(2)}', '$pct%'];
+          return [
+            name,
+            '${countByBranch[e.key] ?? 0}',
+            'QAR ${e.value.toStringAsFixed(2)}',
+            '$pct%'
+          ];
         }).toList(),
       ),
     ];
@@ -774,7 +954,10 @@ class ExportReportService {
       _pdfSection('Item-wise Sales (Top 30)'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 10),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 10),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         cellAlignment: pw.Alignment.center,
@@ -792,19 +975,25 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildProfitMarginSection(List<Map<String, dynamic>> marginData) {
+  static List<pw.Widget> _buildProfitMarginSection(
+      List<Map<String, dynamic>> marginData) {
     if (marginData.isEmpty) {
       return [
         _pdfSection('Profit & Margin Analysis'),
         pw.SizedBox(height: 8),
-        pw.Text('No recipe/cost data available. Configure recipes for margin analysis.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text(
+            'No recipe/cost data available. Configure recipes for margin analysis.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
     return [
       _pdfSection('Profit & Margin Analysis'),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         cellStyle: const pw.TextStyle(fontSize: 9),
@@ -815,21 +1004,29 @@ class ExportReportService {
             m['name'],
             m['category'],
             'QAR ${(m['price'] as double).toStringAsFixed(2)}',
-            m['cost'] > 0 ? 'QAR ${(m['cost'] as double).toStringAsFixed(2)}' : 'N/A',
-            m['cost'] > 0 ? 'QAR ${(m['profit'] as double).toStringAsFixed(2)}' : 'N/A',
-            m['cost'] > 0 ? '${(m['margin'] as double).toStringAsFixed(1)}%' : 'N/A',
+            m['cost'] > 0
+                ? 'QAR ${(m['cost'] as double).toStringAsFixed(2)}'
+                : 'N/A',
+            m['cost'] > 0
+                ? 'QAR ${(m['profit'] as double).toStringAsFixed(2)}'
+                : 'N/A',
+            m['cost'] > 0
+                ? '${(m['margin'] as double).toStringAsFixed(1)}%'
+                : 'N/A',
           ];
         }).toList(),
       ),
     ];
   }
 
-  static List<pw.Widget> _buildInventorySection(List<Map<String, dynamic>> inventoryData) {
+  static List<pw.Widget> _buildInventorySection(
+      List<Map<String, dynamic>> inventoryData) {
     if (inventoryData.isEmpty) {
       return [
         _pdfSection('Inventory & Stock Status'),
         pw.SizedBox(height: 8),
-        pw.Text('No inventory data available.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No inventory data available.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -838,7 +1035,8 @@ class ExportReportService {
     int outOfStockCount = 0;
     for (final item in inventoryData) {
       totalValue += item['value'] as double;
-      if (item['isOut'] == true) outOfStockCount++;
+      if (item['isOut'] == true)
+        outOfStockCount++;
       else if (item['isLow'] == true) lowStockCount++;
     }
 
@@ -847,12 +1045,15 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
             _pdfKpi('Total Items', '${inventoryData.length}', PdfColors.blue),
-            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}', PdfColors.green),
+            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}',
+                PdfColors.green),
             _pdfKpi('Low Stock', '$lowStockCount', PdfColors.orange),
             _pdfKpi('Out of Stock', '$outOfStockCount', PdfColors.red),
           ],
@@ -860,7 +1061,10 @@ class ExportReportService {
       ),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
@@ -879,12 +1083,14 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildStaffSection(List<Map<String, dynamic>> staffData) {
+  static List<pw.Widget> _buildStaffSection(
+      List<Map<String, dynamic>> staffData) {
     if (staffData.isEmpty) {
       return [
         _pdfSection('Staff Summary'),
         pw.SizedBox(height: 8),
-        pw.Text('No staff data available.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No staff data available.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -901,7 +1107,9 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
@@ -913,7 +1121,10 @@ class ExportReportService {
       ),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 10),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 10),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(6),
         headers: ['Name', 'Role', 'Email', 'Salary', 'Status'],
@@ -930,13 +1141,15 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildPromotionsSection(Map<String, dynamic> promoData) {
+  static List<pw.Widget> _buildPromotionsSection(
+      Map<String, dynamic> promoData) {
     final totalActive = promoData['totalActive'] ?? 0;
     if (totalActive == 0) {
       return [
         _pdfSection('Promotions Performance'),
         pw.SizedBox(height: 8),
-        pw.Text('No active promotions found.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No active promotions found.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -945,13 +1158,18 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
-            _pdfKpi('Active Combos', '${promoData['activeCombos'] ?? 0}', PdfColors.blue),
-            _pdfKpi('Active Sales', '${promoData['activeSales'] ?? 0}', PdfColors.green),
-            _pdfKpi('Active Coupons', '${promoData['activeCoupons'] ?? 0}', PdfColors.orange),
+            _pdfKpi('Active Combos', '${promoData['activeCombos'] ?? 0}',
+                PdfColors.blue),
+            _pdfKpi('Active Sales', '${promoData['activeSales'] ?? 0}',
+                PdfColors.green),
+            _pdfKpi('Active Coupons', '${promoData['activeCoupons'] ?? 0}',
+                PdfColors.orange),
           ],
         ),
       ),
@@ -961,15 +1179,25 @@ class ExportReportService {
     final combos = promoData['combos'] as List? ?? [];
     if (combos.isNotEmpty) {
       widgets.add(pw.SizedBox(height: 8));
-      widgets.add(pw.Text('Active Combos', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
+      widgets.add(pw.Text('Active Combos',
+          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
       widgets.add(pw.SizedBox(height: 4));
       widgets.add(pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         headers: ['Name', 'Price', 'Orders'],
-        data: combos.map((c) => [c['name'], 'QAR ${(c['price'] as double).toStringAsFixed(2)}', '${c['orders']}']).toList(),
+        data: combos
+            .map((c) => [
+                  c['name'],
+                  'QAR ${(c['price'] as double).toStringAsFixed(2)}',
+                  '${c['orders']}'
+                ])
+            .toList(),
       ));
     }
 
@@ -977,15 +1205,21 @@ class ExportReportService {
     final coupons = promoData['coupons'] as List? ?? [];
     if (coupons.isNotEmpty) {
       widgets.add(pw.SizedBox(height: 8));
-      widgets.add(pw.Text('Active Coupons', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
+      widgets.add(pw.Text('Active Coupons',
+          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)));
       widgets.add(pw.SizedBox(height: 4));
       widgets.add(pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         headers: ['Code', 'Discount', 'Uses'],
-        data: coupons.map((c) => [c['code'], c['value'], '${c['uses']}']).toList(),
+        data: coupons
+            .map((c) => [c['code'], c['value'], '${c['uses']}'])
+            .toList(),
       ));
     }
 
@@ -994,9 +1228,12 @@ class ExportReportService {
 
   static pw.Widget _pdfKpi(String title, String value, PdfColor color) {
     return pw.Column(children: [
-      pw.Text(value, style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, color: color)),
+      pw.Text(value,
+          style: pw.TextStyle(
+              fontSize: 16, fontWeight: pw.FontWeight.bold, color: color)),
       pw.SizedBox(height: 4),
-      pw.Text(title, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+      pw.Text(title,
+          style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
     ]);
   }
 
@@ -1005,22 +1242,34 @@ class ExportReportService {
       padding: const pw.EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       decoration: const pw.BoxDecoration(
         color: PdfColors.deepPurple50,
-        border: pw.Border(left: pw.BorderSide(color: PdfColors.deepPurple, width: 4)),
+        border: pw.Border(
+            left: pw.BorderSide(color: PdfColors.deepPurple, width: 4)),
       ),
-      child: pw.Text(title, style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold, color: PdfColors.deepPurple)),
+      child: pw.Text(title,
+          style: pw.TextStyle(
+              fontSize: 15,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.deepPurple)),
     );
   }
 
   static String _formatOrderType(String type) {
-    return type.replaceAll('_', ' ').split(' ').map((w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '').join(' ');
+    return type
+        .replaceAll('_', ' ')
+        .split(' ')
+        .map(
+            (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
+        .join(' ');
   }
 
-  static List<pw.Widget> _buildExpenseSection(List<Map<String, dynamic>> expenseData) {
+  static List<pw.Widget> _buildExpenseSection(
+      List<Map<String, dynamic>> expenseData) {
     if (expenseData.isEmpty) {
       return [
         _pdfSection('Expense Summary'),
         pw.SizedBox(height: 8),
-        pw.Text('No expenses recorded for this period.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
+        pw.Text('No expenses recorded for this period.',
+            style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600)),
       ];
     }
 
@@ -1034,18 +1283,24 @@ class ExportReportService {
       pw.SizedBox(height: 8),
       pw.Container(
         padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(color: PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)),
+        decoration: pw.BoxDecoration(
+            color: PdfColors.grey100,
+            borderRadius: pw.BorderRadius.circular(6)),
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
           children: [
-            _pdfKpi('Total Paid', 'QAR ${totalExpenses.toStringAsFixed(2)}', PdfColors.red),
+            _pdfKpi('Total Paid', 'QAR ${totalExpenses.toStringAsFixed(2)}',
+                PdfColors.red),
             _pdfKpi('Total Entries', '${expenseData.length}', PdfColors.purple),
           ],
         ),
       ),
       pw.SizedBox(height: 8),
       pw.Table.fromTextArray(
-        headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
@@ -1063,7 +1318,8 @@ class ExportReportService {
     ];
   }
 
-  static List<pw.Widget> _buildTransferSection(List<Map<String, dynamic>> transferData) {
+  static List<pw.Widget> _buildTransferSection(
+      List<Map<String, dynamic>> transferData) {
     if (transferData.isEmpty) {
       return [
         _pdfSection('Central Kitchen Transfers'),
@@ -1074,16 +1330,17 @@ class ExportReportService {
     }
 
     // Extract summary (first element)
-    final summaryRaw = transferData.firstWhere(
-        (t) => t['__summary__'] == true,
+    final summaryRaw = transferData.firstWhere((t) => t['__summary__'] == true,
         orElse: () => {});
     final totalCount = summaryRaw['totalCount'] ?? 0;
     final receivedCount = summaryRaw['receivedCount'] ?? 0;
     final pendingCount = summaryRaw['pendingCount'] ?? 0;
     final totalValue = (summaryRaw['totalValue'] as num?)?.toDouble() ?? 0;
-    final receivedValue = (summaryRaw['receivedValue'] as num?)?.toDouble() ?? 0;
+    final receivedValue =
+        (summaryRaw['receivedValue'] as num?)?.toDouble() ?? 0;
 
-    final details = transferData.where((t) => t['__summary__'] != true).toList();
+    final details =
+        transferData.where((t) => t['__summary__'] != true).toList();
 
     final widgets = <pw.Widget>[
       _pdfSection('Central Kitchen Transfers'),
@@ -1099,8 +1356,10 @@ class ExportReportService {
             _pdfKpi('Total Transfers', '$totalCount', PdfColors.blue),
             _pdfKpi('Received', '$receivedCount', PdfColors.green),
             _pdfKpi('Pending', '$pendingCount', PdfColors.orange),
-            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}', PdfColors.purple),
-            _pdfKpi('Received Value', 'QAR ${receivedValue.toStringAsFixed(0)}', PdfColors.teal),
+            _pdfKpi('Total Value', 'QAR ${totalValue.toStringAsFixed(0)}',
+                PdfColors.purple),
+            _pdfKpi('Received Value', 'QAR ${receivedValue.toStringAsFixed(0)}',
+                PdfColors.teal),
           ],
         ),
       ),
@@ -1110,18 +1369,30 @@ class ExportReportService {
     if (details.isNotEmpty) {
       final dateFmt = DateFormat('dd/MM HH:mm');
       widgets.add(pw.Table.fromTextArray(
-        headerStyle:
-            pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+        headerStyle: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.white,
+            fontSize: 9),
         headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
         cellPadding: const pw.EdgeInsets.all(5),
         cellStyle: const pw.TextStyle(fontSize: 9),
         cellAlignment: pw.Alignment.center,
-        headers: ['Transfer #', 'Date', 'From', 'To', 'Items', 'Value', 'Status'],
+        headers: [
+          'Transfer #',
+          'Date',
+          'From',
+          'To',
+          'Items',
+          'Value',
+          'Status'
+        ],
         data: details.take(50).map((t) {
           final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
           final items = (t['items'] as List? ?? []);
-          final dishCount = items.where((i) =>
-              (i['itemType'] ?? '') == AppConstants.transferItemTypeDish).length;
+          final dishCount = items
+              .where((i) =>
+                  (i['itemType'] ?? '') == AppConstants.transferItemTypeDish)
+              .length;
           final ingCount = items.length - dishCount;
           final itemSummary = [
             if (ingCount > 0) '$ingCount ingr.',
@@ -1141,7 +1412,8 @@ class ExportReportService {
     }
 
     // Top items transferred
-    final topItems = (summaryRaw['topItems'] as List? ?? []).cast<Map<String, dynamic>>();
+    final topItems =
+        (summaryRaw['topItems'] as List? ?? []).cast<Map<String, dynamic>>();
     if (topItems.isNotEmpty) {
       widgets.addAll([
         pw.SizedBox(height: 8),
@@ -1149,20 +1421,25 @@ class ExportReportService {
             style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
         pw.SizedBox(height: 4),
         pw.Table.fromTextArray(
-          headerStyle:
-              pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+          headerStyle: pw.TextStyle(
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.white,
+              fontSize: 9),
           headerDecoration: const pw.BoxDecoration(color: PdfColors.deepPurple),
           cellPadding: const pw.EdgeInsets.all(5),
           cellStyle: const pw.TextStyle(fontSize: 9),
           headers: ['Item', 'Type', 'Total Qty'],
-          data: topItems.map((i) => [
-            i['name']?.toString() ?? '-',
-            (i['itemType'] ?? AppConstants.transferItemTypeIngredient).toString() ==
-                    AppConstants.transferItemTypeDish
-                ? '🍽️ Dish'
-                : '🥬 Ingredient',
-            '${(i['quantity'] as num?)?.toStringAsFixed(1) ?? '0'}',
-          ]).toList(),
+          data: topItems
+              .map((i) => [
+                    i['name']?.toString() ?? '-',
+                    (i['itemType'] ?? AppConstants.transferItemTypeIngredient)
+                                .toString() ==
+                            AppConstants.transferItemTypeDish
+                        ? '🍽️ Dish'
+                        : '🥬 Ingredient',
+                    '${(i['quantity'] as num?)?.toStringAsFixed(1) ?? '0'}',
+                  ])
+              .toList(),
         ),
       ]);
     }
@@ -1187,31 +1464,68 @@ class ExportReportService {
   ) async {
     final excel = xl.Excel.createExcel();
     final dateFmt = DateFormat('MMM dd, yyyy');
-    final dateStr = '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
+    final dateStr =
+        '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
 
     // ─── Summary Sheet (always) ─────────────────────────────
     final summarySheet = excel['Summary'];
     summarySheet.appendRow([xl.TextCellValue('Business Report')]);
     summarySheet.appendRow([xl.TextCellValue('Date Range: $dateStr')]);
     summarySheet.appendRow([xl.TextCellValue('')]);
-    summarySheet.appendRow([xl.TextCellValue('Metric'), xl.TextCellValue('Value')]);
-    summarySheet.appendRow([xl.TextCellValue('Total Orders'), xl.IntCellValue(stats['totalOrders'] as int)]);
-    summarySheet.appendRow([xl.TextCellValue('Completed Orders'), xl.IntCellValue(stats['completedOrders'] as int)]);
-    summarySheet.appendRow([xl.TextCellValue('Cancelled Orders'), xl.IntCellValue(stats['cancelledOrders'] as int)]);
-    summarySheet.appendRow([xl.TextCellValue('Cancellation Rate'), xl.TextCellValue('${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')]);
-    summarySheet.appendRow([xl.TextCellValue('Total Revenue (QAR)'), xl.DoubleCellValue(stats['totalRevenue'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Avg Order Value (QAR)'), xl.DoubleCellValue(stats['avgOrderValue'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Total Tax (QAR)'), xl.DoubleCellValue(stats['totalTax'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Total Discounts (QAR)'), xl.DoubleCellValue(stats['totalDiscount'] as double)]);
-    summarySheet.appendRow([xl.TextCellValue('Peak Hour'), xl.TextCellValue('${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)')]);
+    summarySheet
+        .appendRow([xl.TextCellValue('Metric'), xl.TextCellValue('Value')]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Orders'),
+      xl.IntCellValue(stats['totalOrders'] as int)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Completed Orders'),
+      xl.IntCellValue(stats['completedOrders'] as int)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Cancelled Orders'),
+      xl.IntCellValue(stats['cancelledOrders'] as int)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Cancellation Rate'),
+      xl.TextCellValue(
+          '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Revenue (QAR)'),
+      xl.DoubleCellValue(stats['totalRevenue'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Avg Order Value (QAR)'),
+      xl.DoubleCellValue(stats['avgOrderValue'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Tax (QAR)'),
+      xl.DoubleCellValue(stats['totalTax'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Total Discounts (QAR)'),
+      xl.DoubleCellValue(stats['totalDiscount'] as double)
+    ]);
+    summarySheet.appendRow([
+      xl.TextCellValue('Peak Hour'),
+      xl.TextCellValue(
+          '${stats['peakHour']}:00 (${stats['peakHourOrders']} orders)')
+    ]);
 
     // ─── Orders Sheet ─────────────────────────────────────────
-    if (selectedSections.contains('order_details') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('order_details') ||
+        selectedSections.contains('sales_summary')) {
       final ordersSheet = excel['Orders'];
       ordersSheet.appendRow([
-        xl.TextCellValue('Date'), xl.TextCellValue('Customer'), xl.TextCellValue('Source'),
-        xl.TextCellValue('Type'), xl.TextCellValue('Items'), xl.TextCellValue('Total (QAR)'),
-        xl.TextCellValue('Status'), xl.TextCellValue('Branch'),
+        xl.TextCellValue('Date'),
+        xl.TextCellValue('Customer'),
+        xl.TextCellValue('Source'),
+        xl.TextCellValue('Type'),
+        xl.TextCellValue('Items'),
+        xl.TextCellValue('Total (QAR)'),
+        xl.TextCellValue('Status'),
+        xl.TextCellValue('Branch'),
       ]);
       final orderDateFmt = DateFormat('yyyy-MM-dd HH:mm');
       for (final order in orders) {
@@ -1222,7 +1536,8 @@ class ExportReportService {
         ordersSheet.appendRow([
           xl.TextCellValue(date),
           xl.TextCellValue(order['customerName']?.toString() ?? 'Guest'),
-          xl.TextCellValue((order['source'] ?? order['Order_source'] ?? 'App').toString()),
+          xl.TextCellValue(
+              (order['source'] ?? order['Order_source'] ?? 'App').toString()),
           xl.TextCellValue(order['Order_type']?.toString() ?? 'delivery'),
           xl.IntCellValue((order['items'] as List?)?.length ?? 0),
           xl.DoubleCellValue((order['totalAmount'] as num?)?.toDouble() ?? 0),
@@ -1233,59 +1548,107 @@ class ExportReportService {
     }
 
     // Revenue by Source
-    if (selectedSections.contains('revenue_by_source') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('revenue_by_source') ||
+        selectedSections.contains('sales_summary')) {
       final sourceSheet = excel['By Source'];
-      sourceSheet.appendRow([xl.TextCellValue('Source'), xl.TextCellValue('Orders'), xl.TextCellValue('Revenue (QAR)')]);
+      sourceSheet.appendRow([
+        xl.TextCellValue('Source'),
+        xl.TextCellValue('Orders'),
+        xl.TextCellValue('Revenue (QAR)')
+      ]);
       final revBySource = stats['revenueBySource'] as Map<String, double>;
       final countBySource = stats['countBySource'] as Map<String, int>;
       for (final entry in revBySource.entries) {
-        sourceSheet.appendRow([xl.TextCellValue(entry.key), xl.IntCellValue(countBySource[entry.key] ?? 0), xl.DoubleCellValue(entry.value)]);
+        sourceSheet.appendRow([
+          xl.TextCellValue(entry.key),
+          xl.IntCellValue(countBySource[entry.key] ?? 0),
+          xl.DoubleCellValue(entry.value)
+        ]);
       }
     }
 
     // Revenue by Branch
-    if (selectedSections.contains('revenue_by_branch') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('revenue_by_branch') ||
+        selectedSections.contains('sales_summary')) {
       final branchSheet = excel['By Branch'];
-      branchSheet.appendRow([xl.TextCellValue('Branch'), xl.TextCellValue('Orders'), xl.TextCellValue('Revenue (QAR)')]);
+      branchSheet.appendRow([
+        xl.TextCellValue('Branch'),
+        xl.TextCellValue('Orders'),
+        xl.TextCellValue('Revenue (QAR)')
+      ]);
       final revByBranch = stats['revenueByBranch'] as Map<String, double>;
       final countByBranch = stats['countByBranch'] as Map<String, int>;
       for (final entry in revByBranch.entries) {
-        branchSheet.appendRow([xl.TextCellValue(branchFilter.getBranchName(entry.key)), xl.IntCellValue(countByBranch[entry.key] ?? 0), xl.DoubleCellValue(entry.value)]);
+        branchSheet.appendRow([
+          xl.TextCellValue(branchFilter.getBranchName(entry.key)),
+          xl.IntCellValue(countByBranch[entry.key] ?? 0),
+          xl.DoubleCellValue(entry.value)
+        ]);
       }
     }
 
     // Item Sales
-    if (selectedSections.contains('item_wise_sales') || selectedSections.contains('sales_summary')) {
+    if (selectedSections.contains('item_wise_sales') ||
+        selectedSections.contains('sales_summary')) {
       final itemSheet = excel['Item Sales'];
-      itemSheet.appendRow([xl.TextCellValue('Item'), xl.TextCellValue('Qty Sold'), xl.TextCellValue('Revenue (QAR)')]);
+      itemSheet.appendRow([
+        xl.TextCellValue('Item'),
+        xl.TextCellValue('Qty Sold'),
+        xl.TextCellValue('Revenue (QAR)')
+      ]);
       final items = stats['itemSales'] as List<Map<String, dynamic>>;
       for (final item in items) {
-        itemSheet.appendRow([xl.TextCellValue(item['name'] as String), xl.IntCellValue(item['quantity'] as int), xl.DoubleCellValue(item['revenue'] as double)]);
+        itemSheet.appendRow([
+          xl.TextCellValue(item['name'] as String),
+          xl.IntCellValue(item['quantity'] as int),
+          xl.DoubleCellValue(item['revenue'] as double)
+        ]);
       }
     }
 
     // Profit & Margin
     if (selectedSections.contains('profit_margin') && marginData.isNotEmpty) {
       final marginSheet = excel['Profit Margin'];
-      marginSheet.appendRow([xl.TextCellValue('Item'), xl.TextCellValue('Category'), xl.TextCellValue('Price'), xl.TextCellValue('Cost'), xl.TextCellValue('Profit'), xl.TextCellValue('Margin %')]);
+      marginSheet.appendRow([
+        xl.TextCellValue('Item'),
+        xl.TextCellValue('Category'),
+        xl.TextCellValue('Price'),
+        xl.TextCellValue('Cost'),
+        xl.TextCellValue('Profit'),
+        xl.TextCellValue('Margin %')
+      ]);
       for (final m in marginData) {
         marginSheet.appendRow([
-          xl.TextCellValue(m['name']), xl.TextCellValue(m['category']),
-          xl.DoubleCellValue(m['price']), xl.DoubleCellValue(m['cost']),
-          xl.DoubleCellValue(m['profit']), xl.DoubleCellValue(m['margin']),
+          xl.TextCellValue(m['name']),
+          xl.TextCellValue(m['category']),
+          xl.DoubleCellValue(m['price']),
+          xl.DoubleCellValue(m['cost']),
+          xl.DoubleCellValue(m['profit']),
+          xl.DoubleCellValue(m['margin']),
         ]);
       }
     }
 
     // Inventory
-    if (selectedSections.contains('inventory_stock') && inventoryData.isNotEmpty) {
+    if (selectedSections.contains('inventory_stock') &&
+        inventoryData.isNotEmpty) {
       final invSheet = excel['Inventory'];
-      invSheet.appendRow([xl.TextCellValue('Ingredient'), xl.TextCellValue('Stock'), xl.TextCellValue('Unit'), xl.TextCellValue('Cost/Unit'), xl.TextCellValue('Value'), xl.TextCellValue('Status')]);
+      invSheet.appendRow([
+        xl.TextCellValue('Ingredient'),
+        xl.TextCellValue('Stock'),
+        xl.TextCellValue('Unit'),
+        xl.TextCellValue('Cost/Unit'),
+        xl.TextCellValue('Value'),
+        xl.TextCellValue('Status')
+      ]);
       for (final i in inventoryData) {
         invSheet.appendRow([
-          xl.TextCellValue(i['name']), xl.DoubleCellValue(i['stock']),
-          xl.TextCellValue(i['unit']), xl.DoubleCellValue(i['costPerUnit']),
-          xl.DoubleCellValue(i['value']), xl.TextCellValue(i['status']),
+          xl.TextCellValue(i['name']),
+          xl.DoubleCellValue(i['stock']),
+          xl.TextCellValue(i['unit']),
+          xl.DoubleCellValue(i['costPerUnit']),
+          xl.DoubleCellValue(i['value']),
+          xl.TextCellValue(i['status']),
         ]);
       }
     }
@@ -1293,11 +1656,19 @@ class ExportReportService {
     // Staff
     if (selectedSections.contains('staff_summary') && staffData.isNotEmpty) {
       final staffSheet = excel['Staff'];
-      staffSheet.appendRow([xl.TextCellValue('Name'), xl.TextCellValue('Role'), xl.TextCellValue('Email'), xl.TextCellValue('Salary (QAR)'), xl.TextCellValue('Status')]);
+      staffSheet.appendRow([
+        xl.TextCellValue('Name'),
+        xl.TextCellValue('Role'),
+        xl.TextCellValue('Email'),
+        xl.TextCellValue('Salary (QAR)'),
+        xl.TextCellValue('Status')
+      ]);
       for (final s in staffData) {
         staffSheet.appendRow([
-          xl.TextCellValue(s['name']), xl.TextCellValue(s['role']),
-          xl.TextCellValue(s['email']), xl.DoubleCellValue(s['salary'] as double),
+          xl.TextCellValue(s['name']),
+          xl.TextCellValue(s['role']),
+          xl.TextCellValue(s['email']),
+          xl.DoubleCellValue(s['salary'] as double),
           xl.TextCellValue(s['isActive'] == true ? 'Active' : 'Inactive'),
         ]);
       }
@@ -1306,25 +1677,49 @@ class ExportReportService {
     // Promotions
     if (selectedSections.contains('promotions_performance')) {
       final promoSheet = excel['Promotions'];
-      promoSheet.appendRow([xl.TextCellValue('Type'), xl.TextCellValue('Name/Code'), xl.TextCellValue('Details')]);
+      promoSheet.appendRow([
+        xl.TextCellValue('Type'),
+        xl.TextCellValue('Name/Code'),
+        xl.TextCellValue('Details')
+      ]);
       for (final c in (promoData['combos'] as List? ?? [])) {
-        promoSheet.appendRow([xl.TextCellValue('Combo'), xl.TextCellValue(c['name']), xl.TextCellValue('QAR ${c['price']}, ${c['orders']} orders')]);
+        promoSheet.appendRow([
+          xl.TextCellValue('Combo'),
+          xl.TextCellValue(c['name']),
+          xl.TextCellValue('QAR ${c['price']}, ${c['orders']} orders')
+        ]);
       }
       for (final s in (promoData['sales'] as List? ?? [])) {
-        promoSheet.appendRow([xl.TextCellValue('Sale'), xl.TextCellValue(s['name']), xl.TextCellValue('${s['discount']} OFF')]);
+        promoSheet.appendRow([
+          xl.TextCellValue('Sale'),
+          xl.TextCellValue(s['name']),
+          xl.TextCellValue('${s['discount']} OFF')
+        ]);
       }
       for (final c in (promoData['coupons'] as List? ?? [])) {
-        promoSheet.appendRow([xl.TextCellValue('Coupon'), xl.TextCellValue(c['code']), xl.TextCellValue('${c['value']} OFF, ${c['uses']} uses')]);
+        promoSheet.appendRow([
+          xl.TextCellValue('Coupon'),
+          xl.TextCellValue(c['code']),
+          xl.TextCellValue('${c['value']} OFF, ${c['uses']} uses')
+        ]);
       }
     }
 
     // Expenses
-    if (selectedSections.contains('expense_summary') && expenseData.isNotEmpty) {
+    if (selectedSections.contains('expense_summary') &&
+        expenseData.isNotEmpty) {
       final expSheet = excel['Expenses'];
-      expSheet.appendRow([xl.TextCellValue('Date'), xl.TextCellValue('Title'), xl.TextCellValue('Category'), xl.TextCellValue('Vendor'), xl.TextCellValue('Amount (QAR)')]);
+      expSheet.appendRow([
+        xl.TextCellValue('Date'),
+        xl.TextCellValue('Title'),
+        xl.TextCellValue('Category'),
+        xl.TextCellValue('Vendor'),
+        xl.TextCellValue('Amount (QAR)')
+      ]);
       for (final e in expenseData) {
         expSheet.appendRow([
-          xl.TextCellValue(DateFormat('yyyy-MM-dd').format(e['date'] as DateTime)),
+          xl.TextCellValue(
+              DateFormat('yyyy-MM-dd').format(e['date'] as DateTime)),
           xl.TextCellValue(e['title'].toString()),
           xl.TextCellValue(e['category'].toString()),
           xl.TextCellValue(e['vendor'].toString()),
@@ -1337,17 +1732,23 @@ class ExportReportService {
     if (selectedSections.contains('ck_transfers') && transferData.isNotEmpty) {
       final tSheet = excel['CK Transfers'];
       tSheet.appendRow([
-        xl.TextCellValue('Transfer #'), xl.TextCellValue('Date'),
-        xl.TextCellValue('From Branch'), xl.TextCellValue('To Branch'),
-        xl.TextCellValue('Items'), xl.TextCellValue('Value (QAR)'), xl.TextCellValue('Status'),
+        xl.TextCellValue('Transfer #'),
+        xl.TextCellValue('Date'),
+        xl.TextCellValue('From Branch'),
+        xl.TextCellValue('To Branch'),
+        xl.TextCellValue('Items'),
+        xl.TextCellValue('Value (QAR)'),
+        xl.TextCellValue('Status'),
       ]);
       final dateFmt = DateFormat('yyyy-MM-dd HH:mm');
       for (final t in transferData) {
         if (t['__summary__'] == true) continue;
         final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
         final items = (t['items'] as List? ?? []);
-        final dishCount = items.where((i) =>
-            (i['itemType'] ?? '') == AppConstants.transferItemTypeDish).length;
+        final dishCount = items
+            .where((i) =>
+                (i['itemType'] ?? '') == AppConstants.transferItemTypeDish)
+            .length;
         final ingCount = items.length - dishCount;
         final itemSummary = [
           if (ingCount > 0) '$ingCount ingredient',
@@ -1358,7 +1759,8 @@ class ExportReportService {
           xl.TextCellValue(createdAt != null ? dateFmt.format(createdAt) : ''),
           xl.TextCellValue(t['sourceBranchName']?.toString() ?? ''),
           xl.TextCellValue(t['destinationBranchName']?.toString() ?? ''),
-          xl.TextCellValue(itemSummary.isEmpty ? '${items.length} items' : itemSummary),
+          xl.TextCellValue(
+              itemSummary.isEmpty ? '${items.length} items' : itemSummary),
           xl.DoubleCellValue((t['totalCost'] as num?)?.toDouble() ?? 0),
           xl.TextCellValue(t['status']?.toString() ?? ''),
         ]);
@@ -1372,7 +1774,8 @@ class ExportReportService {
     final bytes = excel.encode();
     if (bytes != null) {
       await FileSaver.instance.saveFile(
-        name: 'Business_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.xlsx',
+        name:
+            'Business_Report_${DateFormat('yyyyMMdd').format(DateTime.now())}.xlsx',
         bytes: Uint8List.fromList(bytes),
         mimeType: MimeType.microsoftExcel,
       );

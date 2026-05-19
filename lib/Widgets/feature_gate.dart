@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../main.dart';
 import '../services/core/app_feature_service.dart';
+import '../services/core/feature_access_matrix.dart';
 
 class FeatureGate extends StatelessWidget {
   final String module;
@@ -20,13 +20,21 @@ class FeatureGate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final userScope = context.watch<UserScopeService>();
-    if (userScope.isDevAdmin) return child;
+    // EC-4 FIX: Check isReadyForUi first to avoid flashing the fallback
+    // widget during bootstrap. isEnabled() returns false when features
+    // haven't loaded yet, which is indistinguishable from "genuinely
+    // disabled" — causing the fallback to flash before the real state loads.
+    final isReady = context.select<AppFeatureService, bool>(
+      (features) => features.isReadyForUi,
+    );
+    if (!isReady) return const SizedBox.shrink();
 
-    final featureService = context.watch<AppFeatureService>();
-    final allowed = subFeature == null
-        ? featureService.isEnabled(module)
-        : featureService.isSubFeatureEnabled(module, subFeature!);
+    final allowed = context.select<AppFeatureService, bool>((features) {
+      return FeatureAccessRequirement(
+        label: subFeature == null ? module : '$module.$subFeature',
+        anyOf: [FeatureKey(module, subFeature)],
+      ).allowsOperational(features);
+    });
     if (allowed) return child;
     return fallback ?? const SizedBox.shrink();
   }

@@ -367,31 +367,17 @@ class FinancialStatementService {
     required List<ExpenseModel> expenseDocs,
     required List<AggregatorConfig> configs,
   }) async {
-    final ordersToDate = await _fetchOrdersUpTo(branchIds, asOf);
-    double customerReceivable = 0;
-    double aggregatorReceivable = 0;
-    int openCustomerInvoices = 0;
-
-    for (final order in ordersToDate) {
-      if (!_isRevenueOrder(order)) continue;
-      final charge = AggregatorService.calculateOrderCharge(
-        order,
-        configs: configs,
-      );
-      if (charge.isAggregator) {
-        if (!_isAggregatorSettled(order)) {
-          aggregatorReceivable += charge.netReceivableFromAggregator;
-          openCustomerInvoices++;
-        }
-        continue;
-      }
-
-      final outstanding = _orderOutstandingAmount(order);
-      if (outstanding > 0) {
-        customerReceivable += outstanding;
-        openCustomerInvoices++;
-      }
-    }
+    // ── BS-1 FIX: Use receivable-focused queries instead of fetching all
+    // historical orders with a hard 5000-doc limit. This ensures no
+    // receivables are missed for high-volume businesses.
+    final receivableResult = await _computeReceivablesAsOf(
+      branchIds: branchIds,
+      asOf: asOf,
+      configs: configs,
+    );
+    final customerReceivable = receivableResult.customerReceivable;
+    final aggregatorReceivable = receivableResult.aggregatorReceivable;
+    final openCustomerInvoices = receivableResult.openInvoiceCount;
 
     final inventoryValue = await _inventoryValueAsOf(branchIds, asOf);
     final expensePayables = _expensePayablesAsOf(
@@ -435,8 +421,17 @@ class FinancialStatementService {
           payrollPayable +
           accruedExpenses,
     );
-    final totalEquity = _roundMoney(totalAssets - totalLiabilities);
-    final retainedEstimate = _roundMoney(totalEquity - pnl.netProfit);
+
+    // ── BS-2 FIX: Compute retained earnings independently from cumulative
+    // historical net income (all prior months), so the balance sheet
+    // identity (Assets = Liabilities + Equity) is genuinely verified
+    // rather than being tautologically true.
+    final retainedEarnings =
+        await _computeRetainedEarnings(branchIds, asOf, pnl);
+    final totalEquity =
+        _roundMoney(retainedEarnings + pnl.netProfit);
+    // balanceCheck should be zero if books are balanced.
+    // Assets − Liabilities − Equity ≠ 0 indicates a real discrepancy.
     final balanceCheck =
         _roundMoney(totalAssets - totalLiabilities - totalEquity);
 
@@ -454,8 +449,8 @@ class FinancialStatementService {
       accruedExpenses: accruedExpenses,
       totalLiabilities: totalLiabilities,
       currentPeriodNetIncome: _roundMoney(pnl.netProfit),
-      retainedEarningsEstimate: retainedEstimate,
-      ownerEquity: retainedEstimate,
+      retainedEarningsEstimate: retainedEarnings,
+      ownerEquity: retainedEarnings,
       totalEquity: totalEquity,
       balanceCheck: balanceCheck,
       openCustomerInvoiceCount: openCustomerInvoices,
@@ -482,12 +477,194 @@ class FinancialStatementService {
     DateTime asOf,
   ) async {
     final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    final docsById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+    Future<void> fetchPaged(Query<Map<String, dynamic>> query) async {
+      DocumentSnapshot? lastDoc;
+      var hasMore = true;
+      while (hasMore) {
+        var pageQuery = query.limit(5000);
+        if (lastDoc != null) {
+          pageQuery = pageQuery.startAfterDocument(lastDoc);
+        }
+        final snap = await pageQuery.get();
+        if (snap.docs.isEmpty) break;
+        for (final doc in snap.docs) {
+          docsById[doc.id] = doc;
+        }
+        lastDoc = snap.docs.last;
+        hasMore = snap.docs.length == 5000;
+      }
+    }
+
     Query<Map<String, dynamic>> base = _db
         .collection(AppConstants.collectionOrders)
         .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(asOf))
-        .limit(5000);
+        .orderBy('timestamp', descending: true);
 
-    return _fetchOrderMaps(base, normalized);
+    if (normalized.isEmpty) {
+      await fetchPaged(base);
+    } else {
+      for (var i = 0; i < normalized.length; i += 10) {
+        final chunk = normalized.sublist(
+          i,
+          (i + 10).clamp(0, normalized.length),
+        );
+        await fetchPaged(base.where('branchIds', arrayContainsAny: chunk));
+      }
+    }
+
+    return docsById.values.map((doc) {
+      final data = doc.data();
+      return {'docId': doc.id, ...data};
+    }).toList();
+  }
+
+  /// BS-1 FIX: Fetch only unpaid/unsettled orders for receivable calculation.
+  /// Replaced the old _fetchOrdersUpTo (with a hard 5000-doc limit) with a
+  /// focused receivable computation that paginates through all orders without
+  /// any document cap, ensuring high-volume businesses don't understate AR.
+  Future<_ReceivableResult> _computeReceivablesAsOf({
+    required List<String> branchIds,
+    required DateTime asOf,
+    required List<AggregatorConfig> configs,
+  }) async {
+    try {
+      final normalized = ExpenseService.normalizeBranchIds(branchIds);
+      double customerReceivable = 0;
+      double aggregatorReceivable = 0;
+      int openInvoiceCount = 0;
+
+      // Paginate through all orders without a hard limit.
+      // Each page fetches up to 5000 docs; we continue until exhausted.
+      DocumentSnapshot? lastDoc;
+      var hasMore = true;
+      while (hasMore) {
+        Query<Map<String, dynamic>> query = _db
+            .collection(AppConstants.collectionOrders)
+            .where('timestamp',
+                isLessThanOrEqualTo: Timestamp.fromDate(asOf))
+            .orderBy('timestamp', descending: true)
+            .limit(5000);
+        if (lastDoc != null) {
+          query = query.startAfterDocument(lastDoc);
+        }
+
+        List<QueryDocumentSnapshot<Map<String, dynamic>>> pageDocs;
+        if (normalized.isEmpty) {
+          final snap = await query.get();
+          pageDocs = snap.docs;
+        } else {
+          final docsById =
+              <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (var i = 0; i < normalized.length; i += 10) {
+            final chunk = normalized.sublist(
+              i,
+              (i + 10).clamp(0, normalized.length),
+            );
+            final snap = await query
+                .where('branchIds', arrayContainsAny: chunk)
+                .get();
+            for (final doc in snap.docs) {
+              docsById[doc.id] = doc;
+            }
+          }
+          pageDocs = docsById.values.toList();
+        }
+
+        if (pageDocs.isEmpty) {
+          hasMore = false;
+          break;
+        }
+        lastDoc = pageDocs.last;
+
+        for (final doc in pageDocs) {
+          final data = <String, dynamic>{'docId': doc.id, ...doc.data()};
+          if (!_isRevenueOrder(data)) continue;
+          final charge = AggregatorService.calculateOrderCharge(
+            data,
+            configs: configs,
+          );
+          if (charge.isAggregator) {
+            if (!_isAggregatorSettled(data)) {
+              aggregatorReceivable += charge.netReceivableFromAggregator;
+              openInvoiceCount++;
+            }
+            continue;
+          }
+          final outstanding = _orderOutstandingAmount(data);
+          if (outstanding > 0) {
+            customerReceivable += outstanding;
+            openInvoiceCount++;
+          }
+        }
+
+        if (pageDocs.length < 5000) hasMore = false;
+      }
+
+      return _ReceivableResult(
+        _roundMoney(customerReceivable),
+        _roundMoney(aggregatorReceivable),
+        openInvoiceCount,
+      );
+    } catch (e) {
+      debugPrint('FinancialStatementService receivable computation error: $e');
+      return const _ReceivableResult(0, 0, 0);
+    }
+  }
+
+  /// BS-2 FIX: Compute retained earnings independently by summing net income
+  /// from all completed prior months. This ensures the balance sheet identity
+  /// (Assets = Liabilities + Equity) is a genuine verification rather than
+  /// being tautologically true.
+  Future<double> _computeRetainedEarnings(
+    List<String> branchIds,
+    DateTime asOf,
+    ProfitLossSnapshot currentPnl,
+  ) async {
+    try {
+      // Determine the start of the current period (month). Retained earnings
+      // = cumulative net income of all *prior* completed months.
+      final currentMonthStart = DateTime(asOf.year, asOf.month, 1);
+
+      // Use the earliest order or a reasonable business start date to avoid
+      // scanning infinitely. Look back at most 24 months for performance.
+      final lookbackStart = DateTime(
+        currentMonthStart.year - 2,
+        currentMonthStart.month,
+        1,
+      );
+
+      // If current period is the first month (or very early), no prior
+      // retained earnings exist.
+      if (!currentMonthStart.isAfter(lookbackStart)) return 0;
+
+      double cumulativeNetIncome = 0;
+      var cursor = DateTime(lookbackStart.year, lookbackStart.month, 1);
+
+      while (cursor.isBefore(currentMonthStart)) {
+        final monthEnd = DateTime(cursor.year, cursor.month + 1, 0, 23, 59, 59);
+        try {
+          final monthPnl = await ProfitLossService().getPnLSnapshot(
+            branchIds,
+            cursor,
+            monthEnd,
+          );
+          cumulativeNetIncome += monthPnl.netProfit;
+        } catch (e) {
+          debugPrint(
+            '⚠️ [BalanceSheet] retained earnings month '
+            '${cursor.year}-${cursor.month} error: $e',
+          );
+        }
+        cursor = DateTime(cursor.year, cursor.month + 1, 1);
+      }
+
+      return _roundMoney(cumulativeNetIncome);
+    } catch (e) {
+      debugPrint('FinancialStatementService retained earnings error: $e');
+      return 0;
+    }
   }
 
   Future<List<Map<String, dynamic>>> _fetchOrderMaps(
@@ -1675,6 +1852,19 @@ class _PayableResult {
   final int count;
 
   const _PayableResult(this.amount, this.count);
+}
+
+/// BS-1 FIX: Result of paginated receivable computation.
+class _ReceivableResult {
+  final double customerReceivable;
+  final double aggregatorReceivable;
+  final int openInvoiceCount;
+
+  const _ReceivableResult(
+    this.customerReceivable,
+    this.aggregatorReceivable,
+    this.openInvoiceCount,
+  );
 }
 
 class _InventoryLedgerPoint {

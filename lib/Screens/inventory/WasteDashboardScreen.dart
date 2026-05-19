@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
@@ -9,6 +10,7 @@ import 'WasteEntryScreenLarge.dart';
 import 'WasteHistoryScreen.dart';
 import 'WasteLoggingScannerScreen.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/unit_utils.dart';
 import '../../theme/app_theme_tokens.dart';
 
 // ─── Theme Colors ───────────────────────────────────────────────────────────
@@ -42,6 +44,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   String _trendMode = 'daily';
   String _datePreset = 'this_month'; // Default to this month for dashboard
   DateTimeRange? _range;
+  final Set<String> _writeOffBusyKeys = <String>{};
 
   void _applyDatePreset(String preset) async {
     final now = DateTime.now();
@@ -306,6 +309,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                 count: currentWindow.length),
             const SizedBox(height: 20),
 
+            _expiredStockReviewCard(branchIds, userScope),
+            const SizedBox(height: 20),
+
             // ─── Recent Entries Table ────────────────────────────
             _card(
               title: 'Recent Waste Entries',
@@ -376,7 +382,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                               Expanded(
                                 flex: 1,
                                 child: Text(
-                                  qty.toStringAsFixed(1),
+                                  UnitUtils.formatQuantity(
+                                      qty, e['unit']?.toString()),
                                   style: TextStyle(
                                       fontSize: 13,
                                       color: _WColors.textMain(context)),
@@ -576,7 +583,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                                 ),
                               ),
                               Text(
-                                e.quantity.toStringAsFixed(1),
+                                UnitUtils.formatQuantity(e.quantity, ''),
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: _WColors.textMuted(context)),
@@ -960,6 +967,263 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         ],
       ),
     );
+  }
+
+  Widget _expiredStockReviewCard(
+    List<String> branchIds,
+    UserScopeService userScope,
+  ) {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _service.streamExpiredStockCandidates(
+        branchIds,
+        isSuperAdmin: userScope.isSuperAdmin,
+      ),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _card(
+            title: 'Expired Stock Review',
+            child: Text(
+              'Expired stock could not be loaded right now.',
+              style: TextStyle(color: _WColors.textMuted(context)),
+            ),
+          );
+        }
+        final rows = snapshot.data ?? const <Map<String, dynamic>>[];
+        if (rows.isEmpty) {
+          return _card(
+            title: 'Expired Stock Review',
+            trailing: Icon(Icons.verified_outlined,
+                color: _WColors.success(context), size: 18),
+            child: Text(
+              'No expired perishable stock needs write-off.',
+              style: TextStyle(color: _WColors.textMuted(context)),
+            ),
+          );
+        }
+
+        final previewRows = rows.take(6).toList();
+        final totalCost = rows.fold<double>(
+          0,
+          (total, row) =>
+              total + ((row['totalCost'] as num?)?.toDouble() ?? 0.0),
+        );
+        return _card(
+          title: 'Expired Stock Review',
+          trailing: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: _WColors.danger(context).withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '${rows.length} batch${rows.length == 1 ? '' : 'es'}',
+              style: TextStyle(
+                color: _WColors.danger(context),
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Write-offs reduce inventory value and add waste loss to P&L. They do not create a new cash-flow payment.',
+                style: TextStyle(color: _WColors.textMuted(context)),
+              ),
+              const SizedBox(height: 12),
+              ...previewRows.map((row) => _expiredStockRow(row, userScope)),
+              if (rows.length > previewRows.length)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '+${rows.length - previewRows.length} more expired batches',
+                    style: TextStyle(color: _WColors.textMuted(context)),
+                  ),
+                ),
+              const SizedBox(height: 10),
+              Text(
+                'Estimated write-off value: ${CurrencyFormatter.format(totalCost)}',
+                style: TextStyle(
+                  color: _WColors.textMain(context),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _expiredStockRow(
+    Map<String, dynamic> row,
+    UserScopeService userScope,
+  ) {
+    final qty = (row['quantity'] as num?)?.toDouble() ?? 0.0;
+    final unit = row['unit']?.toString() ?? '';
+    final cost = (row['totalCost'] as num?)?.toDouble() ?? 0.0;
+    final expiry = row['expiryDate'] as DateTime?;
+    final busyKey = _expiredWriteOffKey(row);
+    final isBusy = _writeOffBusyKeys.contains(busyKey);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: _WColors.surfaceSubtle(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _WColors.border(context)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.warning_amber_rounded,
+              color: _WColors.danger(context), size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  row['ingredientName']?.toString() ?? 'Ingredient',
+                  style: TextStyle(
+                    color: _WColors.textMain(context),
+                    fontWeight: FontWeight.w800,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${UnitUtils.formatQuantity(qty, unit)} expired'
+                  '${expiry == null ? '' : ' on ${expiry.toLocal().toString().split(' ').first}'}'
+                  ' • ${CurrencyFormatter.format(cost)}',
+                  style: TextStyle(
+                    color: _WColors.textMuted(context),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          TextButton.icon(
+            onPressed:
+                isBusy ? null : () => _confirmExpiredWriteOff(row, userScope),
+            icon: isBusy
+                ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: _WColors.danger(context),
+                    ),
+                  )
+                : const Icon(Icons.playlist_add_check_rounded, size: 16),
+            label: Text(isBusy ? 'Writing off...' : 'Write Off'),
+            style: TextButton.styleFrom(
+              foregroundColor: _WColors.danger(context),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _expiredWriteOffKey(Map<String, dynamic> row) {
+    final ingredientId = row['ingredientId']?.toString().trim() ?? '';
+    final branchId = row['branchId']?.toString().trim() ?? '';
+    final batchId = row['batchId']?.toString().trim() ?? '';
+    return '$ingredientId|$branchId|$batchId';
+  }
+
+  Future<void> _confirmExpiredWriteOff(
+    Map<String, dynamic> row,
+    UserScopeService userScope,
+  ) async {
+    final busyKey = _expiredWriteOffKey(row);
+    if (_writeOffBusyKeys.contains(busyKey)) return;
+
+    final qty = (row['quantity'] as num?)?.toDouble() ?? 0.0;
+    final unit = row['unit']?.toString() ?? '';
+    final ingredientName =
+        row['ingredientName']?.toString() ?? 'this ingredient';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        var dialogBusy = false;
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            title: const Text('Write Off Expired Stock?'),
+            content: Text(
+              'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as expired waste and reduce inventory once.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: dialogBusy ? null : () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: dialogBusy
+                    ? null
+                    : () {
+                        setDialogState(() => dialogBusy = true);
+                        Navigator.pop(ctx, true);
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _WColors.danger(context),
+                  foregroundColor: _WColors.onPrimary(context),
+                ),
+                child: dialogBusy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Write Off'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (confirmed != true) return;
+
+    setState(() => _writeOffBusyKeys.add(busyKey));
+    try {
+      final recorder = userScope.userIdentifier.isNotEmpty
+          ? userScope.userIdentifier
+          : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'system');
+      final alreadyHandled = await _service.writeOffExpiredBatch(
+        ingredientId: row['ingredientId']?.toString() ?? '',
+        branchId: row['branchId']?.toString() ?? '',
+        batchId: row['batchId']?.toString() ?? '',
+        recordedBy: recorder,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            alreadyHandled
+                ? 'Expired stock was already written off.'
+                : 'Expired stock written off.',
+          ),
+          backgroundColor:
+              alreadyHandled ? _WColors.info(context) : Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(
+        context,
+        Exception(WasteService.displayError(e)),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _writeOffBusyKeys.remove(busyKey));
+      }
+    }
   }
 
   double _sumLoss(List<Map<String, dynamic>> entries) {

@@ -2,10 +2,12 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:rxdart/rxdart.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/BranchFilterService.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../utils/responsive_helper.dart';
 import 'TableDialogHelper.dart';
 import 'table_data_utils.dart';
@@ -24,7 +26,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
       _selectedViewBranchId; // ✅ Tracks the active branch in Master-Detail view
 
   // ✅ Stable stream references to prevent UI reloading on state changes
-  Stream<QuerySnapshot>? _branchStream;
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _branchStream;
   List<String>? _lastFilterBranchIds;
 
   void updateSearchQuery(String query) {
@@ -33,23 +35,58 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
     });
   }
 
-  void _updateBranchStream(List<String> filterBranchIds) {
+  void _updateBranchStream(List<String> filterBranchIds, bool canSeeAllBranches) {
+    final normalized = BranchQuerySnapshotHelper.normalizeBranchIds(
+      filterBranchIds,
+    );
     final bool branchIdsChanged = _lastFilterBranchIds == null ||
-        _lastFilterBranchIds!.length != filterBranchIds.length ||
-        !_lastFilterBranchIds!.every((id) => filterBranchIds.contains(id));
+        _lastFilterBranchIds!.length != normalized.length ||
+        !_lastFilterBranchIds!.every((id) => normalized.contains(id));
 
     if (branchIdsChanged) {
-      if (filterBranchIds.isNotEmpty) {
+      if (normalized.isNotEmpty) {
+        final streams = BranchQuerySnapshotHelper.chunks(normalized).map(
+          (chunk) {
+            return FirebaseFirestore.instance
+                .collection('Branch')
+                .where(FieldPath.documentId, whereIn: chunk)
+                .snapshots()
+                .map((snapshot) => snapshot.docs)
+                .onErrorReturnWith((error, stackTrace) {
+              debugPrint('Table branch stream failed: $error');
+              return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+            });
+          },
+        ).toList();
+        _branchStream = Rx.combineLatestList(streams).map((chunks) {
+          final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+          for (final docs in chunks) {
+            for (final doc in docs) {
+              byId[doc.id] = doc;
+            }
+          }
+          final docs = byId.values.toList();
+          docs.sort((a, b) {
+            final nameA = (a.data()['name'] ?? a.id).toString();
+            final nameB = (b.data()['name'] ?? b.id).toString();
+            return nameA.compareTo(nameB);
+          });
+          return docs;
+        });
+      } else if (canSeeAllBranches) {
         _branchStream = FirebaseFirestore.instance
             .collection('Branch')
-            .where(FieldPath.documentId,
-                whereIn: filterBranchIds.take(10).toList())
-            .snapshots();
+            .snapshots()
+            .map((snapshot) => snapshot.docs)
+            .onErrorReturnWith((error, stackTrace) {
+          debugPrint('Table all-branch stream failed: $error');
+          return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+        });
       } else {
         _branchStream =
-            FirebaseFirestore.instance.collection('Branch').snapshots();
+            Stream.value(<QueryDocumentSnapshot<Map<String, dynamic>>>[]);
       }
-      _lastFilterBranchIds = List.from(filterBranchIds);
+      _lastFilterBranchIds = List.from(normalized);
     }
   }
 
@@ -85,7 +122,10 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
     // ✅ Initialize/Update stable stream before building UI
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    _updateBranchStream(filterBranchIds);
+    _updateBranchStream(
+      filterBranchIds,
+      userScope.isSuperAdmin || userScope.isDevAdmin,
+    );
 
     return Scaffold(
       backgroundColor:
@@ -141,7 +181,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
       Color appTextVariant,
       Color primaryColor,
       bool isLargeScreen) {
-    return StreamBuilder<QuerySnapshot>(
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
       stream:
           _branchStream, // ✅ Uses stable stream so tapping branches won't cause a reload
       builder: (context, snapshot) {
@@ -155,7 +195,8 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                   style: const TextStyle(color: Colors.red)));
         }
 
-        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+        final allBranches = snapshot.data ?? [];
+        if (allBranches.isEmpty) {
           return _buildEmptyState(
               'No branches found.',
               'Add a branch to get started.',
@@ -164,13 +205,11 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
               appTextVariant);
         }
 
-        final allBranches = snapshot.data!.docs;
-
         // Apply client-side search filtering
         final branches = _searchQuery.isEmpty
             ? allBranches
             : allBranches.where((doc) {
-                final branchData = doc.data() as Map<String, dynamic>;
+                final branchData = doc.data();
                 final name =
                     (branchData['name'] ?? '').toString().toLowerCase();
                 final branchId = doc.id.toLowerCase();
@@ -217,7 +256,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                   itemCount: branches.length,
                   itemBuilder: (context, index) {
                     final branchDoc = branches[index];
-                    final branchData = branchDoc.data() as Map<String, dynamic>;
+                    final branchData = branchDoc.data();
                     final name = branchData['name'] ?? 'Unnamed Branch';
                     final tables = TableDataUtils.tablesFromBranch(branchData);
 
@@ -244,7 +283,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
 
   // ─── MASTER-DETAIL LAYOUT (Desktop / Tablet) ──────────────────────────────
   Widget _buildMasterDetailLayout(
-      List<QueryDocumentSnapshot> branches,
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> branches,
       Color cardBg,
       Color innerBoxBg,
       Color glassBorder,
@@ -260,7 +299,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
     final activeBranch =
         activeBranchIndex != -1 ? branches[activeBranchIndex] : branches.first;
 
-    final branchData = activeBranch.data() as Map<String, dynamic>;
+    final branchData = activeBranch.data();
     final branchName = branchData['name'] ?? 'Unnamed Branch';
     final tables = TableDataUtils.tablesFromBranch(branchData);
 
@@ -407,14 +446,14 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
   }
 
   Widget _buildSidebarBranchItem(
-      DocumentSnapshot doc,
+      DocumentSnapshot<Map<String, dynamic>> doc,
       bool isSelected,
       Color primaryColor,
       Color innerBoxBg,
       Color glassBorder,
       Color appText,
       Color appTextVariant) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = doc.data() ?? <String, dynamic>{};
     final name = data['name'] ?? 'Unnamed';
     final tables = TableDataUtils.tablesFromBranch(data);
 

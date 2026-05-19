@@ -767,7 +767,10 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Save failed: $e'));
+        showAppErrorDialog(
+          context,
+          Exception('Save failed: ${WasteService.displayError(e)}'),
+        );
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);

@@ -16,6 +16,7 @@ import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../../main.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -379,11 +380,13 @@ class _CustomerOutreachScreenLargeState
           .collection(AppConstants.collectionMarketingCampaigns)
           .orderBy('createdAt', descending: true)
           .limit(12);
-      if (branchIds.isNotEmpty && branchIds.length <= 10) {
-        query = query.where('branchIds', arrayContainsAny: branchIds);
-      }
-      final snap = await query.get();
-      return snap.docs
+      final docs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: query,
+        branchIds: branchIds,
+        isSuperAdmin: isSuperAdmin && branchIds.isEmpty,
+        operation: 'Customer outreach recent campaigns',
+      );
+      return docs
           .map((doc) => {'id': doc.id, ...doc.data()})
           .where((data) => isSuperAdmin || _matchesBranchScope(data, branchIds))
           .toList();

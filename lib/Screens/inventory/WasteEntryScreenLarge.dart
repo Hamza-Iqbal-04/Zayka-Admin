@@ -207,7 +207,8 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
       _showSuccess('Waste entry recorded successfully!');
       if (mounted) Navigator.pop(context);
     } catch (e) {
-      _showError('Failed to record waste entry: $e');
+      _showError(
+          'Failed to record waste entry: ${WasteService.displayError(e)}');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }

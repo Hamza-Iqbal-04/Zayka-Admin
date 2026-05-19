@@ -24,6 +24,20 @@ import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
 
+Map<String, dynamic> _orderDataMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return Map<String, dynamic>.from(value);
+  return <String, dynamic>{};
+}
+
+List<Map<String, dynamic>> _orderMapList(dynamic value) {
+  if (value is! Iterable) return <Map<String, dynamic>>[];
+  return value
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+}
+
 class OrdersScreenLarge extends StatefulWidget {
   final String? initialOrderType;
   final String? initialOrderId;
@@ -653,9 +667,13 @@ class _OrderDetailPanel extends StatefulWidget {
 }
 
 class _OrderDetailPanelState extends State<_OrderDetailPanel> {
-  bool _isLoading = false;
+  String? _loadingActionKey;
   bool _isProcessingRefund = false;
   bool _isStartingAutoAssignment = false;
+
+  bool get _hasPendingAction => _loadingActionKey != null;
+
+  bool _isActionLoading(String key) => _loadingActionKey == key;
 
   @override
   void didUpdateWidget(covariant _OrderDetailPanel oldWidget) {
@@ -671,6 +689,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
 
   Future<void> _processPayment(
       DocumentSnapshot order, Map<String, dynamic> data) async {
+    const actionKey = 'payment';
+    if (_hasPendingAction) return;
     final branchIds = data['branchIds'] is List
         ? List<String>.from(data['branchIds'])
         : <String>[];
@@ -692,7 +712,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
 
     if (payment != null && mounted) {
       try {
-        setState(() => _isLoading = true);
+        setState(() => _loadingActionKey = actionKey);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Processing payment...'),
@@ -721,14 +741,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           showAppErrorDialog(context, e);
         }
       } finally {
-        if (mounted) setState(() => _isLoading = false);
+        if (mounted) setState(() => _loadingActionKey = null);
       }
     }
   }
 
-  Future<void> _updateStatus(String newStatus, {String? reason}) async {
-    if (_isLoading) return;
-    final data = widget.order.data() as Map<String, dynamic>? ?? {};
+  Future<void> _updateStatus(String newStatus,
+      {String? reason, String? actionKey}) async {
+    if (_hasPendingAction) return;
+    final loadingKey = actionKey ?? 'status:$newStatus';
+    final data = _orderDataMap(widget.order.data());
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? '').toString();
     final riderId = (data['riderId'] ?? '').toString();
@@ -744,12 +766,30 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     bool statusUpdated = false;
 
     setState(() {
-      _isLoading = true;
+      _loadingActionKey = loadingKey;
       if (shouldShowAutoAssignLoading) {
         _isStartingAutoAssignment = true;
       }
     });
     try {
+      final fresh = await widget.order.reference.get();
+      if (fresh.exists) {
+        final freshData = _orderDataMap(fresh.data());
+        final currentStatus = AppConstants.normalizeStatus(freshData['status']);
+        if (currentStatus == AppConstants.normalizeStatus(newStatus)) {
+          statusUpdated = true;
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Order is already in that status.'),
+                duration: Duration(seconds: 1),
+              ),
+            );
+          }
+          return;
+        }
+      }
+      if (!mounted) return;
       await OrderService().updateOrderStatus(
         context,
         widget.order.id,
@@ -776,7 +816,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     } finally {
       if (mounted) {
         setState(() {
-          _isLoading = false;
+          _loadingActionKey = null;
           if (!statusUpdated) {
             _isStartingAutoAssignment = false;
           }
@@ -790,18 +830,20 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (mounted) NetworkUtils.showNetworkError(context);
       return;
     }
+    if (!mounted) return;
     final reason = await showDialog<String>(
       context: context,
       builder: (_) => const CancellationReasonDialog(),
     );
     if (reason != null && reason.isNotEmpty) {
-      _updateStatus(AppConstants.statusCancelled, reason: reason);
+      _updateStatus(AppConstants.statusCancelled,
+          reason: reason, actionKey: 'cancel');
     }
   }
 
   Future<void> _assignRiderManually() async {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
-    final data = widget.order.data() as Map<String, dynamic>? ?? {};
+    final data = _orderDataMap(widget.order.data());
     final aggregatorCharge = AggregatorService.calculateOrderCharge(
       data,
       configs: widget.aggregatorConfigs,
@@ -820,8 +862,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     if (data['branchIds'] is List && (data['branchIds'] as List).isNotEmpty) {
       branchId = data['branchIds'][0].toString();
     }
-    if (branchId == null && widget.userScope.branchIds.isNotEmpty) {
-      branchId = widget.userScope.branchIds.first;
+    if (branchId == null) {
+      for (final raw in widget.userScope.branchIds) {
+        final id = raw.toString().trim();
+        if (id.isNotEmpty) {
+          branchId = id;
+          break;
+        }
+      }
     }
     // ✅ Bug #1 fix: Dialog now returns a record (riderId, forceAssign)
     // so we can correctly pass forceAssign:true for busy riders.
@@ -830,20 +878,30 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       builder: (_) => _RiderSelectionDialog(currentBranchId: branchId),
     );
     if (result != null && result.$1.isNotEmpty) {
+      if (_hasPendingAction) return;
       final riderId = result.$1;
       final forceAssign = result.$2;
       if (!mounted) return;
-      setState(() => _isLoading = true);
-      final assignResult = await RiderAssignmentService.manualAssignRider(
-          orderId: widget.order.id, riderId: riderId, forceAssign: forceAssign);
-      if (mounted) {
-        setState(() => _isLoading = false);
-        scaffoldMessenger.showSnackBar(
-          SnackBar(
-            content: Text(assignResult.message),
-            backgroundColor: assignResult.backgroundColor,
-          ),
-        );
+      setState(() => _loadingActionKey = 'assign_rider');
+      try {
+        final assignResult = await RiderAssignmentService.manualAssignRider(
+            orderId: widget.order.id,
+            riderId: riderId,
+            forceAssign: forceAssign);
+        if (mounted) {
+          scaffoldMessenger.showSnackBar(
+            SnackBar(
+              content: Text(assignResult.message),
+              backgroundColor: assignResult.backgroundColor,
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          showAppErrorDialog(context, e);
+        }
+      } finally {
+        if (mounted) setState(() => _loadingActionKey = null);
       }
     }
   }
@@ -893,9 +951,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           .snapshots(),
       builder: (context, snapshot) {
         final doc = snapshot.data ?? widget.order;
-        final data = doc.data() as Map<String, dynamic>? ?? {};
+        final data = _orderDataMap(doc.data());
         final status = data['status']?.toString() ?? 'pending';
-        final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
+        final items = _orderMapList(data['items']);
         final orderNum =
             OrderNumberHelper.getDisplayNumber(data, orderId: widget.order.id);
         final rawTs = (data['timestamp'] as Timestamp?)?.toDate();
@@ -1474,8 +1532,11 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   Widget _buildRefundSection(Map<String, dynamic> data) {
-    final refund = data['refundRequest'] as Map<String, dynamic>?;
-    if (refund == null || refund['status'] != 'pending') {
+    final refund = _orderDataMap(data['refundRequest']);
+    if (refund.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (refund['status'] != 'pending') {
       return const SizedBox.shrink();
     }
     return Container(
@@ -1589,16 +1650,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
       ),
       child: Column(children: [
-        if (_isLoading)
-          Center(
-              child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: CircularProgressIndicator(
-                      color: Theme.of(context).colorScheme.primary,
-                      strokeWidth: 2)))
-        else
-          _buildActionButtons(data, status, isDelivery, isDineIn, isPickup,
-              isTakeaway, riderId, isAutoAssigning, needsManualAssignment),
+        _buildActionButtons(data, status, isDelivery, isDineIn, isPickup,
+            isTakeaway, riderId, isAutoAssigning, needsManualAssignment),
       ]),
     );
   }
@@ -1647,7 +1700,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           await RiderAssignmentService.autoAssignRider(
               orderId: widget.order.id);
         }
-      }));
+      }, actionKey: 'status:${AppConstants.statusPreparing}'));
     }
 
     // Non-delivery flows
@@ -1657,7 +1710,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             'Mark Prepared',
             Icons.check_circle_outline,
             Colors.teal.shade600,
-            () => _updateStatus(AppConstants.statusPrepared)));
+            () => _updateStatus(AppConstants.statusPrepared),
+            actionKey: 'status:${AppConstants.statusPrepared}'));
       }
       if (status == AppConstants.statusPrepared) {
         if (isDineIn) {
@@ -1665,25 +1719,27 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
               'Mark Served',
               Icons.restaurant_menu,
               Colors.green.shade600,
-              () => _updateStatus(AppConstants.statusServed)));
+              () => _updateStatus(AppConstants.statusServed),
+              actionKey: 'status:${AppConstants.statusServed}'));
         } else if (isPickup) {
           buttons.add(_actionBtn(
               'Collected',
               Icons.shopping_bag_outlined,
               Colors.green.shade700,
-              () => _updateStatus(AppConstants.statusCollected)));
+              () => _updateStatus(AppConstants.statusCollected),
+              actionKey: 'status:${AppConstants.statusCollected}'));
         } else if (isTakeaway) {
           if (isAlreadyPaid) {
             buttons.add(_actionBtn(
                 'Collected', Icons.shopping_bag_outlined, Colors.green.shade700,
                 () {
               _updateStatus(AppConstants.statusCollected);
-            }));
+            }, actionKey: 'status:${AppConstants.statusCollected}'));
           } else {
             buttons.add(_actionBtn(
                 'Mark Paid', Icons.payments, Colors.blue.shade700, () {
               _processPayment(widget.order, data);
-            }));
+            }, actionKey: 'payment'));
           }
         }
       }
@@ -1693,7 +1749,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           buttons.add(
               _actionBtn('Mark Paid', Icons.payments, Colors.blue.shade700, () {
             _processPayment(widget.order, data);
-          }));
+          }, actionKey: 'payment'));
         }
       }
 
@@ -1702,11 +1758,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             isDineIn ? 'Mark Served' : (isPickup ? 'Collected' : 'Mark Paid'),
             isDineIn ? Icons.restaurant_menu : Icons.local_mall,
             Colors.green.shade700,
-            () => _updateStatus(isDineIn
-                ? AppConstants.statusServed
+            () => isDineIn
+                ? _updateStatus(AppConstants.statusServed)
                 : (isPickup
-                    ? AppConstants.statusCollected
-                    : AppConstants.statusPaid))));
+                    ? _updateStatus(AppConstants.statusCollected)
+                    : _processPayment(widget.order, data)),
+            actionKey: isDineIn
+                ? 'status:${AppConstants.statusServed}'
+                : (isPickup
+                    ? 'status:${AppConstants.statusCollected}'
+                    : 'payment')));
       }
     }
 
@@ -1720,7 +1781,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             'Handed to ${aggregatorCharge.displayName}',
             Icons.handshake_outlined,
             Colors.teal.shade700,
-            () => _updateStatus(AppConstants.statusPrepared)));
+            () => _updateStatus(AppConstants.statusPrepared),
+            actionKey: 'status:${AppConstants.statusPrepared}'));
       }
       if (!isRafeeqApiActive &&
           (status == AppConstants.statusPrepared ||
@@ -1730,7 +1792,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             'Mark Delivered',
             Icons.done_all,
             Colors.green.shade700,
-            () => _updateStatus(AppConstants.statusDelivered)));
+            () => _updateStatus(AppConstants.statusDelivered),
+            actionKey: 'status:${AppConstants.statusDelivered}'));
       }
     } else if (isDelivery && !ResponsiveHelper.isMobile(context)) {
       // When auto-assigning, the tracker is shown in the body — just show a compact status here
@@ -1795,18 +1858,21 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             needsManualAssignment
                 ? Colors.orange.shade700
                 : Theme.of(context).colorScheme.primary,
-            _assignRiderManually));
+            _assignRiderManually,
+            actionKey: 'assign_rider'));
       }
       if (status == AppConstants.statusRiderAssigned) {
         buttons.add(_actionBtn('Mark Picked Up', Icons.local_shipping,
-            Colors.indigo, () => _updateStatus(AppConstants.statusPickedUp)));
+            Colors.indigo, () => _updateStatus(AppConstants.statusPickedUp),
+            actionKey: 'status:${AppConstants.statusPickedUp}'));
       }
       if (status == AppConstants.statusPickedUp) {
         buttons.add(_actionBtn(
             'Mark Delivered',
             Icons.done_all,
             Colors.green.shade700,
-            () => _updateStatus(AppConstants.statusDelivered)));
+            () => _updateStatus(AppConstants.statusDelivered),
+            actionKey: 'status:${AppConstants.statusDelivered}'));
       }
     }
 
@@ -1819,8 +1885,17 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       buttons.add(SizedBox(
         width: double.infinity,
         child: OutlinedButton.icon(
-          onPressed: _handleCancelPress,
-          icon: const Icon(Icons.cancel, size: 16),
+          onPressed: _hasPendingAction ? null : _handleCancelPress,
+          icon: _isActionLoading('cancel')
+              ? SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.red.shade700,
+                  ),
+                )
+              : const Icon(Icons.cancel, size: 16),
           label: const Text('Cancel Order',
               style: TextStyle(fontWeight: FontWeight.bold)),
           style: OutlinedButton.styleFrom(
@@ -1838,12 +1913,28 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   Widget _actionBtn(
-      String label, IconData icon, Color color, VoidCallback onTap) {
+    String label,
+    IconData icon,
+    Color color,
+    VoidCallback onTap, {
+    String? actionKey,
+  }) {
+    final isLoading = actionKey != null && _isActionLoading(actionKey);
+    final isDisabled = _hasPendingAction;
     return SizedBox(
       width: double.infinity,
       child: ElevatedButton.icon(
-        onPressed: onTap,
-        icon: Icon(icon, size: 18),
+        onPressed: isDisabled ? null : onTap,
+        icon: isLoading
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              )
+            : Icon(icon, size: 18),
         label: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
         style: ElevatedButton.styleFrom(
           backgroundColor: color,
@@ -1876,6 +1967,12 @@ class _RiderSelectionDialog extends StatefulWidget {
 class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   String _searchQuery = '';
   String _statusFilter = 'all'; // all | available | busy | offline
+
+  Map<String, dynamic> _safeMap(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return <String, dynamic>{};
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1981,7 +2078,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
       content: SizedBox(
         width: 480,
         height: 420,
-        child: StreamBuilder<QuerySnapshot>(
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: query.snapshots(),
           builder: (context, snapshot) {
             if (snapshot.hasError) {
@@ -1996,12 +2093,21 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             }
 
             // ── CLIENT-SIDE FILTERING ──
-            var riders = snapshot.data!.docs;
+            var riders = snapshot.data!.docs.where((doc) {
+              final d = doc.data();
+              if ((d['role'] ?? '').toString() == 'dev_admin') return false;
+              if (d['isActive'] == false) return false;
+              if (widget.currentBranchId == null ||
+                  widget.currentBranchId!.trim().isEmpty) {
+                return true;
+              }
+              return _isBranchMatch(d);
+            }).toList();
 
             // 1. Apply search filter
             if (_searchQuery.isNotEmpty) {
               riders = riders.where((doc) {
-                final d = doc.data() as Map<String, dynamic>;
+                final d = doc.data();
                 final name = (d['name'] ?? '').toString().toLowerCase();
                 final phone = (d['phone'] ?? '').toString().toLowerCase();
                 final email = (d['email'] ?? '').toString().toLowerCase();
@@ -2014,7 +2120,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             // 2. Apply status filter
             if (_statusFilter != 'all') {
               riders = riders.where((doc) {
-                final d = doc.data() as Map<String, dynamic>;
+                final d = doc.data();
                 final status = _getRiderStatus(d);
                 return status == _statusFilter;
               }).toList();
@@ -2023,8 +2129,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             // 3. Sort: available first, then busy, then offline.
             //    Within each group, prioritize riders belonging to the order's branch.
             riders.sort((a, b) {
-              final dA = a.data() as Map<String, dynamic>;
-              final dB = b.data() as Map<String, dynamic>;
+              final dA = a.data();
+              final dB = b.data();
               final sA = _getRiderStatusPriority(dA);
               final sB = _getRiderStatusPriority(dB);
               if (sA != sB) return sA.compareTo(sB);
@@ -2049,12 +2155,13 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             final allDocs = snapshot.data!.docs;
             final availableCount = allDocs
                 .where((d) =>
-                    _getRiderStatus(d.data() as Map<String, dynamic>) ==
-                    'available')
+                    _isBranchMatchOrUnscoped(d.data()) &&
+                    _getRiderStatus(d.data()) == 'available')
                 .length;
             final busyCount = allDocs
                 .where((d) =>
-                    _getRiderStatus(d.data() as Map<String, dynamic>) == 'busy')
+                    _isBranchMatchOrUnscoped(d.data()) &&
+                    _getRiderStatus(d.data()) == 'busy')
                 .length;
 
             return Column(children: [
@@ -2104,14 +2211,12 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                   itemCount: riders.length,
                   itemBuilder: (context, index) {
                     final doc = riders[index];
-                    final d = doc.data() as Map<String, dynamic>;
+                    final d = doc.data();
                     final riderStatus = _getRiderStatus(d);
                     final name = d['name']?.toString() ?? 'Unnamed';
                     final phone = d['phone']?.toString() ?? '';
                     final isActive = d['isActive'] != false;
-                    final vehicleMap =
-                        (d['vehicle'] as Map?)?.cast<String, dynamic>() ??
-                            <String, dynamic>{};
+                    final vehicleMap = _safeMap(d['vehicle']);
                     final vehicleType = vehicleMap['type']?.toString() ?? '';
                     final assignedOrder =
                         d['assignedOrderId']?.toString() ?? '';
@@ -2412,6 +2517,16 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
       return branchIds.contains(widget.currentBranchId);
     }
     return false;
+  }
+
+  bool _isBranchMatchOrUnscoped(Map<String, dynamic> data) {
+    if (widget.currentBranchId == null || widget.currentBranchId!.isEmpty) {
+      return data['isActive'] != false &&
+          (data['role'] ?? '').toString() != 'dev_admin';
+    }
+    return data['isActive'] != false &&
+        (data['role'] ?? '').toString() != 'dev_admin' &&
+        _isBranchMatch(data);
   }
 
   /// Handle rider tap — available riders get assigned immediately,

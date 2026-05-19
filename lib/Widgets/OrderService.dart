@@ -12,6 +12,7 @@ import '../utils/security_utils.dart';
 import '../services/inventory/inventory_service.dart';
 import '../services/aggregators/aggregator_service.dart';
 import '../services/pos/pos_models.dart';
+import '../services/pos/payment_service.dart';
 import '../services/pos/pos_service.dart';
 import '../Screens/core/ConnectionUtils.dart';
 
@@ -89,13 +90,13 @@ class OrderService {
             AppConstants.statusPickedUp,
           ])
           .orderBy('timestamp', descending: false) // Oldest first for KDS
-          .limit(200); // Safety net: prevent stuck orders from flooding KDS
+          .limit(1000); // Keep stale/abandoned active orders visible.
 
       return _mergeBranchScopedQueries(
         arrayQuery,
         userScope,
         filterBranchIds,
-        perQueryLimit: 200,
+        perQueryLimit: 1000,
         sort: (a, b) {
           final aTs = _timestampMillis(a.data()['timestamp']);
           final bTs = _timestampMillis(b.data()['timestamp']);
@@ -324,6 +325,7 @@ class OrderService {
     final controller =
         StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
     final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
+    final failed = <int>{};
     final subscriptions =
         <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
 
@@ -344,10 +346,17 @@ class OrderService {
         queries[i].snapshots().listen(
           (snapshot) {
             latest[i] = snapshot;
+            failed.remove(i);
             emit();
           },
           onError: (error, stackTrace) {
-            if (!controller.isClosed) {
+            failed.add(i);
+            debugPrint('OrderService branch stream $i failed: $error');
+            if (latest.isNotEmpty) {
+              emit();
+              return;
+            }
+            if (!controller.isClosed && failed.length == queries.length) {
               controller.addError(error, stackTrace);
             }
           },
@@ -541,10 +550,13 @@ class OrderService {
                         ? [finalData['branchId'].toString()]
                         : <String>[];
 
-                await PosService.cleanupTableIfEmpty(
+                unawaited(PosService.cleanupTableIfEmpty(
                   branchIds: branchIds,
                   tableId: tableId,
-                );
+                ).catchError((e) {
+                  debugPrint(
+                      '⚠️ OrderService: Table cleanup after cancellation failed: $e');
+                }));
               }
             }
           } catch (e) {
@@ -764,15 +776,26 @@ class OrderService {
                   finalData['Order_type'] ?? finalData['orderType']);
               final tableId = finalData['tableId']?.toString() ?? '';
 
-              if (isDineIn && tableId.isNotEmpty) {
+              final shouldCheckTable = {
+                AppConstants.statusCancelled,
+                AppConstants.statusServed,
+                AppConstants.statusCollected,
+                AppConstants.statusPaid,
+                AppConstants.statusDelivered,
+              }.contains(AppConstants.normalizeStatus(newStatus));
+
+              if (shouldCheckTable && isDineIn && tableId.isNotEmpty) {
                 final branchIds = finalData['branchIds'] is List
                     ? List<String>.from(finalData['branchIds'])
                     : <String>[];
 
-                await PosService.cleanupTableIfEmpty(
+                unawaited(PosService.cleanupTableIfEmpty(
                   branchIds: branchIds,
                   tableId: tableId,
-                );
+                ).catchError((e) {
+                  debugPrint(
+                      '⚠️ OrderService: Table cleanup after status update failed: $e');
+                }));
               }
             }
           } catch (e) {
@@ -822,63 +845,29 @@ class OrderService {
     final orderRef =
         _db.collection(AppConstants.collectionOrders).doc(sanitizedOrderId);
 
-    bool needsInventoryDeduction = false;
-    List<String> deductionBranchIds = [];
-
     try {
-      await _db.runTransaction((transaction) async {
-        final snapshot = await transaction.get(orderRef);
-        if (!snapshot.exists) throw Exception("Order does not exist!");
+      final beforeSnap = await orderRef.get();
+      if (!beforeSnap.exists) throw Exception("Order does not exist!");
+      final beforeData = beforeSnap.data() as Map<String, dynamic>;
+      final wasDeducted = beforeData['inventoryDeducted'] == true;
 
-        final data = snapshot.data() as Map<String, dynamic>;
+      await PaymentService.finalizePosPayment(
+        orderIds: [sanitizedOrderId],
+        payment: payment,
+      );
 
-        // Build robust payment fields compatible with POS
-        final paymentFields = _buildPaymentWriteFields(payment);
+      final finalSnap = await orderRef.get();
+      if (!finalSnap.exists) return;
+      final finalData = finalSnap.data() as Map<String, dynamic>;
+      final branchIds = finalData['branchIds'] is List
+          ? List<String>.from(finalData['branchIds'])
+          : <String>[];
 
-        final Map<String, dynamic> updateData = {
-          ...paymentFields,
-          'status': AppConstants.statusPaid,
-          'orderStatus': AppConstants.statusPaid,
-          'isPaid': true,
-          'paidAt': FieldValue.serverTimestamp(),
-          'paymentStatus': 'paid',
-          'lastUpdated': FieldValue.serverTimestamp(),
-        };
-
-        // Update status history
-        updateData['statusHistory'] = FieldValue.arrayUnion([
-          {
-            'status': AppConstants.statusPaid,
-            'timestamp': Timestamp.now(),
-            'by': sanitizedEmail,
-            'note':
-                'Order marked as paid via Admin Dashboard with ${payment.method} payment.',
-          }
-        ]);
-
-        // Add timestamp for paid status
-        updateData['timestamps.paid'] = FieldValue.serverTimestamp();
-
-        // Flag inventory deduction to happen after transaction
-        if (data['inventoryDeducted'] != true) {
-          needsInventoryDeduction = true;
-          deductionBranchIds = data['branchIds'] is List
-              ? List<String>.from(data['branchIds'])
-              : <String>[];
-        }
-
-        // IMPORTANT: Perform the primary order update LAST to satisfy Firestore Web transaction requirements
-        // (All gets must happen before any writes)
-        transaction.update(orderRef, updateData);
-      }).timeout(AppConstants.firestoreWriteTimeout);
-
-      if (needsInventoryDeduction) {
-        // Industry Grade: Run heavy inventory deduction outside main order transaction
-        // to prevent timeout and ensure payment update goes through instantly.
+      if (!wasDeducted && finalData['inventoryDeducted'] != true) {
         InventoryService()
             .deductForOrder(
           orderId: sanitizedOrderId,
-          branchIds: deductionBranchIds,
+          branchIds: branchIds,
           recordedBy: sanitizedEmail,
         )
             .catchError((e) {
@@ -887,26 +876,16 @@ class OrderService {
         });
       }
 
-      // ── New Table Clearing Logic ──
-      // Fetch fresh data for table cleanup
-      final finalSnap = await orderRef.get();
-      if (finalSnap.exists) {
-        final finalData = finalSnap.data() as Map<String, dynamic>;
-        final isDineIn = AppConstants.isDineInOrder(
-            finalData['Order_type'] ?? finalData['orderType']);
-        final tableId = finalData['tableId']?.toString() ?? '';
-
-        if (isDineIn && tableId.isNotEmpty) {
-          final branchIds = finalData['branchIds'] is List
-              ? List<String>.from(finalData['branchIds'])
-              : <String>[];
-
-          // Trigger table cleanup (this checks if any other active orders exist on this table)
-          await PosService.cleanupTableIfEmpty(
-            branchIds: branchIds,
-            tableId: tableId,
-          );
-        }
+      final isDineIn = AppConstants.isDineInOrder(
+          finalData['Order_type'] ?? finalData['orderType']);
+      final tableId = finalData['tableId']?.toString() ?? '';
+      if (isDineIn && tableId.isNotEmpty) {
+        unawaited(PosService.cleanupTableIfEmpty(
+          branchIds: branchIds,
+          tableId: tableId,
+        ).catchError((e) {
+          debugPrint('⚠️ OrderService: Table cleanup after payment failed: $e');
+        }));
       }
     } catch (e, stack) {
       debugPrint("Error marking order as paid: $e");
@@ -918,25 +897,4 @@ class OrderService {
     }
   }
 
-  Map<String, dynamic> _buildPaymentWriteFields(PosPayment payment) {
-    final breakdown =
-        payment.splits.isNotEmpty ? payment.splits : <PosPayment>[payment];
-    final paymentMethods = <String>[];
-    for (final part in breakdown) {
-      final method = part.method.trim().toLowerCase();
-      if (method.isEmpty || paymentMethods.contains(method)) continue;
-      paymentMethods.add(method);
-    }
-
-    return {
-      'paymentMethod': payment.isSplit ? 'split' : payment.method,
-      'paymentMethods': paymentMethods,
-      'paymentAmount': _roundMoney(payment.amount),
-      'paymentAppliedAmount': _roundMoney(payment.appliedAmount),
-      'paymentChange': _roundMoney(payment.change),
-      'payments': breakdown.map((part) => part.toMap()).toList(),
-    };
-  }
-
-  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
 }

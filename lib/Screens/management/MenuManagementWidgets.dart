@@ -9,8 +9,17 @@ import 'BranchManagement.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
+
+String? _firstScopedBranch(UserScopeService userScope) {
+  for (final id in userScope.branchIds) {
+    final clean = id.trim();
+    if (clean.isNotEmpty) return clean;
+  }
+  return null;
+}
 
 extension StringExtension on String {
   String capitalize() {
@@ -641,8 +650,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
         return;
       }
     } else {
-      final branchId =
-          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId = _firstScopedBranch(userScope);
       if (branchId == null) {
         if (!mounted) return;
         showAppErrorDialog(context, Exception('No branch assigned'));
@@ -1934,22 +1942,21 @@ class CategoryDropdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Query<Map<String, dynamic>> query;
-    if (userScope.isSuperAdmin) {
-      query = FirebaseFirestore.instance.collection('menu_categories');
-    } else {
-      query = FirebaseFirestore.instance
-          .collection('menu_categories')
-          .where('branchIds', arrayContainsAny: userScope.branchIds);
-    }
+    final query = FirebaseFirestore.instance.collection('menu_categories');
+    final stream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: userScope.branchIds,
+      isSuperAdmin: userScope.isSuperAdmin || userScope.isDevAdmin,
+      operation: 'Menu category dropdown widget',
+    );
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: query.snapshots() as Stream<QuerySnapshot<Map<String, dynamic>>>,
+      stream: stream,
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const LinearProgressIndicator();
 
         final items = SafeDropdown.uniqueItems(snapshot.data!.docs.map((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+          final data = doc.data();
           return DropdownMenuItem<String>(
             value: doc.id,
             child: Text(data['name'] ?? '...'),
@@ -2099,8 +2106,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     });
 
     final userScope = context.read<UserScopeService>();
-    final currentBranch =
-        userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    final currentBranch = _firstScopedBranch(userScope);
     _isOutOfStock = currentBranch != null &&
         MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
           data,
@@ -2161,8 +2167,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
         return;
       }
     } else {
-      final branchId =
-          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+      final branchId = _firstScopedBranch(userScope);
       if (branchId == null) {
         if (!mounted) return;
         _showError('No branch assigned. Please contact administrator.');
@@ -2979,8 +2984,8 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                     ),
                                   ),
                                   Text(
-                                    userScope.branchIds.isNotEmpty
-                                        ? userScope.branchIds.first
+                                    _firstScopedBranch(userScope) != null
+                                        ? _firstScopedBranch(userScope)!
                                         : 'Not assigned',
                                     style: TextStyle(
                                       color: Colors.blue[600],
@@ -3185,7 +3190,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                                   ? 'Auto: $_autoOutOfStockReason'
                                                   : 'Auto: ingredient stock is blocking this dish')
                                               : _isOutOfStock
-                                                  ? 'This item will be hidden from ${userScope.branchIds.isNotEmpty ? userScope.branchIds.first : "current branch"}'
+                                                  ? 'This item will be hidden from ${_firstScopedBranch(userScope) ?? "current branch"}'
                                                   : 'Item is available for order',
                                           style: TextStyle(
                                             fontSize: 12,

@@ -25,6 +25,12 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../theme/app_theme_tokens.dart';
 
+Map<String, dynamic> _riderScreenMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return Map<String, dynamic>.from(value);
+  return <String, dynamic>{};
+}
+
 class RidersScreenLarge extends StatefulWidget {
   const RidersScreenLarge({super.key});
 
@@ -126,6 +132,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       (controller) {
         final latest =
             <int, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+        final failed = <int>{};
         final subscriptions =
             <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
 
@@ -148,9 +155,21 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
             queries[index].snapshots().listen(
               (snapshot) {
                 latest[index] = snapshot.docs;
+                failed.remove(index);
                 emitMerged();
               },
-              onError: controller.addError,
+              onError: (error, stackTrace) {
+                failed.add(index);
+                _logFirestoreQueryError('rider branch stream $index', error);
+                if (latest.isNotEmpty) {
+                  emitMerged();
+                  return;
+                }
+                if (failed.length == queries.length && !controller.isClosed) {
+                  controller.add(
+                      const <QueryDocumentSnapshot<Map<String, dynamic>>>[]);
+                }
+              },
             ),
           );
         }
@@ -2599,40 +2618,43 @@ class _DriverDialogState extends State<_DriverDialog> {
   Timestamp? _createdAt;
   String? _createdBy;
 
+  Map<String, dynamic> get _existingDriverData =>
+      widget.driverDoc?.data() ?? <String, dynamic>{};
+
   @override
   void initState() {
     super.initState();
     _isEdit = widget.driverDoc != null;
-    final data = widget.driverDoc?.data();
+    final data = _existingDriverData;
 
-    _nameCtrl = TextEditingController(text: data?['name']?.toString() ?? '');
-    _emailCtrl = TextEditingController(text: data?['email']?.toString() ?? '');
-    _phoneCtrl = TextEditingController(text: data?['phone']?.toString() ?? '');
+    _nameCtrl = TextEditingController(text: data['name']?.toString() ?? '');
+    _emailCtrl = TextEditingController(text: data['email']?.toString() ?? '');
+    _phoneCtrl = TextEditingController(text: data['phone']?.toString() ?? '');
     _profileImgCtrl =
-        TextEditingController(text: data?['profileImageUrl']?.toString() ?? '');
-    _status = data?['status']?.toString() ?? 'offline';
-    _isAvailable = data?['isAvailable'] ?? false;
-    _isActive = data?['isActive'] ?? true;
-    _selectedBranchIds = List<String>.from(data?['branchIds'] ?? []);
+        TextEditingController(text: data['profileImageUrl']?.toString() ?? '');
+    _status = data['status']?.toString() ?? 'offline';
+    _isAvailable = data['isAvailable'] ?? false;
+    _isActive = data['isActive'] ?? true;
+    _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
 
     // New Fields initialization
     _passportNumberCtrl =
-        TextEditingController(text: data?['passportNumber']?.toString() ?? '');
-    _qidCtrl = TextEditingController(text: data?['qid']?.toString() ?? '');
+        TextEditingController(text: data['passportNumber']?.toString() ?? '');
+    _qidCtrl = TextEditingController(text: data['qid']?.toString() ?? '');
     _salaryCtrl =
-        TextEditingController(text: data?['salary']?.toString() ?? '0');
+        TextEditingController(text: data['salary']?.toString() ?? '0');
 
-    _totalDeliveries = (data?['totalDeliveries'] as num?)?.toInt() ?? 0;
-    _totalRatings = (data?['totalRatings'] as num?)?.toInt() ?? 0;
-    _ratingCount = (data?['ratingCount'] as num?)?.toInt() ?? 0;
-    _rating = data?['rating']?.toString() ?? '0';
+    _totalDeliveries = (data['totalDeliveries'] as num?)?.toInt() ?? 0;
+    _totalRatings = (data['totalRatings'] as num?)?.toInt() ?? 0;
+    _ratingCount = (data['ratingCount'] as num?)?.toInt() ?? 0;
+    _rating = data['rating']?.toString() ?? '0';
 
-    _createdAt = data?['createdAt'] as Timestamp?;
-    _createdBy = data?['createdBy']?.toString();
+    _createdAt = data['createdAt'] as Timestamp?;
+    _createdBy = data['createdBy']?.toString();
 
     // Permissions map parsing
-    if (data?['permissions'] is Map) {
-      final p = data!['permissions'] as Map<String, dynamic>;
+    if (data['permissions'] is Map) {
+      final p = Map<String, dynamic>.from(data['permissions'] as Map);
       _permissions.forEach((key, value) {
         if (p.containsKey(key)) {
           _permissions[key] = p[key] ?? false;
@@ -2641,7 +2663,9 @@ class _DriverDialogState extends State<_DriverDialog> {
     }
 
     // Role Fields map parsing
-    final roleFields = data?['roleFields'] as Map<String, dynamic>? ?? {};
+    final roleFields = data['roleFields'] is Map
+        ? Map<String, dynamic>.from(data['roleFields'] as Map)
+        : <String, dynamic>{};
     _licenseNumberCtrl = TextEditingController(
         text: roleFields['licenseNumber']?.toString() ?? '');
     _vehiclePlateNumberCtrl = TextEditingController(
@@ -2653,12 +2677,12 @@ class _DriverDialogState extends State<_DriverDialog> {
     String vType = 'bike';
     String vNum = '';
     try {
-      if (data?['vehicle'] is Map) {
-        final v = data!['vehicle'] as Map<String, dynamic>;
+      if (data['vehicle'] is Map) {
+        final v = Map<String, dynamic>.from(data['vehicle'] as Map);
         vType = v['type']?.toString() ?? 'bike';
         vNum = v['number']?.toString() ?? '';
-      } else if (data?['vehicle'] != null) {
-        vType = data?['vehicle'].toString() ?? 'bike';
+      } else if (data['vehicle'] != null) {
+        vType = data['vehicle'].toString();
       }
     } catch (e) {
       debugPrint('Error parsing vehicle data: $e');
@@ -2726,8 +2750,9 @@ class _DriverDialogState extends State<_DriverDialog> {
       final now = Timestamp.now();
       final currentUserEmail = widget.userScope.userEmail;
 
+      final existingData = _existingDriverData;
       final existingAssignedOrderId =
-          _isEdit ? (widget.driverDoc!.data()!['assignedOrderId'] ?? '') : '';
+          _isEdit ? (existingData['assignedOrderId'] ?? '') : '';
       final driverData = {
         'name': _nameCtrl.text.trim(),
         'email': email,
@@ -2758,14 +2783,13 @@ class _DriverDialogState extends State<_DriverDialog> {
 
         // Preserved fields
         'assignedOrderId': existingAssignedOrderId,
-        'fcmToken': _isEdit ? widget.driverDoc!.data()!['fcmToken'] ?? '' : '',
+        'fcmToken': _isEdit ? existingData['fcmToken'] ?? '' : '',
         'rating': _rating,
         'ratingCount': _ratingCount,
         'totalDeliveries': _totalDeliveries,
         'totalRatings': _totalRatings,
         'currentLocation': _isEdit
-            ? widget.driverDoc!.data()!['currentLocation'] ??
-                const GeoPoint(0, 0)
+            ? existingData['currentLocation'] ?? const GeoPoint(0, 0)
             : const GeoPoint(0, 0),
       };
 
@@ -3136,8 +3160,7 @@ class _DriverDialogState extends State<_DriverDialog> {
                             const Divider(height: 1),
                             Builder(builder: (context) {
                               final assignedOrderId = _isEdit
-                                  ? (widget.driverDoc!
-                                              .data()!['assignedOrderId'] ??
+                                  ? (_existingDriverData['assignedOrderId'] ??
                                           '')
                                       .toString()
                                   : '';
@@ -3552,7 +3575,7 @@ class _OrderHistoryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final data = order.data() as Map<String, dynamic>? ?? {};
+    final data = _riderScreenMap(order.data());
     final orderId = order.id;
     final status = data['status']?.toString() ?? 'unknown';
     final timestamp = data['timestamp'] as Timestamp?;
@@ -3578,7 +3601,7 @@ class _OrderHistoryCard extends StatelessWidget {
     Timestamp? pickedTs;
     Timestamp? deliveredTs;
 
-    final timestampsMap = data['timestamps'] as Map<String, dynamic>? ?? {};
+    final timestampsMap = _riderScreenMap(data['timestamps']);
 
     for (var entry in statusHistory) {
       if (entry is Map) {

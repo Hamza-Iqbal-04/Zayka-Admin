@@ -13,6 +13,31 @@ import 'dart:convert';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 
+Map<String, dynamic> _safeOrderHistoryData(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return Map<String, dynamic>.from(value);
+  return <String, dynamic>{};
+}
+
+List<Map<String, dynamic>> _safeOrderHistoryItems(dynamic value) {
+  if (value is! Iterable) return <Map<String, dynamic>>[];
+  return value
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+}
+
+String? _firstNonEmptyString(dynamic value) {
+  if (value is Iterable) {
+    for (final entry in value) {
+      final text = entry?.toString().trim() ?? '';
+      if (text.isNotEmpty) return text;
+    }
+  }
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? null : text;
+}
+
 class OrderHistoryScreen extends StatefulWidget {
   const OrderHistoryScreen({super.key});
 
@@ -169,7 +194,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     ];
 
     for (var doc in filtered) {
-      final data = doc.data() as Map<String, dynamic>;
+      final data = _safeOrderHistoryData(doc.data());
       final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
       total += amount;
 
@@ -210,7 +235,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       final query = _globalSearchQuery.isNotEmpty
           ? _globalSearchQuery
           : _searchQuery.toLowerCase();
-      final data = doc.data() as Map<String, dynamic>;
+      final data = _safeOrderHistoryData(doc.data());
       final orderId = doc.id.toLowerCase();
       final customer = (data['customerName'] ?? '').toString().toLowerCase();
       final phone = (data['customerPhone'] ??
@@ -1057,7 +1082,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                   Divider(height: 1, color: glassBorder),
               itemBuilder: (context, index) {
                 final doc = _filteredOrders[index];
-                return _buildTransactionRow(doc.data() as Map<String, dynamic>,
+                return _buildTransactionRow(_safeOrderHistoryData(doc.data()),
                     doc.id, primary, isDark);
               },
             ),
@@ -1400,11 +1425,11 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     }
 
     for (var doc in _filteredOrders) {
-      final data = doc.data() as Map<String, dynamic>;
+      final data = _safeOrderHistoryData(doc.data());
       final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
 
       // Branch name
-      final branchId = (data['branchIds'] as List?)?.first?.toString();
+      final branchId = _firstNonEmptyString(data['branchIds']);
       final branchName =
           branchId != null ? branchService.getBranchName(branchId) : 'N/A';
 
@@ -1641,7 +1666,7 @@ class _OrderHistoryItem extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
-    final data = orderDoc.data() as Map<String, dynamic>;
+    final data = _safeOrderHistoryData(orderDoc.data());
     final status = data['status']?.toString() ?? 'Unknown';
     final orderNumber =
         OrderNumberHelper.getDisplayNumber(data, orderId: orderDoc.id);
@@ -1839,12 +1864,12 @@ class OrderDetailsDialog extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
     final Map<String, dynamic> orderData =
-        data ?? (orderDoc?.data() as Map<String, dynamic>);
+        data ?? _safeOrderHistoryData(orderDoc?.data());
     final id = orderId ?? orderDoc?.id ?? 'Unknown';
     final status = orderData['status']?.toString() ?? 'unknown';
     final orderNumber =
         OrderNumberHelper.getDisplayNumber(orderData, orderId: id);
-    final items = List<Map<String, dynamic>>.from(orderData['items'] ?? []);
+    final items = _safeOrderHistoryItems(orderData['items']);
     final double subtotal = (orderData['subtotal'] as num?)?.toDouble() ?? 0.0;
     final double deliveryFee = (orderData['riderPaymentAmount'] as num? ??
                 orderData['deliveryFee'] as num?)

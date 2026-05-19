@@ -125,11 +125,6 @@ class _OrderCancellationRequestListenerState
           (snapshot) => _handleSnapshot(snapshot, userScope),
           onError: (error, stackTrace) {
             debugPrint('⚠️ Cancellation request listener failed: $error');
-            AppErrorDialog.showGlobal(
-              error,
-              title: 'Cancellation Alerts',
-              stackTrace: stackTrace,
-            );
           },
         ),
       );
@@ -153,8 +148,14 @@ class _OrderCancellationRequestListenerState
     }
 
     final queries = <Query<Map<String, dynamic>>>[];
-    for (final branchId in branchIds) {
-      queries.add(base.where('branchIds', arrayContains: branchId).limit(150));
+    for (var i = 0; i < branchIds.length; i += 10) {
+      final end = i + 10 > branchIds.length ? branchIds.length : i + 10;
+      final chunk = branchIds.sublist(i, end);
+      queries.add(
+        chunk.length == 1
+            ? base.where('branchIds', arrayContains: chunk.first).limit(150)
+            : base.where('branchIds', arrayContainsAny: chunk).limit(150),
+      );
     }
     return queries;
   }

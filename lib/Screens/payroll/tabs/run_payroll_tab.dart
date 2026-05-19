@@ -3,7 +3,10 @@ import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../../Widgets/AppErrorDialog.dart';
 import '../../../Widgets/BranchFilterService.dart';
+import '../../../Widgets/Permissions.dart';
 import '../../../main.dart';
+import '../../../services/core/app_feature_service.dart';
+import '../../../services/core/feature_access_matrix.dart';
 import '../../../services/staff/payroll_service.dart';
 import '../../../services/staff/payroll_config_service.dart';
 import '../../../utils/responsive_helper.dart';
@@ -27,6 +30,19 @@ class _RunPayrollTabState extends State<RunPayrollTab>
 
   @override
   bool get wantKeepAlive => true;
+
+  bool _canUsePayrollForCurrentTier() {
+    final features = context.read<AppFeatureService>();
+    return FeatureAccessMatrix.forTab(AppTab.payroll)
+        .allows(features, isDevAdmin: false);
+  }
+
+  void _showPayrollDisabledNotice() {
+    showAppErrorDialog(
+      context,
+      Exception(PayrollService.payrollFeatureDisabledMessage),
+    );
+  }
 
   @override
   void initState() {
@@ -57,6 +73,10 @@ class _RunPayrollTabState extends State<RunPayrollTab>
 
   Future<void> _runGeneration() async {
     if (_isLoading) return;
+    if (!_canUsePayrollForCurrentTier()) {
+      _showPayrollDisabledNotice();
+      return;
+    }
     setState(() => _isLoading = true);
     try {
       final config = context.read<PayrollConfigService>();
@@ -93,6 +113,10 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   Future<void> _savePayroll() async {
     if (_isLoading) return;
     if (_previewData == null || _previewData!.isEmpty) return;
+    if (!_canUsePayrollForCurrentTier()) {
+      _showPayrollDisabledNotice();
+      return;
+    }
     if (_lastSavedRunId != null) {
       showAppErrorDialog(
         context,
@@ -129,7 +153,11 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to save: $e'));
+        final message =
+            e.toString().contains(PayrollService.payrollFeatureDisabledMessage)
+                ? PayrollService.payrollFeatureDisabledMessage
+                : 'Failed to save payroll. Please try again.';
+        showAppErrorDialog(context, Exception(message));
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);

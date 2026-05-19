@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -8,6 +9,8 @@ import 'inventory_branch_query_helper.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFunctions _functions =
+      FirebaseFunctions.instanceFor(region: 'us-central1');
 
   CollectionReference<Map<String, dynamic>> get _wasteCol =>
       _db.collection(AppConstants.collectionWasteEntries);
@@ -17,6 +20,80 @@ class WasteService {
 
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
       _db.collection(AppConstants.collectionIngredients);
+
+  static String displayError(dynamic error) {
+    if (error is FirebaseFunctionsException) {
+      final message = (error.message ?? error.details?.toString() ?? '').trim();
+      final normalized = message.toLowerCase();
+      switch (error.code) {
+        case 'unauthenticated':
+          return 'Please sign in again before saving waste.';
+        case 'permission-denied':
+          return 'Waste could not be saved because your current access does not allow this change.';
+        case 'unavailable':
+        case 'deadline-exceeded':
+          return 'Waste could not be saved because the connection is unavailable. Reconnect and try again.';
+        case 'not-found':
+          return 'This ingredient or expired batch no longer exists. Refresh the waste screen and try again.';
+        case 'already-exists':
+          return 'This expired stock was already written off by another action.';
+        case 'failed-precondition':
+          if (normalized.contains('already') ||
+              normalized.contains('handled')) {
+            return 'This expired stock was already written off by another action.';
+          }
+          return message.isEmpty
+              ? 'This expired stock row is stale. Refresh the waste screen and try again.'
+              : message;
+        case 'invalid-argument':
+          return message.isEmpty
+              ? 'Expired stock row is incomplete. Refresh the waste screen and try again.'
+              : message;
+      }
+    }
+    final message = _errorSummary(error);
+    final normalized = message.toLowerCase();
+
+    if (normalized.contains('permission-denied') ||
+        normalized.contains('missing or insufficient permissions')) {
+      return 'Waste could not be saved because your current access does not allow this change. Refresh and try again.';
+    }
+    if (normalized.contains('offline') ||
+        normalized.contains('unavailable') ||
+        normalized.contains('network') ||
+        normalized.contains('deadline-exceeded') ||
+        normalized.contains('timeout')) {
+      return 'Waste could not be saved because the connection is unavailable. Reconnect and try again.';
+    }
+    if (normalized.contains('already handled') ||
+        normalized.contains('already written off')) {
+      return 'This expired stock was already written off by another action.';
+    }
+    if (normalized.contains('ingredient no longer exists') ||
+        normalized.contains('not-found')) {
+      return 'This ingredient no longer exists. Refresh the waste screen and try again.';
+    }
+    if (normalized.contains('no longer perishable')) {
+      return 'This ingredient is no longer tracked as perishable. Refresh the waste screen and try again.';
+    }
+    if (normalized.contains('dart exception thrown from converted future') ||
+        normalized.contains('firebase internal') ||
+        normalized.contains('internal')) {
+      return 'Waste could not be saved right now. Refresh the screen and try again.';
+    }
+    return message.isEmpty
+        ? 'Waste could not be saved right now. Please try again.'
+        : message;
+  }
+
+  static String _errorSummary(dynamic error) {
+    final raw = error.toString().trim();
+    return raw
+        .replaceFirst(RegExp(r'^Exception:\s*'), '')
+        .replaceFirst(RegExp(r'^StateError:\s*'), '')
+        .replaceFirst(RegExp(r'^ArgumentError:\s*'), '')
+        .trim();
+  }
 
   Stream<List<Map<String, dynamic>>> streamWasteEntries(
     List<String> branchIds, {
@@ -84,6 +161,70 @@ class WasteService {
           .toLowerCase()
           .compareTo((b['name'] ?? '').toString().toLowerCase()));
       return rows;
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamExpiredStockCandidates(
+    List<String> branchIds, {
+    bool isSuperAdmin = false,
+  }) {
+    return streamIngredients(branchIds, isSuperAdmin: isSuperAdmin).map((rows) {
+      final scopedBranches =
+          branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty).toSet();
+      final now = TimeUtils.nowQatar();
+      final candidates = <Map<String, dynamic>>[];
+      for (final ingredient in rows) {
+        if (ingredient['isPerishable'] != true) continue;
+        final ingredientId = (ingredient['id'] ?? '').toString();
+        final ingredientName = (ingredient['name'] ?? 'Ingredient').toString();
+        final unit = (ingredient['unit'] ?? '').toString();
+        final defaultUnitCost = _safeDouble(ingredient['costPerUnit']);
+        final rawBatches = ingredient['branchExpiryBatches'];
+        if (rawBatches is! Map) continue;
+        for (final branchEntry in rawBatches.entries) {
+          final branchId = branchEntry.key.toString();
+          if (!isSuperAdmin &&
+              scopedBranches.isNotEmpty &&
+              !scopedBranches.contains(branchId)) {
+            continue;
+          }
+          final batches = branchEntry.value is Iterable
+              ? List<dynamic>.from(branchEntry.value as Iterable)
+              : const <dynamic>[];
+          for (var index = 0; index < batches.length; index++) {
+            final raw = batches[index];
+            if (raw is! Map) continue;
+            final batch = Map<String, dynamic>.from(raw);
+            final qty = _safeDouble(batch['quantity']);
+            if (qty <= 0) continue;
+            final expiry = _safeDate(batch['expiryDate']);
+            if (expiry == null ||
+                !PerishableBatchUtils.isExpired(expiry, now: now)) {
+              continue;
+            }
+            final unitCost = _safeDouble(batch['costPerUnit']) > 0
+                ? _safeDouble(batch['costPerUnit'])
+                : defaultUnitCost;
+            candidates.add({
+              'ingredientId': ingredientId,
+              'ingredientName': ingredientName,
+              'branchId': branchId,
+              'batchId': (batch['batchId'] ?? 'batch_$index').toString(),
+              'quantity': qty,
+              'unit': (batch['unit'] ?? unit).toString(),
+              'unitCost': unitCost,
+              'totalCost': qty * unitCost,
+              'expiryDate': expiry,
+            });
+          }
+        }
+      }
+      candidates.sort((a, b) {
+        final ad = a['expiryDate'] as DateTime? ?? DateTime(0);
+        final bd = b['expiryDate'] as DateTime? ?? DateTime(0);
+        return ad.compareTo(bd);
+      });
+      return candidates;
     });
   }
 
@@ -214,6 +355,7 @@ class WasteService {
             'sourceType': 'waste_entry',
             'sourceScreen': 'inventory_waste',
             'quantity': -actualDeducted,
+            'unit': unit,
             'balanceBefore': currentStock,
             'balanceAfter': newStock,
             'referenceId': doc.id,
@@ -257,6 +399,33 @@ class WasteService {
     });
 
     return doc.id;
+  }
+
+  Future<bool> writeOffExpiredBatch({
+    required String ingredientId,
+    required String branchId,
+    required String batchId,
+    required String recordedBy,
+  }) async {
+    final cleanIngredientId = ingredientId.trim();
+    final cleanBranchId = branchId.trim();
+    final cleanBatchId = batchId.trim();
+    if (cleanIngredientId.isEmpty ||
+        cleanBranchId.isEmpty ||
+        cleanBatchId.isEmpty) {
+      throw ArgumentError('Expired stock row is incomplete.');
+    }
+    await ConnectionUtils.requireOnline(action: 'writing off expired stock');
+
+    final callable = _functions.httpsCallable('inventoryWriteOffExpiredBatch');
+    final result = await callable.call(<String, dynamic>{
+      'ingredientId': cleanIngredientId,
+      'branchId': cleanBranchId,
+      'batchId': cleanBatchId,
+      'recordedBy': recordedBy.trim(),
+    });
+    final data = result.data;
+    return data is Map && data['alreadyHandled'] == true;
   }
 
   Future<void> deleteWasteEntry(String wasteEntryId) async {
@@ -345,16 +514,23 @@ class WasteService {
       }
     });
   }
-}
 
-double _safeDouble(dynamic value) {
-  if (value is num) {
-    final parsed = value.toDouble();
-    return parsed.isFinite ? parsed : 0.0;
+  double _safeDouble(dynamic value) {
+    if (value is num) {
+      final parsed = value.toDouble();
+      return parsed.isFinite ? parsed : 0.0;
+    }
+    if (value is String) {
+      final parsed = double.tryParse(value.replaceAll(',', '').trim());
+      if (parsed != null && parsed.isFinite) return parsed;
+    }
+    return 0.0;
   }
-  if (value is String) {
-    final parsed = double.tryParse(value.replaceAll(',', '').trim());
-    if (parsed != null && parsed.isFinite) return parsed;
+
+  DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
   }
-  return 0.0;
 }

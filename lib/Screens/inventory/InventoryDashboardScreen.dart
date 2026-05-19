@@ -11,6 +11,7 @@ import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/unit_utils.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import '../large/DishEditScreenLarge.dart';
@@ -32,9 +33,28 @@ import '../../Widgets/ai/reorder_predictions_panel.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/AppScreenHeader.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+
+String? _firstInventoryBranch(Iterable<String> branchIds) {
+  for (final id in branchIds) {
+    final clean = id.trim();
+    if (clean.isNotEmpty) return clean;
+  }
+  return null;
+}
+
+String _movementUnit(Map<String, dynamic> movement) {
+  for (final key in const ['unit', 'ingredientUnit', 'stockUnit']) {
+    final value = movement[key]?.toString().trim() ?? '';
+    if (value.isNotEmpty) return value;
+  }
+  return '';
+}
 
 // ─── Theme Colors (matching app ThemeData: light bg, deepPurple primary) ─────
 class _InvColors {
@@ -55,6 +75,18 @@ class _InvColors {
       const Color(0xFF64748B);
 }
 
+class _InventoryTabSpec {
+  final String routeKey;
+  final String label;
+  final IconData icon;
+
+  const _InventoryTabSpec({
+    required this.routeKey,
+    required this.label,
+    required this.icon,
+  });
+}
+
 class InventoryDashboardScreen extends StatefulWidget {
   const InventoryDashboardScreen({super.key});
 
@@ -69,36 +101,67 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   final TextEditingController _searchController = TextEditingController();
   final String _searchQuery = '';
   bool _isImportingIngredients = false;
+  List<_InventoryTabSpec> _visibleTabs = const [];
+  String _tabSignature = '';
+  String? _selectedTabKey;
 
-  static const _tabLabels = [
-    'Stock Overview',
-    'Network Stock',
-    'Stock List',
-    'Stocktake',
-    'Waste',
-    'Audit',
-    'Categories',
-    'Menu Items',
-    'Recipes',
-    'Trending ✨',
-  ];
-  static const _tabIcons = [
-    Icons.dashboard_outlined,
-    Icons.public_outlined,
-    Icons.inventory_2_outlined,
-    Icons.fact_check_outlined,
-    Icons.delete_sweep_outlined,
-    Icons.analytics_outlined,
-    Icons.category_outlined,
-    Icons.restaurant_menu_outlined,
-    Icons.menu_book_outlined,
-    Icons.auto_awesome_outlined,
+  static const List<_InventoryTabSpec> _allTabs = [
+    _InventoryTabSpec(
+      routeKey: 'stock_overview',
+      label: 'Stock Overview',
+      icon: Icons.dashboard_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'network_stock',
+      label: 'Network Stock',
+      icon: Icons.public_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'stock_list',
+      label: 'Stock List',
+      icon: Icons.inventory_2_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'stocktake',
+      label: 'Stocktake',
+      icon: Icons.fact_check_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'waste',
+      label: 'Waste',
+      icon: Icons.delete_sweep_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'inventory_audit',
+      label: 'Audit',
+      icon: Icons.analytics_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'menu_categories',
+      label: 'Categories',
+      icon: Icons.category_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'menu_items',
+      label: 'Menu Items',
+      icon: Icons.restaurant_menu_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'recipes',
+      label: 'Recipes',
+      icon: Icons.menu_book_outlined,
+    ),
+    _InventoryTabSpec(
+      routeKey: 'ai_trending',
+      label: 'Trending ✨',
+      icon: Icons.auto_awesome_outlined,
+    ),
   ];
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 10, vsync: this);
+    _tabController = TabController(length: 1, vsync: this);
     _tabController.addListener(_onTabChanged);
   }
 
@@ -110,7 +173,45 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     super.dispose();
   }
 
-  void _onTabChanged() => setState(() {});
+  void _onTabChanged() {
+    if (_visibleTabs.isNotEmpty && _tabController.index < _visibleTabs.length) {
+      _selectedTabKey = _visibleTabs[_tabController.index].routeKey;
+    }
+    if (mounted) setState(() {});
+  }
+
+  List<String> get _tabLabels => _visibleTabs.map((tab) => tab.label).toList();
+
+  List<IconData> get _tabIcons => _visibleTabs.map((tab) => tab.icon).toList();
+
+  List<_InventoryTabSpec> _allowedTabs(AppFeatureService features) {
+    return _allTabs
+        .where((tab) => FeatureAccessMatrix.requirementForRouteKey(tab.routeKey)
+            .allows(features, isDevAdmin: false))
+        .toList(growable: false);
+  }
+
+  void _syncTabController(List<_InventoryTabSpec> tabs) {
+    final signature = tabs.map((tab) => tab.routeKey).join('|');
+    final length = tabs.isEmpty ? 1 : tabs.length;
+    if (_tabSignature == signature && _tabController.length == length) {
+      return;
+    }
+    final oldKey = _selectedTabKey;
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    final keyIndex =
+        oldKey == null ? -1 : tabs.indexWhere((tab) => tab.routeKey == oldKey);
+    final safeIndex = keyIndex >= 0 ? keyIndex : 0;
+    _tabController = TabController(
+      length: length,
+      vsync: this,
+      initialIndex: tabs.isEmpty ? 0 : safeIndex,
+    );
+    _tabController.addListener(_onTabChanged);
+    _tabSignature = signature;
+    _selectedTabKey = tabs.isEmpty ? null : tabs[safeIndex].routeKey;
+  }
 
   void _showSnackBar(
     String message, {
@@ -133,6 +234,16 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   Future<void> _handleBulkUpload(BuildContext context) async {
     if (_isImportingIngredients) {
+      return;
+    }
+    final requirement = FeatureAccessMatrix.requirementForRouteKey(
+      'ingredient_import',
+    );
+    if (!requirement.allows(
+      context.read<AppFeatureService>(),
+      isDevAdmin: false,
+    )) {
+      _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
       return;
     }
 
@@ -187,8 +298,13 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         ),
       );
 
+      final importBranchId = _firstInventoryBranch(branchIds);
+      if (importBranchId == null) {
+        throw Exception('Select a branch before importing inventory.');
+      }
+
       final result = await ExcelImportService().pickAndImportFile(
-        branchIds.first,
+        importBranchId,
         onProgress: (message) => progress.value = message,
       );
 
@@ -253,6 +369,15 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   Future<void> _handleInventoryExport(BuildContext context) async {
     try {
+      final requirement =
+          FeatureAccessMatrix.requirementForReportSection('inventory_stock');
+      if (!requirement.allows(
+        context.read<AppFeatureService>(),
+        isDevAdmin: false,
+      )) {
+        _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
+        return;
+      }
       final selectedFormat = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -324,10 +449,19 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
           return;
         }
 
+        final exportBranchId = _firstInventoryBranch(branchIds);
+        if (exportBranchId == null) {
+          _showSnackBar(
+            'Select a branch before exporting inventory stock.',
+            backgroundColor: Colors.orange,
+          );
+          return;
+        }
+
         await CsvExportService.exportInventoryStockFromData(
           context,
           ingredients,
-          branchId: branchIds.first,
+          branchId: exportBranchId,
         );
         return;
       }
@@ -351,6 +485,16 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   }
 
   void _openAddIngredientForm(BuildContext context) {
+    final requirement = FeatureAccessMatrix.requirementForRouteKey(
+      'add_ingredient',
+    );
+    if (!requirement.allows(
+      context.read<AppFeatureService>(),
+      isDevAdmin: false,
+    )) {
+      _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
+      return;
+    }
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
@@ -379,12 +523,35 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   Widget build(BuildContext context) {
     final searchService = context.watch<GlobalSearchService>();
     final actionService = context.watch<ScreenActionService>();
+    final featureSnapshot = context.select<
+        AppFeatureService,
+        ({
+          String signature,
+          AppFeatureService service,
+        })>((features) => (
+          signature: features.accessSignature,
+          service: features,
+        ));
+    final featureService = featureSnapshot.service;
+    final aiReorderEnabled = FeatureAccessMatrix.requirementForRouteKey(
+      'ai_reorder',
+    ).allows(featureService, isDevAdmin: false);
+    final visibleTabs = _allowedTabs(featureService);
+    _visibleTabs = visibleTabs;
+    _syncTabController(visibleTabs);
     final currentSearchQuery = searchService.query;
 
     // Handle AppBar actions
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (actionService.pendingAction == ScreenAction.quickStockIn) {
         actionService.clearAction();
+        final requirement = FeatureAccessMatrix.requirementForScreenAction(
+          ScreenAction.quickStockIn,
+        );
+        if (!requirement.allows(featureService, isDevAdmin: false)) {
+          _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
+          return;
+        }
         Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
@@ -394,51 +561,150 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Column(
-        children: [
-          // ─── Tab Bar ───
-          Container(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF303134)
-                : Colors.white,
-            child: TabBar(
-              controller: _tabController,
-              isScrollable: false,
-              labelColor: Theme.of(context).colorScheme.primary,
-              unselectedLabelColor: Colors.grey,
-              indicatorColor: Theme.of(context).colorScheme.primary,
-              tabs: List.generate(
-                _tabLabels.length,
-                (i) => Tab(
-                  icon: Icon(_tabIcons[i], size: 20),
-                  text: _tabLabels[i],
-                ),
-              ),
-            ),
-          ),
-          // ─── Tab Content ───────────────────────────────────────────
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
+      body: visibleTabs.isEmpty
+          ? _buildFeatureUnavailableState(
+              'Inventory is not enabled for this tier.',
+            )
+          : Column(
               children: [
-                _StockOverviewTab(
-                  onGoStockList: () => _tabController.animateTo(2),
-                  onGoStocktake: () => _tabController.animateTo(3),
-                  onGoWaste: () => _tabController.animateTo(4),
+                // ─── Tab Bar ───
+                Container(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF303134)
+                      : Colors.white,
+                  child: TabBar(
+                    controller: _tabController,
+                    isScrollable: visibleTabs.length > 7,
+                    labelColor: Theme.of(context).colorScheme.primary,
+                    unselectedLabelColor: Colors.grey,
+                    indicatorColor: Theme.of(context).colorScheme.primary,
+                    tabs: List.generate(
+                      visibleTabs.length,
+                      (i) => Tab(
+                        icon: Icon(visibleTabs[i].icon, size: 20),
+                        text: visibleTabs[i].label,
+                      ),
+                    ),
+                  ),
                 ),
-                const GlobalStockVisibilityScreen(),
-                const IngredientStockListScreen(),
-                const StocktakeScreen(),
-                const WasteDashboardScreen(),
-                const ActualVsTheoreticalScreen(),
-                _CategoriesManagementTab(searchQuery: currentSearchQuery),
-                _MenuItemsManagementTab(searchQuery: currentSearchQuery),
-                const RecipesScreen(),
-                const TrendingSuggestionsPanel(),
+                // ─── Tab Content ───────────────────────────────────────────
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: visibleTabs
+                        .map(
+                          (tab) => _buildInventoryTab(
+                            tab,
+                            currentSearchQuery,
+                            aiReorderEnabled,
+                            visibleTabs,
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
               ],
             ),
-          ),
-        ],
+    );
+  }
+
+  Widget _buildInventoryTab(
+    _InventoryTabSpec tab,
+    String currentSearchQuery,
+    bool aiReorderEnabled,
+    List<_InventoryTabSpec> visibleTabs,
+  ) {
+    switch (tab.routeKey) {
+      case 'stock_overview':
+        return _StockOverviewTab(
+          showAiReorder: aiReorderEnabled,
+          onGoStockList: () => _animateToTab('stock_list', visibleTabs),
+          onGoStocktake: () => _animateToTab('stocktake', visibleTabs),
+          onGoWaste: () => _animateToTab('waste', visibleTabs),
+        );
+      case 'network_stock':
+        return const GlobalStockVisibilityScreen();
+      case 'stock_list':
+        return const IngredientStockListScreen();
+      case 'stocktake':
+        return const StocktakeScreen();
+      case 'waste':
+        return const WasteDashboardScreen();
+      case 'inventory_audit':
+        return const ActualVsTheoreticalScreen();
+      case 'menu_categories':
+        return _CategoriesManagementTab(searchQuery: currentSearchQuery);
+      case 'menu_items':
+        return _MenuItemsManagementTab(searchQuery: currentSearchQuery);
+      case 'recipes':
+        return const RecipesScreen();
+      case 'ai_trending':
+        return const TrendingSuggestionsPanel();
+    }
+    return _buildFeatureUnavailableState(
+      '${tab.label} is not enabled for this tier.',
+    );
+  }
+
+  void _animateToTab(String routeKey, List<_InventoryTabSpec> tabs) {
+    final index = tabs.indexWhere((tab) => tab.routeKey == routeKey);
+    if (index >= 0 && index < _tabController.length) {
+      _tabController.animateTo(index);
+    }
+  }
+
+  Widget _buildFeatureUnavailableState(String message) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 460),
+        margin: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(28),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF202124) : Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Theme.of(context).dividerColor),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(isDark ? 0.25 : 0.06),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.lock_outline_rounded,
+              size: 40,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(height: 14),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).textTheme.bodyLarge?.color,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Enable the feature in App Control to use this workspace.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.color
+                    ?.withOpacity(0.65),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -644,11 +910,13 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 // STOCK OVERVIEW TAB
 // ═══════════════════════════════════════════════════════════════════════════
 class _StockOverviewTab extends StatefulWidget {
+  final bool showAiReorder;
   final VoidCallback onGoStockList;
   final VoidCallback onGoStocktake;
   final VoidCallback onGoWaste;
 
   const _StockOverviewTab({
+    required this.showAiReorder,
     required this.onGoStockList,
     required this.onGoStocktake,
     required this.onGoWaste,
@@ -676,7 +944,26 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final featureSnapshot = context.select<
+        AppFeatureService,
+        ({
+          String signature,
+          AppFeatureService service,
+        })>((features) => (
+          signature: features.accessSignature,
+          service: features,
+        ));
+    final features = featureSnapshot.service;
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final canLogWaste = FeatureAccessMatrix.requirementForRouteKey('waste')
+        .allows(features, isDevAdmin: false);
+    final canCreatePurchaseOrder =
+        FeatureAccessMatrix.requirementForScreenAction(
+      ScreenAction.newPurchaseOrder,
+    ).allows(features, isDevAdmin: false);
+    final canRunStocktake =
+        FeatureAccessMatrix.requirementForRouteKey('stocktake')
+            .allows(features, isDevAdmin: false);
 
     return StreamBuilder<List<IngredientModel>>(
       stream: _service.streamIngredients(branchIds,
@@ -735,6 +1022,36 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
             final adjusted = ranged
                 .where((m) => m['movementType'] == 'manual_adjustment')
                 .length;
+            final quickActions = <Widget>[
+              if (canLogWaste)
+                _actionButton(
+                  icon: Icons.delete_sweep_outlined,
+                  label: 'Log Waste',
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const WasteEntryScreenLarge(),
+                    ),
+                  ),
+                ),
+              if (canCreatePurchaseOrder)
+                _actionButton(
+                  icon: Icons.shopping_cart_outlined,
+                  label: 'Purchase Order',
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const CreatePurchaseOrderScreen(),
+                    ),
+                  ),
+                ),
+              if (canRunStocktake)
+                _actionButton(
+                  icon: Icons.fact_check_outlined,
+                  label: 'Stocktake',
+                  onTap: widget.onGoStocktake,
+                ),
+            ];
 
             return ListView(
               padding: const EdgeInsets.all(24),
@@ -755,49 +1072,51 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      flex: 3,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 580),
-                        child: _card(
-                          title: 'AI Smart Reorder',
-                          fillContent: true,
-                          trailing: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: [
-                                  Theme.of(context)
-                                      .colorScheme
-                                      .primary
-                                      .withOpacity(0.8),
-                                  Theme.of(context).colorScheme.primary,
+                    if (widget.showAiReorder) ...[
+                      Expanded(
+                        flex: 3,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 580),
+                          child: _card(
+                            title: 'AI Smart Reorder',
+                            fillContent: true,
+                            trailing: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: [
+                                    Theme.of(context)
+                                        .colorScheme
+                                        .primary
+                                        .withOpacity(0.8),
+                                    Theme.of(context).colorScheme.primary,
+                                  ],
+                                ),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: const [
+                                  Icon(Icons.auto_awesome,
+                                      color: Colors.white, size: 12),
+                                  SizedBox(width: 4),
+                                  Text('AI Powered',
+                                      style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600)),
                                 ],
                               ),
-                              borderRadius: BorderRadius.circular(20),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: const [
-                                Icon(Icons.auto_awesome,
-                                    color: Colors.white, size: 12),
-                                SizedBox(width: 4),
-                                Text('AI Powered',
-                                    style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600)),
-                              ],
-                            ),
+                            child: const ReorderPredictionsPanel(),
                           ),
-                          child: const ReorderPredictionsPanel(),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 20),
+                      const SizedBox(width: 20),
+                    ],
                     Expanded(
-                      flex: 2,
+                      flex: widget.showAiReorder ? 2 : 1,
                       child: SizedBox(
                         height: 580,
                         child: GestureDetector(
@@ -871,6 +1190,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                       final isPositive = qty >= 0;
                                       final name = (m['ingredientName'] ?? '')
                                           .toString();
+                                      final unit = _movementUnit(m);
                                       final type = (m['movementType'] ?? '')
                                           .toString()
                                           .replaceAll('_', ' ');
@@ -949,7 +1269,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                                   CrossAxisAlignment.end,
                                               children: [
                                                 Text(
-                                                  '${isPositive ? '+' : ''}${qty.toStringAsFixed(1)}',
+                                                  UnitUtils.formatQuantity(
+                                                      qty, unit,
+                                                      signed: true),
                                                   style: TextStyle(
                                                     fontSize: 12,
                                                     fontWeight: FontWeight.bold,
@@ -989,39 +1311,18 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                     )
                   ],
                 ),
-                const SizedBox(height: 20),
-                // ─── Quick Actions ─────────────────────────────
-                _card(
-                  title: 'Quick Actions',
-                  child: Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      _actionButton(
-                        icon: Icons.delete_sweep_outlined,
-                        label: 'Log Waste',
-                        onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const WasteEntryScreenLarge())),
-                      ),
-                      _actionButton(
-                        icon: Icons.shopping_cart_outlined,
-                        label: 'Purchase Order',
-                        onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) =>
-                                    const CreatePurchaseOrderScreen())),
-                      ),
-                      _actionButton(
-                        icon: Icons.fact_check_outlined,
-                        label: 'Stocktake',
-                        onTap: widget.onGoStocktake,
-                      ),
-                    ],
+                if (quickActions.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  // ─── Quick Actions ─────────────────────────────
+                  _card(
+                    title: 'Quick Actions',
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: quickActions,
+                    ),
                   ),
-                ),
+                ],
               ],
             );
           },
@@ -1485,6 +1786,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                 (m['quantity'] as num?)?.toDouble() ?? 0.0;
                             final isPositive = qty >= 0;
                             final name = (m['ingredientName'] ?? '').toString();
+                            final unit = _movementUnit(m);
                             final type = (m['movementType'] ?? '')
                                 .toString()
                                 .replaceAll('_', ' ');
@@ -1692,7 +1994,8 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                             CrossAxisAlignment.end,
                                         children: [
                                           Text(
-                                            '${isPositive ? '+' : ''}${qty.toStringAsFixed(2)}',
+                                            UnitUtils.formatQuantity(qty, unit,
+                                                signed: true),
                                             style: TextStyle(
                                                 fontSize: 18,
                                                 fontWeight: FontWeight.w900,
@@ -1771,9 +2074,9 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                                     Row(
                                                       children: [
                                                         Text(
-                                                            bBefore
-                                                                .toStringAsFixed(
-                                                                    2),
+                                                            UnitUtils
+                                                                .formatQuantity(
+                                                                    bBefore, unit),
                                                             style: TextStyle(
                                                                 fontSize: 13,
                                                                 color: Theme.of(
@@ -1804,9 +2107,10 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                                                       0.6)),
                                                         ),
                                                         Text(
-                                                            bAfter
-                                                                .toStringAsFixed(
-                                                                    2),
+                                                            UnitUtils
+                                                                .formatQuantity(
+                                                                    bAfter,
+                                                                    unit),
                                                             style: TextStyle(
                                                                 fontSize: 14,
                                                                 color: Theme.of(
@@ -1923,23 +2227,7 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    Query<Map<String, dynamic>> query;
-
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      if (filterBranchIds.length == 1) {
-        query = db
-            .collection('menu_categories')
-            .where('branchIds', arrayContains: filterBranchIds.first)
-            .orderBy('sortOrder');
-      } else {
-        query = db
-            .collection('menu_categories')
-            .where('branchIds', arrayContainsAny: filterBranchIds)
-            .orderBy('sortOrder');
-      }
-    } else {
-      query = db.collection('menu_categories').orderBy('sortOrder');
-    }
+    final query = db.collection('menu_categories').orderBy('sortOrder');
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -1966,8 +2254,13 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                   (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
             }
           }
-          return StreamBuilder<QuerySnapshot>(
-            stream: query.snapshots(),
+          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: BranchQuerySnapshotHelper.streamByBranches(
+              baseQuery: query,
+              branchIds: filterBranchIds,
+              isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+              operation: 'Inventory menu categories tab',
+            ),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return Center(
@@ -2399,21 +2692,7 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    Query<Map<String, dynamic>> query;
-
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      if (filterBranchIds.length == 1) {
-        query = db
-            .collection('menu_items')
-            .where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        query = db
-            .collection('menu_items')
-            .where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-    } else {
-      query = db.collection('menu_items');
-    }
+    final query = db.collection('menu_items');
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -2440,8 +2719,13 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                   (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
             }
           }
-          return StreamBuilder<QuerySnapshot>(
-            stream: query.snapshots(),
+          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: BranchQuerySnapshotHelper.streamByBranches(
+              baseQuery: query,
+              branchIds: filterBranchIds,
+              isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+              operation: 'Inventory menu items tab',
+            ),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return Center(

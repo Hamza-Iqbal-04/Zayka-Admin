@@ -5,10 +5,31 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
+import '../Widgets/Permissions.dart';
 import '../services/export/export_report_service.dart';
 import '../services/core/app_feature_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../theme/app_theme_tokens.dart';
+
+class _ExportReportOption {
+  final String key;
+  final String label;
+  final IconData icon;
+  final String desc;
+  final Set<String> sectionKeys;
+  final bool Function(AppFeatureService features) allows;
+  final bool Function(Map<String, dynamic> rawFeatures) allowsRaw;
+
+  const _ExportReportOption({
+    required this.key,
+    required this.label,
+    required this.icon,
+    required this.desc,
+    required this.sectionKeys,
+    required this.allows,
+    required this.allowsRaw,
+  });
+}
 
 class ExportReportDialog extends StatefulWidget {
   /// Pre-selected sections based on the context screen
@@ -50,8 +71,24 @@ class ExportReportDialog extends StatefulWidget {
   static Set<String> get allSectionKeys =>
       _ExportReportDialogState.allSectionKeys;
 
+  static Set<String> get allReportOptionKeys =>
+      _ExportReportDialogState.allReportOptionKeys;
+
   static Set<String> normalizeSections(Set<String>? rawSections) =>
       _ExportReportDialogState.normalizeSections(rawSections);
+
+  static List<String> visibleReportOptionKeysRaw(
+          Map<String, dynamic> rawFeatures) =>
+      _ExportReportDialogState.visibleReportOptionKeysRaw(rawFeatures);
+
+  static Set<String> exportSectionsForReportOptionsRaw(
+    Map<String, dynamic> rawFeatures,
+    Iterable<String> optionKeys,
+  ) =>
+      _ExportReportDialogState.exportSectionsForReportOptionsRaw(
+        rawFeatures,
+        optionKeys,
+      );
 
   @override
   State<ExportReportDialog> createState() => _ExportReportDialogState();
@@ -65,8 +102,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   // Format
   String _format = 'pdf'; // 'pdf' or 'excel'
 
-  // Multi-select sections
-  late Set<String> _selectedSections;
+  // Multi-select report options. Each visible option expands to a strict set
+  // of tier-allowed export sections just before generation.
+  late Set<String> _selectedReportOptions;
 
   bool _isGenerating = false;
   String? _error;
@@ -193,7 +231,119 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
   static Set<String> get allSectionKeys => Set<String>.from(_sectionKeys);
 
+  static const Set<String> _salesReportSections = {
+    'sales_summary',
+    'order_details',
+    'revenue_by_source',
+    'aggregator_summary',
+    'aggregator_commission',
+    'aggregator_sales_history',
+    'revenue_by_branch',
+    'item_wise_sales',
+    'customer_summary',
+  };
+
+  static const Set<String> _financeReportSections = {
+    'expense_summary',
+    'supplier_summary',
+    'profit_margin',
+    'cash_flow',
+    'balance_sheet',
+  };
+
+  static const Set<String> _operationsReportSections = {
+    'inventory_stock',
+    'staff_summary',
+    'ck_transfers',
+  };
+
+  static const Set<String> _payrollReportSections = {
+    'payroll_summary',
+  };
+
+  static const Set<String> _promotionsReportSections = {
+    'promotions_performance',
+  };
+
+  static final List<_ExportReportOption> _reportOptions = [
+    _ExportReportOption(
+      key: 'sales_report',
+      label: 'Sales Report',
+      icon: Icons.bar_chart,
+      desc: 'Sales, orders, branches, items, aggregators, customers',
+      sectionKeys: _salesReportSections,
+      allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportSales)
+          .allowsOperational(features),
+      allowsRaw: (features) => FeatureAccessMatrix.forTab(AppTab.reportSales)
+          .allowsRawOperational(features),
+    ),
+    _ExportReportOption(
+      key: 'finance_report',
+      label: 'Finance Report',
+      icon: Icons.account_balance,
+      desc: 'Expenses, suppliers, margins, cash flow, balance sheet',
+      sectionKeys: _financeReportSections,
+      allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportFinance)
+          .allowsOperational(features),
+      allowsRaw: (features) => FeatureAccessMatrix.forTab(AppTab.reportFinance)
+          .allowsRawOperational(features),
+    ),
+    _ExportReportOption(
+      key: 'payroll_report',
+      label: 'Payroll & Salaries',
+      icon: Icons.payments,
+      desc: 'Payroll breakdown when Payroll and Attendance are enabled',
+      sectionKeys: _payrollReportSections,
+      allows: (features) =>
+          FeatureAccessMatrix.forTab(AppTab.reportFinance)
+              .allowsOperational(features) &&
+          FeatureAccessMatrix.requirementForReportSection('payroll_summary')
+              .allowsOperational(features),
+      allowsRaw: (features) =>
+          FeatureAccessMatrix.forTab(AppTab.reportFinance)
+              .allowsRawOperational(features) &&
+          FeatureAccessMatrix.requirementForReportSection('payroll_summary')
+              .allowsRawOperational(features),
+    ),
+    _ExportReportOption(
+      key: 'operations_report',
+      label: 'Operations Report',
+      icon: Icons.insights,
+      desc: 'Inventory, staff, and Central Kitchen operations',
+      sectionKeys: _operationsReportSections,
+      allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportOperations)
+          .allowsOperational(features),
+      allowsRaw: (features) =>
+          FeatureAccessMatrix.forTab(AppTab.reportOperations)
+              .allowsRawOperational(features),
+    ),
+    _ExportReportOption(
+      key: 'promotions_report',
+      label: 'Promotions Report',
+      icon: Icons.campaign,
+      desc: 'Promotion performance and usage',
+      sectionKeys: _promotionsReportSections,
+      allows: (features) => FeatureAccessMatrix.requirementForReportSection(
+              'promotions_performance')
+          .allowsOperational(features),
+      allowsRaw: (features) => FeatureAccessMatrix.requirementForReportSection(
+              'promotions_performance')
+          .allowsRawOperational(features),
+    ),
+  ];
+
+  static final Set<String> _reportOptionKeys =
+      _reportOptions.map((option) => option.key).toSet();
+
+  static Set<String> get allReportOptionKeys =>
+      Set<String>.from(_reportOptionKeys);
+
   static const Map<String, Set<String>> _sectionAliases = {
+    'sales_report': _salesReportSections,
+    'finance_report': _financeReportSections,
+    'operations_report': _operationsReportSections,
+    'payroll_report': _payrollReportSections,
+    'promotions_report': _promotionsReportSections,
     'orders': {
       'sales_summary',
       'order_details',
@@ -254,13 +404,14 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       final aliases = _sectionAliases[key];
       if (aliases != null) normalized.addAll(aliases);
     }
-    return normalized.isEmpty ? {'sales_summary'} : normalized;
+    return normalized;
   }
 
   @override
   void initState() {
     super.initState();
-    _selectedSections = _normalizeSelectedSections(widget.preSelectedSections);
+    _selectedReportOptions =
+        _normalizeSelectedReportOptions(widget.preSelectedSections);
     final initialFormat = widget.initialFormat.trim().toLowerCase();
     _format = initialFormat == 'excel' ? 'excel' : 'pdf';
     if (widget.initialDateRange != null) {
@@ -269,8 +420,22 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     }
   }
 
-  Set<String> _normalizeSelectedSections(Set<String>? rawSections) {
-    return ExportReportDialog.normalizeSections(rawSections);
+  Set<String> _normalizeSelectedReportOptions(Set<String>? rawSections) {
+    if (rawSections == null || rawSections.isEmpty) return {'sales_report'};
+
+    final selected = <String>{};
+    final normalizedSections =
+        ExportReportDialog.normalizeSections(rawSections);
+    for (final raw in rawSections) {
+      final key = raw.trim().toLowerCase();
+      if (_reportOptionKeys.contains(key)) selected.add(key);
+    }
+    for (final option in _reportOptions) {
+      if (option.sectionKeys.any(normalizedSections.contains)) {
+        selected.add(option.key);
+      }
+    }
+    return selected;
   }
 
   DateTimeRange _normalizeDateRange(DateTimeRange range) {
@@ -306,27 +471,165 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     }
   }
 
-  Set<String> _availableSectionKeys(BuildContext context) {
-    final userScope = context.read<UserScopeService>();
-    if (userScope.isDevAdmin) return Set<String>.from(_sectionKeys);
-    final features = context.read<AppFeatureService>();
-    return _allSections
-        .map((section) => section['key'] as String)
-        .where((key) => FeatureAccessMatrix.requirementForReportSection(key)
-            .allows(features, isDevAdmin: false))
+  static Set<String> _allowedSectionsForOptionRaw(
+    _ExportReportOption option,
+    Map<String, dynamic> rawFeatures,
+  ) {
+    if (!option.allowsRaw(rawFeatures)) return {};
+    return option.sectionKeys
+        .where((key) => _sectionAllowedForOptionRaw(
+              option.key,
+              key,
+              rawFeatures,
+            ))
         .toSet();
+  }
+
+  static bool _rawFeatureOn(
+    Map<String, dynamic> rawFeatures,
+    String module, [
+    String? subFeature,
+  ]) =>
+      FeatureKey(module, subFeature).allowsRaw(rawFeatures);
+
+  static bool _sectionAllowedForOptionRaw(
+    String optionKey,
+    String sectionKey,
+    Map<String, dynamic> rawFeatures,
+  ) {
+    return switch (optionKey) {
+      'sales_report' => _rawFeatureOn(rawFeatures, 'reports', 'sales_report') &&
+          _salesReportSections.contains(sectionKey),
+      'finance_report' =>
+        _rawFeatureOn(rawFeatures, 'reports', 'finance_report') &&
+            _financeReportSections.contains(sectionKey),
+      'payroll_report' =>
+        _rawFeatureOn(rawFeatures, 'reports', 'finance_report') &&
+            FeatureAccessMatrix.requirementForReportSection('payroll_summary')
+                .allowsRawOperational(rawFeatures) &&
+            _payrollReportSections.contains(sectionKey),
+      'operations_report' =>
+        _rawFeatureOn(rawFeatures, 'reports', 'operations_report') &&
+            _operationsReportSections.contains(sectionKey),
+      'promotions_report' => FeatureAccessMatrix.requirementForReportSection(
+                  'promotions_performance')
+              .allowsRawOperational(rawFeatures) &&
+          _promotionsReportSections.contains(sectionKey),
+      _ => false,
+    };
+  }
+
+  static List<String> visibleReportOptionKeysRaw(
+    Map<String, dynamic> rawFeatures,
+  ) {
+    return _reportOptions
+        .where((option) =>
+            _allowedSectionsForOptionRaw(option, rawFeatures).isNotEmpty)
+        .map((option) => option.key)
+        .toList(growable: false);
+  }
+
+  static Set<String> exportSectionsForReportOptionsRaw(
+    Map<String, dynamic> rawFeatures,
+    Iterable<String> optionKeys,
+  ) {
+    final selected = optionKeys
+        .map((key) => key.trim().toLowerCase())
+        .where(_reportOptionKeys.contains)
+        .toSet();
+    return {
+      for (final option in _reportOptions)
+        if (selected.contains(option.key))
+          ..._allowedSectionsForOptionRaw(option, rawFeatures),
+    };
+  }
+
+  Set<String> _allowedSectionsForOption(
+    _ExportReportOption option,
+    AppFeatureService features,
+  ) {
+    if (!option.allows(features)) return {};
+    return option.sectionKeys
+        .where((key) => _sectionAllowedForOption(
+              option.key,
+              key,
+              features,
+            ))
+        .toSet();
+  }
+
+  bool _featureOn(
+    AppFeatureService features,
+    String module, [
+    String? subFeature,
+  ]) {
+    if (subFeature == null || subFeature.trim().isEmpty) {
+      return features.isEnabled(module);
+    }
+    return features.isSubFeatureEnabled(module, subFeature);
+  }
+
+  bool _sectionAllowedForOption(
+    String optionKey,
+    String sectionKey,
+    AppFeatureService features,
+  ) {
+    return switch (optionKey) {
+      'sales_report' => _featureOn(features, 'reports', 'sales_report') &&
+          _salesReportSections.contains(sectionKey),
+      'finance_report' => _featureOn(features, 'reports', 'finance_report') &&
+          _financeReportSections.contains(sectionKey),
+      'payroll_report' => _featureOn(features, 'reports', 'finance_report') &&
+          FeatureAccessMatrix.requirementForReportSection('payroll_summary')
+              .allowsOperational(features) &&
+          _payrollReportSections.contains(sectionKey),
+      'operations_report' =>
+        _featureOn(features, 'reports', 'operations_report') &&
+            _operationsReportSections.contains(sectionKey),
+      'promotions_report' => FeatureAccessMatrix.requirementForReportSection(
+                  'promotions_performance')
+              .allowsOperational(features) &&
+          _promotionsReportSections.contains(sectionKey),
+      _ => false,
+    };
+  }
+
+  List<_ExportReportOption> _availableReportOptions(
+    AppFeatureService features,
+  ) {
+    return _reportOptions
+        .where(
+            (option) => _allowedSectionsForOption(option, features).isNotEmpty)
+        .toList(growable: false);
+  }
+
+  Set<String> _sectionsForReportOptions(
+    Iterable<String> optionKeys,
+    AppFeatureService features,
+  ) {
+    final selected = optionKeys
+        .map((key) => key.trim().toLowerCase())
+        .where(_reportOptionKeys.contains)
+        .toSet();
+    return {
+      for (final option in _reportOptions)
+        if (selected.contains(option.key))
+          ..._allowedSectionsForOption(option, features),
+    };
   }
 
   void _toggleAll() {
     if (_isGenerating) return;
-    final availableKeys = _availableSectionKeys(context);
+    final features = context.read<AppFeatureService>();
+    final availableKeys =
+        _availableReportOptions(features).map((option) => option.key).toSet();
     final allSelected = availableKeys.isNotEmpty &&
-        availableKeys.every((key) => _selectedSections.contains(key));
+        availableKeys.every((key) => _selectedReportOptions.contains(key));
     setState(() {
       if (allSelected) {
-        _selectedSections.removeAll(availableKeys);
+        _selectedReportOptions.removeAll(availableKeys);
       } else {
-        _selectedSections = Set<String>.from(availableKeys);
+        _selectedReportOptions = Set<String>.from(availableKeys);
       }
     });
   }
@@ -336,6 +639,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     final branchFilter = context.read<BranchFilterService>();
     final userScope = context.read<UserScopeService>();
     final colors = context.appColors;
+    final features = context.watch<AppFeatureService>();
     final primary = colors.primary;
     final screenSize = MediaQuery.sizeOf(context);
     final isCompact = screenSize.width < 600;
@@ -353,18 +657,16 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
             ? 'All Branches'
             : 'No Branch Access')
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
-    final availableKeys = _availableSectionKeys(context);
-    final availableSections = _allSections
-        .where((section) => availableKeys.contains(section['key'] as String))
-        .toList();
-    final effectiveSelectedSections =
-        _selectedSections.intersection(availableKeys);
+    final availableOptions = _availableReportOptions(features);
+    final availableKeys = availableOptions.map((option) => option.key).toSet();
+    final effectiveSelectedOptions =
+        _selectedReportOptions.intersection(availableKeys);
     final allSelected = availableKeys.isNotEmpty &&
-        availableKeys.every(effectiveSelectedSections.contains);
-    if (effectiveSelectedSections.length != _selectedSections.length) {
+        availableKeys.every(effectiveSelectedOptions.contains);
+    if (effectiveSelectedOptions.length != _selectedReportOptions.length) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        setState(() => _selectedSections = effectiveSelectedSections);
+        setState(() => _selectedReportOptions = effectiveSelectedOptions);
       });
     }
 
@@ -507,7 +809,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       ),
                     const SizedBox(height: 20),
 
-                    // Report data sections (multi-select checkboxes)
+                    // Report data options (multi-select checkboxes)
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -535,12 +837,12 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${effectiveSelectedSections.length} of ${availableSections.length} selected',
+                      '${effectiveSelectedOptions.length} of ${availableOptions.length} selected',
                       style: TextStyle(fontSize: 12, color: colors.textMuted),
                     ),
                     const SizedBox(height: 8),
                     // Checkbox list
-                    if (availableSections.isEmpty)
+                    if (availableOptions.isEmpty)
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(14),
@@ -560,15 +862,15 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                         ),
                       )
                     else
-                      ...availableSections.map((section) {
-                        final key = section['key'] as String;
+                      ...availableOptions.map((option) {
+                        final key = option.key;
                         final isSelected =
-                            effectiveSelectedSections.contains(key);
-                        return _buildSectionCheckbox(
+                            effectiveSelectedOptions.contains(key);
+                        return _buildReportOptionCheckbox(
                           key: key,
-                          label: section['label'] as String,
-                          desc: section['desc'] as String,
-                          icon: section['icon'] as IconData,
+                          label: option.label,
+                          desc: option.desc,
+                          icon: option.icon,
                           isSelected: isSelected,
                         );
                       }),
@@ -613,7 +915,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     height: 48,
                     child: ElevatedButton.icon(
                       onPressed:
-                          (_isGenerating || effectiveSelectedSections.isEmpty)
+                          (_isGenerating || effectiveSelectedOptions.isEmpty)
                               ? null
                               : _generate,
                       style: ElevatedButton.styleFrom(
@@ -633,9 +935,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       label: Text(
                         _isGenerating
                             ? 'Generating...'
-                            : effectiveSelectedSections.isEmpty
-                                ? 'Select at least 1 section'
-                                : 'Generate Report (${effectiveSelectedSections.length} sections)',
+                            : effectiveSelectedOptions.isEmpty
+                                ? 'Select at least 1 report'
+                                : 'Generate Report (${effectiveSelectedOptions.length} reports)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -649,7 +951,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     );
   }
 
-  Widget _buildSectionCheckbox({
+  Widget _buildReportOptionCheckbox({
     required String key,
     required String label,
     required String desc,
@@ -666,9 +968,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
           if (_isGenerating) return;
           setState(() {
             if (isSelected) {
-              _selectedSections.remove(key);
+              _selectedReportOptions.remove(key);
             } else {
-              _selectedSections.add(key);
+              _selectedReportOptions.add(key);
             }
           });
         },
@@ -696,9 +998,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                     if (_isGenerating) return;
                     setState(() {
                       if (isSelected) {
-                        _selectedSections.remove(key);
+                        _selectedReportOptions.remove(key);
                       } else {
-                        _selectedSections.add(key);
+                        _selectedReportOptions.add(key);
                       }
                     });
                   },
@@ -808,15 +1110,20 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       return;
     }
 
-    if (_selectedSections.isEmpty) {
-      setState(() => _error = 'Please select at least one report section.');
+    if (_selectedReportOptions.isEmpty) {
+      setState(() => _error = 'Please select at least one report.');
       return;
     }
-    final availableKeys = _availableSectionKeys(context);
-    final sectionsToExport = _selectedSections.intersection(availableKeys);
+    final features = context.read<AppFeatureService>();
+    final availableKeys =
+        _availableReportOptions(features).map((option) => option.key).toSet();
+    final selectedOptions = _selectedReportOptions.intersection(availableKeys);
+    final sectionsToExport = _sectionsForReportOptions(
+      selectedOptions,
+      features,
+    );
     if (sectionsToExport.isEmpty) {
-      setState(() =>
-          _error = 'No selected report sections are enabled for this tier.');
+      setState(() => _error = 'No selected reports are enabled for this tier.');
       return;
     }
 
@@ -859,9 +1166,30 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
       if (mounted) Navigator.pop(context);
     } catch (e) {
-      if (mounted) setState(() => _error = 'Export failed: $e');
+      if (mounted) setState(() => _error = _friendlyExportError(e));
     } finally {
       if (mounted) setState(() => _isGenerating = false);
     }
+  }
+
+  String _friendlyExportError(Object error) {
+    final message = error.toString().toLowerCase();
+    if (message.contains('permission-denied') ||
+        message.contains('permission denied')) {
+      return 'You do not have permission to export this report.';
+    }
+    if (message.contains('unavailable') ||
+        message.contains('network') ||
+        message.contains('timeout')) {
+      return 'Report export is unavailable right now. Check your connection and try again.';
+    }
+    if (message.contains('branch')) {
+      return 'Select an available branch and try the export again.';
+    }
+    if (message.contains('valid report section') ||
+        message.contains('select at least')) {
+      return 'Select at least one enabled report and try again.';
+    }
+    return 'Report could not be exported right now. Please try again.';
   }
 }

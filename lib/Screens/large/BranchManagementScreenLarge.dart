@@ -15,6 +15,12 @@ import 'package:provider/provider.dart';
 import '../../constants.dart';
 import '../../Widgets/SafeDropdown.dart';
 
+Map<String, dynamic> _branchDocData(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return Map<String, dynamic>.from(value);
+  return <String, dynamic>{};
+}
+
 class BranchManagementScreenLarge extends StatefulWidget {
   const BranchManagementScreenLarge({super.key});
 
@@ -98,7 +104,7 @@ class _BranchManagementScreenLargeState
           final totalBranches = branches.length;
           final activeBranches = branches
               .where((doc) =>
-                  (doc.data() as Map<String, dynamic>)['isOpen'] == true)
+                  _branchDocData(doc.data())['isOpen'] == true)
               .length;
 
           return GridView.count(
@@ -432,7 +438,7 @@ class _BranchManagementScreenLargeState
         }
 
         final branches = snapshot.data!.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+          final data = _branchDocData(doc.data());
           final name = data['name']?.toString().toLowerCase() ?? '';
           final city =
               (data['address'] as Map?)?['city']?.toString().toLowerCase() ??
@@ -548,7 +554,7 @@ class _BranchManagementScreenLargeState
   Widget _buildBranchListRow(QueryDocumentSnapshot doc, Color primary,
       bool isDark, Color innerBoxBg, Color glassBorder) {
     final theme = Theme.of(context);
-    final data = doc.data() as Map<String, dynamic>;
+    final data = _branchDocData(doc.data());
     final name = data['name'] ?? 'Unnamed';
     final isOpen = data['isOpen'] ?? false;
     final city = (data['address'] as Map?)?['city'] ?? 'Unknown';
@@ -742,7 +748,7 @@ class _BranchManagementScreenLargeState
         }
 
         final branches = snapshot.data!.docs.where((doc) {
-          final data = doc.data() as Map<String, dynamic>;
+          final data = _branchDocData(doc.data());
           final name = data['name']?.toString().toLowerCase() ?? '';
           final city =
               (data['address'] as Map?)?['city']?.toString().toLowerCase() ??
@@ -798,7 +804,7 @@ class _BranchManagementScreenLargeState
       Color glassBorder,
       List<BoxShadow> premiumShadow) {
     final theme = Theme.of(context);
-    final data = doc.data() as Map<String, dynamic>;
+    final data = _branchDocData(doc.data());
     final name = data['name'] ?? 'Unnamed';
     final isOpen = data['isOpen'] ?? false;
     final city = (data['address'] as Map?)?['city'] ?? 'Unknown';
@@ -1171,7 +1177,7 @@ class _BranchManagementScreenLargeState
               builder: (context, snapshot) {
                 final orders = snapshot.data?.docs ?? [];
                 final anomalies = orders.where((doc) {
-                  final data = doc.data() as Map<String, dynamic>;
+                  final data = _branchDocData(doc.data());
                   final status = data['status']?.toString() ?? '';
                   if (AppConstants.isTerminalStatus(status)) return false;
 
@@ -1202,8 +1208,7 @@ class _BranchManagementScreenLargeState
                 return ListView.builder(
                   itemCount: anomalies.length,
                   itemBuilder: (context, index) {
-                    final data =
-                        anomalies[index].data() as Map<String, dynamic>;
+                    final data = _branchDocData(anomalies[index].data());
                     final orderId =
                         anomalies[index].id.substring(0, 8).toUpperCase();
                     final timestamp =
@@ -1323,7 +1328,7 @@ class _BranchManagementScreenLargeState
                       final branches = snapshot.data?.docs ?? [];
                       final markers = branches
                           .map((doc) {
-                            final data = doc.data() as Map<String, dynamic>;
+                            final data = _branchDocData(doc.data());
                             final geo = (data['address']
                                 as Map?)?['geolocation'] as GeoPoint?;
                             if (geo == null) return null;
@@ -1493,7 +1498,7 @@ class _BranchManagementScreenLargeState
     showDialog(
       context: context,
       builder: (_) => BranchDialog(
-          docId: doc.id, initialData: doc.data() as Map<String, dynamic>),
+          docId: doc.id, initialData: _branchDocData(doc.data())),
     );
   }
 

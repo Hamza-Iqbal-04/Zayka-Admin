@@ -113,11 +113,12 @@ Future<void> clearCacheAndReload() async {
 
 bool _shouldDeleteIndexedDb(String name) {
   final lower = name.toLowerCase();
-  if (lower == 'firebaselocalstoragedb' || lower.contains('auth')) {
+  if (lower == 'firebaselocalstoragedb' ||
+      lower.contains('auth') ||
+      lower.contains('firestore')) {
     return false;
   }
-  return lower.contains('firestore') ||
-      lower.contains('flutter') ||
+  return lower.contains('flutter') ||
       lower.contains('cache') ||
       lower.contains('hive') ||
       lower.contains('firebase-heartbeat');

@@ -19,6 +19,7 @@ import '../../services/analytics/financial_statement_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/expenses/expense_service.dart';
 import '../../services/inventory/central_kitchen_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
 
@@ -915,16 +916,14 @@ class ExportReportService {
     try {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
       // ✅ FIX: Fetch menu items — dishCost is the source of truth (written by RecipeService)
-      Query<Map<String, dynamic>> menuQuery = FirebaseFirestore.instance
+      final menuQuery = FirebaseFirestore.instance
           .collection(AppConstants.collectionMenuItems);
-      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
-        menuQuery = normalizedBranchIds.length == 1
-            ? menuQuery.where('branchIds',
-                arrayContains: normalizedBranchIds.first)
-            : menuQuery.where('branchIds',
-                arrayContainsAny: normalizedBranchIds);
-      }
-      final menuSnap = await menuQuery.get();
+      final menuDocs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: menuQuery,
+        branchIds: normalizedBranchIds,
+        isSuperAdmin: normalizedBranchIds.isEmpty,
+        operation: 'Export report menu margin items',
+      );
 
       // Fetch recipes as fallback for items that don't yet have dishCost
       // ✅ FIX: Use correct field name 'linkedMenuItemId' and 'totalCost'
@@ -957,7 +956,7 @@ class ExportReportService {
       final List<Map<String, dynamic>> withCost = [];
       final List<Map<String, dynamic>> withoutCost = [];
 
-      for (final doc in menuSnap.docs) {
+      for (final doc in menuDocs) {
         final data = doc.data();
         if (normalizedBranchIds.isNotEmpty) {
           final itemBranches = _branchIdsFromData(data);
@@ -1082,14 +1081,16 @@ class ExportReportService {
       List<String> branchIds) async {
     try {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
-      Query<Map<String, dynamic>> query =
+      final query =
           FirebaseFirestore.instance.collection(AppConstants.collectionStaff);
-      if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
-        query = query.where('branchIds', arrayContainsAny: normalizedBranchIds);
-      }
-      final snap = await query.get();
+      final docs = await BranchQuerySnapshotHelper.getByBranches(
+        baseQuery: query,
+        branchIds: normalizedBranchIds,
+        isSuperAdmin: normalizedBranchIds.isEmpty,
+        operation: 'Export report staff data',
+      );
 
-      return snap.docs.where((doc) {
+      return docs.where((doc) {
         final data = doc.data();
         final staffBranches = _branchIdsFromData(data);
         return normalizedBranchIds.isEmpty ||

@@ -249,6 +249,12 @@ class _StatsRow extends StatelessWidget {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: ckService.streamTransfers(branchIds, isSuperAdmin: isSuperAdmin),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildUnavailableStats(theme);
+        }
+        if (!snapshot.hasData) {
+          return _buildLoadingStats(theme);
+        }
         final transfers = snapshot.data ?? [];
         final pending = transfers
             .where((t) => t['status'] == AppConstants.transferStatusPending)
@@ -310,6 +316,50 @@ class _StatsRow extends StatelessWidget {
           );
         });
       },
+    );
+  }
+
+  Widget _buildLoadingStats(ThemeData theme) {
+    return const SizedBox(
+      height: 96,
+      child: Center(child: CircularProgressIndicator()),
+    );
+  }
+
+  Widget _buildUnavailableStats(ThemeData theme) {
+    final cards = [
+      _StatCard(
+          label: 'Total Transfers',
+          value: '--',
+          icon: Icons.swap_horiz,
+          color: primary,
+          theme: theme),
+      _StatCard(
+          label: 'Pending Approval',
+          value: '--',
+          icon: Icons.pending_actions,
+          color: Colors.orange,
+          theme: theme),
+      _StatCard(
+          label: 'In Transit',
+          value: '--',
+          icon: Icons.local_shipping,
+          color: Colors.blue,
+          theme: theme),
+      _StatCard(
+          label: 'Received',
+          value: '--',
+          icon: Icons.check_circle,
+          color: Colors.green,
+          theme: theme),
+    ];
+    return Row(
+      children: [
+        for (int i = 0; i < cards.length; i++) ...[
+          Expanded(child: cards[i]),
+          if (i != cards.length - 1) const SizedBox(width: 16),
+        ],
+      ],
     );
   }
 }
@@ -609,6 +659,38 @@ class _HistoryTab extends StatelessWidget {
 // ═══════════════════════════════════════════════════════════════════════════
 //  TRANSFER LIST VIEW (shared across tabs)
 // ═══════════════════════════════════════════════════════════════════════════
+String _safeText(dynamic value, [String fallback = '']) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? fallback : text;
+}
+
+double _safeTransferNumber(dynamic value) {
+  if (value is num) {
+    final parsed = value.toDouble();
+    return parsed.isFinite ? parsed : 0.0;
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.replaceAll(',', '').trim());
+    if (parsed != null && parsed.isFinite) return parsed;
+  }
+  return 0.0;
+}
+
+DateTime? _safeTransferDate(dynamic value) {
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String) return DateTime.tryParse(value);
+  return null;
+}
+
+List<Map<String, dynamic>> _safeTransferItems(dynamic raw) {
+  if (raw is! Iterable) return <Map<String, dynamic>>[];
+  return raw
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+}
+
 class _TransferListView extends StatefulWidget {
   final List<Map<String, dynamic>> transfers;
   final CentralKitchenService ckService;
@@ -709,12 +791,10 @@ class _TransferListViewState extends State<_TransferListView> {
       itemCount: filteredTransfers.length,
       itemBuilder: (context, index) {
         final t = filteredTransfers[index];
-        final status = t['status'] as String? ?? '';
-        final items = List<Map<String, dynamic>>.from((t['items'] as List?)
-                ?.map((e) => Map<String, dynamic>.from(e as Map)) ??
-            []);
-        final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
-        final transferNumber = t['transferNumber'] ?? '';
+        final status = _safeText(t['status']);
+        final items = _safeTransferItems(t['items']);
+        final createdAt = _safeTransferDate(t['createdAt']);
+        final transferNumber = _safeText(t['transferNumber'], 'Transfer');
         final transferId = (t['id'] ?? '').toString();
         final isBusy = _isProcessing(transferId);
 
@@ -799,7 +879,7 @@ class _TransferListViewState extends State<_TransferListView> {
                             const SizedBox(width: 4),
                             Flexible(
                               child: Text(
-                                t['sourceBranchName'] ?? '',
+                                _safeText(t['sourceBranchName'], 'Unknown'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -819,7 +899,8 @@ class _TransferListViewState extends State<_TransferListView> {
                             const SizedBox(width: 4),
                             Flexible(
                               child: Text(
-                                t['destinationBranchName'] ?? '',
+                                _safeText(
+                                    t['destinationBranchName'], 'Unknown'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -876,7 +957,7 @@ class _TransferListViewState extends State<_TransferListView> {
                                               .textTheme.bodyMedium?.color)),
                                 ),
                                 Text(
-                                    '${(item['quantity'] as num?)?.toStringAsFixed(1) ?? '0'} ${item['unit'] ?? ''}',
+                                    '${_safeTransferNumber(item['quantity']).toStringAsFixed(1)} ${_safeText(item['unit'])}',
                                     style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
@@ -913,7 +994,7 @@ class _TransferListViewState extends State<_TransferListView> {
                               color: theme.textTheme.bodySmall?.color),
                         ),
                       Text(
-                        '${AppConstants.currencySymbol}${(t['totalCost'] as num?)?.toStringAsFixed(2) ?? '0.00'}',
+                        '${AppConstants.currencySymbol}${_safeTransferNumber(t['totalCost']).toStringAsFixed(2)}',
                         style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
@@ -1150,7 +1231,7 @@ class _TransferListViewState extends State<_TransferListView> {
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
 
-    final createdAt = (transfer['createdAt'] as Timestamp?)?.toDate();
+    final createdAt = _safeTransferDate(transfer['createdAt']);
     final dateStr = createdAt != null
         ? '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}'
         : 'Unknown Date';
@@ -1190,7 +1271,8 @@ class _TransferListViewState extends State<_TransferListView> {
                       children: [
                         Expanded(
                           child: Text(
-                            transfer['transferNumber'] ?? 'Transfer Details',
+                            _safeText(
+                                transfer['transferNumber'], 'Transfer Details'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1231,35 +1313,39 @@ class _TransferListViewState extends State<_TransferListView> {
                         context, Icons.calendar_today, 'Date', dateStr),
                     const SizedBox(height: 8),
                     _buildDetailRow(context, Icons.factory, 'From',
-                        transfer['sourceBranchName'] ?? 'Unknown'),
+                        _safeText(transfer['sourceBranchName'], 'Unknown')),
                     const SizedBox(height: 8),
-                    _buildDetailRow(context, Icons.store, 'To',
-                        transfer['destinationBranchName'] ?? 'Unknown'),
+                    _buildDetailRow(
+                        context,
+                        Icons.store,
+                        'To',
+                        _safeText(
+                            transfer['destinationBranchName'], 'Unknown')),
                     if ((transfer['createdBy'] ?? '')
                         .toString()
                         .isNotEmpty) ...[
                       const SizedBox(height: 8),
                       _buildDetailRow(context, Icons.person_outline,
-                          'Created By', transfer['createdBy']),
+                          'Created By', _safeText(transfer['createdBy'])),
                     ],
                     if ((transfer['approvedBy'] ?? '')
                         .toString()
                         .isNotEmpty) ...[
                       const SizedBox(height: 8),
                       _buildDetailRow(context, Icons.local_shipping_outlined,
-                          'Sent By', transfer['approvedBy']),
+                          'Sent By', _safeText(transfer['approvedBy'])),
                     ],
                     if ((transfer['receivedBy'] ?? '')
                         .toString()
                         .isNotEmpty) ...[
                       const SizedBox(height: 8),
                       _buildDetailRow(context, Icons.inventory_2_outlined,
-                          'Received By', transfer['receivedBy']),
+                          'Received By', _safeText(transfer['receivedBy'])),
                     ],
                     if ((transfer['notes'] ?? '').toString().isNotEmpty) ...[
                       const SizedBox(height: 8),
-                      _buildDetailRow(
-                          context, Icons.notes, 'Notes', transfer['notes']),
+                      _buildDetailRow(context, Icons.notes, 'Notes',
+                          _safeText(transfer['notes'])),
                     ],
                   ],
                 ),
@@ -1277,12 +1363,10 @@ class _TransferListViewState extends State<_TransferListView> {
                             final item = items[index];
                             final isDish = (item['itemType'] ?? '') ==
                                 AppConstants.transferItemTypeDish;
-                            final qty =
-                                (item['quantity'] as num?)?.toDouble() ?? 0.0;
-                            final cost = (isDish
-                                    ? item['pricePerUnit']
-                                    : item['costPerUnit']) as num? ??
-                                0.0;
+                            final qty = _safeTransferNumber(item['quantity']);
+                            final cost = _safeTransferNumber(isDish
+                                ? item['pricePerUnit']
+                                : item['costPerUnit']);
                             final total = qty * cost;
 
                             return Container(
@@ -1324,9 +1408,10 @@ class _TransferListViewState extends State<_TransferListView> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          item['itemName'] ??
-                                              item['ingredientName'] ??
-                                              'Unknown Item',
+                                          _safeText(
+                                              item['itemName'] ??
+                                                  item['ingredientName'],
+                                              'Unknown Item'),
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
@@ -1355,7 +1440,7 @@ class _TransferListViewState extends State<_TransferListView> {
                                     crossAxisAlignment: CrossAxisAlignment.end,
                                     children: [
                                       Text(
-                                        '${qty.toStringAsFixed(1)} ${item['unit'] ?? ''}',
+                                        '${qty.toStringAsFixed(1)} ${_safeText(item['unit'])}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
@@ -1412,7 +1497,7 @@ class _TransferListViewState extends State<_TransferListView> {
                             fontSize: 16, fontWeight: FontWeight.w800)),
                     Text(
                       CurrencyFormatter.format(
-                          ((transfer['totalCost'] as num?)?.toDouble() ?? 0)),
+                          _safeTransferNumber(transfer['totalCost'])),
                       style: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.w900,
@@ -1506,6 +1591,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
   final _notesCtrl = TextEditingController();
   final List<_TransferItem> _items = [];
   bool _isLoading = false;
+  String? _loadError;
 
   List<Map<String, dynamic>> _branches = [];
   List<Map<String, dynamic>> _ingredients = [];
@@ -1532,6 +1618,49 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
     return null;
   }
 
+  bool _isDishTransferType(String transferType) {
+    return transferType == AppConstants.transferTypeProduction ||
+        transferType == AppConstants.transferTypeDishTransfer;
+  }
+
+  Future<void> _changeTransferType(String nextType) async {
+    if (nextType == _transferType) return;
+    final nextUsesDish = _isDishTransferType(nextType);
+    final currentHasIncompatibleItems = _items.any((item) {
+      final isDish = item.itemType == AppConstants.transferItemTypeDish;
+      return isDish != nextUsesDish;
+    });
+    if (_items.isNotEmpty && currentHasIncompatibleItems) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Change transfer type?'),
+          content: const Text(
+              'Changing the transfer type will clear the current item list.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep Editing'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Clear Items'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() {
+      _transferType = nextType;
+      if (currentHasIncompatibleItems) {
+        _items.clear();
+      }
+    });
+  }
+
   String? _safeBranchValue(
     String? selectedId,
     List<Map<String, dynamic>> options,
@@ -1549,21 +1678,29 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
   }
 
   Future<void> _loadData() async {
-    final branches = await widget.ckService.getAllBranches();
-    final ingredientSnap = await FirebaseFirestore.instance
-        .collection(AppConstants.collectionIngredients)
-        .where('isActive', isEqualTo: true)
-        .get();
-    final ingredients =
-        ingredientSnap.docs.map((d) => {...d.data(), 'id': d.id}).toList();
-    final menuItems = await widget.ckService.getMenuItems();
+    try {
+      final branches = await widget.ckService.getAllBranches();
+      final ingredientSnap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionIngredients)
+          .where('isActive', isEqualTo: true)
+          .get();
+      final ingredients =
+          ingredientSnap.docs.map((d) => {...d.data(), 'id': d.id}).toList();
+      final menuItems = await widget.ckService.getMenuItems();
 
-    if (mounted) {
-      setState(() {
-        _branches = _uniqueById(branches);
-        _ingredients = _uniqueById(ingredients);
-        _menuItems = _uniqueById(menuItems);
-      });
+      if (mounted) {
+        setState(() {
+          _loadError = null;
+          _branches = _uniqueById(branches);
+          _ingredients = _uniqueById(ingredients);
+          _menuItems = _uniqueById(menuItems);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loadError =
+            'Reference data could not be loaded. Please refresh and try again.');
+      }
     }
   }
 
@@ -1649,6 +1786,23 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (_loadError != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.orange.withOpacity(0.35)),
+                  ),
+                  child: Text(
+                    _loadError!,
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               // Transfer Type
               Text('TRANSFER TYPE',
                   style: TextStyle(
@@ -1663,7 +1817,10 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                   transferTypeItems,
                   fallback: AppConstants.transferTypeIngredient,
                 ),
-                onChanged: (v) => setState(() => _transferType = v!),
+                onChanged: (v) {
+                  if (v == null) return;
+                  _changeTransferType(v);
+                },
                 isExpanded: true,
                 decoration: InputDecoration(
                   border: OutlineInputBorder(
@@ -1870,10 +2027,14 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                             ),
                             child:
                                 Row(mainAxisSize: MainAxisSize.min, children: [
-                              Icon(Icons.science_outlined,
-                                  size: 12, color: primary),
+                              Icon(
+                                  isDish
+                                      ? Icons.restaurant
+                                      : Icons.science_outlined,
+                                  size: 12,
+                                  color: primary),
                               const SizedBox(width: 4),
-                              Text('Ingredient',
+                              Text(isDish ? 'Dish' : 'Ingredient',
                                   style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w700,
@@ -2051,7 +2212,11 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
   }
 
   void _addItem() {
-    setState(() => _items.add(_TransferItem()));
+    setState(() => _items.add(_TransferItem(
+          itemType: _isDishTransferType(_transferType)
+              ? AppConstants.transferItemTypeDish
+              : AppConstants.transferItemTypeIngredient,
+        )));
   }
 
   void _showError(String message) {
@@ -2192,11 +2357,13 @@ class _TransferItem {
   double costPerUnit;
   double pricePerUnit;
 
-  _TransferItem()
-      : itemType = AppConstants.transferItemTypeIngredient,
+  _TransferItem({String? itemType})
+      : itemType = itemType ?? AppConstants.transferItemTypeIngredient,
         itemName = '',
         quantity = 0,
-        unit = 'pieces',
+        unit = itemType == AppConstants.transferItemTypeDish
+            ? 'portions'
+            : 'pieces',
         costPerUnit = 0,
         pricePerUnit = 0;
 }

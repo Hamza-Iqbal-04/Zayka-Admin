@@ -10,6 +10,7 @@ import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/supplier_item_price.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import '../../utils/unit_utils.dart';
 import '../../utils/web_download_stub.dart'
     if (dart.library.js_interop) '../../utils/web_download_web.dart';
@@ -77,13 +78,12 @@ class SupplierPriceService {
 
   Stream<List<SupplierItemPrice>> streamBranchPrices(List<String> branchIds) {
     final cleanBranchIds = _normalizeBranchIds(branchIds);
-    Query<Map<String, dynamic>> query = _priceCol;
-    if (cleanBranchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: cleanBranchIds.first);
-    } else if (cleanBranchIds.length <= 10 && cleanBranchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: cleanBranchIds);
-    }
-    return query.limit(3000).snapshots().map((snap) {
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: _priceCol.limit(3000),
+      branchIds: cleanBranchIds,
+      isSuperAdmin: cleanBranchIds.isEmpty,
+      operation: 'Supplier branch prices',
+    ).map((snap) {
       final prices = snap.docs
           .map((doc) => SupplierItemPrice.fromMap(doc.id, doc.data()))
           .where((price) => price.matchesBranches(cleanBranchIds))
@@ -96,14 +96,13 @@ class SupplierPriceService {
   Future<List<SupplierItemPrice>> getBranchPrices(
       List<String> branchIds) async {
     final cleanBranchIds = _normalizeBranchIds(branchIds);
-    Query<Map<String, dynamic>> query = _priceCol;
-    if (cleanBranchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: cleanBranchIds.first);
-    } else if (cleanBranchIds.length <= 10 && cleanBranchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: cleanBranchIds);
-    }
-    final snap = await query.limit(3000).get();
-    return snap.docs
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: _priceCol.limit(3000),
+      branchIds: cleanBranchIds,
+      isSuperAdmin: cleanBranchIds.isEmpty,
+      operation: 'Supplier branch prices',
+    );
+    return docs
         .map((doc) => SupplierItemPrice.fromMap(doc.id, doc.data()))
         .where((price) => price.matchesBranches(cleanBranchIds))
         .toList()

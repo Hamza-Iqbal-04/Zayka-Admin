@@ -4,6 +4,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/branch_query_snapshot_helper.dart';
+
 Stream<T> _shareStream<T>(Stream<T> stream) {
   return stream.isBroadcast ? stream : stream.asBroadcastStream();
 }
@@ -409,22 +411,27 @@ class LeaveManagementService {
     int limit = 100,
   }) {
     final filterBranchIds = _normalizeBranchIds(branchIds);
-    Query query = _db
+    Query<Map<String, dynamic>> query = _db
         .collection(_col)
         .orderBy('requestedAt', descending: true)
         .limit(limit);
 
     if (staffId != null && staffId.isNotEmpty) {
       query = query.where('staffId', isEqualTo: staffId);
-    } else if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: filterBranchIds);
     }
 
     if (statusFilter != null) {
       query = query.where('status', isEqualTo: statusFilter.key);
     }
 
-    return _shareStream(query.snapshots().map((snap) => snap.docs
+    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: staffId != null && staffId.isNotEmpty
+          ? const <String>[]
+          : filterBranchIds,
+      isSuperAdmin: filterBranchIds.isEmpty,
+      operation: 'Leave requests stream',
+    ).map((snap) => snap.docs
         .map((d) => LeaveRequest.fromFirestore(d))
         .where((request) =>
             staffId != null ||

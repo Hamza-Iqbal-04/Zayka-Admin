@@ -197,6 +197,14 @@ class AppErrorDialog {
     if (isFirebaseShutdownNoise(error)) {
       return 'The app is refreshing. Please wait a moment.';
     }
+    if (normalized.contains('indexeddb') ||
+        normalized.contains('indexeddbtransactionerror') ||
+        normalized.contains('allocate target') ||
+        normalized.contains('version change') ||
+        normalized.contains('upgradeneeded') ||
+        normalized.contains('aborterror')) {
+      return 'The browser workspace cache needs a refresh. Reload the app once, then try again.';
+    }
     if (normalized.contains('failed-precondition') ||
         normalized.contains('requires an index') ||
         normalized.contains('create index')) {

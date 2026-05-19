@@ -271,24 +271,52 @@ class PosRegisterService {
     }
 
     final today = _todayString();
-    final docRef = _db.collection('pos_registers').doc();
+    // C4 FIX: Use a deterministic document ID so both devices target the same
+    // document. transaction.get(docRef) provides true snapshot isolation —
+    // the previous approach used _db.get() (non-transactional) which had no
+    // concurrency protection despite being inside a transaction block.
+    final docId = '${branchId}_$today';
+    final docRef = _db.collection('pos_registers').doc(docId);
     final now = TimeUtils.nowQatar();
 
-    // INDUSTRY GRADE: Use a transaction to atomically check + create.
-    // This prevents the race condition where two devices both pass the
-    // "getOpenSession" check and both create a session.
-    await _db.runTransaction<void>((transaction) async {
-      // Read: Check for any existing open session for this branch today
-      final existingQuery = await _db
-          .collection('pos_registers')
-          .where('branchIds', arrayContains: branchId)
-          .where('date', isEqualTo: today)
-          .where('closedAt', isNull: true)
-          .limit(1)
-          .get();
+    // INDUSTRY GRADE: Atomic check-and-create via deterministic document ID.
+    final createdDocId =
+        await _db.runTransaction<String>((transaction) async {
+      // Read: Transactional read of the deterministic document
+      final existingSnap = await transaction.get(docRef);
 
-      if (existingQuery.docs.isNotEmpty) {
-        final existingData = existingQuery.docs.first.data();
+      if (existingSnap.exists) {
+        final existingData = existingSnap.data() ?? {};
+        // If it's already closed, allow re-opening a new session
+        if (existingData['closedAt'] != null) {
+          // Previous session was closed — create a fresh one with a new ID
+          // to preserve the closed session's history.
+          final freshRef = _db.collection('pos_registers').doc();
+          transaction.set(freshRef, {
+            'branchIds': [branchId],
+            'openedBy': openedBy,
+            'openingBalance': openingBalance,
+            'openedAt': FieldValue.serverTimestamp(),
+            'closedAt': null,
+            'closingBalance': null,
+            'expectedBalance': null,
+            'expectedCashBalance': null,
+            'closedBy': null,
+            'notes': notes ?? '',
+            'date': today,
+            'totalOrders': 0,
+            'totalCancelled': 0,
+            'totalCashSales': 0.0,
+            'totalCardSales': 0.0,
+            'totalOnlineSales': 0.0,
+            'totalRefunds': 0.0,
+            'sessionDurationMinutes': 0,
+            'isForceClosed': false,
+            'overriddenBy': null,
+            'activeOrdersAtClose': 0,
+          });
+          return freshRef.id;
+        }
         final existingOpenedBy = existingData['openedBy'] ?? 'another cashier';
         throw Exception(
             'A register is already open for today (opened by $existingOpenedBy). '
@@ -320,10 +348,11 @@ class PosRegisterService {
         'overriddenBy': null,
         'activeOrdersAtClose': 0,
       });
+      return docRef.id;
     });
 
     return PosRegisterSession(
-      id: docRef.id,
+      id: createdDocId,
       branchIds: [branchId],
       openedBy: openedBy,
       openingBalance: openingBalance,

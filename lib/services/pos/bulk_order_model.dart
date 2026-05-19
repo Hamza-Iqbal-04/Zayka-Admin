@@ -287,6 +287,14 @@ class BulkOrder {
   bool get isConfirmed => status == BulkOrderStatus.confirmed;
   bool get isFulfilled => status == BulkOrderStatus.fulfilled;
   bool get isCancelled => status == BulkOrderStatus.cancelled;
+  bool get needsManagerReview {
+    if (!isConfirmed) return false;
+    final now = TimeUtils.nowQatar();
+    final today = DateTime(now.year, now.month, now.day);
+    final eventDay = DateTime(eventDate.year, eventDate.month, eventDate.day);
+    return eventDay.isBefore(today);
+  }
+
   bool get hasIngredientReservations => ingredientReservations.isNotEmpty;
   bool get hasProcurementSchedule => procurementSchedule.isNotEmpty;
   bool get hasOverdueProcurement => procurementSchedule.any((p) => p.isOverdue);
@@ -304,8 +312,8 @@ class BulkOrder {
   double get paidAmount {
     final historyTotal = paymentHistory.fold<double>(
       0,
-      (sum, payment) =>
-          sum +
+      (runningTotal, payment) =>
+          runningTotal +
           _safeDouble(
             payment['appliedAmount'] ?? payment['amount'] ?? payment['total'],
           ),

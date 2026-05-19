@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/purchase_order.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import '../../utils/web_download_stub.dart'
     if (dart.library.js_interop) '../../utils/web_download_web.dart';
 
@@ -64,17 +65,17 @@ class CsvExportService {
 
   static Future<void> exportWasteHistory(BuildContext context,
       List<String> branchIds, DateTimeRange dateRange) async {
-    final snapshot = await FirebaseFirestore.instance
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: FirebaseFirestore.instance
         .collectionGroup('waste_entries')
-        .where('branchIds',
-            arrayContainsAny:
-                branchIds.isEmpty ? ['dummy'] : branchIds.take(10).toList())
         .where('wasteDate',
             isGreaterThanOrEqualTo: Timestamp.fromDate(dateRange.start))
         .where('wasteDate',
             isLessThanOrEqualTo: Timestamp.fromDate(dateRange.end))
-        .orderBy('wasteDate', descending: true)
-        .get();
+        .orderBy('wasteDate', descending: true),
+      branchIds: branchIds,
+      operation: 'CSV waste history export',
+    );
 
     final List<List<dynamic>> rows = [
       [
@@ -90,7 +91,7 @@ class CsvExportService {
       ]
     ];
 
-    for (var doc in snapshot.docs) {
+    for (var doc in docs) {
       final data = doc.data();
       final date = (data['wasteDate'] as Timestamp?)?.toDate();
       rows.add([
@@ -113,17 +114,17 @@ class CsvExportService {
 
   static Future<void> exportPurchaseOrders(BuildContext context,
       List<String> branchIds, DateTimeRange dateRange) async {
-    final snapshot = await FirebaseFirestore.instance
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: FirebaseFirestore.instance
         .collection('purchase_orders')
-        .where('branchIds',
-            arrayContainsAny:
-                branchIds.isEmpty ? ['dummy'] : branchIds.take(10).toList())
         .where('orderDate',
             isGreaterThanOrEqualTo: Timestamp.fromDate(dateRange.start))
         .where('orderDate',
             isLessThanOrEqualTo: Timestamp.fromDate(dateRange.end))
-        .orderBy('orderDate', descending: true)
-        .get();
+        .orderBy('orderDate', descending: true),
+      branchIds: branchIds,
+      operation: 'CSV purchase order export',
+    );
 
     final List<List<dynamic>> rows = [
       [
@@ -137,7 +138,7 @@ class CsvExportService {
       ]
     ];
 
-    for (var doc in snapshot.docs) {
+    for (var doc in docs) {
       final data = doc.data();
       final orderDate = (data['orderDate'] as Timestamp?)?.toDate();
       final expDelDate = (data['expectedDeliveryDate'] as Timestamp?)?.toDate();
@@ -250,17 +251,17 @@ class CsvExportService {
 
   static Future<void> exportStockMovements(BuildContext context,
       List<String> branchIds, DateTimeRange dateRange) async {
-    final snapshot = await FirebaseFirestore.instance
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: FirebaseFirestore.instance
         .collectionGroup('stock_movements')
-        .where('branchIds',
-            arrayContainsAny:
-                branchIds.isEmpty ? ['dummy'] : branchIds.take(10).toList())
         .where('createdAt',
             isGreaterThanOrEqualTo: Timestamp.fromDate(dateRange.start))
         .where('createdAt',
             isLessThanOrEqualTo: Timestamp.fromDate(dateRange.end))
-        .orderBy('createdAt', descending: true)
-        .get();
+        .orderBy('createdAt', descending: true),
+      branchIds: branchIds,
+      operation: 'CSV stock movement export',
+    );
 
     final List<List<dynamic>> rows = [
       [
@@ -275,7 +276,7 @@ class CsvExportService {
       ]
     ];
 
-    for (var doc in snapshot.docs) {
+    for (var doc in docs) {
       final data = doc.data();
       final date = (data['createdAt'] as Timestamp?)?.toDate();
 

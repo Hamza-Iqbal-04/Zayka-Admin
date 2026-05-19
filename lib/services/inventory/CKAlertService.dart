@@ -49,7 +49,11 @@ class CKAlertService extends ChangeNotifier {
           .where('sourceBranchId', isEqualTo: branchId)
           .where('status', isEqualTo: AppConstants.transferStatusPending)
           .snapshots()
-          .listen((snap) => _handleSnapshot(snap, CKAlertType.inboundRequest));
+          .listen(
+            (snap) => _handleSnapshot(snap, CKAlertType.inboundRequest),
+            onError: (error) =>
+                debugPrint('CK inbound alert listener error: $error'),
+          );
 
       // Alert 2: A transfer is incoming to this branch (this branch is dest).
       // The receiving branch staff needs to know it's coming.
@@ -58,7 +62,11 @@ class CKAlertService extends ChangeNotifier {
           .where('destinationBranchId', isEqualTo: branchId)
           .where('status', isEqualTo: AppConstants.transferStatusInTransit)
           .snapshots()
-          .listen((snap) => _handleSnapshot(snap, CKAlertType.inTransit));
+          .listen(
+            (snap) => _handleSnapshot(snap, CKAlertType.inTransit),
+            onError: (error) =>
+                debugPrint('CK in-transit alert listener error: $error'),
+          );
 
       _subscriptions.addAll([sub1, sub2]);
     }
@@ -82,17 +90,14 @@ class CKAlertService extends ChangeNotifier {
       _seenIds.add(id);
 
       final data = doc.data();
-      final items = List<Map<String, dynamic>>.from(
-        (data['items'] as List? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map)),
-      );
+      final items = _safeItems(data['items']);
 
       // Build a summary string: "3x Pizza, 2x Burger"
       final summary = items.take(3).map((item) {
         final qty = (item['quantity'] as num?)?.toInt() ?? 0;
-        final itemType = (item['itemType'] ??
-                AppConstants.transferItemTypeIngredient)
-            .toString();
+        final itemType =
+            (item['itemType'] ?? AppConstants.transferItemTypeIngredient)
+                .toString();
         final name = itemType == AppConstants.transferItemTypeDish
             ? (item['itemName'] ?? 'Dish').toString()
             : (item['ingredientName'] ?? 'Item').toString();
@@ -115,7 +120,8 @@ class CKAlertService extends ChangeNotifier {
         destinationBranchName: data['destinationBranchName'] ?? '',
         itemSummary: '$summary$extraCount',
         itemCount: items.length,
-        createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+        createdAt:
+            (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       );
 
       _activeAlerts.add(alert);
@@ -128,6 +134,19 @@ class CKAlertService extends ChangeNotifier {
       changed = true;
     }
     if (changed) notifyListeners();
+  }
+
+  List<Map<String, dynamic>> _safeItems(dynamic rawItems) {
+    if (rawItems is! List) return const [];
+    final items = <Map<String, dynamic>>[];
+    for (final raw in rawItems) {
+      if (raw is Map<String, dynamic>) {
+        items.add(raw);
+      } else if (raw is Map) {
+        items.add(Map<String, dynamic>.from(raw));
+      }
+    }
+    return items;
   }
 
   // ── Public Actions ────────────────────────────────────────────────────────

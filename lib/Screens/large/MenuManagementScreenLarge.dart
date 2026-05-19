@@ -8,6 +8,9 @@ import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../Widgets/AppCachedImage.dart';
 import 'DishEditScreenLarge.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/core/feature_access_matrix.dart';
 
 class MenuManagementScreenLarge extends StatefulWidget {
   const MenuManagementScreenLarge({super.key});
@@ -33,6 +36,17 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final showAiTrending = context.select<AppFeatureService, bool>(
+      (features) => FeatureAccessMatrix.requirementForRouteKey('ai_trending')
+          .allowsOperational(features),
+    );
+    if (_showTrending && !showAiTrending) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showTrending) {
+          setState(() => _showTrending = false);
+        }
+      });
+    }
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Row(
@@ -74,7 +88,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               children: [
                 _buildMenuItemsHeader(),
                 Expanded(
-                  child: _showTrending
+                  child: _showTrending && showAiTrending
                       ? const TrendingSuggestionsPanel()
                       : _selectedCategoryId == null
                           ? Center(
@@ -182,25 +196,32 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               onChanged: (val) => setState(() => _searchQuery = val),
             ),
           ),
-          const SizedBox(width: 16),
-          ElevatedButton.icon(
-            icon: Icon(Icons.trending_up,
-                color: _showTrending ? Colors.white : primary),
-            label: Text(_showTrending ? 'Hide Trends' : 'AI Trends'),
-            onPressed: () => setState(() => _showTrending = !_showTrending),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _showTrending
-                  ? primary
-                  : primary.withOpacity(
-                      theme.brightness == Brightness.dark ? 0.16 : 0.08),
-              foregroundColor: _showTrending ? Colors.white : primary,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: primary.withOpacity(0.24))),
+          if (context.select<AppFeatureService, bool>(
+            (features) => FeatureAccessMatrix.requirementForRouteKey(
+              'ai_trending',
+            ).allowsOperational(features),
+          )) ...[
+            const SizedBox(width: 16),
+            ElevatedButton.icon(
+              icon: Icon(Icons.trending_up,
+                  color: _showTrending ? Colors.white : primary),
+              label: Text(_showTrending ? 'Hide Trends' : 'AI Trends'),
+              onPressed: () => setState(() => _showTrending = !_showTrending),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _showTrending
+                    ? primary
+                    : primary.withOpacity(
+                        theme.brightness == Brightness.dark ? 0.16 : 0.08),
+                foregroundColor: _showTrending ? Colors.white : primary,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: primary.withOpacity(0.24))),
+              ),
             ),
-          ),
+          ],
           const SizedBox(width: 16),
           if (_selectedCategoryId != null && !_showTrending)
             ElevatedButton.icon(
@@ -241,19 +262,17 @@ class _CategoriesList extends StatelessWidget {
     final branchFilter = context.watch<BranchFilterService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
-    Query query = FirebaseFirestore.instance.collection('menu_categories');
+    final query = FirebaseFirestore.instance
+        .collection('menu_categories')
+        .orderBy('sortOrder');
 
-    if (filterBranchIds.isNotEmpty) {
-      if (filterBranchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-    }
-    query = query.orderBy('sortOrder');
-
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+        operation: 'Large menu categories',
+      ),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(child: Text('Error: ${snapshot.error}'));
@@ -408,17 +427,9 @@ class _MenuItemsGrid extends StatelessWidget {
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    Query query = FirebaseFirestore.instance
+    final query = FirebaseFirestore.instance
         .collection('menu_items')
         .where('categoryId', isEqualTo: categoryId);
-
-    if (filterBranchIds.isNotEmpty) {
-      if (filterBranchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-    }
 
     // Note: Firestore doesn't support multiple array-contains or complex ordering with inequality easily.
     // The original code sorted by sortOrder locally or in query if possible.
@@ -426,8 +437,13 @@ class _MenuItemsGrid extends StatelessWidget {
     // I'll stick to client-side sorting for simplicity if data set is small-ish,
     // OR just use default order. The original code used snapshots and then sort in memory.
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterBranchIds,
+        isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+        operation: 'Large menu items',
+      ),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(child: Text('Error: ${snapshot.error}'));

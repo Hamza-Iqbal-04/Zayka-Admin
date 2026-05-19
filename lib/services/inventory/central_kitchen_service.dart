@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import 'package:rxdart/rxdart.dart';
 import '../../constants.dart';
@@ -22,6 +23,7 @@ import 'offline_inventory_queue.dart';
 /// ═══════════════════════════════════════════════════════════════════════════
 class CentralKitchenService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFunctions _functions = FirebaseFunctions.instance;
   final Map<String, Stream<List<Map<String, dynamic>>>> _transferStreamCache =
       {};
 
@@ -149,6 +151,20 @@ class CentralKitchenService {
     }).toList();
   }
 
+  Future<Map<String, dynamic>> _callTransferFunction(
+    String name,
+    Map<String, dynamic> payload,
+  ) async {
+    final callable = _functions.httpsCallable(name);
+    final response = await callable.call(payload);
+    final data = response.data;
+    if (data is Map<String, dynamic>) return data;
+    if (data is Map) return Map<String, dynamic>.from(data);
+    return <String, dynamic>{};
+  }
+
+  Future<bool> _useServerTransferCallables() async => true;
+
   Stream<List<Map<String, dynamic>>> _watchTransferQueries(
     List<Query<Map<String, dynamic>>> queries, {
     List<String> branchIds = const [],
@@ -258,6 +274,40 @@ class CentralKitchenService {
     required String createdBy,
     String? notes,
   }) async {
+    if (await _useServerTransferCallables()) {
+      if (!await ConnectionUtils.hasInternetConnection()) {
+        return OfflineInventoryQueue.queueOperation(
+          type: 'central_kitchen.create_transfer',
+          branchIds: [sourceBranchId, destinationBranchId],
+          createdBy: createdBy,
+          description: 'Create stock transfer',
+          idempotencyKey:
+              'ck_transfer_${sourceBranchId}_${destinationBranchId}_${DateTime.now().millisecondsSinceEpoch}',
+          payload: {
+            'sourceBranchId': sourceBranchId,
+            'sourceBranchName': sourceBranchName,
+            'destinationBranchId': destinationBranchId,
+            'destinationBranchName': destinationBranchName,
+            'transferType': transferType,
+            'items': items,
+            'createdBy': createdBy,
+            'notes': notes,
+          },
+        );
+      }
+      final result = await _callTransferFunction('ckCreateTransfer', {
+        'sourceBranchId': sourceBranchId,
+        'sourceBranchName': sourceBranchName,
+        'destinationBranchId': destinationBranchId,
+        'destinationBranchName': destinationBranchName,
+        'transferType': transferType,
+        'items': items,
+        'createdBy': createdBy,
+        'notes': notes,
+      });
+      return (result['transferNumber'] ?? result['transferId'] ?? '')
+          .toString();
+    }
     if (items.isEmpty) {
       throw Exception('Transfer must contain at least one item');
     }
@@ -487,6 +537,26 @@ class CentralKitchenService {
     required String transferId,
     required String approvedBy,
   }) async {
+    if (await _useServerTransferCallables()) {
+      if (!await ConnectionUtils.hasInternetConnection()) {
+        await OfflineInventoryQueue.queueOperation(
+          type: 'central_kitchen.approve_dispatch',
+          createdBy: approvedBy,
+          description: 'Approve transfer $transferId',
+          idempotencyKey: 'ck_approve_$transferId',
+          payload: {
+            'transferId': transferId,
+            'approvedBy': approvedBy,
+          },
+        );
+        return;
+      }
+      await _callTransferFunction('ckApproveDispatchTransfer', {
+        'transferId': transferId,
+        'approvedBy': approvedBy,
+      });
+      return;
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.approve_dispatch',
@@ -782,6 +852,28 @@ class CentralKitchenService {
     required String receivedBy,
     String? notes,
   }) async {
+    if (await _useServerTransferCallables()) {
+      if (!await ConnectionUtils.hasInternetConnection()) {
+        await OfflineInventoryQueue.queueOperation(
+          type: 'central_kitchen.receive',
+          createdBy: receivedBy,
+          description: 'Receive transfer $transferId',
+          idempotencyKey: 'ck_receive_$transferId',
+          payload: {
+            'transferId': transferId,
+            'receivedBy': receivedBy,
+            'notes': notes,
+          },
+        );
+        return;
+      }
+      await _callTransferFunction('ckReceiveTransfer', {
+        'transferId': transferId,
+        'receivedBy': receivedBy,
+        'notes': notes,
+      });
+      return;
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.receive',
@@ -974,6 +1066,28 @@ class CentralKitchenService {
     required String cancelledBy,
     String? reason,
   }) async {
+    if (await _useServerTransferCallables()) {
+      if (!await ConnectionUtils.hasInternetConnection()) {
+        await OfflineInventoryQueue.queueOperation(
+          type: 'central_kitchen.cancel',
+          createdBy: cancelledBy,
+          description: 'Cancel transfer $transferId',
+          idempotencyKey: 'ck_cancel_$transferId',
+          payload: {
+            'transferId': transferId,
+            'cancelledBy': cancelledBy,
+            'reason': reason,
+          },
+        );
+        return;
+      }
+      await _callTransferFunction('ckCancelTransfer', {
+        'transferId': transferId,
+        'cancelledBy': cancelledBy,
+        'reason': reason,
+      });
+      return;
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'central_kitchen.cancel',

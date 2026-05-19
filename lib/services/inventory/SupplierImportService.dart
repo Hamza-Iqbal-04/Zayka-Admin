@@ -6,6 +6,7 @@ import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 
 import '../../constants.dart';
+import '../core/branch_query_snapshot_helper.dart';
 
 class SupplierImportResult {
   final int createdCount;
@@ -222,16 +223,13 @@ class SupplierImportService {
   Future<List<_ExistingSupplier>> _fetchExistingSuppliers(
     List<String> branchIds,
   ) async {
-    Query<Map<String, dynamic>> query = _suppliersCol;
-    if (branchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      query = query.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final snapshot = await query.get();
-    return snapshot.docs
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: _suppliersCol,
+      branchIds: branchIds,
+      isSuperAdmin: branchIds.isEmpty,
+      operation: 'Supplier import existing suppliers',
+    );
+    return docs
         .map((doc) => _ExistingSupplier(id: doc.id, data: doc.data()))
         .toList();
   }

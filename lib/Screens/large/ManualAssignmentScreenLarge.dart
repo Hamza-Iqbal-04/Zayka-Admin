@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -17,6 +16,7 @@ import '../../main.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -39,7 +39,9 @@ class _ManualAssignmentScreenLargeState
     extends State<ManualAssignmentScreenLarge> {
   String? _selectedOrderId;
   bool _selectionDismissed = false;
-  _DatePreset _datePreset = _DatePreset.today;
+  // Manual-assignment orders are operational until resolved. Default to All
+  // Time so abandoned orders from a previous business day never disappear.
+  _DatePreset _datePreset = _DatePreset.allTime;
   late DateTimeRange _customDateRange;
 
   @override
@@ -79,66 +81,16 @@ class _ManualAssignmentScreenLargeState
         .toSet()
         .toList(growable: false)
       ..sort();
-    final queries = <Query<Map<String, dynamic>>>[];
-    for (var i = 0; i < cleanBranchIds.length; i += 10) {
-      final end =
-          i + 10 > cleanBranchIds.length ? cleanBranchIds.length : i + 10;
-      final chunk = cleanBranchIds.sublist(i, end);
-      queries.add(
-        (chunk.length == 1
-                ? baseQuery.where('branchIds', arrayContains: chunk.first)
-                : baseQuery.where('branchIds', arrayContainsAny: chunk))
-            .limit(500),
-      );
-    }
-
-    if (queries.length == 1) {
-      return queries.first.snapshots().map((snapshot) => snapshot.docs);
-    }
-
-    final controller =
-        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
-    final latest = <int, QuerySnapshot<Map<String, dynamic>>>{};
-    final subscriptions =
-        <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
-
-    void emit() {
-      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      for (final snapshot in latest.values) {
-        for (final doc in snapshot.docs) {
-          byId[doc.id] = doc;
-        }
-      }
-      final docs = byId.values.toList(growable: false)
-        ..sort((a, b) {
-          final aTs = _timestampMillis(a.data()['timestamp']);
-          final bTs = _timestampMillis(b.data()['timestamp']);
-          return bTs.compareTo(aTs);
-        });
-      if (!controller.isClosed) controller.add(docs);
-    }
-
-    for (var i = 0; i < queries.length; i++) {
-      subscriptions.add(
-        queries[i].snapshots().listen(
-          (snapshot) {
-            latest[i] = snapshot;
-            emit();
-          },
-          onError: (error, stackTrace) {
-            if (!controller.isClosed) controller.addError(error, stackTrace);
-          },
-        ),
-      );
-    }
-
-    controller.onCancel = () async {
-      for (final subscription in subscriptions) {
-        await subscription.cancel();
-      }
-    };
-
-    return controller.stream;
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: baseQuery.limit(500),
+      branchIds: cleanBranchIds,
+      operation: 'Manual assignment large orders',
+      sort: (a, b) {
+        final aTs = _timestampMillis(a.data()['timestamp']);
+        final bTs = _timestampMillis(b.data()['timestamp']);
+        return bTs.compareTo(aTs);
+      },
+    ).map((snapshot) => snapshot.docs);
   }
 
   int _timestampMillis(dynamic value) {
@@ -759,10 +711,14 @@ class _ManualAssignmentScreenLargeState
       return branchFilter.getBranchName(selectedBranchId);
     }
     if (userScope.isSuperAdmin) return 'All Branches';
-    if (userScope.branchIds.length == 1) {
-      return branchFilter.getBranchName(userScope.branchIds.first);
+    final scopedBranchIds = userScope.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    if (scopedBranchIds.length == 1) {
+      return branchFilter.getBranchName(scopedBranchIds.first);
     }
-    return '${userScope.branchIds.length} Branches';
+    return '${scopedBranchIds.length} Branches';
   }
 
   String _calculateAvgWait(
@@ -1224,8 +1180,11 @@ class _OrderTile extends StatelessWidget {
   }
 
   String _branchLabel(Map<String, dynamic> data) {
-    final branchIds =
-        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    final branchIds = (data['branchIds'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((id) => id.isNotEmpty)
+            .toList() ??
+        [];
     if (branchIds.isEmpty) return 'No Branch';
     final first = branchFilter.getBranchName(branchIds.first);
     if (branchIds.length == 1) return first;
@@ -1585,18 +1544,28 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
   }
 
   String _resolveTargetBranchId(Map<String, dynamic> data) {
-    final branchIds =
-        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    final branchIds = (data['branchIds'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((id) => id.isNotEmpty)
+            .toList() ??
+        [];
     if (branchIds.isNotEmpty) return branchIds.first;
-    if (widget.userScope.branchIds.isNotEmpty) {
-      return widget.userScope.branchIds.first;
+    final scopedBranchIds = widget.userScope.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    if (scopedBranchIds.isNotEmpty) {
+      return scopedBranchIds.first;
     }
     return '';
   }
 
   String _resolveBranchLabel(Map<String, dynamic> data) {
-    final branchIds =
-        (data['branchIds'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    final branchIds = (data['branchIds'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((id) => id.isNotEmpty)
+            .toList() ??
+        [];
     if (branchIds.isEmpty) return 'Unassigned Branch';
     final firstName = widget.branchFilter.getBranchName(branchIds.first);
     if (branchIds.length == 1) return firstName;

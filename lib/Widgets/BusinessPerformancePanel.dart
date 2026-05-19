@@ -17,6 +17,9 @@ class BusinessPerformancePanel extends StatelessWidget {
   final List<QueryDocumentSnapshot<Map<String, dynamic>>>? ordersOverride;
   final bool isOrdersLoading;
   final Object? ordersError;
+  final bool showSalesStats;
+  final bool showInventoryAlerts;
+  final bool showMarginStats;
 
   const BusinessPerformancePanel({
     super.key,
@@ -28,6 +31,9 @@ class BusinessPerformancePanel extends StatelessWidget {
     this.ordersOverride,
     this.isOrdersLoading = false,
     this.ordersError,
+    this.showSalesStats = true,
+    this.showInventoryAlerts = true,
+    this.showMarginStats = true,
   });
 
   @override
@@ -271,7 +277,7 @@ class BusinessPerformancePanel extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
               ],
-              if (isMobile)
+              if (showSalesStats && isMobile)
                 Wrap(
                   spacing: 12,
                   runSpacing: 12,
@@ -294,7 +300,7 @@ class BusinessPerformancePanel extends StatelessWidget {
                           child: c))
                       .toList(),
                 )
-              else
+              else if (showSalesStats)
                 Row(
                   children: [
                     Expanded(
@@ -319,13 +325,15 @@ class BusinessPerformancePanel extends StatelessWidget {
                             Colors.orange)),
                   ],
                 ),
-              const SizedBox(height: 20),
-              // ✅ FIX: Pass today's orders for accurate COGS-based margin
-              _buildInventoryAndMarginPanel(
-                error == null && !isLoading
-                    ? orders
-                    : const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
-              ),
+              if (showInventoryAlerts || showMarginStats) ...[
+                if (showSalesStats) const SizedBox(height: 20),
+                // ✅ FIX: Pass today's orders for accurate COGS-based margin
+                _buildInventoryAndMarginPanel(
+                  error == null && !isLoading
+                      ? orders
+                      : const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+                ),
+              ],
             ],
           ),
         ),
@@ -383,10 +391,17 @@ class BusinessPerformancePanel extends StatelessWidget {
   /// ✅ FIXED: Pass today's orders to compute real-time COGS + gross margin.
   Widget _buildInventoryAndMarginPanel(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> orders) {
+    if (!showInventoryAlerts && !showMarginStats) {
+      return const SizedBox.shrink();
+    }
     return FutureBuilder<List<dynamic>>(
       future: Future.wait([
-        _fetchOutAndLowStock(),
-        _fetchTodayMargin(orders),
+        showInventoryAlerts
+            ? _fetchOutAndLowStock()
+            : Future<Map<String, int>>.value(const {'out': 0, 'low': 0}),
+        showMarginStats
+            ? _fetchTodayMargin(orders)
+            : Future<_MarginData>.value(_MarginData.empty()),
       ]),
       builder: (context, snapshot) {
         final accent = primaryColor ?? context.appColors.primary;
@@ -418,8 +433,9 @@ class BusinessPerformancePanel extends StatelessWidget {
             ],
             Row(
               children: [
-                Expanded(
-                  child: Container(
+                if (showInventoryAlerts)
+                  Expanded(
+                    child: Container(
                     padding: EdgeInsets.all(isMobile ? 12 : 16),
                     decoration: BoxDecoration(
                       color: accent.withValues(alpha: 0.05),
@@ -452,11 +468,13 @@ class BusinessPerformancePanel extends StatelessWidget {
                         ),
                       ],
                     ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Container(
+                if (showInventoryAlerts && showMarginStats)
+                  const SizedBox(width: 16),
+                if (showMarginStats)
+                  Expanded(
+                    child: Container(
                     padding: EdgeInsets.all(isMobile ? 12 : 16),
                     decoration: BoxDecoration(
                       color: Colors.green.withOpacity(0.05),
@@ -492,11 +510,11 @@ class BusinessPerformancePanel extends StatelessWidget {
                         ),
                       ],
                     ),
+                    ),
                   ),
-                ),
               ],
             ),
-            if (marginData.hasData) ...[
+            if (showMarginStats && marginData.hasData) ...[
               const SizedBox(height: 12),
               Container(
                 padding: EdgeInsets.all(isMobile ? 10 : 14),

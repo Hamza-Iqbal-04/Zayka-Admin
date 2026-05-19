@@ -11,16 +11,25 @@ import 'reservation_model.dart';
 
 class ReservationService {
   static const String _reservationsSubcollection = 'reservations';
+  static const String _reservationLocksSubcollection = 'reservationLocks';
   static const String _branchCollection = 'Branch';
   static const Duration holdBeforeReservation = Duration(minutes: 30);
   static const Duration holdAfterReservation = Duration(minutes: 15);
   static const int defaultDurationMinutes = 90;
+  static const int maxDurationMinutes = 720;
+  static const int lockSlotMinutes = 15;
 
   FirebaseFirestore get _db => FirebaseFirestore.instance;
 
   CollectionReference<Map<String, dynamic>> _reservations(String branchId) =>
       _db.collection(_branchCollection).doc(branchId).collection(
             _reservationsSubcollection,
+          );
+
+  CollectionReference<Map<String, dynamic>> _reservationLocks(
+          String branchId) =>
+      _db.collection(_branchCollection).doc(branchId).collection(
+            _reservationLocksSubcollection,
           );
 
   Stream<List<TableReservation>> streamTodayReservations(String branchId) {
@@ -135,12 +144,22 @@ class ReservationService {
 
     final reservationRef = _reservations(branchId).doc();
     final branchRef = _db.collection(_branchCollection).doc(branchId);
+    final lockRefs = _reservationLockRefs(
+      branchId: branchId,
+      tableId: tableId,
+      dateTime: normalizedDate,
+      durationMinutes: normalizedDuration,
+    );
     final now = TimeUtils.nowQatar();
 
     await _db.runTransaction((txn) async {
       final branchSnap = await txn.get(branchRef);
       if (!branchSnap.exists) {
         throw StateError('Selected branch no longer exists.');
+      }
+      final lockSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final lockRef in lockRefs) {
+        lockSnaps.add(await txn.get(lockRef));
       }
       final branchData = branchSnap.data() ?? {};
       final tableRoot = _tablesRootKey(branchData);
@@ -155,8 +174,29 @@ class ReservationService {
       if (shouldHold) {
         _validateTableCanBeHeld(table);
       }
+      _assertReservationLocksAvailable(
+        lockSnaps,
+        requestingReservationId: reservationRef.id,
+      );
 
       txn.set(reservationRef, reservation.toMap(branchId: branchId));
+      for (final lockRef in lockRefs) {
+        txn.set(
+            lockRef,
+            {
+              'branchIds': [branchId],
+              'tableId': tableId,
+              'reservationId': reservationRef.id,
+              'customerName': reservation.customerName,
+              'startAtMs': reservation.startAtMs,
+              'endAtMs': reservation.endAtMs,
+              'status': 'active',
+              'createdBy': reservation.createdBy,
+              'createdAt': FieldValue.serverTimestamp(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true));
+      }
       if (shouldHold) {
         txn.update(branchRef, {
           '$tableRoot.$tableId.status': 'reserved',
@@ -381,13 +421,32 @@ class ReservationService {
       if (table == null) {
         throw StateError('Selected table no longer exists.');
       }
+      final lockRefs = _reservationLockRefs(
+        branchId: branchId,
+        tableId: tableId,
+        dateTime: reservation.dateTime,
+        durationMinutes: reservation.durationMinutes,
+      );
+      final lockSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final lockRef in lockRefs) {
+        lockSnaps.add(await txn.get(lockRef));
+      }
 
       final status = (table['status'] ?? '').toString().toLowerCase();
       final tableReservationId = table['reservationId']?.toString();
-      if (targetStatus == ReservationStatus.seated &&
-          status == 'occupied' &&
-          tableReservationId != reservationId) {
-        throw StateError('This table is already occupied.');
+      if (targetStatus == ReservationStatus.seated) {
+        if (status == 'occupied' || status == 'dirty') {
+          throw StateError(status == 'dirty'
+              ? 'This table needs cleaning before seating this reservation.'
+              : 'This table is already occupied.');
+        }
+        if (status == 'reserved' &&
+            tableReservationId != null &&
+            tableReservationId.isNotEmpty &&
+            tableReservationId != reservationId) {
+          throw StateError(
+              'This table is already held for another reservation.');
+        }
       }
 
       txn.update(resRef, {
@@ -405,16 +464,55 @@ class ReservationService {
         ]),
       });
 
-      if (tableReservationId == reservationId ||
-          (status == 'reserved' && tableReservationId == null)) {
-        final updates = <String, Object?>{
+      final releaseLockUpdates = <DocumentReference<Map<String, dynamic>>>[];
+      for (int i = 0; i < lockRefs.length; i++) {
+        final lockSnap = lockSnaps[i];
+        if (!lockSnap.exists) continue;
+        final lockData = lockSnap.data() ?? {};
+        if (lockData['reservationId']?.toString() == reservationId &&
+            lockData['status']?.toString() == 'active') {
+          releaseLockUpdates.add(lockRefs[i]);
+        }
+      }
+
+      final updates = <String, Object?>{};
+      if (targetStatus == ReservationStatus.seated) {
+        updates.addAll({
+          '$tableRoot.$tableId.status': 'occupied',
+          '$tableRoot.$tableId.occupiedAt': FieldValue.serverTimestamp(),
+          '$tableRoot.$tableId.occupiedSource': 'reservation',
+          '$tableRoot.$tableId.occupiedReservationId': reservationId,
+          '$tableRoot.$tableId.occupiedBy': actor,
+          '$tableRoot.$tableId.guestCount': reservation.partySize,
           '$tableRoot.$tableId.reservationId': FieldValue.delete(),
           '$tableRoot.$tableId.reservationCustomer': FieldValue.delete(),
           '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
-        };
+        });
+      } else if (tableReservationId == reservationId ||
+          (status == 'reserved' && tableReservationId == null)) {
+        updates.addAll({
+          '$tableRoot.$tableId.reservationId': FieldValue.delete(),
+          '$tableRoot.$tableId.reservationCustomer': FieldValue.delete(),
+          '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
+        });
         if (status == 'reserved') {
           updates['$tableRoot.$tableId.status'] = 'available';
         }
+      }
+
+      for (final lockRef in releaseLockUpdates) {
+        txn.set(
+            lockRef,
+            {
+              'status': 'released',
+              'releasedAt': FieldValue.serverTimestamp(),
+              'releasedBy': actor,
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true));
+      }
+
+      if (updates.isNotEmpty) {
         txn.update(branchRef, updates);
       }
     });
@@ -454,7 +552,7 @@ class ReservationService {
   }) async {
     final requestedEnd = dateTime.add(Duration(minutes: durationMinutes));
     final fetchStart =
-        dateTime.subtract(const Duration(minutes: defaultDurationMinutes));
+        dateTime.subtract(const Duration(minutes: maxDurationMinutes));
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs = const [];
     try {
       final snap = await _reservations(branchId)
@@ -566,5 +664,67 @@ class ReservationService {
     final trimmed = value?.trim();
     if (trimmed == null || trimmed.isEmpty) return null;
     return trimmed;
+  }
+
+  List<DocumentReference<Map<String, dynamic>>> _reservationLockRefs({
+    required String branchId,
+    required String tableId,
+    required DateTime dateTime,
+    required int durationMinutes,
+  }) {
+    return _reservationSlotStarts(dateTime, durationMinutes)
+        .map((slotStart) => _reservationLocks(branchId).doc(
+              _reservationLockId(tableId: tableId, slotStart: slotStart),
+            ))
+        .toList(growable: false);
+  }
+
+  List<DateTime> _reservationSlotStarts(
+      DateTime dateTime, int durationMinutes) {
+    final normalizedDuration =
+        durationMinutes.clamp(15, maxDurationMinutes).toInt();
+    final start = DateTime(
+      dateTime.year,
+      dateTime.month,
+      dateTime.day,
+      dateTime.hour,
+      (dateTime.minute ~/ lockSlotMinutes) * lockSlotMinutes,
+    );
+    final end = dateTime.add(Duration(minutes: normalizedDuration));
+    final slots = <DateTime>[];
+    var cursor = start;
+    while (cursor.isBefore(end)) {
+      slots.add(cursor);
+      cursor = cursor.add(const Duration(minutes: lockSlotMinutes));
+    }
+    return slots;
+  }
+
+  String _reservationLockId({
+    required String tableId,
+    required DateTime slotStart,
+  }) {
+    final encodedTable = Uri.encodeComponent(tableId.trim());
+    return '${encodedTable}_${slotStart.millisecondsSinceEpoch}';
+  }
+
+  void _assertReservationLocksAvailable(
+    Iterable<DocumentSnapshot<Map<String, dynamic>>> lockSnaps, {
+    required String requestingReservationId,
+  }) {
+    for (final snap in lockSnaps) {
+      if (!snap.exists) continue;
+      final data = snap.data() ?? {};
+      final status = data['status']?.toString();
+      final reservationId = data['reservationId']?.toString();
+      if (status == 'active' &&
+          reservationId != null &&
+          reservationId.isNotEmpty &&
+          reservationId != requestingReservationId) {
+        throw StateError(
+          'This table already has an active reservation during that time.',
+        );
+      }
+    }
   }
 }

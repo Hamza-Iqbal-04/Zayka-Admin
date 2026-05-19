@@ -80,21 +80,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return DashboardScreenLarge(onTabChange: widget.onTabChange);
     }
 
-    final userScope = context.watch<UserScopeService>();
-    final branchFilter = context.watch<BranchFilterService>();
-    final featureService = context.watch<AppFeatureService>();
-
-    final themeService = context.watch<DashboardThemeService>();
-    final isDark = themeService.isDarkMode;
+    final showAiInsights = context.select<AppFeatureService, bool>(
+      (featureService) => FeatureAccessRequirement(
+        label: 'AI Insights',
+        anyOf: const [FeatureKey('ai', 'ai_insights')],
+      ).allowsOperational(featureService),
+    );
 
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
     final surfaceColor = Theme.of(context).brightness == Brightness.dark
         ? const Color(0xFF303134)
         : Colors.white;
     final textColor = Theme.of(context).colorScheme.primary;
-    final showAiInsights = userScope.isDevAdmin ||
-        featureService.isSubFeatureEnabled('ai', 'ai_insights');
-
     return Scaffold(
       backgroundColor: bgColor,
       appBar: AppBar(
@@ -308,10 +305,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _navigateToFeatureTarget(BuildContext context, AppTab tab) {
-    final scope = context.read<UserScopeService>();
     final features = context.read<AppFeatureService>();
     final requirement = FeatureAccessMatrix.requirementForDashboardTarget(tab);
-    if (!requirement.allows(features, isDevAdmin: scope.isDevAdmin)) {
+    if (!requirement.allows(features, isDevAdmin: false)) {
       showAppErrorDialog(
         context,
         Exception(FeatureAccessMatrix.unavailableMessage(requirement)),

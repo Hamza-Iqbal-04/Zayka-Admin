@@ -49,6 +49,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   String get tableId => widget.tableId;
   String get tableName => widget.tableName;
   List<String> get branchIds => widget.branchIds;
+  String get _primaryBranchId => branchIds
+      .map((id) => id.trim())
+      .firstWhere((id) => id.isNotEmpty, orElse: () => '');
   VoidCallback get onAddItems => widget.onAddItems;
 
   @override
@@ -262,7 +265,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   }
 
   Future<void> _forceClearTable(BuildContext context) async {
-    if (branchIds.isEmpty || tableId.trim().isEmpty) {
+    if (_primaryBranchId.isEmpty || tableId.trim().isEmpty) {
       showAppErrorDialog(
         context,
         Exception(
@@ -299,7 +302,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         final pos = context.read<PosService>();
         final userScope = context.read<UserScopeService>();
         final result = await pos.forceClearTable(
-          branchId: branchIds.first,
+          branchId: _primaryBranchId,
           tableId: tableId,
           tableName: tableName,
           userScope: userScope,
@@ -329,7 +332,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
   // ── Orders List (real-time) ────────────────────────────────────
   Widget _buildOrdersList(BuildContext context) {
-    if (branchIds.isEmpty || tableId.trim().isEmpty) {
+    if (_primaryBranchId.isEmpty || tableId.trim().isEmpty) {
       return _buildTableOrdersNotice(
         context,
         icon: Icons.warning_amber_rounded,
@@ -342,7 +345,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance
           .collection(AppConstants.collectionOrders)
-          .where('branchIds', arrayContains: branchIds.first)
+          .where('branchIds', arrayContains: _primaryBranchId)
           .where('tableId', isEqualTo: tableId)
           .where('Order_type', isEqualTo: 'dine_in')
           .where('status', whereIn: [
@@ -907,7 +910,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         Navigator.pop(context); // close table orders dialog
       }
     } catch (e) {
-      final errorMessage = PosService.displayError(e);
+      final errorMessage = PosService.displayPaymentError(e);
       if (context.mounted) {
         showAppErrorDialog(
           context,
@@ -922,7 +925,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   }
 
   Future<void> _showTransferDialog(BuildContext context) async {
-    if (branchIds.isEmpty || tableId.trim().isEmpty) {
+    if (_primaryBranchId.isEmpty || tableId.trim().isEmpty) {
       showAppErrorDialog(
         context,
         Exception(
@@ -933,7 +936,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
     final snap = await FirebaseFirestore.instance
         .collection('Branch')
-        .doc(branchIds.first)
+        .doc(_primaryBranchId)
         .get();
     final rawTables = snap.data()?['Tables'] ?? snap.data()?['tables'];
     final tableRootKey =
@@ -982,62 +985,190 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
               return ListTile(
                 title: Text(targetTableName),
                 onTap: () async {
-                  // Fetch all active orders for current table
-                  final ordersSnap = await FirebaseFirestore.instance
-                      .collection(AppConstants.collectionOrders)
-                      .where('branchIds', arrayContains: branchIds.first)
-                      .where('tableId', isEqualTo: tableId)
-                      .where('Order_type', isEqualTo: 'dine_in')
-                      .where('status', whereIn: [
-                    AppConstants.statusPending,
-                    AppConstants.statusPreparing,
-                    AppConstants.statusPrepared,
-                    AppConstants.statusServed,
-                  ]).get();
+                  final targetTableId = t.key.toString();
+                  try {
+                    final ordersSnap = await FirebaseFirestore.instance
+                        .collection(AppConstants.collectionOrders)
+                        .where('branchIds', arrayContains: _primaryBranchId)
+                        .where('tableId', isEqualTo: tableId)
+                        .where('Order_type', isEqualTo: 'dine_in')
+                        .where('status', whereIn: [
+                      AppConstants.statusPending,
+                      AppConstants.statusPreparing,
+                      AppConstants.statusPrepared,
+                      AppConstants.statusServed,
+                    ]).get();
 
-                  final activeOrders = ordersSnap.docs.where((doc) {
-                    final data = PosService.normalizeOrderDataForPos(
-                      doc.data(),
-                      fallbackOrderId: doc.id,
-                    );
-                    return PosService.isActiveTableOccupyingOrderData(
-                      data,
-                      tableId: tableId,
-                      tableName: tableName,
-                    );
-                  }).toList(growable: false);
-                  if (activeOrders.isEmpty) {
+                    final orderRefs = ordersSnap.docs
+                        .map((doc) => doc.reference)
+                        .toList(growable: false);
+                    if (orderRefs.isEmpty) {
+                      throw Exception(
+                          'No active orders to transfer. Refresh the table.');
+                    }
+
+                    await FirebaseFirestore.instance
+                        .runTransaction<void>((transaction) async {
+                      final branchRef = FirebaseFirestore.instance
+                          .collection('Branch')
+                          .doc(_primaryBranchId);
+                      final freshBranchSnap = await transaction.get(branchRef);
+                      if (!freshBranchSnap.exists) {
+                        throw Exception('Branch table data was not found.');
+                      }
+                      final freshBranchData =
+                          freshBranchSnap.data() ?? <String, dynamic>{};
+                      final freshTableRootKey =
+                          freshBranchData.containsKey('Tables')
+                              ? 'Tables'
+                              : freshBranchData.containsKey('tables')
+                                  ? 'tables'
+                                  : tableRootKey;
+                      final freshTablesRaw = freshBranchData[freshTableRootKey];
+                      final freshTables = freshTablesRaw is Map
+                          ? freshTablesRaw.map(
+                              (key, value) => MapEntry(key.toString(), value))
+                          : <String, dynamic>{};
+                      final targetDataRaw = freshTables[targetTableId];
+                      if (!freshTables.containsKey(targetTableId)) {
+                        throw Exception(
+                            'Target table was removed. Refresh floor plan.');
+                      }
+                      final targetData = targetDataRaw is Map
+                          ? Map<String, dynamic>.from(targetDataRaw)
+                          : <String, dynamic>{};
+                      final targetStatus = (targetData['status'] ?? 'available')
+                          .toString()
+                          .toLowerCase();
+                      if (targetStatus != 'available') {
+                        throw Exception(
+                            'Target table is no longer available. Refresh floor plan.');
+                      }
+
+                      final activeOrderSnaps =
+                          <DocumentSnapshot<Map<String, dynamic>>>[];
+                      for (final ref in orderRefs) {
+                        final freshOrder = await transaction.get(ref);
+                        if (!freshOrder.exists) continue;
+                        final data = PosService.normalizeOrderDataForPos(
+                          freshOrder.data() ?? <String, dynamic>{},
+                          fallbackOrderId: freshOrder.id,
+                        );
+                        if (PosService.isActiveTableOccupyingOrderData(
+                          data,
+                          tableId: tableId,
+                          tableName: tableName,
+                        )) {
+                          activeOrderSnaps.add(freshOrder);
+                        }
+                      }
+                      if (activeOrderSnaps.isEmpty) {
+                        throw Exception(
+                            'No active orders to transfer. Mark the table clean if it is already finished.');
+                      }
+
+                      for (final doc in activeOrderSnaps) {
+                        transaction.update(doc.reference, {
+                          'tableId': targetTableId,
+                          'tableName': targetTableName,
+                          'tableNumber': targetTableName,
+                          'previousTableId': tableId,
+                          'previousTableName': tableName,
+                          'tableTransferredAt': FieldValue.serverTimestamp(),
+                        });
+                      }
+
+                      final sourceDataRaw = freshTables[tableId];
+                      final sourceData = sourceDataRaw is Map
+                          ? Map<String, dynamic>.from(sourceDataRaw)
+                          : <String, dynamic>{};
+                      final updates = <String, dynamic>{
+                        '$freshTableRootKey.$targetTableId.status': 'occupied',
+                        '$freshTableRootKey.$targetTableId.currentOrderId':
+                            activeOrderSnaps.first.id,
+                        '$freshTableRootKey.$targetTableId.qrSessionActive':
+                            sourceData['qrSessionActive'] == true,
+                        '$freshTableRootKey.$tableId.status': 'dirty',
+                        '$freshTableRootKey.$tableId.dirtyAt':
+                            FieldValue.serverTimestamp(),
+                        '$freshTableRootKey.$tableId.currentOrderId':
+                            FieldValue.delete(),
+                        '$freshTableRootKey.$tableId.occupiedAt':
+                            FieldValue.delete(),
+                        '$freshTableRootKey.$tableId.qrSessionActive': false,
+                        '$freshTableRootKey.$tableId.qrSessionId':
+                            FieldValue.delete(),
+                      };
+                      if (targetData['occupiedAt'] == null) {
+                        updates['$freshTableRootKey.$targetTableId.occupiedAt'] =
+                            FieldValue.serverTimestamp();
+                      }
+                      transaction.update(branchRef, updates);
+                    }).timeout(const Duration(seconds: 30));
+                  } catch (e) {
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('No active orders to transfer.'),
-                        ),
+                      showAppErrorDialog(
+                        context,
+                        Exception(PosService.displayTableActionError(e)),
                       );
                     }
                     return;
                   }
 
-                  final batch = FirebaseFirestore.instance.batch();
-                  for (final doc in activeOrders) {
-                    batch.update(doc.reference, {
-                      'tableId': t.key,
-                      'tableName': targetTableName,
-                      'previousTableId': tableId,
-                      'previousTableName': tableName,
-                      'tableTransferredAt': FieldValue.serverTimestamp(),
-                    });
+                  // H4 FIX: Migrate active QR sessions to the new table so the
+                  // customer's QR app continues working after transfer.
+                  try {
+                    final sessions = await FirebaseFirestore.instance
+                        .collection('qr_sessions')
+                        .where('branchIds', arrayContains: _primaryBranchId)
+                        .where('tableId', isEqualTo: tableId)
+                        .where('status', whereIn: [
+                      'open',
+                      'ordering',
+                      'waiting_payment'
+                    ]).get();
+                    if (sessions.docs.isNotEmpty) {
+                      final sessionBatch = FirebaseFirestore.instance.batch();
+                      for (final doc in sessions.docs) {
+                        sessionBatch.update(doc.reference, {
+                          'tableId': targetTableId,
+                          'tableName': targetTableName,
+                          'previousTableId': tableId,
+                          'tableTransferredAt': FieldValue.serverTimestamp(),
+                        });
+                      }
+                      await sessionBatch.commit();
+                    }
+                  } catch (e) {
+                    debugPrint(
+                        '⚠️ TableTransfer: QR session migration failed: $e');
                   }
 
-                  // Update floor plan statuses
-                  // ✅ FIX: source table goes to 'dirty' not 'available' — staff must clear it
-                  batch.update(snap.reference, {
-                    '$tableRootKey.${t.key}.status': 'occupied',
-                    '$tableRootKey.$tableId.status': 'dirty',
-                    '$tableRootKey.$tableId.dirtyAt':
-                        FieldValue.serverTimestamp(),
-                  });
-
-                  await batch.commit();
+                  // H4 FIX: Migrate pending service requests so staff
+                  // notifications route to the correct (new) table.
+                  try {
+                    final requests = await FirebaseFirestore.instance
+                        .collection('qr_service_requests')
+                        .where('branchIds', arrayContains: _primaryBranchId)
+                        .where('tableId', isEqualTo: tableId)
+                        .where('status',
+                            whereIn: ['pending', 'acknowledged']).get();
+                    if (requests.docs.isNotEmpty) {
+                      final requestBatch = FirebaseFirestore.instance.batch();
+                      for (final doc in requests.docs) {
+                        requestBatch.update(doc.reference, {
+                          'tableId': targetTableId,
+                          'tableName': targetTableName,
+                          'previousTableId': tableId,
+                          'tableTransferredAt': FieldValue.serverTimestamp(),
+                        });
+                      }
+                      await requestBatch.commit();
+                    }
+                  } catch (e) {
+                    debugPrint(
+                        '⚠️ TableTransfer: Service request migration failed: $e');
+                  }
 
                   if (ctx.mounted) {
                     // Pop the transfer picker dialog

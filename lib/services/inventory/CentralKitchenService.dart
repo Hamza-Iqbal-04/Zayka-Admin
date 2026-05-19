@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../exceptions/inventory_exceptions.dart';
+import '../core/branch_query_snapshot_helper.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CENTRAL KITCHEN SERVICE
@@ -764,19 +765,16 @@ class CentralKitchenService {
 
     Query<Map<String, dynamic>> q = _transfersCol;
 
-    if (branchIds.isNotEmpty && !isSuperAdmin) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
     if (statusFilter != null && statusFilter.isNotEmpty) {
       q = q.where('status', isEqualTo: statusFilter);
     }
 
-    return q.snapshots().map((snap) {
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Central kitchen transfers',
+    ).map((snap) {
       final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
       // Client-side sort by createdAt descending
       list.sort((a, b) {
@@ -845,14 +843,6 @@ class CentralKitchenService {
 
     Query<Map<String, dynamic>> q = _transfersCol;
 
-    if (branchIds.isNotEmpty && !isSuperAdmin) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
     if (statusFilter != null && statusFilter.isNotEmpty) {
       q = q.where('status', isEqualTo: statusFilter);
     }
@@ -861,8 +851,13 @@ class CentralKitchenService {
       q = q.where('transferType', isEqualTo: transferType);
     }
 
-    final snap = await q.get();
-    final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Central kitchen transfer history',
+    );
+    final list = docs.map((d) => {'id': d.id, ...d.data()}).toList();
 
     // Client-side date filtering and sorting
     final filtered = list.where((t) {
@@ -993,14 +988,13 @@ class CentralKitchenService {
   }) async {
     Query<Map<String, dynamic>> q = _transfersCol;
 
-    if (branchIds.isNotEmpty && !isSuperAdmin) {
-      q = branchIds.length == 1
-          ? q.where('branchIds', arrayContains: branchIds.first)
-          : q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final snap = await q.get();
-    final all = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Central kitchen analytics',
+    );
+    final all = docs.map((d) => {'id': d.id, ...d.data()}).toList();
 
     // Filter by date range client-side
     final filtered = all.where((t) {

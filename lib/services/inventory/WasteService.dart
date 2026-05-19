@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../ingredients/IngredientService.dart';
+import '../core/branch_query_snapshot_helper.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -21,24 +22,16 @@ class WasteService {
     bool isSuperAdmin = false,
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _wasteCol;
-    
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        // Firestore limit: arrayContainsAny handles max 10
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    } else if (isSuperAdmin) {
-      // Super admin sees all if no specific branch filter is passed
-    }
-
-    return q
+    final q = _wasteCol
         .orderBy('wasteDate', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map(
+        .limit(limit);
+
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Waste entries',
+    ).map(
           (snap) => snap.docs
               .map((d) => {
                     'id': d.id,
@@ -55,38 +48,30 @@ class WasteService {
     bool isSuperAdmin = false,
   }) async {
     if (branchIds.isEmpty && !isSuperAdmin) return [];
-    Query<Map<String, dynamic>> q = _wasteCol;
-
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
-
-    final snap = await q
+    final q = _wasteCol
         .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
         .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
-        .orderBy('wasteDate', descending: true)
-        .get();
-    return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+        .orderBy('wasteDate', descending: true);
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Waste range',
+    );
+    return docs.map((d) => {'id': d.id, ...d.data()}).toList();
   }
 
   Stream<List<Map<String, dynamic>>> streamIngredients(List<String> branchIds, {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q =
+    final q =
         _ingredientsCol.where('isActive', isEqualTo: true);
-    
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
 
-    return q.orderBy('name').snapshots().map(
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q.orderBy('name'),
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Waste ingredients',
+    ).map(
           (snap) => snap.docs
               .map((d) => {
                     'id': d.id,
@@ -98,17 +83,14 @@ class WasteService {
 
   Stream<List<Map<String, dynamic>>> streamMenuItems(List<String> branchIds, {bool isSuperAdmin = false}) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _menuItemsCol;
-    
-    if (branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else {
-        q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-      }
-    }
+    final q = _menuItemsCol;
 
-    return q.orderBy('name').snapshots().map(
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q.orderBy('name'),
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Waste menu items',
+    ).map(
           (snap) => snap.docs
               .map((d) => {
                     'id': d.id,

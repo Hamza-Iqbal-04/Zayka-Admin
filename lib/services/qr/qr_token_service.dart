@@ -1,6 +1,8 @@
 // lib/services/qr/qr_token_service.dart
 // Service for generating and managing QR codes for table ordering.
 
+import 'dart:math' show min;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
@@ -53,20 +55,30 @@ class QrTokenService {
   }
 
   /// Close a QR session (called after payment).
+  /// Request resolution is fire-and-forget to avoid blocking session closure
+  /// if a transient Firestore error occurs during cleanup.
   Future<void> closeSession(String sessionId) async {
+    if (sessionId.trim().isEmpty) return;
     try {
-      if (sessionId.trim().isEmpty) return;
       await _functions.httpsCallable('closeQrSession').call({
         'sessionId': sessionId,
       });
+    } catch (e) {
+      debugPrint('🔴 QrTokenService.closeSession error: $e');
+      rethrow;
+    }
+    // Fire-and-forget: resolve leftover service requests after session close.
+    // Failures here must NOT block or roll back the session closure.
+    try {
       await resolveServiceRequestsForSession(
         sessionId: sessionId,
         staffEmail: 'system',
         resolution: 'session_closed',
       );
     } catch (e) {
-      debugPrint('🔴 QrTokenService.closeSession error: $e');
-      rethrow;
+      debugPrint(
+        '⚠️ QrTokenService.closeSession: request cleanup failed (non-fatal): $e',
+      );
     }
   }
 
@@ -162,7 +174,7 @@ class QrTokenService {
       final data = snap.data() ?? <String, dynamic>{};
       final status = (data['status'] ?? '').toString();
       if (status != 'pending') {
-        throw QrRequestAlreadyHandledException(_handledByLabel(data));
+        throw QrRequestAlreadyHandledException(handledByLabel(data));
       }
       tx.update(ref, {
         'status': 'acknowledged',
@@ -191,7 +203,7 @@ class QrTokenService {
       final data = snap.data() ?? <String, dynamic>{};
       final status = (data['status'] ?? '').toString();
       if (status != 'pending' && status != 'acknowledged') {
-        throw QrRequestAlreadyHandledException(_handledByLabel(data));
+        throw QrRequestAlreadyHandledException(handledByLabel(data));
       }
       tx.update(ref, {
         'status': 'resolved',
@@ -247,30 +259,61 @@ class QrTokenService {
     );
   }
 
+  /// Maximum Firestore batch size (Firestore limit is 500).
+  static const int _maxBatchSize = 499;
+
   Future<void> _resolveRequestDocs(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, {
     required String staffEmail,
     required String resolution,
   }) async {
     if (docs.isEmpty) return;
-    final batch = _firestore.batch();
     final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
-    for (final doc in docs) {
-      batch.update(doc.reference, {
-        'status': 'resolved',
-        'resolvedAt': FieldValue.serverTimestamp(),
-        'resolvedBy': actor,
-        'resolution': resolution,
-        'handledAt': FieldValue.serverTimestamp(),
-        'handledBy': actor,
-        'handledByName': actor,
-        'handledAction': resolution,
-      });
+    // Chunk into Firestore-safe batches to avoid the 500-write limit.
+    for (var i = 0; i < docs.length; i += _maxBatchSize) {
+      final chunk = docs.sublist(i, min(i + _maxBatchSize, docs.length));
+      final batch = _firestore.batch();
+      for (final doc in chunk) {
+        batch.update(doc.reference, {
+          'status': 'resolved',
+          'resolvedAt': FieldValue.serverTimestamp(),
+          'resolvedBy': actor,
+          'resolution': resolution,
+          'handledAt': FieldValue.serverTimestamp(),
+          'handledBy': actor,
+          'handledByName': actor,
+          'handledAction': resolution,
+        });
+      }
+      await batch.commit();
     }
-    await batch.commit();
   }
 
-  String _handledByLabel(Map<String, dynamic> data) {
+  /// Read a service request and verify it is still actionable.
+  /// Throws [QrRequestAlreadyHandledException] if the request has already
+  /// been handled by another staff member.
+  Future<Map<String, dynamic>> readActionableRequest(
+    String requestId, {
+    bool allowAcknowledged = false,
+  }) async {
+    final snap = await _firestore
+        .collection('qr_service_requests')
+        .doc(requestId)
+        .get();
+    if (!snap.exists) throw StateError('Request not found.');
+    final data = snap.data() ?? <String, dynamic>{};
+    final status = (data['status'] ?? '').toString();
+    final isActionable =
+        status == 'pending' || (allowAcknowledged && status == 'acknowledged');
+    if (!isActionable) {
+      throw QrRequestAlreadyHandledException(handledByLabel(data));
+    }
+    return data;
+  }
+
+  /// Extract a human-readable label for who handled a service request.
+  /// Public so callers don't need to duplicate this logic.
+  static String handledByLabel(Map<String, dynamic> data) {
     final candidates = [
       data['handledByName'],
       data['handledBy'],

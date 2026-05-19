@@ -176,6 +176,11 @@ class PayrollConfigService extends ChangeNotifier {
     }
   }
 
+  Future<void> stopListening() async {
+    await _sub?.cancel();
+    _sub = null;
+  }
+
   void _onSnapshot(QuerySnapshot snap) {
     _configs.clear();
     for (final doc in snap.docs) {

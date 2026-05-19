@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../services/inventory/central_kitchen_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
@@ -26,6 +27,47 @@ class _Debouncer {
     }
     _timer = Timer(Duration(milliseconds: milliseconds), action);
   }
+}
+
+String _safeStockText(dynamic value, {String fallback = ''}) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? fallback : text;
+}
+
+String _stockQty(double value) {
+  final safe = value.isFinite ? value : 0.0;
+  return safe.toStringAsFixed(safe == safe.roundToDouble() ? 0 : 1);
+}
+
+bool _safeBool(dynamic value) {
+  return value == true || value?.toString().toLowerCase() == 'true';
+}
+
+bool _isActiveBranch(Map<String, dynamic> branch) {
+  return branch['isActive'] != false && branch['active'] != false;
+}
+
+String _branchName(Map<String, dynamic>? branch, {String fallback = ''}) {
+  if (branch == null) return fallback;
+  return _safeStockText(
+    branch['name'] ?? branch['branchName'],
+    fallback: fallback,
+  );
+}
+
+List<Map<String, dynamic>> _safeStockItems(dynamic raw) {
+  if (raw is! Iterable) return <Map<String, dynamic>>[];
+  final items = <Map<String, dynamic>>[];
+  for (final item in raw) {
+    if (item is Map) {
+      items.add(Map<String, dynamic>.from(item));
+    }
+  }
+  return items;
+}
+
+void _showStockNotice(BuildContext context, String message) {
+  showAppErrorDialog(context, Exception(message));
 }
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -74,11 +116,18 @@ class _GlobalStockVisibilityScreenState
     return StreamBuilder<Map<String, String>>(
         stream: _replenishmentService.streamBranchNames(),
         builder: (context, branchSnap) {
+          if (branchSnap.hasError) {
+            return _buildUnavailableState(
+              theme,
+              'Stock network unavailable',
+              'Branch metadata could not refresh. Please reload or try again.',
+            );
+          }
           if (!branchSnap.hasData) {
             return Center(child: CircularProgressIndicator(color: primary));
           }
 
-          final branchNames = branchSnap.data!;
+          final branchNames = branchSnap.data ?? const <String, String>{};
 
           return StreamBuilder<List<NetworkStockSummary>>(
             stream: _replenishmentService.streamNetworkStock(
@@ -88,9 +137,11 @@ class _GlobalStockVisibilityScreenState
             ),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
-                return Center(
-                    child: Text('Error: ${snapshot.error}',
-                        style: const TextStyle(color: Colors.red)));
+                return _buildUnavailableState(
+                  theme,
+                  'Stock network unavailable',
+                  'Inventory data could not refresh. Please reload or try again.',
+                );
               }
               if (!snapshot.hasData) {
                 return const _ShimmerGrid();
@@ -106,7 +157,9 @@ class _GlobalStockVisibilityScreenState
                   return false;
                 }
                 if (_categoryFilter != 'all' &&
-                    item.category != _categoryFilter) return false;
+                    item.category != _categoryFilter) {
+                  return false;
+                }
                 if (_statusFilter != 'all') {
                   switch (_statusFilter) {
                     case 'critical':
@@ -143,36 +196,59 @@ class _GlobalStockVisibilityScreenState
                   .where((i) => i.worstStatus == StockStatus.belowPar)
                   .length;
 
-              return Row(
-                children: [
-                  // ── Main Grid ──
-                  Expanded(
-                    flex: _selectedIngredientId != null ? 3 : 1,
-                    child: Column(
+              return LayoutBuilder(
+                builder: (context, constraints) {
+                  final hasSelection = _selectedIngredientId != null;
+                  final useBottomDetail = hasSelection &&
+                      constraints.maxWidth < 760 &&
+                      constraints.maxHeight >= constraints.maxWidth;
+                  final bottomDetailHeight = (constraints.maxHeight * 0.56)
+                      .clamp(320.0, 520.0)
+                      .toDouble();
+                  final mainGrid = Column(
+                    children: [
+                      _buildFilterBar(theme, isDark, primary, categories,
+                          criticalCount, lowCount, belowParCount, userScope),
+                      Expanded(
+                        child: filtered.isEmpty
+                            ? _buildEmptyState(theme)
+                            : _buildStockGrid(theme, isDark, primary, filtered,
+                                visibleBranches, branchNames),
+                      ),
+                    ],
+                  );
+
+                  if (useBottomDetail) {
+                    return Column(
                       children: [
-                        // ── Filter Bar ──
-                        _buildFilterBar(theme, isDark, primary, categories,
-                            criticalCount, lowCount, belowParCount, userScope),
-                        // ── Grid ──
-                        Expanded(
-                          child: filtered.isEmpty
-                              ? _buildEmptyState(theme)
-                              : _buildStockGrid(theme, isDark, primary,
-                                  filtered, visibleBranches, branchNames),
+                        Expanded(flex: 3, child: mainGrid),
+                        Divider(height: 1, color: theme.dividerColor),
+                        SizedBox(
+                          height: bottomDetailHeight,
+                          child: _buildDetailPanel(
+                              theme, isDark, primary, allItems, branchNames),
                         ),
                       ],
-                    ),
-                  ),
-                  // ── Detail Panel ──
-                  if (_selectedIngredientId != null) ...[
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                      flex: 2,
-                      child: _buildDetailPanel(
-                          theme, isDark, primary, allItems, branchNames),
-                    ),
-                  ],
-                ],
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      Expanded(
+                        flex: hasSelection ? 3 : 1,
+                        child: mainGrid,
+                      ),
+                      if (hasSelection) ...[
+                        const VerticalDivider(width: 1),
+                        Expanded(
+                          flex: 2,
+                          child: _buildDetailPanel(
+                              theme, isDark, primary, allItems, branchNames),
+                        ),
+                      ],
+                    ],
+                  );
+                },
               );
             },
           );
@@ -212,25 +288,25 @@ class _GlobalStockVisibilityScreenState
       ),
       child: Column(
         children: [
-          // Status chips
-          Row(
+          // Status chips and actions wrap on 10-inch tablets instead of
+          // squeezing the branch/task controls off-screen.
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _statusChip('All', 'all', Icons.grid_view, primary, theme),
-              const SizedBox(width: 8),
               _statusChip('Critical ($criticalCount)', 'critical', Icons.error,
                   Colors.red, theme),
-              const SizedBox(width: 8),
               _statusChip('Low ($lowCount)', 'low', Icons.warning,
                   Colors.orange, theme),
-              const SizedBox(width: 8),
               _statusChip('Below PAR ($belowParCount)', 'below_par',
                   Icons.trending_down, Colors.amber, theme),
-              const SizedBox(width: 8),
               _statusChip(
                   'Normal', 'normal', Icons.check_circle, Colors.green, theme),
-              const Spacer(),
               // Category dropdown
               Container(
+                constraints: const BoxConstraints(maxWidth: 220),
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
                   border: Border.all(
@@ -258,10 +334,8 @@ class _GlobalStockVisibilityScreenState
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
               // Pending tasks button
               _buildPendingTasksButton(theme, primary, userScope),
-              const SizedBox(width: 8),
               // TEST: Sync Repair Button
               if (userScope.isSuperAdmin)
                 Tooltip(
@@ -401,151 +475,255 @@ class _GlobalStockVisibilityScreenState
             borderRadius: BorderRadius.circular(14),
             onTap: () => setState(() =>
                 _selectedIngredientId = isSelected ? null : item.ingredientId),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  // Status indicator
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _statusColor(item.worstStatus),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  // Name & category
-                  SizedBox(
-                    width:
-                        150, // Fixed width to ensure proper scrolling for branches
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item.ingredientName,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: theme.textTheme.bodyLarge?.color,
-                            ),
-                            overflow: TextOverflow.ellipsis),
-                        Text(
-                            '${IngredientModel.categoryLabel(item.category)} · ${item.unit}',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: theme.textTheme.bodySmall?.color),
-                            overflow: TextOverflow.ellipsis),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // Per-branch stock bars (scrollable horizontally)
-                  Expanded(
-                    flex: 4,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: branchIds.map((bid) {
-                          final breakdown = item.perBranch[bid];
-                          if (breakdown == null) {
-                            return Container(
-                              width: 60,
-                              alignment: Alignment.center,
-                              child: Text('—',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      color: theme.textTheme.bodySmall?.color)),
-                            );
-                          }
-                          return Container(
-                            width: 70, // Fixed width per branch
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Column(
-                              children: [
-                                Text(
-                                  branchNames[bid]?.split(' ').first ??
-                                      bid.split('_').first,
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: theme.textTheme.bodySmall?.color
-                                          ?.withOpacity(0.6)),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 2),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: _statusColor(breakdown.status)
-                                        .withOpacity(0.1),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    breakdown.onHand.toStringAsFixed(
-                                        breakdown.onHand ==
-                                                breakdown.onHand.roundToDouble()
-                                            ? 0
-                                            : 1),
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: _statusColor(breakdown.status),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        }).toList(),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                if (constraints.maxWidth < 720) {
+                  return _buildCompactStockTile(
+                    theme,
+                    primary,
+                    item,
+                    branchIds,
+                    branchNames,
+                  );
+                }
+                return Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: Row(
+                    children: [
+                      // Status indicator
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _statusColor(item.worstStatus),
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // Total available
-                  SizedBox(
-                    width: 70,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('Total',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: theme.textTheme.bodySmall?.color)),
-                        Text(item.totalAvailable.toStringAsFixed(1),
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: item.totalAvailable < 0
-                                  ? Colors.red
-                                  : primary,
-                            )),
-                      ],
-                    ),
-                  ),
-                  if (item.worstStatus != StockStatus.outOfStock) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: _statusColor(item.worstStatus).withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(12),
+                      const SizedBox(width: 12),
+                      // Name & category
+                      SizedBox(
+                        width: 150,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(item.ingredientName,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.textTheme.bodyLarge?.color,
+                                ),
+                                overflow: TextOverflow.ellipsis),
+                            Text(
+                                '${IngredientModel.categoryLabel(item.category)} · ${item.unit}',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: theme.textTheme.bodySmall?.color),
+                                overflow: TextOverflow.ellipsis),
+                          ],
+                        ),
                       ),
-                      child: Text(item.worstStatus.label,
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: _statusColor(item.worstStatus),
-                              letterSpacing: 0.3)),
-                    ),
-                  ],
-                ],
-              ),
+                      const SizedBox(width: 8),
+                      // Per-branch stock bars (scrollable horizontally)
+                      Expanded(
+                        flex: 4,
+                        child: _branchStockStrip(
+                          theme,
+                          item,
+                          branchIds,
+                          branchNames,
+                          chipWidth: 72,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // Total available
+                      SizedBox(
+                        width: 70,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('Total',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: theme.textTheme.bodySmall?.color)),
+                            Text(_stockQty(item.totalAvailable),
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: item.totalAvailable < 0
+                                      ? Colors.red
+                                      : primary,
+                                )),
+                          ],
+                        ),
+                      ),
+                      if (item.worstStatus != StockStatus.outOfStock) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color:
+                                _statusColor(item.worstStatus).withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(item.worstStatus.label,
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: _statusColor(item.worstStatus),
+                                  letterSpacing: 0.3)),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildCompactStockTile(
+    ThemeData theme,
+    Color primary,
+    NetworkStockSummary item,
+    List<String> branchIds,
+    Map<String, String> branchNames,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                margin: const EdgeInsets.only(top: 7),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _statusColor(item.worstStatus),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.ingredientName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: theme.textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${IngredientModel.categoryLabel(item.category)} · ${item.unit}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: theme.textTheme.bodySmall?.color,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text('Available',
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: theme.textTheme.bodySmall?.color)),
+                  Text(
+                    _stockQty(item.totalAvailable),
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                      color: item.totalAvailable < 0 ? Colors.red : primary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _branchStockStrip(theme, item, branchIds, branchNames, chipWidth: 68),
+        ],
+      ),
+    );
+  }
+
+  Widget _branchStockStrip(
+    ThemeData theme,
+    NetworkStockSummary item,
+    List<String> branchIds,
+    Map<String, String> branchNames, {
+    required double chipWidth,
+  }) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: branchIds.map((bid) {
+          final breakdown = item.perBranch[bid];
+          if (breakdown == null) {
+            return Container(
+              width: chipWidth,
+              alignment: Alignment.center,
+              child: Text('—',
+                  style: TextStyle(
+                      fontSize: 12, color: theme.textTheme.bodySmall?.color)),
+            );
+          }
+          final label =
+              branchNames[bid]?.split(' ').first ?? bid.split('_').first;
+          return Container(
+            width: chipWidth,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color:
+                          theme.textTheme.bodySmall?.color?.withOpacity(0.6)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _statusColor(breakdown.status).withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    _stockQty(breakdown.onHand),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: _statusColor(breakdown.status),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }).toList(),
+      ),
     );
   }
 
@@ -601,60 +779,87 @@ class _GlobalStockVisibilityScreenState
           // Network summary
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                _summaryTile('On-Hand', item.totalOnHand, Colors.blue, theme),
-                _summaryTile(
-                    'Reserved', item.totalReserved, Colors.orange, theme),
-                _summaryTile(
-                    'In-Transit', item.totalInTransit, Colors.indigo, theme),
-                _summaryTile(
-                    'Available', item.totalAvailable, Colors.green, theme),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final tileWidth = constraints.maxWidth < 420
+                    ? (constraints.maxWidth - 8) / 2
+                    : (constraints.maxWidth - 24) / 4;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _summaryTile(
+                        'On-Hand', item.totalOnHand, Colors.blue, theme,
+                        width: tileWidth),
+                    _summaryTile(
+                        'Reserved', item.totalReserved, Colors.orange, theme,
+                        width: tileWidth),
+                    _summaryTile(
+                        'In-Transit', item.totalInTransit, Colors.indigo, theme,
+                        width: tileWidth),
+                    _summaryTile(
+                        'Available', item.totalAvailable, Colors.green, theme,
+                        width: tileWidth),
+                  ],
+                );
+              },
             ),
           ),
           // ── Actions ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () =>
-                        _showRequestStockDialog(context, item, branchNames),
-                    icon: const Icon(Icons.swap_horiz, size: 16),
-                    label: const Text('REQUEST STOCK',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.indigo,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10)),
-                      elevation: 0,
-                    ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final stack = constraints.maxWidth < 360;
+                final request = ElevatedButton.icon(
+                  onPressed: () =>
+                      _showRequestStockDialog(context, item, branchNames),
+                  icon: const Icon(Icons.swap_horiz, size: 16),
+                  label: const Text('REQUEST STOCK',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.indigo,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    elevation: 0,
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () => _showPurchaseDialog(context, item),
-                    icon: const Icon(Icons.shopping_cart_outlined, size: 16),
-                    label: const Text('PROCURE',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10)),
-                      elevation: 0,
-                    ),
+                );
+                final procure = ElevatedButton.icon(
+                  onPressed: () => _showPurchaseDialog(context, item),
+                  icon: const Icon(Icons.shopping_cart_outlined, size: 16),
+                  label: const Text('PROCURE',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    elevation: 0,
                   ),
-                ),
-              ],
+                );
+                if (stack) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      request,
+                      const SizedBox(height: 8),
+                      procure,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: request),
+                    const SizedBox(width: 12),
+                    Expanded(child: procure),
+                  ],
+                );
+              },
             ),
           ),
           Divider(color: theme.dividerColor, height: 1),
@@ -784,14 +989,14 @@ class _GlobalStockVisibilityScreenState
                         ],
                         const SizedBox(height: 8),
                         // PAR & Reorder
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
                             _metricChip(
                                 'PAR Level', b.parLevel, primary, theme),
-                            const SizedBox(width: 8),
                             _metricChip('Reorder Point', b.reorderPoint,
                                 Colors.orange, theme),
-                            const SizedBox(width: 8),
                             if (b.reorderSuggestion > 0)
                               _metricChip('Reorder Qty', b.reorderSuggestion,
                                   Colors.red, theme),
@@ -809,12 +1014,12 @@ class _GlobalStockVisibilityScreenState
     );
   }
 
-  Widget _summaryTile(
-      String label, double value, Color color, ThemeData theme) {
+  Widget _summaryTile(String label, double value, Color color, ThemeData theme,
+      {double? width}) {
     final isDark = theme.brightness == Brightness.dark;
-    return Expanded(
+    return SizedBox(
+      width: width,
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 4),
         padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
@@ -928,6 +1133,49 @@ class _GlobalStockVisibilityScreenState
     );
   }
 
+  Widget _buildUnavailableState(
+    ThemeData theme,
+    String title,
+    String body, {
+    IconData icon = Icons.cloud_off_outlined,
+  }) {
+    final primary = theme.colorScheme.primary;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 48, color: primary.withOpacity(0.65)),
+              const SizedBox(height: 14),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: theme.textTheme.bodyLarge?.color,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                body,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.35,
+                  color: theme.textTheme.bodySmall?.color,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _showRequestStockDialog(BuildContext context, NetworkStockSummary item,
       Map<String, String> branchNames) {
     showDialog(
@@ -980,18 +1228,27 @@ class _GlobalStockVisibilityScreenState
       stream: _ckService.streamTransfers(userScope.branchIds,
           isSuperAdmin: userScope.isSuperAdmin),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Tooltip(
+            message: 'Pending transfer tasks could not refresh.',
+            child: Icon(Icons.warning_amber_rounded,
+                size: 20, color: Colors.orange.shade700),
+          );
+        }
         final transfers = snapshot.data ?? [];
 
         final pendingApproval = transfers.where((t) {
           if (t['status'] != AppConstants.transferStatusPending) return false;
-          final sid = t['sourceBranchId'] as String;
+          final sid = _safeStockText(t['sourceBranchId']);
+          if (sid.isEmpty) return false;
           if (activeBranchId != null && sid != activeBranchId) return false;
           return userScope.isSuperAdmin || userScope.branchIds.contains(sid);
         }).length;
 
         final pendingReceipt = transfers.where((t) {
           if (t['status'] != AppConstants.transferStatusInTransit) return false;
-          final did = t['destinationBranchId'] as String;
+          final did = _safeStockText(t['destinationBranchId']);
+          if (did.isEmpty) return false;
           if (activeBranchId != null && did != activeBranchId) return false;
           return userScope.isSuperAdmin || userScope.branchIds.contains(did);
         }).length;
@@ -1064,6 +1321,8 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
   final _qtyCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   bool _isLoading = false;
+  bool _isLoadingBranches = true;
+  String? _loadError;
   List<Map<String, dynamic>> _branches = [];
 
   List<Map<String, dynamic>> _uniqueBranches(List<Map<String, dynamic>> rows) {
@@ -1071,7 +1330,12 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
     for (final row in rows) {
       final id = (row['id'] ?? '').toString().trim();
       if (id.isEmpty) continue;
-      byId[id] = {...row, 'id': id};
+      if (!_isActiveBranch(row)) continue;
+      byId[id] = {
+        ...row,
+        'id': id,
+        'name': _branchName(row, fallback: id),
+      };
     }
     final values = byId.values.toList()
       ..sort((a, b) =>
@@ -1090,18 +1354,14 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
   }
 
   List<Map<String, dynamic>> get _centralKitchens => _branches
-      .where((b) => b['isCentralKitchen'] == true)
+      .where((b) => _safeBool(b['isCentralKitchen']))
       .toList()
     ..sort((a, b) =>
         (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
 
   List<Map<String, dynamic>> _sourceOptionsForDestination(
       String? destinationId) {
-    final destinationIsCentralKitchen =
-        _branchById(destinationId)?['isCentralKitchen'] == true;
-    final candidates =
-        destinationIsCentralKitchen ? _branches : _centralKitchens;
-    return candidates
+    return _centralKitchens
         .where((b) => (b['id'] ?? '').toString() != destinationId)
         .toList()
       ..sort((a, b) =>
@@ -1133,6 +1393,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
     return _branches.where((b) {
       final id = (b['id'] ?? '').toString();
       if (id.isEmpty) return false;
+      if (_safeBool(b['isCentralKitchen'])) return false;
       return userScope.isSuperAdmin || allowed.contains(id);
     }).toList()
       ..sort((a, b) =>
@@ -1164,32 +1425,45 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
   }
 
   Future<void> _loadBranches() async {
-    final branches = _uniqueBranches(await widget.ckService.getAllBranches());
-    if (!mounted) return;
+    try {
+      final branches = _uniqueBranches(await widget.ckService.getAllBranches());
+      if (!mounted) return;
 
-    final branchFilter = context.read<BranchFilterService>();
-    final userScope = context.read<UserScopeService>();
-    final activeBranchId = branchFilter.selectedBranchId;
-    final allowedBranchIds = userScope.branchIds.toSet();
-    final receivingBranches = branches.where((b) {
-      final id = (b['id'] ?? '').toString();
-      if (id.isEmpty) return false;
-      return userScope.isSuperAdmin || allowedBranchIds.contains(id);
-    }).toList();
+      final branchFilter = context.read<BranchFilterService>();
+      final userScope = context.read<UserScopeService>();
+      final activeBranchId = branchFilter.selectedBranchId;
+      final allowedBranchIds = userScope.branchIds.toSet();
+      final receivingBranches = branches.where((b) {
+        final id = (b['id'] ?? '').toString();
+        if (id.isEmpty) return false;
+        if (_safeBool(b['isCentralKitchen'])) return false;
+        return userScope.isSuperAdmin || allowedBranchIds.contains(id);
+      }).toList();
 
-    String? defaultDestinationId;
-    if (activeBranchId != null &&
-        receivingBranches.any((b) => b['id'] == activeBranchId)) {
-      defaultDestinationId = activeBranchId;
-    } else if (receivingBranches.length == 1) {
-      defaultDestinationId = receivingBranches.first['id'] as String?;
+      String? defaultDestinationId;
+      if (activeBranchId != null &&
+          receivingBranches.any((b) => b['id'] == activeBranchId)) {
+        defaultDestinationId = activeBranchId;
+      } else if (receivingBranches.length == 1) {
+        defaultDestinationId = _safeStockText(receivingBranches.first['id']);
+      }
+
+      setState(() {
+        _branches = branches;
+        _destBranchId = defaultDestinationId;
+        _sourceBranchId = _defaultSourceForDestination(defaultDestinationId);
+        _isLoadingBranches = false;
+        _loadError = null;
+      });
+    } catch (error) {
+      debugPrint('Stock request branch load failed: $error');
+      if (!mounted) return;
+      setState(() {
+        _isLoadingBranches = false;
+        _loadError =
+            'Branch information could not load. Close this dialog and try again.';
+      });
     }
-
-    setState(() {
-      _branches = branches;
-      _destBranchId = defaultDestinationId;
-      _sourceBranchId = _defaultSourceForDestination(defaultDestinationId);
-    });
   }
 
   @override
@@ -1198,6 +1472,11 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
     _qtyCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
+  }
+
+  double _requestedQuantity() {
+    final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0.0;
+    return qty.isFinite ? qty : 0.0;
   }
 
   @override
@@ -1212,8 +1491,6 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
     final receivingBranches = _receivingBranches(userScope);
     final sourceBranch = _branchById(_sourceBranchId);
     final destinationBranch = _branchById(_destBranchId);
-    final destinationIsCentralKitchen =
-        destinationBranch?['isCentralKitchen'] == true;
     final destinationOptions = receivingBranches
         .where((b) => (b['id'] ?? '').toString() != _sourceBranchId)
         .toList();
@@ -1224,34 +1501,27 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
     final safeDestinationId =
         _safeBranchValue(_destBranchId, destinationOptions);
     final safeSourceId = _safeBranchValue(_sourceBranchId, sourceOptions);
-    final sourceLabel = destinationIsCentralKitchen
-        ? 'SOURCE BRANCH (PROVIDER)'
-        : 'SOURCE CENTRAL KITCHEN (PROVIDER)';
-    final sourceHint = destinationIsCentralKitchen
-        ? 'Select source branch'
-        : 'Select source kitchen';
-    final sourceFallback = destinationIsCentralKitchen
-        ? 'No other source branch available'
-        : 'No central kitchen available';
+    const sourceLabel = 'SOURCE CENTRAL KITCHEN (PROVIDER)';
+    const sourceHint = 'Select source kitchen';
+    const sourceFallback = 'No central kitchen available';
     final noSourceAvailable = _destBranchId != null && sourceOptions.isEmpty;
+    final dialogWidth =
+        math.min(500.0, MediaQuery.sizeOf(context).width * 0.86);
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Row(children: [
         Icon(Icons.swap_horiz, color: primary),
         const SizedBox(width: 10),
-        Expanded(
-            child: Text(
-                destinationIsCentralKitchen
-                    ? 'Request Stock From Branch'
-                    : 'Request Stock From Central Kitchen',
+        const Expanded(
+            child: Text('Request Stock From Central Kitchen',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
         IconButton(
             onPressed: () => Navigator.pop(context),
             icon: const Icon(Icons.close, size: 20)),
       ]),
       content: SizedBox(
-        width: 450,
+        width: dialogWidth,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1264,7 +1534,14 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
                       color: Colors.blue)),
               const SizedBox(height: 20),
 
-              if (centralKitchens.isEmpty && !destinationIsCentralKitchen)
+              if (_isLoadingBranches)
+                _buildRouteWarning(
+                  theme,
+                  'Loading branch routes...',
+                )
+              else if (_loadError != null)
+                _buildRouteWarning(theme, _loadError!)
+              else if (centralKitchens.isEmpty)
                 _buildRouteWarning(
                   theme,
                   'No central kitchen is configured. Mark at least one branch as a central kitchen before requesting stock.',
@@ -1277,11 +1554,11 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
               else if (noSourceAvailable)
                 _buildRouteWarning(
                   theme,
-                  destinationIsCentralKitchen
-                      ? 'No other branch is available to source stock for this central kitchen.'
-                      : 'No central kitchen is available for the selected receiving branch.',
+                  'No central kitchen is available for the selected receiving branch.',
                 ),
-              if ((centralKitchens.isEmpty && !destinationIsCentralKitchen) ||
+              if (_isLoadingBranches ||
+                  _loadError != null ||
+                  centralKitchens.isEmpty ||
                   receivingBranches.isEmpty ||
                   noSourceAvailable)
                 const SizedBox(height: 16),
@@ -1296,9 +1573,9 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
                       isExpanded: true,
                       items: destinationOptions
                           .map((b) => DropdownMenuItem(
-                              value: b['id'] as String,
+                              value: _safeStockText(b['id']),
                               child: Text(
-                                b['name'] ?? '',
+                                _branchName(b),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               )))
@@ -1324,9 +1601,9 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
                       isExpanded: true,
                       items: sourceOptions
                           .map((b) => DropdownMenuItem(
-                              value: b['id'] as String,
+                              value: _safeStockText(b['id']),
                               child: Text(
-                                b['name'] ?? '',
+                                _branchName(b),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               )))
@@ -1343,9 +1620,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
                       theme,
                       sourceBranch,
                       fallback: sourceFallback,
-                      icon: destinationIsCentralKitchen
-                          ? Icons.storefront_outlined
-                          : Icons.factory_outlined,
+                      icon: Icons.factory_outlined,
                     ),
               const SizedBox(height: 16),
 
@@ -1360,7 +1635,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
               if (_sourceBranchId != null) ...[
                 Builder(
                   builder: (context) {
-                    final qty = double.tryParse(_qtyCtrl.text) ?? 0.0;
+                    final qty = _requestedQuantity();
                     final availableStock =
                         _selectedSourceStock?.available ?? 0.0;
 
@@ -1419,16 +1694,17 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
             onPressed: () => Navigator.pop(context),
             child: const Text('Cancel')),
         Builder(builder: (context) {
-          final qty = double.tryParse(_qtyCtrl.text) ?? 0.0;
+          final qty = _requestedQuantity();
           final availableStock = _selectedSourceStock?.available ?? 0.0;
           final isInsufficient = qty > availableStock && qty > 0;
-          final hasRouteError =
-              (centralKitchens.isEmpty && !destinationIsCentralKitchen) ||
-                  receivingBranches.isEmpty ||
-                  noSourceAvailable ||
-                  safeSourceId == null ||
-                  safeDestinationId == null ||
-                  _sourceBranchId == _destBranchId;
+          final hasRouteError = _isLoadingBranches ||
+              _loadError != null ||
+              centralKitchens.isEmpty ||
+              receivingBranches.isEmpty ||
+              noSourceAvailable ||
+              safeSourceId == null ||
+              safeDestinationId == null ||
+              _sourceBranchId == _destBranchId;
 
           return ElevatedButton(
             onPressed: (_isLoading || isInsufficient || hasRouteError)
@@ -1478,7 +1754,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              branch?['name']?.toString() ?? fallback,
+              _branchName(branch, fallback: fallback),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1544,26 +1820,29 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
   }
 
   Future<void> _submitRequest() async {
+    if (_isLoading) return;
     if (_sourceBranchId == null ||
         _destBranchId == null ||
         _qtyCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please fill all required fields')));
+      _showStockNotice(context, 'Please fill all required fields.');
       return;
     }
 
     if (_sourceBranchId == _destBranchId) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Source and destination branches cannot be the same')));
+      _showStockNotice(
+        context,
+        'Source and destination branches cannot be the same.',
+      );
       return;
     }
 
     final sourceBranch = _branchById(_sourceBranchId);
     final destBranch = _branchById(_destBranchId);
     if (sourceBranch == null || destBranch == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'Selected branch is no longer available. Refresh and try again.')));
+      _showStockNotice(
+        context,
+        'Selected branch is no longer available. Refresh and try again.',
+      );
       return;
     }
     final sourceAllowed = _safeBranchValue(
@@ -1572,23 +1851,29 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
         ) !=
         null;
     if (!sourceAllowed) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content:
-              Text('Selected source branch is not valid for this route.')));
+      _showStockNotice(
+        context,
+        'Selected source branch is not valid for this route.',
+      );
       return;
     }
-    final destinationIsCentralKitchen = destBranch['isCentralKitchen'] == true;
-    if (!destinationIsCentralKitchen &&
-        sourceBranch['isCentralKitchen'] != true) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'Regular branches can only request stock from a central kitchen.')));
+    if (_safeBool(destBranch['isCentralKitchen'])) {
+      _showStockNotice(
+        context,
+        'Choose a regular branch as the receiving destination.',
+      );
       return;
     }
-    final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0;
+    if (!_safeBool(sourceBranch['isCentralKitchen'])) {
+      _showStockNotice(
+        context,
+        'Stock Network requests must be sourced from a central kitchen.',
+      );
+      return;
+    }
+    final qty = _requestedQuantity();
     if (qty <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Quantity must be greater than 0')));
+      _showStockNotice(context, 'Quantity must be greater than 0.');
       return;
     }
     final availableStock = _selectedSourceStock?.available ?? 0.0;
@@ -1608,9 +1893,10 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
 
       await widget.ckService.createTransfer(
         sourceBranchId: _sourceBranchId!,
-        sourceBranchName: sourceBranch['name'] ?? '',
+        sourceBranchName: _branchName(sourceBranch, fallback: _sourceBranchId!),
         destinationBranchId: _destBranchId!,
-        destinationBranchName: destBranch['name'] ?? '',
+        destinationBranchName:
+            _branchName(destBranch, fallback: _destBranchId!),
         transferType: AppConstants.transferTypeBranchRequest,
         items: [
           {
@@ -1623,7 +1909,7 @@ class _RequestStockDialogState extends State<_RequestStockDialog> {
           }
         ],
         createdBy: userScope.userIdentifier,
-        notes: _notesCtrl.text,
+        notes: _notesCtrl.text.trim(),
       );
 
       if (mounted) {
@@ -1656,6 +1942,9 @@ class _PendingTransfersDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final branchFilter = context.watch<BranchFilterService>();
+    final size = MediaQuery.sizeOf(context);
+    final dialogWidth = math.min(680.0, size.width * 0.88);
+    final dialogHeight = math.min(560.0, size.height * 0.72);
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -1672,16 +1961,23 @@ class _PendingTransfersDialog extends StatelessWidget {
         ],
       ),
       content: SizedBox(
-        width: 600,
-        height: 500,
+        width: dialogWidth,
+        height: dialogHeight,
         child: StreamBuilder<List<Map<String, dynamic>>>(
           stream: ckService.streamTransfers(userScope.branchIds,
               isSuperAdmin: userScope.isSuperAdmin),
           builder: (context, snapshot) {
-            if (snapshot.hasError)
-              return Center(child: Text('Error: ${snapshot.error}'));
-            if (!snapshot.hasData)
+            if (snapshot.hasError) {
+              return _dialogState(
+                theme,
+                Icons.cloud_off_outlined,
+                'Pending transfers unavailable',
+                'Transfer tasks could not refresh. Close this dialog and try again.',
+              );
+            }
+            if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
+            }
 
             final activeBranchId =
                 branchFilter.selectedBranchId; // Null if 'All Branches'
@@ -1693,10 +1989,12 @@ class _PendingTransfersDialog extends StatelessWidget {
                   t['status'] == AppConstants.transferStatusPending;
               if (!isPending) return false;
 
-              final sourceId = t['sourceBranchId'] as String;
+              final sourceId = _safeStockText(t['sourceBranchId']);
+              if (sourceId.isEmpty) return false;
               // If specific branch selected, only show if it is the source
-              if (activeBranchId != null && sourceId != activeBranchId)
+              if (activeBranchId != null && sourceId != activeBranchId) {
                 return false;
+              }
 
               // Ensure user has access to this source branch
               return userScope.isSuperAdmin ||
@@ -1709,10 +2007,12 @@ class _PendingTransfersDialog extends StatelessWidget {
                   t['status'] == AppConstants.transferStatusInTransit;
               if (!isInTransit) return false;
 
-              final destId = t['destinationBranchId'] as String;
+              final destId = _safeStockText(t['destinationBranchId']);
+              if (destId.isEmpty) return false;
               // If specific branch selected, only show if it is the destination
-              if (activeBranchId != null && destId != activeBranchId)
+              if (activeBranchId != null && destId != activeBranchId) {
                 return false;
+              }
 
               // Ensure user has access to this destination branch
               return userScope.isSuperAdmin ||
@@ -1765,6 +2065,44 @@ class _PendingTransfersDialog extends StatelessWidget {
           )),
     );
   }
+
+  Widget _dialogState(
+    ThemeData theme,
+    IconData icon,
+    String title,
+    String body,
+  ) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 42, color: theme.colorScheme.primary),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              body,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: theme.textTheme.bodySmall?.color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 enum _TransferTaskMode { approve, receive }
@@ -1793,10 +2131,25 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final t = widget.transfer;
-    final items = List<Map<String, dynamic>>.from(t['items'] ?? []);
+    final transferId = _safeStockText(t['id']);
+    final items = _safeStockItems(t['items']);
     final itemNames = items
-        .map((i) => i['ingredientName'] ?? i['itemName'] ?? 'Unknown')
+        .map((i) => _safeStockText(
+              i['ingredientName'] ?? i['itemName'],
+              fallback: 'Unknown item',
+            ))
+        .where((name) => name.isNotEmpty)
         .join(', ');
+    final sourceName =
+        _safeStockText(t['sourceBranchName'], fallback: 'Unknown source');
+    final destinationName = _safeStockText(
+      t['destinationBranchName'],
+      fallback: 'Unknown destination',
+    );
+    final isMalformed = transferId.isEmpty ||
+        _safeStockText(t['sourceBranchId']).isEmpty ||
+        _safeStockText(t['destinationBranchId']).isEmpty ||
+        items.isEmpty;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -1804,9 +2157,7 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
       decoration: BoxDecoration(
         color: theme.brightness == Brightness.dark
             ? Colors.white.withOpacity(0.05)
-            : Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF303134)
-                : Colors.white,
+            : Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: theme.dividerColor),
       ),
@@ -1819,12 +2170,11 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(t['transferNumber'] ?? 'N/A',
+                    Text(_safeStockText(t['transferNumber'], fallback: 'N/A'),
                         style: const TextStyle(
                             fontWeight: FontWeight.bold, fontSize: 14)),
                     const SizedBox(height: 4),
-                    Text(
-                        '${t['sourceBranchName']} ➔ ${t['destinationBranchName']}',
+                    Text('$sourceName → $destinationName',
                         style: TextStyle(
                             fontSize: 13,
                             color: theme.textTheme.bodySmall?.color)),
@@ -1832,29 +2182,36 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
                 ),
               ),
               Expanded(
-                  child: Text(itemNames,
+                  child: Text(itemNames.isEmpty ? 'No valid items' : itemNames,
                       style: const TextStyle(
                           fontSize: 12, fontWeight: FontWeight.w600),
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.right)),
             ],
           ),
+          if (isMalformed) ...[
+            const SizedBox(height: 10),
+            _malformedTransferNotice(theme),
+          ],
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               if (widget.mode == _TransferTaskMode.approve) ...[
                 TextButton(
-                  onPressed:
-                      _isProcessing ? null : () => _handleAction('reject'),
+                  onPressed: (_isProcessing || isMalformed)
+                      ? null
+                      : () => _handleAction('reject'),
                   child: const Text('REJECT',
                       style: TextStyle(
                           color: Colors.red, fontWeight: FontWeight.bold)),
                 ),
-                const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed:
-                      _isProcessing ? null : () => _handleAction('approve'),
+                  onPressed: (_isProcessing || isMalformed)
+                      ? null
+                      : () => _handleAction('approve'),
                   style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green,
                       foregroundColor: Colors.white),
@@ -1868,8 +2225,9 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
                 ),
               ] else ...[
                 ElevatedButton(
-                  onPressed:
-                      _isProcessing ? null : () => _handleAction('receive'),
+                  onPressed: (_isProcessing || isMalformed)
+                      ? null
+                      : () => _handleAction('receive'),
                   style: ElevatedButton.styleFrom(
                       backgroundColor: theme.colorScheme.primary,
                       foregroundColor: Colors.white),
@@ -1889,23 +2247,58 @@ class _TransferTaskTileState extends State<_TransferTaskTile> {
     );
   }
 
+  Widget _malformedTransferNotice(ThemeData theme) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.orange.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.orange.withOpacity(0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.warning_amber_rounded,
+              size: 16, color: Colors.orange),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'This transfer record is incomplete. Open Central Kitchen or refresh before acting.',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: theme.textTheme.bodyMedium?.color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _handleAction(String action) async {
+    if (_isProcessing) return;
+    final transferId = _safeStockText(widget.transfer['id']);
+    if (transferId.isEmpty) {
+      _showStockNotice(context, 'This transfer record is missing its ID.');
+      return;
+    }
     setState(() => _isProcessing = true);
     try {
       if (action == 'approve') {
         await widget.ckService.approveAndDispatch(
-          transferId: widget.transfer['id'],
+          transferId: transferId,
           approvedBy: widget.userScope.userIdentifier,
         );
       } else if (action == 'reject') {
         await widget.ckService.cancelTransfer(
-          transferId: widget.transfer['id'],
+          transferId: transferId,
           cancelledBy: widget.userScope.userIdentifier,
           reason: 'Rejected from Network Stock screen',
         );
       } else if (action == 'receive') {
         await widget.ckService.receiveTransfer(
-          transferId: widget.transfer['id'],
+          transferId: transferId,
           receivedBy: widget.userScope.userIdentifier,
         );
       }

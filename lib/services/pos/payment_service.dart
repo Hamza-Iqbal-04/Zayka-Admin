@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'pos_models.dart';
 
 class PaymentResult {
   final bool isSuccess;
@@ -18,7 +19,8 @@ class PaymentResult {
 class PaymentService {
   static const String _currencyIso = 'KWD'; // Match Customer app
 
-  static final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(region: 'us-central1');
+  static final FirebaseFunctions _functions =
+      FirebaseFunctions.instanceFor(region: 'us-central1');
 
   /// Initialize the SDK (Not needed for Web/Functions, but keeping for compatibility)
   static Future<void> init() async {
@@ -26,9 +28,11 @@ class PaymentService {
   }
 
   /// Get Payment Methods
-  static Future<List<Map<String, dynamic>>> getPaymentMethods(double invoiceAmount) async {
+  static Future<List<Map<String, dynamic>>> getPaymentMethods(
+      double invoiceAmount) async {
     try {
-      debugPrint("PaymentService: Calling myFatoorahInitiatePayment for amount $invoiceAmount");
+      debugPrint(
+          "PaymentService: Calling myFatoorahInitiatePayment for amount $invoiceAmount");
       final callable = _functions.httpsCallable('myFatoorahInitiatePayment');
       final response = await callable.call({
         'invoiceAmount': invoiceAmount,
@@ -65,8 +69,9 @@ class PaymentService {
   }) async {
     try {
       debugPrint("PaymentService: Calling myFatoorahExecutePayment");
-      debugPrint("Params: methodId=$paymentMethodId, amount=$amount, customer=$customerName, phone=$customerMobile, orderId=$orderId");
-      
+      debugPrint(
+          "Params: methodId=$paymentMethodId, amount=$amount, customer=$customerName, phone=$customerMobile, orderId=$orderId");
+
       final callable = _functions.httpsCallable('myFatoorahExecutePayment');
       final response = await callable.call({
         'paymentMethodId': paymentMethodId,
@@ -84,8 +89,9 @@ class PaymentService {
       final data = Map<String, dynamic>.from(response.data as Map);
       final paymentUrl = data['paymentUrl'] as String?;
       final invoiceId = data['invoiceId']?.toString();
-      
-      debugPrint("PaymentService: Response success. invoiceId=$invoiceId, paymentUrl=$paymentUrl");
+
+      debugPrint(
+          "PaymentService: Response success. invoiceId=$invoiceId, paymentUrl=$paymentUrl");
 
       if (paymentUrl == null || paymentUrl.isEmpty) {
         return const PaymentResult(
@@ -120,7 +126,8 @@ class PaymentService {
     String keyType = 'PaymentId',
   }) async {
     try {
-      debugPrint("PaymentService: Calling myFatoorahGetPaymentStatus for $paymentId ($keyType)");
+      debugPrint(
+          "PaymentService: Calling myFatoorahGetPaymentStatus for $paymentId ($keyType)");
       final callable = _functions.httpsCallable('myFatoorahGetPaymentStatus');
       final response = await callable.call({
         'paymentId': paymentId,
@@ -134,6 +141,56 @@ class PaymentService {
     } catch (e) {
       debugPrint("PaymentService Error in verifyPayment: $e");
       rethrow;
+    }
+  }
+
+  static Future<Map<String, dynamic>> finalizePosPayment({
+    required List<String> orderIds,
+    required PosPayment payment,
+    List<String> keepOpenOrderIds = const [],
+    Map<String, dynamic>? provider,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('posFinalizePayment');
+      final response = await callable.call({
+        'orderIds': orderIds,
+        'keepOpenOrderIds': keepOpenOrderIds,
+        'payment': payment.toMap(),
+        if (provider != null && provider.isNotEmpty) 'provider': provider,
+      });
+      return Map<String, dynamic>.from(response.data as Map);
+    } on FirebaseFunctionsException catch (e) {
+      final message = _friendlyFunctionMessage(e);
+      debugPrint(
+          "PaymentService Error in finalizePosPayment: ${e.code} $message");
+      throw Exception(message);
+    } catch (e) {
+      debugPrint("PaymentService Error in finalizePosPayment: $e");
+      rethrow;
+    }
+  }
+
+  static String _friendlyFunctionMessage(FirebaseFunctionsException e) {
+    final raw = (e.message ?? '').trim();
+    if (e.code == 'internal' || raw.toLowerCase().contains('internal')) {
+      return raw.isNotEmpty && !raw.toLowerCase().contains('firebase internal')
+          ? raw
+          : 'Payment could not be finalized. Please retry from the active table or order.';
+    }
+    if (raw.isNotEmpty) return raw;
+    switch (e.code) {
+      case 'unauthenticated':
+        return 'Please sign in again before taking payment.';
+      case 'permission-denied':
+        return 'You do not have permission to finalize this payment.';
+      case 'failed-precondition':
+        return 'Payment cannot be finalized for this order state.';
+      case 'not-found':
+        return 'This order was not found. Refresh POS and try again.';
+      case 'invalid-argument':
+        return 'Payment details are incomplete. Please review and try again.';
+      default:
+        return 'Payment could not be finalized. Please retry from the active table or order.';
     }
   }
 }

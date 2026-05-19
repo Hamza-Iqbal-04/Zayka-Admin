@@ -2,11 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'AppErrorDialog.dart';
-import '../main.dart';
 import '../services/core/app_notification_service.dart';
 import '../services/core/app_feature_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../theme/app_theme_tokens.dart';
+
+bool _notificationHiddenByDisabledFeature(
+  AppNotificationItem item,
+  AppFeatureService features,
+) {
+  return !FeatureAccessMatrix.canShowNotification(
+    features,
+    routeKey: item.routeKey,
+    category: item.category,
+  );
+}
 
 class AppNotificationBell extends StatelessWidget {
   final void Function(String routeKey, String entityId) onNavigate;
@@ -19,7 +29,16 @@ class AppNotificationBell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<AppNotificationService>();
-    final unread = service.unreadCount;
+    final featureSignature = context.select<AppFeatureService, String>(
+      (features) => features.accessSignature,
+    );
+    final featureService = context.read<AppFeatureService>();
+    final _ = featureSignature;
+    final unread = service.notifications
+        .where((item) =>
+            !_notificationHiddenByDisabledFeature(item, featureService) &&
+            !item.isReadBy(service.currentUserKey))
+        .length;
     final colors = context.appColors;
 
     return Stack(
@@ -93,10 +112,26 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<AppNotificationService>();
+    final featureSignature = context.select<AppFeatureService, String>(
+      (features) => features.accessSignature,
+    );
+    final featureService = context.read<AppFeatureService>();
     final colors = context.appColors;
+    // Keep a dependency on the compact feature signature so the dialog refreshes
+    // only when actual feature access changes, not for diagnostics/saving noise.
+    final _ = featureSignature;
     final all =
         _filter == 'all' ? service.notificationHistory : service.notifications;
-    final visible = all.where((item) {
+    final featureFiltered = all
+        .where((item) =>
+            !_notificationHiddenByDisabledFeature(item, featureService))
+        .toList();
+    final visibleUnread = service.notifications
+        .where((item) =>
+            !_notificationHiddenByDisabledFeature(item, featureService) &&
+            !item.isReadBy(service.currentUserKey))
+        .length;
+    final visible = featureFiltered.where((item) {
       if (_filter == 'critical') {
         return item.severity == 'critical' || item.severity == 'warning';
       }
@@ -141,7 +176,7 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                           ),
                         ),
                         Text(
-                          '${service.unreadCount} unread',
+                          '$visibleUnread unread',
                           style: TextStyle(
                             color: colors.textMuted,
                             fontWeight: FontWeight.w600,
@@ -152,7 +187,7 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                     ),
                   ),
                   TextButton(
-                    onPressed: service.unreadCount == 0 || _markingAll
+                    onPressed: visibleUnread == 0 || _markingAll
                         ? null
                         : () => _markAllRead(service),
                     child: _markingAll
@@ -238,18 +273,12 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                       padding: const EdgeInsets.all(14),
                       itemBuilder: (context, index) {
                         final item = visible[index];
-                        final userScope = context.watch<UserScopeService>();
-                        final featureService =
-                            context.watch<AppFeatureService>();
                         final requirement =
                             FeatureAccessMatrix.requirementForRouteKey(
                           item.routeKey,
                         );
                         final canOpen = item.routeKey.isNotEmpty &&
-                            requirement.allows(
-                              featureService,
-                              isDevAdmin: userScope.isDevAdmin,
-                            );
+                            requirement.allowsOperational(featureService);
                         return _NotificationTile(
                           item: item,
                           isBusy: _busyIds.contains(item.id),

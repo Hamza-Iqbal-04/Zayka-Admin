@@ -10,11 +10,15 @@ import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
 import '../../main.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_service.dart';
+import '../../Widgets/Permissions.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/unit_utils.dart';
 import '../../Widgets/SafeDropdown.dart';
 
 class IngredientStockListScreen extends StatefulWidget {
@@ -83,6 +87,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final canRestock = context.select<AppFeatureService, bool>(
+      (features) =>
+          FeatureAccessMatrix.forTab(AppTab.purchases).allowsOperational(
+        features,
+      ),
+    );
 
     if (branchIds.isEmpty && !userScope.isSuperAdmin) {
       return _buildNoBranchState(
@@ -127,6 +137,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 recipes,
                 userScope,
                 branchIds,
+                canRestock,
               );
             }
 
@@ -168,6 +179,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                     recipes,
                                     userScope,
                                     branchIds,
+                                    canRestock,
                                   ),
                                 ),
                               ),
@@ -192,6 +204,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     List<RecipeModel> recipes,
     UserScopeService userScope,
     List<String> branchIds,
+    bool canRestock,
   ) {
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -276,8 +289,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     _isGridView
                         ? _buildInventoryGridPC(
                             filtered, recipes, userScope, branchIds)
-                        : _buildInventoryTable(
-                            filtered, recipes, userScope, branchIds),
+                        : _buildInventoryTable(filtered, recipes, userScope,
+                            branchIds, canRestock),
                 ],
               ),
             ),
@@ -718,6 +731,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     List<RecipeModel> recipes,
     UserScopeService userScope,
     List<String> branchIds,
+    bool canRestock,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
@@ -777,7 +791,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       ingredient: i,
                       recipes: recipes,
                       userScope: userScope,
-                      branchIds: branchIds)),
+                      branchIds: branchIds,
+                      canRestock: canRestock)),
                 ],
               ),
             ),
@@ -874,6 +889,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     required List<RecipeModel> recipes,
     required UserScopeService userScope,
     required List<String> branchIds,
+    required bool canRestock,
   }) {
     final i = ingredient;
     final catIcon = _getCategoryIcon(i.category);
@@ -1140,7 +1156,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${available.toStringAsFixed(2)} ${i.unit}',
+                        UnitUtils.formatQuantity(available, i.unit),
                         style: TextStyle(
                             color: avColor,
                             fontSize: 13,
@@ -1161,7 +1177,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 fontWeight: FontWeight.bold)),
                       if (i.isPerishable && expired > 0)
                         Text(
-                          'Expired ${expired.toStringAsFixed(1)} ${i.unit}',
+                          'Expired ${UnitUtils.formatQuantity(expired, i.unit)}',
                           style: TextStyle(
                               color: Colors.red.shade600,
                               fontSize: 11,
@@ -1170,7 +1186,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         ),
                       if (i.isPerishable && unknown > 0)
                         Text(
-                          'Review ${unknown.toStringAsFixed(1)} ${i.unit}',
+                          'Review ${UnitUtils.formatQuantity(unknown, i.unit)}',
                           style: TextStyle(
                               color: Colors.amber.shade800,
                               fontSize: 11,
@@ -1185,7 +1201,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               SizedBox(
                 width: 120,
                 child: Text(
-                  '${minThreshold.toStringAsFixed(2)} ${i.unit}',
+                  UnitUtils.formatQuantity(minThreshold, i.unit),
                   style: TextStyle(
                       color: Theme.of(context)
                           .textTheme
@@ -1294,8 +1310,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       // Restock button – shown prominently for out-of-stock/low-stock
-                      if (i.isOutOfStockForBranches(branchIds) ||
-                          i.isLowStockForBranches(branchIds))
+                      if (canRestock &&
+                          (i.isOutOfStockForBranches(branchIds) ||
+                              i.isLowStockForBranches(branchIds)))
                         Padding(
                           padding: const EdgeInsets.only(right: 4),
                           child: ElevatedButton.icon(
@@ -1338,7 +1355,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         icon: Icon(Icons.history,
                             size: 18, color: Colors.grey.shade400),
                         onPressed: () => _showMovementHistory(
-                            context, i.name, i.id, branchIds),
+                            context, i.name, i.id, i.unit, branchIds),
                         tooltip: 'History Logs',
                         splashRadius: 20,
                       ),
@@ -1658,8 +1675,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton(
-                    onPressed: () =>
-                        _showMovementHistory(context, i.name, i.id, branchIds),
+                    onPressed: () => _showMovementHistory(
+                        context, i.name, i.id, i.unit, branchIds),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.all(8),
                       side: BorderSide(color: Theme.of(context).dividerColor),
@@ -1861,6 +1878,18 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   Future<void> _openRestockOrder(BuildContext context,
       IngredientModel ingredient, List<String> branchIds) async {
+    final canRestock = FeatureAccessMatrix.forTab(
+      AppTab.purchases,
+    ).allowsOperational(context.read<AppFeatureService>());
+    if (!canRestock) {
+      showAppErrorDialog(
+        context,
+        Exception('Purchase Orders is not enabled for this tier.'),
+        title: 'Notice',
+      );
+      return;
+    }
+
     final candidates = branchIds
         .where((id) => ingredient.branchIds.contains(id))
         .toSet()
@@ -2010,6 +2039,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     List<RecipeModel> recipes,
     UserScopeService userScope,
     List<String> branchIds,
+    bool canRestock,
   ) {
     return Material(
       color: Theme.of(context).brightness == Brightness.dark
@@ -2195,9 +2225,36 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   ],
                 ),
               ),
+              if (canRestock &&
+                  (i.isOutOfStockForBranches(branchIds) ||
+                      i.isLowStockForBranches(branchIds)))
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: ElevatedButton.icon(
+                    onPressed: () => _openRestockOrder(context, i, branchIds),
+                    icon: const Icon(Icons.add_shopping_cart, size: 14),
+                    label: const Text(
+                      'Restock',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: i.isOutOfStockForBranches(branchIds)
+                          ? Colors.red.shade600
+                          : Colors.orange.shade600,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      elevation: 0,
+                    ),
+                  ),
+                ),
               IconButton(
-                onPressed: () =>
-                    _showMovementHistory(context, i.name, i.id, branchIds),
+                onPressed: () => _showMovementHistory(
+                    context, i.name, i.id, i.unit, branchIds),
                 icon: const Icon(Icons.history, color: Color(0xFF8AB4F8)),
                 tooltip: 'View movement history',
               ),
@@ -2432,6 +2489,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     BuildContext context,
     String ingredientName,
     String ingredientId,
+    String unit,
     List<String> branchIds,
   ) {
     final userScope = Provider.of<UserScopeService>(context, listen: false);
@@ -2542,7 +2600,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                               ),
                             ),
                             Text(
-                              '${qty >= 0 ? '+' : ''}${qty.toStringAsFixed(2)}',
+                              UnitUtils.formatQuantity(qty, unit, signed: true),
                               style: TextStyle(
                                 color: qty >= 0 ? Colors.green : Colors.red,
                                 fontWeight: FontWeight.bold,
@@ -2566,11 +2624,27 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     IngredientModel ingredient,
     List<String> branchIds,
   ) {
-    if (branchIds.isNotEmpty) {
-      return [branchIds.first];
+    String? scopedBranchId;
+    for (final id in branchIds) {
+      final clean = id.trim();
+      if (clean.isNotEmpty) {
+        scopedBranchId = clean;
+        break;
+      }
     }
-    if (ingredient.branchIds.isNotEmpty) {
-      return [ingredient.branchIds.first];
+    if (scopedBranchId != null) {
+      return [scopedBranchId];
+    }
+    String? ingredientBranchId;
+    for (final id in ingredient.branchIds) {
+      final clean = id.trim();
+      if (clean.isNotEmpty) {
+        ingredientBranchId = clean;
+        break;
+      }
+    }
+    if (ingredientBranchId != null) {
+      return [ingredientBranchId];
     }
     if (ingredient.branchStocks.isNotEmpty) {
       return [ingredient.branchStocks.keys.first];

@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Models/RecipeModel.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import 'IngredientService.dart';
 
 class RecipeService {
@@ -13,16 +14,23 @@ class RecipeService {
   // ─── STREAMS ──────────────────────────────────────────────────────────────
 
   Stream<List<RecipeModel>> streamRecipes(List<String> branchIds) {
-    if (branchIds.isEmpty) return const Stream.empty();
-    Query<Map<String, dynamic>> q = _col.where('isActive', isEqualTo: true);
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-    return q.orderBy('createdAt', descending: true).snapshots().map(
-          (snap) => snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList(),
-        );
+    final baseQuery = _col
+        .where('isActive', isEqualTo: true)
+        .orderBy('createdAt', descending: true);
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: baseQuery,
+      branchIds: branchIds,
+      operation: 'recipe list',
+      sort: (a, b) {
+        final aTime =
+            (a.data()['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+        final bTime =
+            (b.data()['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+        return bTime.compareTo(aTime);
+      },
+    ).map(
+      (snap) => snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList(),
+    );
   }
 
   // ─── COST CALCULATION ────────────────────────────────────────────────────
@@ -147,16 +155,12 @@ class RecipeService {
   Future<int> recalculateAllCosts(List<String> branchIds) async {
     if (branchIds.isEmpty) return 0;
 
-    // Fetch all active recipes
-    Query<Map<String, dynamic>> q = _col.where('isActive', isEqualTo: true);
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    final snap = await q.get();
-    final recipes = snap.docs.map((d) => RecipeModel.fromFirestore(d)).toList();
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: _col.where('isActive', isEqualTo: true),
+      branchIds: branchIds,
+      operation: 'recipe cost recalculation',
+    );
+    final recipes = docs.map((d) => RecipeModel.fromFirestore(d)).toList();
 
     if (recipes.isEmpty) return 0;
 

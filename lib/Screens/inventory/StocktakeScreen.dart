@@ -15,6 +15,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/export/csv_export_service.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../utils/currency_formatter.dart';
 
 class StocktakeScreen extends StatefulWidget {
@@ -63,6 +64,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     }
     _scrollController.dispose();
     super.dispose();
+  }
+
+  String _stocktakeBranchId(List<String> branchIds) {
+    for (final id in BranchQuerySnapshotHelper.normalizeBranchIds(branchIds)) {
+      if (id.isNotEmpty) return id;
+    }
+    return '';
   }
 
   @override
@@ -331,18 +339,17 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       return const Center(child: Text('No branches assigned.'));
     }
 
-    Query query = FirebaseFirestore.instance
+    final query = FirebaseFirestore.instance
         .collection(AppConstants.collectionStocktakes)
         .where('status', isEqualTo: 'pending_approval');
 
-    if (branchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      query = query.where('branchIds', arrayContainsAny: filterIds);
-    }
-
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: filterIds,
+        isSuperAdmin: userScope.isSuperAdmin && branchIds.isEmpty,
+        operation: 'Stocktake pending approvals',
+      ),
       builder: (context, snapshot) {
         if (snapshot.hasError)
           return Center(child: Text('Error: ${snapshot.error}'));
@@ -379,7 +386,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           itemCount: docs.length,
           separatorBuilder: (_, __) => const SizedBox(height: 16),
           itemBuilder: (context, index) {
-            final data = docs[index].data() as Map<String, dynamic>;
+            final data = docs[index].data();
             final docBranchIds = List<String>.from(data['branchIds'] ?? []);
             final branchLabel = docBranchIds.isNotEmpty
                 ? docBranchIds.first.replaceAll('_', ' ')
@@ -728,10 +735,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                   _blindCountToggle(),
                   const SizedBox(width: 8),
                   _iconButton(Icons.history, onTap: () {
-                    if (branchIds.isNotEmpty) {
-                      _showHistoryDialog(branchIds.first);
-                    } else if (userScope.branchIds.isNotEmpty) {
-                      _showHistoryDialog(userScope.branchIds.first);
+                    final branchId = _stocktakeBranchId(branchIds);
+                    final fallbackBranchId =
+                        _stocktakeBranchId(userScope.branchIds);
+                    if (branchId.isNotEmpty) {
+                      _showHistoryDialog(branchId);
+                    } else if (fallbackBranchId.isNotEmpty) {
+                      _showHistoryDialog(fallbackBranchId);
                     }
                   }),
                 ],
@@ -1025,7 +1035,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                 ...items.map((item) {
                   final controller = _actualControllers[item.id]!;
                   final actual = double.tryParse(controller.text.trim()) ?? 0.0;
-                  final diff = actual - item.getStock(branchIds.first);
+                  final branchId = _stocktakeBranchId(branchIds);
+                  final systemStock = item.getStock(branchId);
+                  final diff = actual - systemStock;
 
                   return TableRow(
                     decoration: BoxDecoration(
@@ -1056,8 +1068,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                       ),
                       _td(item.unit),
                       if (!_blindCountMode)
-                        _td(item.getStock(branchIds.first).toStringAsFixed(2),
-                            isMono: true),
+                        _td(systemStock.toStringAsFixed(2), isMono: true),
                       Padding(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 8),
@@ -1207,8 +1218,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       if (actualStr.isNotEmpty) completedCount++;
 
       final actual =
-          double.tryParse(actualStr) ?? item.getStock(branchIds.first);
-      final diff = actual - item.getStock(branchIds.first);
+          double.tryParse(actualStr) ??
+              item.getStock(_stocktakeBranchId(branchIds));
+      final diff = actual - item.getStock(_stocktakeBranchId(branchIds));
       if (diff.abs() > 0.001) {
         itemsWithVariance++;
         totalVarianceValue += diff * item.costPerUnit;
@@ -1274,9 +1286,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                     children: [
                       _actionBtn('Sync All', Icons.sync, onTap: () {
                         setState(() {
+                          final branchId = _stocktakeBranchId(branchIds);
                           for (var item in allItems) {
                             _actualControllers[item.id]?.text = item
-                                .getStock(branchIds.first)
+                                .getStock(branchId)
                                 .toStringAsFixed(2);
                           }
                         });
@@ -1412,7 +1425,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                     'Notes'
                   ],
                   data: pageItems.map((item) {
-                    final stock = item.getStock(branchIds.first);
+                    final stock = item.getStock(_stocktakeBranchId(branchIds));
                     return [
                       item.name,
                       IngredientModel.categoryLabel(item.category),
@@ -1475,7 +1488,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     ];
 
     for (final item in items) {
-      final systemStock = item.getStock(branchIds.first);
+      final systemStock = item.getStock(_stocktakeBranchId(branchIds));
       final actualText = _actualControllers[item.id]?.text.trim() ?? '';
       final actual = double.tryParse(actualText) ?? systemStock;
       final variance = actual - systemStock;
@@ -1779,8 +1792,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                           itemCount: docs.length,
                           separatorBuilder: (_, __) => const Divider(),
                           itemBuilder: (context, index) {
-                            final data =
-                                docs[index].data() as Map<String, dynamic>;
+                            final rawData = docs[index].data();
+                            final data = rawData is Map
+                                ? Map<String, dynamic>.from(rawData)
+                                : <String, dynamic>{};
                             final date =
                                 (data['createdAt'] as Timestamp?)?.toDate() ??
                                     DateTime.now();
@@ -2038,11 +2053,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   void _ensureState(List<IngredientModel> items, List<String> branchIds) {
+    final branchId = _stocktakeBranchId(branchIds);
     for (final i in items) {
       _actualControllers.putIfAbsent(
           i.id,
           () => TextEditingController(
-              text: i.getStock(branchIds.first).toStringAsFixed(2)));
+              text: i.getStock(branchId).toStringAsFixed(2)));
       _reasons.putIfAbsent(i.id, () => 'Select reason...');
       _noteControllers.putIfAbsent(i.id, () => TextEditingController());
     }
@@ -2115,12 +2131,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
     for (final i in items) {
       final actual = double.tryParse(_actualControllers[i.id]!.text.trim()) ??
-          i.getStock(branchIds.first);
+          i.getStock(_stocktakeBranchId(branchIds));
       actualCountsMap[i.id] = actual;
       reasonsMap[i.id] = _reasons[i.id] ?? '';
       notesMap[i.id] = _noteControllers[i.id]!.text.trim();
 
-      if ((actual - i.getStock(branchIds.first)).abs() < 0.001) {
+      if ((actual - i.getStock(_stocktakeBranchId(branchIds))).abs() < 0.001) {
         matched++;
       } else {
         mismatched++;

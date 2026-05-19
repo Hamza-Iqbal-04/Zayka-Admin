@@ -59,6 +59,12 @@ class AttendanceConfigService extends ChangeNotifier {
     }
   }
 
+  Future<void> stopListening() async {
+    _listenGeneration++;
+    await _sub?.cancel();
+    _sub = null;
+  }
+
   void _onSnapshot(DocumentSnapshot snap) {
     if (!snap.exists) {
       _createDefaults();

@@ -33,6 +33,7 @@ import '../inventory/CentralKitchenScreen.dart';
 import '../../services/inventory/ck_alert_service.dart';
 import '../../services/staff/attendance_config_service.dart';
 import '../../services/staff/attendance_auto_absent_service.dart';
+import '../../services/staff/payroll_config_service.dart';
 import '../attendance/AttendanceScreen.dart';
 import '../management/StaffManagementScreen.dart';
 import '../payroll/PayrollScreen.dart';
@@ -44,6 +45,7 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../Widgets/HelpCenterDialog.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -76,6 +78,11 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _lastKnownBranchId;
   bool _isSidebarCollapsed = false;
   String _lastKnownPermissions = '';
+  String _lastBadgeScopeKey = '';
+  String _lastCkScopeKey = '';
+  String _lastAutoAbsentScopeKey = '';
+  String _lastHrConfigScopeKey = '';
+  List<AppTab> _visibleTabs = const [];
 
   // CK alert popup subscription
   StreamSubscription<CKAlert>? _ckAlertSub;
@@ -188,8 +195,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _featureRequirementAllows(FeatureAccessRequirement requirement) {
     final features = context.read<AppFeatureService>();
-    final scope = context.read<UserScopeService>();
-    return requirement.allows(features, isDevAdmin: scope.isDevAdmin);
+    return requirement.allows(features, isDevAdmin: false);
   }
 
   bool _guardFeatureRequirement(FeatureAccessRequirement requirement) {
@@ -212,7 +218,6 @@ class _HomeScreenState extends State<HomeScreen> {
     String statusFilter = 'All',
   }) {
     final features = context.read<AppFeatureService>();
-    final scope = context.read<UserScopeService>();
     final normalizedSections =
         ExportReportDialog.normalizeSections(preSelectedSections);
     final sectionsToCheck = preSelectedSections == null
@@ -221,12 +226,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final allowedSections = FeatureAccessMatrix.allowedReportSections(
       features,
       sectionsToCheck,
-      isDevAdmin: scope.isDevAdmin,
+      isDevAdmin: false,
     );
     if (allowedSections.isEmpty ||
         !FeatureAccessMatrix.canExportAnyReport(
           features,
-          isDevAdmin: scope.isDevAdmin,
+          isDevAdmin: false,
         )) {
       _showRequirementUnavailableNotice(
         const FeatureAccessRequirement(
@@ -260,12 +265,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _wrapOperationalListeners(Widget child) {
-    final currentScope = context.read<UserScopeService>();
-    final canShowOrderActions = currentScope.isDevAdmin ||
-        _featureAllowsTab(AppTab.orders) ||
-        _featureAllowsTab(AppTab.pos);
-    final canShowManualAssignment =
-        currentScope.isDevAdmin || _featureAllowsTab(AppTab.manualAssignment);
+    final canShowOrderActions =
+        _featureAllowsTab(AppTab.orders) || _featureAllowsTab(AppTab.pos);
+    final canShowManualAssignment = _featureAllowsTab(AppTab.manualAssignment);
 
     Widget wrapped = child;
     if (canShowManualAssignment) {
@@ -336,6 +338,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _ckAlertSub?.cancel();
+    try {
+      context.read<AttendanceAutoAbsentService>().stop();
+    } catch (_) {}
+    try {
+      unawaited(context.read<AttendanceConfigService>().stopListening());
+      unawaited(context.read<PayrollConfigService>().stopListening());
+    } catch (_) {}
     super.dispose();
   }
 
@@ -345,8 +354,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final featureService = context.watch<AppFeatureService>();
+    final featureDependency = context.select<AppFeatureService, String>(
+      (service) => [
+        service.isReadyForUi ? 'ready' : 'pending',
+        service.accessSignature,
+      ].join('|'),
+    );
+    final featureService = context.read<AppFeatureService>();
     final badgeProvider = context.read<BadgeCountProvider>();
+    final _ = featureDependency;
 
     if (userScope.isLoaded) {
       featureService.startListening();
@@ -357,36 +373,86 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    // Re-initialize badge stream when branch scope or filter changes
-    badgeProvider.initializeStream(userScope, branchFilter);
+    final filteredBranchIds = branchFilter.getFilterBranchIds(
+      userScope.branchIds,
+    );
+    final branchScopeKey = [
+      userScope.userIdentifier,
+      userScope.isDevAdmin ? 'dev' : 'user',
+      ...filteredBranchIds,
+    ].join('|');
+
+    // Re-initialize badge stream only when user/branch scope changes. Feature
+    // toggles should not restart order/inventory listeners.
+    if (_lastBadgeScopeKey != branchScopeKey) {
+      _lastBadgeScopeKey = branchScopeKey;
+      badgeProvider.initializeStream(userScope, branchFilter);
+    }
 
     // Initialize CK alert listening whenever branch IDs or global filter changes
     final ckAlertService = context.read<CKAlertService>();
-    final canUseCentralKitchen = userScope.isDevAdmin ||
-        (FeatureAccessMatrix.forTab(AppTab.centralKitchen)
+    final canUseCentralKitchen =
+        FeatureAccessMatrix.forTab(AppTab.centralKitchen)
                 .allows(featureService, isDevAdmin: false) &&
-            userScope.can(Permissions.canManageCentralKitchen));
-    if (canUseCentralKitchen) {
-      ckAlertService
-          .startListening(branchFilter.getFilterBranchIds(userScope.branchIds));
-    } else {
-      ckAlertService.stopListening();
+            userScope.can(Permissions.canManageCentralKitchen);
+    final ckScopeKey = '$branchScopeKey|ck=${canUseCentralKitchen ? 1 : 0}';
+    if (_lastCkScopeKey != ckScopeKey) {
+      _lastCkScopeKey = ckScopeKey;
+      if (canUseCentralKitchen) {
+        ckAlertService.startListening(
+          filteredBranchIds,
+          includeAllBranches:
+              (userScope.isDevAdmin || userScope.isSuperAdmin) &&
+                  filteredBranchIds.isEmpty,
+        );
+      } else {
+        ckAlertService.stopListening();
+      }
     }
 
-    // Start auto-absent monitoring timer
-    if (userScope.branchIds.isNotEmpty) {
-      final configService = context.read<AttendanceConfigService>();
-      final autoAbsentService = context.read<AttendanceAutoAbsentService>();
-      final filteredIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    // Start auto-absent monitoring only when Attendance is enabled for the
+    // active tier. This prevents disabled tiers from creating attendance writes
+    // or related notifications in the background.
+    final canUseAttendance = FeatureAccessMatrix.forTab(AppTab.attendance)
+        .allows(featureService, isDevAdmin: false);
+    final canUsePayroll = FeatureAccessMatrix.forTab(AppTab.payroll)
+        .allows(featureService, isDevAdmin: false);
+    final hrConfigScopeKey = '$branchScopeKey|attendanceConfig='
+        '${canUseAttendance ? 1 : 0}|payrollConfig=${canUsePayroll ? 1 : 0}';
+    if (_lastHrConfigScopeKey != hrConfigScopeKey) {
+      _lastHrConfigScopeKey = hrConfigScopeKey;
+      final attendanceConfig = context.read<AttendanceConfigService>();
+      final payrollConfig = context.read<PayrollConfigService>();
+      if (canUseAttendance) {
+        unawaited(attendanceConfig.startListening());
+      } else {
+        unawaited(attendanceConfig.stopListening());
+      }
+      if (canUsePayroll) {
+        unawaited(payrollConfig.startListening());
+      } else {
+        unawaited(payrollConfig.stopListening());
+      }
+    }
+    final autoAbsentService = context.read<AttendanceAutoAbsentService>();
+    final autoAbsentScopeKey =
+        '$branchScopeKey|autoAbsent=${canUseAttendance ? 1 : 0}';
 
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          autoAbsentService.startMonitoring(
-            branchIds: filteredIds,
-            config: configService,
-          );
-        }
-      });
+    if (_lastAutoAbsentScopeKey != autoAbsentScopeKey) {
+      _lastAutoAbsentScopeKey = autoAbsentScopeKey;
+      if (canUseAttendance && userScope.branchIds.isNotEmpty) {
+        final configService = context.read<AttendanceConfigService>();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            autoAbsentService.startMonitoring(
+              branchIds: filteredBranchIds,
+              config: configService,
+            );
+          }
+        });
+      } else {
+        autoAbsentService.stop();
+      }
     }
     if (_allScreens.isEmpty ||
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null) !=
@@ -630,9 +696,7 @@ class _HomeScreenState extends State<HomeScreen> {
         '${userScope.can(Permissions.canManageAttendance)}'
         '${userScope.can(Permissions.canManagePayroll)}'
         '${userScope.isDevAdmin}'
-        '${featureService.bootstrapState}'
-        '${featureService.revision}'
-        '${featureService.lastError}'
+        '${featureService.accessSignature}'
         '${ResponsiveHelper.isMobile(context)}';
 
     final needsRebuild = _screens.isEmpty ||
@@ -990,15 +1054,25 @@ class _HomeScreenState extends State<HomeScreen> {
       final screen = _allScreens[tab];
       if (screen != null) allowedScreens.add(screen);
     }
+    final nextTabs = allowedScreens.map((screen) => screen.tab).toList();
     final previousScreen = _currentIndex >= 0 && _currentIndex < _screens.length
         ? _screens[_currentIndex]
         : null;
     final nextScreens = allowedScreens.map((s) => s.screen).toList();
     final wasCurrentRemoved =
         previousScreen != null && !nextScreens.contains(previousScreen);
+    final tabsUnchanged = _sameTabs(_visibleTabs, nextTabs);
+    if (tabsUnchanged &&
+        !wasCurrentRemoved &&
+        _screens.length == nextScreens.length &&
+        _currentIndex < nextScreens.length) {
+      _isBuildingNavItems = false;
+      return;
+    }
 
     if (mounted) {
       setState(() {
+        _visibleTabs = List<AppTab>.unmodifiable(nextTabs);
         _screens = nextScreens;
         _navItems = allowedScreens.map((s) => s.navItem).toList();
         if (_screens.isEmpty) {
@@ -1007,29 +1081,30 @@ class _HomeScreenState extends State<HomeScreen> {
         } else if (wasCurrentRemoved) {
           _currentIndex = 0;
           _showDashboardReturn = false;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                    'That feature was disabled and you were returned to an available screen.'),
-              ),
-            );
-          });
         } else if (_currentIndex >= _screens.length) {
           _currentIndex = 0;
           _showDashboardReturn = false;
         }
         _isBuildingNavItems = false;
       });
+    } else {
+      _isBuildingNavItems = false;
     }
+  }
+
+  bool _sameTabs(List<AppTab> a, List<AppTab> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   bool _canAccessTab(AppTab tab, UserScopeService userScope) {
     final screenConfig = _allScreens[tab];
     if (screenConfig == null) return false;
     if (tab == AppTab.devControlPanel) return userScope.isDevAdmin;
-    if (!userScope.isDevAdmin && !_featureAllowsTab(tab)) return false;
+    if (!_featureAllowsTab(tab)) return false;
 
     switch (tab) {
       case AppTab.staffManagement:
@@ -1052,11 +1127,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _featureAllowsTab(AppTab tab) {
     final features = context.read<AppFeatureService>();
-    final scope = context.read<UserScopeService>();
+    if (features.isRecoveryMode && tab != AppTab.dashboard) {
+      return false;
+    }
     return FeatureAccessMatrix.isTabAllowed(
       features,
       tab,
-      isDevAdmin: scope.isDevAdmin,
+      isDevAdmin: false,
     );
   }
 
@@ -1125,23 +1202,28 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final featureService = context.watch<AppFeatureService>();
+    final featureUiDependency = context.select<AppFeatureService, String>(
+      (service) => [
+        service.isReadyForUi ? 'ready' : 'pending',
+        service.bootstrapState.name,
+        service.isConfigUnavailable ? 'unavailable' : 'available',
+        service.isUsingCachedFeatures ? 'cache' : 'server',
+        service.accessSignature,
+      ].join('|'),
+    );
+    final featureService = context.read<AppFeatureService>();
     final statusService = context.watch<RestaurantStatusService>();
     final timeUntilClose = statusService.timeUntilClose;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final appColors = context.appColors;
     ResponsiveHelper.debugLogLayout(context, source: 'MainScreen');
+    final _ = featureUiDependency;
 
     if (!featureService.isReadyForUi) {
       return _buildWorkspaceBootstrap(featureService);
     }
 
     final bool isMobile = ResponsiveHelper.isMobile(context);
-    if (!isMobile &&
-        ResponsiveHelper.isCompactWithinLarge(context) &&
-        !_isSidebarCollapsed) {
-      _isSidebarCollapsed = true;
-    }
 
     final String appBarTitle =
         _navItems.isNotEmpty && _currentIndex < _navItems.length
@@ -1198,6 +1280,11 @@ class _HomeScreenState extends State<HomeScreen> {
       final colors = context.appColors;
       final Color cardBg = colors.surface;
       final Color glassBorder = colors.border;
+      final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+      final double shellGap = compactLarge ? 10 : 16;
+      final double shellRadius = compactLarge ? 20 : 24;
+      final double appBarHeight =
+          hasBottomRow ? (compactLarge ? 128 : 140) : (compactLarge ? 72 : 80);
 
       return _wrapOperationalListeners(
         _withDashboardReturn(Scaffold(
@@ -1209,12 +1296,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   children: [
                     Container(
-                      margin:
-                          const EdgeInsets.only(top: 16, right: 16, bottom: 8),
-                      height: hasBottomRow ? 140 : 80,
+                      margin: EdgeInsets.only(
+                          top: shellGap, right: shellGap, bottom: 8),
+                      height: appBarHeight,
                       decoration: BoxDecoration(
                         color: cardBg,
-                        borderRadius: BorderRadius.circular(24),
+                        borderRadius: BorderRadius.circular(shellRadius),
                         border: Border.all(
                           color: glassBorder, // Removed the harsh black border
                           width: 1,
@@ -1229,10 +1316,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(24),
+                        borderRadius: BorderRadius.circular(shellRadius),
                         child: PreferredSize(
-                          preferredSize:
-                              Size.fromHeight(hasBottomRow ? 140 : 80),
+                          preferredSize: Size.fromHeight(appBarHeight),
                           child: _buildAppBar(
                             appBarTitle,
                             statusService,
@@ -1244,10 +1330,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     Expanded(
                       child: Container(
-                        margin: const EdgeInsets.only(right: 16, bottom: 16),
+                        margin:
+                            EdgeInsets.only(right: shellGap, bottom: shellGap),
                         decoration: BoxDecoration(
                           color: cardBg,
-                          borderRadius: BorderRadius.circular(24),
+                          borderRadius: BorderRadius.circular(shellRadius),
                           border: Border.all(
                             color:
                                 glassBorder, // Removed the harsh black border
@@ -1263,7 +1350,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ],
                         ),
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(24),
+                          borderRadius: BorderRadius.circular(shellRadius),
                           child: Theme(
                             data: Theme.of(context).copyWith(
                               scaffoldBackgroundColor: Colors.transparent,
@@ -1397,11 +1484,16 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildWorkspaceBootstrap(AppFeatureService featureService) {
     final colors = context.appColors;
     final unavailable = featureService.isConfigUnavailable;
+    final missingConfig = featureService.isMissingConfig;
     final title = unavailable
-        ? 'Workspace configuration unavailable'
+        ? missingConfig
+            ? 'Workspace feature setup required'
+            : 'Workspace configuration unavailable'
         : 'Loading workspace...';
     final message = unavailable
-        ? 'We could not load the enabled features for this workspace. Check your connection and try again.'
+        ? missingConfig
+            ? 'Feature settings are not initialized for this workspace. Ask the developer administrator to open App Control and apply a tier.'
+            : 'We could not load the enabled features for this workspace. Check your connection and try again.'
         : 'Preparing your enabled modules and controls.';
     return Scaffold(
       backgroundColor: colors.pageBackground,
@@ -1779,11 +1871,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _handleAppNotificationNavigation(String routeKey, String entityId) {
     final normalized = routeKey.trim().toLowerCase();
-    final scope = context.read<UserScopeService>();
     final features = context.read<AppFeatureService>();
     final routeRequirement =
         FeatureAccessMatrix.requirementForRouteKey(normalized);
-    if (!routeRequirement.allows(features, isDevAdmin: scope.isDevAdmin)) {
+    if (!routeRequirement.allows(features, isDevAdmin: false)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1808,11 +1899,28 @@ class _HomeScreenState extends State<HomeScreen> {
       {bool isMobile = true, Color? backgroundColor}) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final canAskQore = context.select<AppFeatureService, bool>(
+      (service) => const FeatureAccessRequirement(
+        label: 'Ask Qore',
+        anyOf: [FeatureKey('ai', 'ask_qore')],
+      ).allowsOperational(service),
+    );
+    final canUseAttendanceClock = context.select<AppFeatureService, bool>(
+      (service) => FeatureAccessMatrix.forTab(AppTab.attendance)
+          .allows(service, isDevAdmin: false),
+    );
     final subtitle = _getScreenSubtitle(appBarTitle);
     final pageActions = _getScreenActions(appBarTitle, context);
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
     final colors = context.appColors;
     final primary = colors.primary;
+    final featureService = context.read<AppFeatureService>();
+    final canRunQuickStockIn = FeatureAccessMatrix.requirementForScreenAction(
+      ScreenAction.quickStockIn,
+    ).allows(featureService, isDevAdmin: false);
+    final canExportInventory =
+        FeatureAccessMatrix.requirementForReportSection('inventory_stock')
+            .allows(featureService, isDevAdmin: false);
 
     return AppBar(
       toolbarHeight: isMobile ? kToolbarHeight : 80,
@@ -1899,39 +2007,42 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           if (appBarTitle == 'Inventory') ...[
-            TextButton.icon(
-              onPressed: () => _triggerScreenAction(ScreenAction.quickStockIn),
-              icon: Icon(Icons.qr_code_scanner,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Quick Stock-In',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
+            if (canRunQuickStockIn)
+              TextButton.icon(
+                onPressed: () =>
+                    _triggerScreenAction(ScreenAction.quickStockIn),
+                icon: Icon(Icons.qr_code_scanner,
+                    color: Theme.of(context).colorScheme.primary, size: 20),
+                label: Text(
+                  'Quick Stock-In',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                 ),
               ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () =>
-                  _showExportReport(preSelectedSections: {'inventory'}),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export Inventory',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
+            if (canExportInventory)
+              TextButton.icon(
+                onPressed: () =>
+                    _showExportReport(preSelectedSections: {'inventory'}),
+                icon: Icon(Icons.download_rounded,
+                    color: Theme.of(context).colorScheme.primary, size: 20),
+                label: Text(
+                  'Export Inventory',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                 ),
               ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
           ],
           if (appBarTitle == 'Orders') ...[
             if (!isMobile)
@@ -2152,10 +2263,7 @@ class _HomeScreenState extends State<HomeScreen> {
           AppNotificationBell(
             onNavigate: _handleAppNotificationNavigation,
           ),
-        if (userScope.isDevAdmin ||
-            context
-                .watch<AppFeatureService>()
-                .isSubFeatureEnabled('ai', 'ask_qore'))
+        if (canAskQore)
           IconButton(
             tooltip: 'Ask Qore AI',
             onPressed: () {
@@ -2169,7 +2277,7 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.auto_awesome,
                 color: Theme.of(context).colorScheme.primary),
           ),
-        const MyTimeClockWidget(),
+        if (canUseAttendanceClock) const MyTimeClockWidget(),
         _buildGlobalBranchSelector(),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8.0),
@@ -2245,8 +2353,9 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         if (isMobile &&
             userScope.can(Permissions.canManageSettings) &&
-            (userScope.isDevAdmin ||
-                context.read<AppFeatureService>().isEnabled('settings')))
+            FeatureAccessMatrix.forTab(AppTab.settings).allowsOperational(
+              context.read<AppFeatureService>(),
+            ))
           Padding(
             padding: const EdgeInsets.only(right: 8.0),
             child: IconButton(
@@ -2283,6 +2392,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final authService = context.read<AuthService>();
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final double expandedWidth = compactLarge ? 236 : 280;
+    final double collapsedWidth = compactLarge ? 72 : 80;
+    final double sidebarMargin = compactLarge ? 10 : 16;
+    final double sidebarRadius = compactLarge ? 20 : 24;
+    final double horizontalPadding =
+        _isSidebarCollapsed ? 0 : (compactLarge ? 10 : 16);
 
     final Color sidebarBg = colors.surface;
     final Color glassBorder = colors.border;
@@ -2290,11 +2406,11 @@ class _HomeScreenState extends State<HomeScreen> {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
-      width: _isSidebarCollapsed ? 80 : 280,
-      margin: const EdgeInsets.all(16),
+      width: _isSidebarCollapsed ? collapsedWidth : expandedWidth,
+      margin: EdgeInsets.all(sidebarMargin),
       decoration: BoxDecoration(
         color: sidebarBg,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(sidebarRadius),
         border: Border.all(
           color: glassBorder, // Removed the harsh black border
           width: 1,
@@ -2309,7 +2425,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(sidebarRadius),
         child: Column(
           children: [
             _buildModernSidebarHeader(isDark),
@@ -2317,8 +2433,8 @@ class _HomeScreenState extends State<HomeScreen> {
             Expanded(
               child: ListView.builder(
                 padding: EdgeInsets.symmetric(
-                  vertical: 16,
-                  horizontal: _isSidebarCollapsed ? 0 : 16,
+                  vertical: compactLarge ? 10 : 16,
+                  horizontal: horizontalPadding,
                 ),
                 itemCount: _menuLayout.length,
                 itemBuilder: (context, index) {
@@ -2359,17 +2475,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildModernSidebarHeader(bool isDark) {
     final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final double expandedWidth = compactLarge ? 236 : 280;
+    final double collapsedWidth = compactLarge ? 72 : 80;
+    final double horizontalPadding =
+        _isSidebarCollapsed ? 0 : (compactLarge ? 14 : 24);
+    final double logoSize = compactLarge ? 36 : 40;
+    final double headerInnerWidth = _isSidebarCollapsed
+        ? collapsedWidth
+        : expandedWidth - (horizontalPadding * 2);
     return Container(
       height: 80,
       padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 24,
+        horizontal: horizontalPadding,
         vertical: 12,
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
         child: SizedBox(
-          width: _isSidebarCollapsed ? 80 : 232,
+          width: headerInnerWidth,
           child: Row(
             mainAxisAlignment: _isSidebarCollapsed
                 ? MainAxisAlignment.center
@@ -2377,8 +2502,8 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               if (!_isSidebarCollapsed) ...[
                 Container(
-                  width: 40,
-                  height: 40,
+                  width: logoSize,
+                  height: logoSize,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
                     gradient: LinearGradient(
@@ -2412,9 +2537,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       Text(
                         'Qore',
                         style: TextStyle(
-                          fontSize: 24,
+                          fontSize: compactLarge ? 22 : 24,
                           fontWeight: FontWeight.w600,
-                          letterSpacing: -1,
+                          letterSpacing: 0,
                           color: colors.textPrimary,
                         ),
                       ),
@@ -2423,7 +2548,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
-                          letterSpacing: 2,
+                          letterSpacing: compactLarge ? 1.2 : 2,
                           color: colors.textMuted,
                         ),
                       ),
@@ -2657,8 +2782,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildModernSettingsItem(bool isDark) {
     final userScope = context.read<UserScopeService>();
     if (!userScope.can(Permissions.canManageSettings) ||
-        (!userScope.isDevAdmin &&
-            !context.read<AppFeatureService>().isEnabled('settings'))) {
+        !FeatureAccessMatrix.forTab(AppTab.settings).allowsOperational(
+          context.read<AppFeatureService>(),
+        )) {
       return const SizedBox.shrink();
     }
 
@@ -3473,42 +3599,27 @@ class BadgeCountProvider with ChangeNotifier {
     _currentScopeKey = scopeKey;
     _subscription?.cancel();
 
-    Query query = FirebaseFirestore.instance
+    final query = FirebaseFirestore.instance
         .collection('Orders')
         .where('status', isEqualTo: 'needs_rider_assignment')
         .where('Order_type', isEqualTo: 'delivery');
+    final scopedBranchIds =
+        filterBranchIds.isNotEmpty ? filterBranchIds : userScope.branchIds;
 
-    if (filterBranchIds.isNotEmpty && filterBranchIds.length <= 10) {
-      if (filterBranchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        query = query.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-    } else if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
-      if (userScope.branchIds.length == 1) {
-        query =
-            query.where('branchIds', arrayContains: userScope.branchIds.first);
-      } else {
-        query = query.where('branchIds',
-            arrayContainsAny: userScope.branchIds.take(10).toList());
-      }
-    }
-
-    _subscription = query.snapshots().listen((snapshot) {
-      final now = DateTime.now();
-      final startOfDay = DateTime(now.year, now.month, now.day);
-
-      final todayDocs = snapshot.docs.where((doc) {
+    _subscription = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: scopedBranchIds,
+      isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+      operation: 'Manual assignment badge count',
+    ).listen((snapshot) {
+      final activeDocs = snapshot.docs.where((doc) {
         final data = doc.data() as Map<String, dynamic>;
         final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
         if (aggregatorCharge.isThirdPartyRiderFlow) return false;
-        final timestamp = data['timestamp'] as Timestamp?;
-        if (timestamp == null) return false;
-        return timestamp.toDate().isAfter(startOfDay) ||
-            timestamp.toDate().isAtSameMomentAs(startOfDay);
+        return true;
       }).toList();
 
-      final newCount = todayDocs.length;
+      final newCount = activeDocs.length;
 
       if (newCount != _manualAssignmentCount) {
         debugPrint(

@@ -148,6 +148,12 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   static List<dynamic> _rawList(dynamic value) =>
       value is Iterable ? value.toList() : <dynamic>[];
 
+  static Map<String, dynamic> _safeData(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return <String, dynamic>{};
+  }
+
   bool _matchesBranchScope(Map<String, dynamic> data, List<String> branchIds) {
     if (branchIds.isEmpty) return true;
     final docBranches = _stringList(data['branchIds']);
@@ -376,19 +382,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   bool _categoryEnabled(String category) {
-    final scope = context.read<UserScopeService>();
     return _requirementForCategory(category).allows(
       context.read<AppFeatureService>(),
-      isDevAdmin: scope.isDevAdmin,
+      isDevAdmin: false,
     );
   }
 
   bool _guardCategory(String category) {
     final requirement = _requirementForCategory(category);
-    final scope = context.read<UserScopeService>();
     if (requirement.allows(
       context.read<AppFeatureService>(),
-      isDevAdmin: scope.isDevAdmin,
+      isDevAdmin: false,
     )) {
       return true;
     }
@@ -608,8 +612,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       child: Row(
         children: [
           // ✅ Clean Category Pills
-          _buildPillToggle(enabledCategories, _selectedCategory,
-              (v) {
+          _buildPillToggle(enabledCategories, _selectedCategory, (v) {
             if (!_guardCategory(v)) return;
             setState(() {
               _selectedCategory = v;
@@ -833,18 +836,15 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
                     int activePromos = 0;
                     activePromos += (comboSnapshot.data?.docs
-                            .where((d) =>
-                                hasBranch(d.data() as Map<String, dynamic>))
+                            .where((d) => hasBranch(_safeData(d.data())))
                             .length ??
                         0);
                     activePromos += (salesSnapshot.data?.docs
-                            .where((d) =>
-                                hasBranch(d.data() as Map<String, dynamic>))
+                            .where((d) => hasBranch(_safeData(d.data())))
                             .length ??
                         0);
                     activePromos += (couponSnapshot.data?.docs
-                            .where((d) =>
-                                hasBranch(d.data() as Map<String, dynamic>))
+                            .where((d) => hasBranch(_safeData(d.data())))
                             .length ??
                         0);
 
@@ -862,7 +862,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
                     if (orderSnapshot.hasData) {
                       final validOrders = orderSnapshot.data!.docs.where((doc) {
-                        final data = doc.data() as Map<String, dynamic>;
+                        final data = _safeData(doc.data());
                         final status =
                             (data['status'] ?? '').toString().toLowerCase();
                         return billableStatuses.contains(status);
@@ -871,7 +871,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       totalOrders = validOrders.length;
 
                       for (var doc in validOrders) {
-                        final data = doc.data() as Map<String, dynamic>;
+                        final data = _safeData(doc.data());
                         double discount = _safeDouble(
                             data['discountAmount'] ?? data['discount']);
                         if (discount > 0) {
@@ -1192,7 +1192,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     statusField: false,
                   });
 
-                  final data = doc.data() as Map<String, dynamic>;
+                  final data = _safeData(doc.data());
                   if (collection == 'promoSales' &&
                       data['targetType'] == 'specific_items') {
                     final itemNames = List<String>.from(
@@ -1230,7 +1230,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               if (_searchController.text.isNotEmpty) {
                 final keyword = _searchController.text.toLowerCase();
                 docs = docs.where((doc) {
-                  final data = doc.data() as Map<String, dynamic>;
+                  final data = _safeData(doc.data());
                   final name = (data['name'] ?? data['title'] ?? '')
                       .toString()
                       .toLowerCase();
@@ -1251,7 +1251,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               final statusField = isCoupon ? 'active' : 'isActive';
 
               docs = docs.where((doc) {
-                final data = doc.data() as Map<String, dynamic>;
+                final data = _safeData(doc.data());
                 final bool isFieldActive = _safeBool(data[statusField]);
                 final startTime =
                     _safeDate(data['valid_from'] ?? data['startDate']);
@@ -1344,7 +1344,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       List<QueryDocumentSnapshot> allOrders,
       Color glassBorder,
       Color primaryColor) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = _safeData(doc.data());
     bool isActive = false;
     String title = '';
     String sub = '';
@@ -1399,7 +1399,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       int usages = _safeInt(data['usageCount'] ?? data['redemptions'] ?? 0);
       if (usages == 0) {
         usages = allOrders.where((o) {
-          final oData = o.data() as Map<String, dynamic>;
+          final oData = _safeData(o.data());
           return oData['promoId'] == doc.id || oData['promoName'] == title;
         }).length;
       }
@@ -1425,7 +1425,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           data['usageCount'] ?? data['totalUses'] ?? data['redemptions'] ?? 0);
       if (uses == 0) {
         uses = allOrders.where((o) {
-          final oData = o.data() as Map<String, dynamic>;
+          final oData = _safeData(o.data());
           return oData['couponCode'] == title;
         }).length;
       }
@@ -1637,7 +1637,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildEditCell(QueryDocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = _safeData(doc.data());
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: IconButton(
@@ -1712,7 +1712,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
         if (snapshot.hasData) {
           for (var doc in snapshot.data!.docs) {
-            final data = doc.data() as Map<String, dynamic>;
+            final data = _safeData(doc.data());
             final date = _safeDate(data['timestamp']);
             if (date != null) {
               final key = '${date.day}/${date.month}';
@@ -2561,24 +2561,40 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   void _showItemPicker() async {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final itemStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuItems)
+          .limit(50),
+      branchIds: filterBranchIds,
+      isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
+          filterBranchIds.isEmpty,
+      operation: 'Promotions item picker',
+    );
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Select Menu Item'),
         content: SizedBox(
           width: 300,
-          child: StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
-                .collection(AppConstants.collectionMenuItems)
-                .limit(20)
-                .snapshots(),
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: itemStream,
             builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const Text('Menu items could not be loaded.');
+              }
               if (!snapshot.hasData) return const CircularProgressIndicator();
+              final docs = snapshot.data?.docs ?? const [];
+              if (docs.isEmpty) return const Text('No menu items found.');
               return ListView.builder(
                 shrinkWrap: true,
-                itemCount: snapshot.data!.docs.length,
+                itemCount: docs.length,
                 itemBuilder: (context, i) {
-                  final name = snapshot.data!.docs[i]['name'].toString();
+                  final data = docs[i].data();
+                  final name = (data['name'] ?? 'Unnamed item').toString();
                   return ListTile(
                     title: Text(name),
                     onTap: () => Navigator.pop(context, name),
@@ -2664,24 +2680,40 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   void _showCategoryPicker() async {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final filterBranchIds =
+        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final categoryStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuCategories),
+      branchIds: filterBranchIds,
+      isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
+          filterBranchIds.isEmpty,
+      operation: 'Promotions category picker',
+    );
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Select Category'),
         content: SizedBox(
           width: 300,
-          child: StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
-                .collection(AppConstants.collectionMenuCategories)
-                .snapshots(),
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: categoryStream,
             builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const Text('Categories could not be loaded.');
+              }
               if (!snapshot.hasData) return const CircularProgressIndicator();
+              final docs = snapshot.data?.docs ?? const [];
+              if (docs.isEmpty) return const Text('No categories found.');
               return ListView.builder(
                 shrinkWrap: true,
-                itemCount: snapshot.data!.docs.length,
+                itemCount: docs.length,
                 itemBuilder: (context, i) {
-                  final name = snapshot.data!.docs[i]['name'].toString();
-                  final id = snapshot.data!.docs[i].id;
+                  final data = docs[i].data();
+                  final name = (data['name'] ?? 'Unnamed category').toString();
+                  final id = docs[i].id;
                   return ListTile(
                     title: Text(name),
                     subtitle: Text(id),

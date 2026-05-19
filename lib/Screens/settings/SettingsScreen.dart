@@ -120,16 +120,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final authService = context.read<AuthService>();
     // Listen to branch filter changes to rebuild when names are loaded
     context.watch<BranchFilterService>();
-    final featureService = context.watch<AppFeatureService>();
+    final featureDependency = context.select<AppFeatureService, String>(
+      (service) => service.accessSignature,
+    );
+    final featureService = context.read<AppFeatureService>();
+    final _ = featureDependency;
     final isAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
     bool settingEnabled(String subFeature) => FeatureAccessRequirement(
           label: subFeature.replaceAll('_', ' '),
           anyOf: [FeatureKey('settings', subFeature)],
-        ).allows(featureService, isDevAdmin: userScope.isDevAdmin);
+        ).allowsOperational(featureService);
     bool sectionEnabled(String section) =>
         FeatureAccessMatrix.requirementForSettingsSection(section).allows(
           featureService,
-          isDevAdmin: userScope.isDevAdmin,
+          isDevAdmin: false,
         );
 
     // Cache permission state when first loaded
@@ -280,7 +284,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         FeatureAccessMatrix.forTab(AppTab.reportOperations)
                             .allows(
                           featureService,
-                          isDevAdmin: userScope.isDevAdmin,
+                          isDevAdmin: false,
                         ))
                       _SettingsItem(
                         icon: Icons.analytics_outlined,
@@ -418,15 +422,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final branchFilter = context.read<BranchFilterService>();
     String branchText = '';
 
-    if (userScope.branchIds.isEmpty) {
+    final scopedBranchIds = userScope.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    if (scopedBranchIds.isEmpty) {
       branchText = 'No Branch Assigned';
-    } else if (userScope.branchIds.length == 1) {
-      branchText = branchFilter.getBranchName(userScope.branchIds.first);
+    } else if (scopedBranchIds.length == 1) {
+      branchText = branchFilter.getBranchName(scopedBranchIds.first);
     } else {
       // Multiple branches
-      final names = userScope.branchIds
-          .map((id) => branchFilter.getBranchName(id))
-          .toList();
+      final names =
+          scopedBranchIds.map((id) => branchFilter.getBranchName(id)).toList();
       if (names.length > 2) {
         branchText = '${names.take(2).join(", ")} +${names.length - 2} more';
       } else {
@@ -1150,9 +1157,18 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
         });
       } else {
         // Regular admin OR SuperAdmin with single branch - use their primary branch
-        _selectedBranchId = widget.userScope.branchIds.isNotEmpty
-            ? widget.userScope.branchIds.first
-            : null;
+        final scopedBranchIds = widget.userScope.branchIds
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .toList();
+        _selectedBranchId =
+            scopedBranchIds.isNotEmpty ? scopedBranchIds.first : null;
+        if (_selectedBranchId == null) {
+          setState(() {
+            _isLoading = false;
+          });
+          return;
+        }
         final doc = await FirebaseFirestore.instance
             .collection('Branch')
             .doc(_selectedBranchId)

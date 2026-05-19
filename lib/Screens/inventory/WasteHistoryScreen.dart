@@ -8,6 +8,7 @@ import '../../services/inventory/waste_service.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../main.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/unit_utils.dart';
 
 class WasteHistoryScreen extends StatefulWidget {
   const WasteHistoryScreen({super.key});
@@ -336,7 +337,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            '${qty.toStringAsFixed(2)} ${(e['unit'] ?? '').toString()} • ${(e['reason'] ?? '').toString()}',
+            "${UnitUtils.formatQuantity(qty, e['unit']?.toString())} • ${(e['reason'] ?? '').toString()}",
             style: TextStyle(color: colors.textSecondary, fontSize: 13),
           ),
           const SizedBox(height: 2),

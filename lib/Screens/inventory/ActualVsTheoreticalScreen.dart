@@ -90,7 +90,11 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
     final primary = theme.colorScheme.primary;
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final branchIds = branchFilter
+        .getFilterBranchIds(userScope.branchIds)
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
     if (branchIds.isNotEmpty &&
         (_selectedBranchId == null || !branchIds.contains(_selectedBranchId))) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -1,4 +1,6 @@
 class UnitUtils {
+  static const double _zeroEpsilon = 0.000000001;
+
   static const List<String> approvedUnits = [
     'kg',
     'g',
@@ -122,5 +124,51 @@ class UnitUtils {
       default:
         return approvedUnits.join(', ');
     }
+  }
+
+  static String formatQuantity(
+    num? rawValue,
+    String? rawUnit, {
+    bool signed = false,
+    bool compactMetric = true,
+  }) {
+    var value = (rawValue ?? 0).toDouble();
+    if (!value.isFinite || value.abs() < _zeroEpsilon) value = 0;
+
+    var unit = normalize(rawUnit);
+    if (unit.isEmpty) unit = (rawUnit ?? '').trim();
+
+    var displayValue = value;
+    var displayUnit = unit;
+    if (compactMetric && value != 0) {
+      final absValue = value.abs();
+      if (unit == 'kg' && absValue < 1) {
+        displayValue = value * 1000;
+        displayUnit = 'g';
+      } else if (unit == 'L' && absValue < 1) {
+        displayValue = value * 1000;
+        displayUnit = 'mL';
+      }
+    }
+
+    final formatted = _formatNumber(displayValue);
+    final sign = signed && displayValue > 0 ? '+' : '';
+    final suffix = displayUnit.isEmpty ? '' : ' $displayUnit';
+    return '$sign$formatted$suffix';
+  }
+
+  static String _formatNumber(double value) {
+    if (!value.isFinite || value.abs() < _zeroEpsilon) return '0';
+    final absValue = value.abs();
+    final decimals = absValue >= 100
+        ? 1
+        : absValue >= 1
+            ? 2
+            : absValue >= 0.01
+                ? 3
+                : 6;
+    return value
+        .toStringAsFixed(decimals)
+        .replaceFirst(RegExp(r'\.?0+$'), '');
   }
 }

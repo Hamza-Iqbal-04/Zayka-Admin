@@ -17,6 +17,7 @@ class PosCartItem {
   double discountPercent; // Per-item discount (0-100)
   List<PosAddon> addons;
   bool isAddOn; // Flag for items added to an existing order
+  final String lineId; // Stable KDS line identifier for item-level bumping
 
   PosCartItem({
     required this.productId,
@@ -31,7 +32,17 @@ class PosCartItem {
     this.discountPercent = 0,
     this.addons = const [],
     this.isAddOn = false,
-  });
+    String? lineId,
+  }) : lineId = lineId ?? _newLineId(productId);
+
+  static String _newLineId(String productId) {
+    final safeProduct = productId
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
+    final prefix = safeProduct.isEmpty ? 'item' : safeProduct;
+    return 'pos_${prefix}_${DateTime.now().microsecondsSinceEpoch}';
+  }
 
   double get subtotal {
     double addonTotal = addons.fold(0.0, (acc, a) => acc + a.price * quantity);
@@ -49,6 +60,7 @@ class PosCartItem {
       // deductForOrder can locate recipes linked to this menu item. ──
       'menuItemId': productId,
       'itemId': productId,
+      'lineId': lineId,
       'name': name,
       if (nameAr != null) 'name_ar': nameAr,
       'price': price,
@@ -81,6 +93,7 @@ class PosCartItem {
       discountPercent: discountPercent ?? this.discountPercent,
       addons: addons ?? this.addons,
       isAddOn: isAddOn,
+      lineId: lineId,
     );
   }
 }
@@ -103,6 +116,7 @@ class PosPayment {
   final double change;
   final double appliedAmount; // Amount actually applied to the order total
   final List<PosPayment> splits;
+
   /// ISSUE #5: Per-person item breakdown for split bills.
   /// Keys are person names, values are lists of {name, qty, amount} maps.
   final Map<String, List<Map<String, dynamic>>>? itemAssignments;

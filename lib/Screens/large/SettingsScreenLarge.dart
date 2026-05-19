@@ -34,24 +34,53 @@ class SettingsScreenLarge extends StatefulWidget {
 }
 
 class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
-  static const double _expandedSidebarWidth = 280;
+  static const double _desktopSidebarWidth = 280;
+  static const double _tabletSidebarWidth = 236;
   static const double _collapsedSidebarWidth = 88;
-  static const double _sidebarExpandedThreshold = 1120;
 
   String _selectedSection = 'timings';
   bool _isSidebarCollapsed = false;
 
-  bool get _settingsSidebarCollapsed =>
-      _isSidebarCollapsed ||
-      MediaQuery.sizeOf(context).width < _sidebarExpandedThreshold;
+  bool get _settingsSidebarCollapsed => _isSidebarCollapsed;
+
+  double get _settingsSidebarExpandedWidth =>
+      MediaQuery.sizeOf(context).width < 1200
+          ? _tabletSidebarWidth
+          : _desktopSidebarWidth;
+
+  double get _settingsSidebarHeaderPadding =>
+      _settingsSidebarExpandedWidth < 260 ? 16 : 24;
+
+  double get _settingsSidebarListPadding =>
+      _settingsSidebarExpandedWidth < 260 ? 10 : 16;
+
+  double get _settingsSidebarItemPadding =>
+      _settingsSidebarExpandedWidth < 260 ? 12 : 16;
+
+  double get _settingsSidebarHeaderContentWidth => _settingsSidebarCollapsed
+      ? 80.0
+      : (_settingsSidebarExpandedWidth - (_settingsSidebarHeaderPadding * 2))
+          .clamp(160.0, 232.0)
+          .toDouble();
+
+  double get _settingsSidebarItemContentWidth => _settingsSidebarCollapsed
+      ? 80.0
+      : (_settingsSidebarExpandedWidth -
+              (_settingsSidebarListPadding * 2) -
+              (_settingsSidebarItemPadding * 2))
+          .clamp(144.0, 216.0)
+          .toDouble();
 
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
-    context.watch<AppFeatureService>();
+    final featureDependency = context.select<AppFeatureService, String>(
+      (service) => service.accessSignature,
+    );
     final authService = context.read<AuthService>();
     final allowedSections = _availableSections(userScope);
     final colors = context.appColors;
+    final _ = featureDependency;
 
     // ✅ Define the premium card theme here so we can apply it to the main content wrapper
     final Color cardBg = colors.surface;
@@ -135,7 +164,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     bool allowed(String section) =>
         FeatureAccessMatrix.requirementForSettingsSection(section).allows(
           features,
-          isDevAdmin: userScope.isDevAdmin,
+          isDevAdmin: false,
         );
 
     final isAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
@@ -580,7 +609,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       curve: Curves.easeInOut,
       width: _settingsSidebarCollapsed
           ? _collapsedSidebarWidth
-          : _expandedSidebarWidth,
+          : _settingsSidebarExpandedWidth,
       margin: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: sidebarBg,
@@ -606,7 +635,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
               child: ListView(
                 padding: EdgeInsets.symmetric(
                   vertical: 16,
-                  horizontal: _settingsSidebarCollapsed ? 0 : 16,
+                  horizontal: _settingsSidebarCollapsed
+                      ? 0
+                      : _settingsSidebarListPadding,
                 ),
                 children: [
                   _buildSidebarSectionHeader('Administration', isDark),
@@ -726,14 +757,15 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     return Container(
       height: 80,
       padding: EdgeInsets.symmetric(
-        horizontal: _settingsSidebarCollapsed ? 0 : 24,
+        horizontal:
+            _settingsSidebarCollapsed ? 0 : _settingsSidebarHeaderPadding,
         vertical: 12,
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
         child: SizedBox(
-          width: _settingsSidebarCollapsed ? 80 : 232,
+          width: _settingsSidebarHeaderContentWidth,
           child: Row(
             mainAxisAlignment: _settingsSidebarCollapsed
                 ? MainAxisAlignment.center
@@ -862,12 +894,18 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: onTap,
+          onTap: () {
+            if (_settingsSidebarCollapsed) {
+              setState(() => _isSidebarCollapsed = false);
+            }
+            onTap();
+          },
           borderRadius: BorderRadius.circular(16),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
             padding: EdgeInsets.symmetric(
-              horizontal: _settingsSidebarCollapsed ? 0 : 16,
+              horizontal:
+                  _settingsSidebarCollapsed ? 0 : _settingsSidebarItemPadding,
               vertical: 12,
             ),
             decoration: BoxDecoration(
@@ -881,7 +919,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
               scrollDirection: Axis.horizontal,
               physics: const NeverScrollableScrollPhysics(),
               child: SizedBox(
-                width: _settingsSidebarCollapsed ? 80 : 216,
+                width: _settingsSidebarItemContentWidth,
                 child: Row(
                   mainAxisAlignment: _settingsSidebarCollapsed
                       ? MainAxisAlignment.center
@@ -970,7 +1008,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     final colors = context.appColors;
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: _settingsSidebarCollapsed ? 0 : 20,
+        horizontal: _settingsSidebarCollapsed
+            ? 0
+            : (_settingsSidebarExpandedWidth < 260 ? 12 : 20),
         vertical: 20,
       ),
       child: Column(
@@ -988,7 +1028,16 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     vertical: 10,
                   ),
                   child: SizedBox(
-                    width: _settingsSidebarCollapsed ? 80 : 220,
+                    width: _settingsSidebarCollapsed
+                        ? 80
+                        : (_settingsSidebarExpandedWidth -
+                                ((_settingsSidebarExpandedWidth < 260
+                                        ? 12
+                                        : 20) *
+                                    2) -
+                                20)
+                            .clamp(152.0, 220.0)
+                            .toDouble(),
                     child: Row(
                       mainAxisAlignment: _settingsSidebarCollapsed
                           ? MainAxisAlignment.center

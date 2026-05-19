@@ -7,6 +7,7 @@ import '../../Widgets/BranchFilterSelector.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../main.dart';
+import '../../services/core/branch_query_snapshot_helper.dart';
 
 // -----------------------------------------------------------------------------
 // STAFF MANAGEMENT SCREEN
@@ -568,40 +569,31 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   // ✅ Component 6: Remove all debugPrint — clean query definition
   Stream<QuerySnapshot> _getStaffQuery(
       UserScopeService userScope, BranchFilterService branchFilter) {
-    Query query = _db.collection('staff');
-
-    // Always filter by branches - SuperAdmin sees only their assigned branches
+    final query = _db.collection('staff');
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
+    final scopedBranchIds =
+        filterBranchIds.isNotEmpty ? filterBranchIds : userScope.branchIds;
 
-    // SuperAdmin with 'All Branches' selected OR too many branches to filter
-    if (userScope.isSuperAdmin &&
-        (branchFilter.selectedBranchId == null ||
-            filterBranchIds.length > 10)) {
-      // No branch filter applied — global view
-    } else if (filterBranchIds.isNotEmpty) {
-      if (filterBranchIds.length == 1) {
-        query = query.where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        query = query.where('branchIds',
-            arrayContainsAny: filterBranchIds.take(10).toList());
-      }
-    } else if (userScope.branchIds.isNotEmpty) {
-      // Fall back to user's assigned branches
-      if (userScope.branchIds.length == 1) {
-        query =
-            query.where('branchIds', arrayContains: userScope.branchIds.first);
-      } else {
-        query = query.where('branchIds',
-            arrayContainsAny: userScope.branchIds.take(10).toList());
-      }
-    } else {
-      // User with no branches - return impossible query (empty result)
-      query =
-          query.where(FieldPath.documentId, isEqualTo: 'force_empty_result');
-    }
-
-    return query.snapshots();
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: query,
+      branchIds: scopedBranchIds,
+      isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+      filter: (doc) {
+        final role = (doc.data()['role'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase()
+            .replaceAll(RegExp(r'[\s\-]+'), '_');
+        return role != 'dev_admin' && role != 'devadmin';
+      },
+      sort: (a, b) {
+        final an = (a.data()['name'] ?? a.id).toString().toLowerCase();
+        final bn = (b.data()['name'] ?? b.id).toString().toLowerCase();
+        return an.compareTo(bn);
+      },
+      operation: 'Staff management staff list',
+    );
   }
 
   void _showSnackBar(String message, {bool isError = false}) {

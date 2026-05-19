@@ -2,6 +2,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../core/app_feature_service.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import 'payroll_config_service.dart';
 
 double _payrollDoubleFromValue(dynamic value) {
@@ -383,6 +385,8 @@ class PayrollRun {
 
 class PayrollService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  static const String payrollFeatureDisabledMessage =
+      'Payroll salary expenses require both Payroll and Attendance to be enabled for this tier.';
 
   static const Set<String> _presentStatuses = {
     'present', 'early', 'late', 'very_late', 'overtime', 'regularized',
@@ -393,6 +397,34 @@ class PayrollService {
   static const Set<String> _lateStatuses = {'late', 'very_late'};
   static const Set<String> _partialStatuses = {'partial_shift', 'early_leave'};
   static const int _standardDayMinutes = 480;
+
+  Future<void> _assertPayrollExpenseCreationEnabled() async {
+    final snap = await _db
+        .collection(AppFeatureService.configCollection)
+        .doc(AppFeatureService.configDocument)
+        .get();
+    final data = snap.data();
+    if (!snap.exists || data == null) return;
+
+    final normalized = AppFeatureService.normalizeFeatureMap(data);
+    if (!_normalizedSubFeatureEnabled(normalized, 'finance', 'payroll') ||
+        !_normalizedSubFeatureEnabled(
+            normalized, 'human_resources', 'attendance')) {
+      throw Exception(payrollFeatureDisabledMessage);
+    }
+  }
+
+  bool _normalizedSubFeatureEnabled(
+    Map<String, dynamic> features,
+    String module,
+    String subFeature,
+  ) {
+    final moduleMap = features[module];
+    if (moduleMap is! Map) return true;
+    if (moduleMap['enabled'] == false) return false;
+    final value = moduleMap[subFeature];
+    return value is bool ? value : true;
+  }
 
   List<Map<String, dynamic>> _buildAttendanceSnapshot(
       List<Map<String, dynamic>> records) {
@@ -674,6 +706,7 @@ class PayrollService {
     String? existingRunId,
   }) async {
     await ConnectionUtils.requireOnline(action: 'save payroll runs');
+    await _assertPayrollExpenseCreationEnabled();
     final requestedBranchIds = _normalizeBranchIds(branchIds);
     final normalizedBranchIds = requestedBranchIds.isNotEmpty
         ? requestedBranchIds
@@ -1056,14 +1089,16 @@ class PayrollService {
   Stream<QuerySnapshot> getPayrollRunsStream(
       {List<String>? branchIds, int limit = 100}) {
     final normalizedBranchIds = _normalizeBranchIds(branchIds ?? const []);
-    Query q = _db
+    final q = _db
         .collection('payroll_runs')
         .orderBy('runAt', descending: true)
         .limit(limit);
-    if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
-      q = q.where('branchIds', arrayContainsAny: normalizedBranchIds);
-    }
-    return q.snapshots();
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: normalizedBranchIds,
+      isSuperAdmin: normalizedBranchIds.isEmpty,
+      operation: 'Payroll runs stream',
+    );
   }
 
   Future<HRAnalyticsSnapshot> getHRAnalyticsSnapshot({
@@ -1337,10 +1372,11 @@ class PayrollService {
         (totalLateMinutes - config.payrollGracePeriodMinutes)
             .clamp(0, totalLateMinutes);
 
-    // Gross Pay is potential earnings for tracked days before deductions.
-    // We include absentDays so that when absentDeduction is applied,
-    // the employee is not double-penalized.
-    final grossBasePay = (presentDays + absentDays) * dailyRate;
+    // PAY-1 FIX: Gross Pay shows the full contractual salary for all working
+    // days in the month. Absent deduction is then applied transparently so
+    // payslips clearly show: Full Salary → Deductions → Net Pay.
+    // Industry standard: grossBasePay = workingDays × dailyRate.
+    final grossBasePay = workingDays * dailyRate;
     final payableOvertimeMinutes =
         config.enableOvertime ? totalOvertimeMinutes : 0;
     final overtimePay = (payableOvertimeMinutes / 60.0) *

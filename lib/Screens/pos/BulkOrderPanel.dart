@@ -15,10 +15,8 @@ import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
-import '../../services/pos/pos_order_lifecycle.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
-import '../../services/inventory/inventory_service.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 
@@ -85,19 +83,24 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final pos = Provider.of<PosService>(context, listen: false);
     final branchId = pos.activeBranchId ??
-        branchFilter.getFilterBranchIds(userScope.branchIds).firstOrNull;
-    if (branchId != null && branchId != _activeBranchId) {
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    if (branchId == null || branchId.isEmpty) {
+      if (_activeBranchId != null) {
+        setState(() {
+          _activeBranchId = null;
+          _currentStream = null;
+          _menuStream = null;
+          _availableTables = {};
+          _isLoadingTables = false;
+        });
+      }
+      return;
+    }
+    if (branchId != _activeBranchId) {
       _activeBranchId = branchId;
       _updateStream();
       _loadTables(branchId);
       _refreshMenuStream(branchId);
-      // Auto-release past-due bulk order reservations
-      _service.releaseExpiredReservations(branchId).then((count) {
-        if (count > 0 && mounted) {
-          _showSnack(
-              'Auto-released $count expired event reservation${count == 1 ? '' : 's'}.');
-        }
-      });
     }
   }
 
@@ -209,8 +212,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _eventTime.minute,
     );
     final deposit = double.tryParse(_depositCtrl.text.trim()) ?? 0.0;
-    final totalAmount =
-        _lineItems.fold<double>(0.0, (sum, item) => sum + item.subtotal);
+    final totalAmount = _lineItems.fold<double>(
+        0.0, (runningTotal, item) => runningTotal + item.subtotal);
     if (deposit < 0) {
       _showSnack('Advance deposit cannot be negative.', isError: true);
       return;
@@ -1692,8 +1695,12 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Days countdown
-                  if (o.daysUntilEvent >= 0 && !o.isCancelled && !o.isFulfilled)
+                  // Event readiness / manager review
+                  if (o.needsManagerReview)
+                    _buildManagerReviewBanner(isDark)
+                  else if (o.daysUntilEvent >= 0 &&
+                      !o.isCancelled &&
+                      !o.isFulfilled)
                     _buildCountdownBanner(o.daysUntilEvent, isDark),
 
                   // Line items
@@ -1909,7 +1916,9 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               icon: const Icon(Icons.check_circle_rounded,
                                   size: 16),
                               label: Text(
-                                'Mark Fulfilled',
+                                o.needsManagerReview
+                                    ? 'Resolve / Fulfill'
+                                    : 'Mark Fulfilled',
                                 style: GoogleFonts.outfit(
                                     fontSize: 13, fontWeight: FontWeight.bold),
                               ),
@@ -1965,6 +1974,35 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
               fontWeight: FontWeight.bold,
               fontSize: 13,
               color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildManagerReviewBanner(bool isDark) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.orange.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.assignment_late_rounded,
+              size: 16, color: Colors.orange),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Needs manager review: event date has passed. Fulfill if served, or cancel to release reservations.',
+              style: GoogleFonts.outfit(
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                color: Colors.orange[800],
+              ),
             ),
           ),
         ],
@@ -2070,116 +2108,10 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
 
     setState(() => _isBusy = true);
     try {
-      final userScope = Provider.of<UserScopeService>(context, listen: false);
-      final recordedBy = userScope.userIdentifier.isNotEmpty
-          ? userScope.userIdentifier
-          : userScope.userEmail.isNotEmpty
-              ? userScope.userEmail
-              : 'system';
-      final posOrderId = 'bulk_${widget.order.id}';
-      final posItems = widget.order.lineItems
-          .map((li) => {
-                'productId': li.menuItemId,
-                'menuItemId': li.menuItemId,
-                'itemId': li.menuItemId,
-                'name': li.menuItemName,
-                'category': li.categoryName,
-                'price': li.unitPrice,
-                'quantity': li.quantity,
-                'total': li.subtotal,
-              })
-          .toList();
-      final now = Timestamp.now();
-      final paymentRecord = payment == null
-          ? null
-          : {
-              ...payment.toMap(),
-              'type': 'bulk_fulfillment_balance',
-              'recordedBy': recordedBy,
-              'createdAt': now,
-            };
-      final posOrderData = <String, dynamic>{
-        'branchIds': [widget.branchId],
-        'source': 'bulk_order',
-        'bulkOrderId': widget.order.id,
-        'eventName': widget.order.eventName,
-        'Order_type': 'bulk_order',
-        'orderType': 'bulk_order',
-        'status': AppConstants.statusPaid,
-        'orderStatus': PosOrderLifecycle.stageCompleted,
-        'paymentStatus': PosOrderLifecycle.paymentPaid,
-        'isPaid': true,
-        'customerName': widget.order.customerName,
-        if ((widget.order.customerPhone ?? '').trim().isNotEmpty)
-          'customerPhone': widget.order.customerPhone!.trim(),
-        'items': posItems,
-        'subtotal': widget.order.totalAmount,
-        'totalAmount': widget.order.totalAmount,
-        'discount': 0,
-        'discountPercent': 0,
-        'itemCount': widget.order.lineItems.fold<int>(
-          0,
-          (sum, li) => sum + li.quantity,
-        ),
-        'paymentMethod': payment?.method ?? 'advance_deposit',
-        'paymentMethods': [
-          if (widget.order.advanceDeposit > 0) 'advance_deposit',
-          if (payment != null) payment.method,
-        ],
-        'paymentAmount': widget.order.totalAmount,
-        'paymentAppliedAmount': widget.order.totalAmount,
-        'paymentChange': payment?.change ?? 0,
-        'payments': [
-          if (widget.order.advanceDeposit > 0)
-            {
-              'method': 'advance_deposit',
-              'amount': widget.order.advanceDeposit,
-              'appliedAmount': widget.order.advanceDeposit,
-              'change': 0,
-              'timestamp': now,
-            },
-          if (payment != null) payment.toMap(),
-        ],
-        'createdBy': recordedBy,
-        'fulfilledBy': recordedBy,
-        'fulfilledAt': FieldValue.serverTimestamp(),
-        'completedAt': FieldValue.serverTimestamp(),
-        'timestamps.completed': FieldValue.serverTimestamp(),
-        'inventoryDeducted': true,
-        'inventoryRestored': false,
-        'deductionOperationId': 'bulk_${widget.order.id}',
-        'posOrder': true,
-        'kotPrinted': true,
-      };
-
-      // Mark as fulfilled and atomically deduct ingredients from branch stock
       await widget.service.fulfillBulkOrder(
         branchId: widget.branchId,
         orderId: widget.order.id,
-        posOrderId: posOrderId,
-        ingredientReservations: widget.order.ingredientReservations,
-        posOrderData: posOrderData,
-        paymentRecord: paymentRecord,
-        fulfilledBy: recordedBy,
-        onDeductStock: (txn) async {
-          final itemsMap = widget.order.lineItems
-              .map((li) => {
-                    'productId': li.menuItemId,
-                    'menuItemId': li.menuItemId,
-                    'itemId': li.menuItemId,
-                    'quantity': li.quantity,
-                  })
-              .toList();
-
-          await InventoryService().deductItemsInTransaction(
-            transaction: txn,
-            items: itemsMap,
-            branchIds: [widget.branchId],
-            orderId: posOrderId,
-            recordedBy: recordedBy,
-            reason: 'Bulk order fulfillment',
-          );
-        },
+        payment: payment?.toMap(),
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(

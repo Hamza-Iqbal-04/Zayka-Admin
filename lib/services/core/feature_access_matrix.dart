@@ -50,6 +50,15 @@ class FeatureAccessRequirement {
     return anyOf.any((key) => key.allows(features));
   }
 
+  bool allowsOperational(AppFeatureService features) =>
+      allows(features, isDevAdmin: false);
+
+  bool allowsRecovery(
+    AppFeatureService features, {
+    required bool isDevAdmin,
+  }) =>
+      allows(features, isDevAdmin: isDevAdmin);
+
   bool allowsRaw(
     Map<String, dynamic> rawFeatures, {
     bool isDevAdmin = false,
@@ -61,13 +70,82 @@ class FeatureAccessRequirement {
     if (anyOf.isEmpty) return true;
     return anyOf.any((key) => key.allowsRaw(normalized));
   }
+
+  bool allowsRawOperational(Map<String, dynamic> rawFeatures) =>
+      allowsRaw(rawFeatures, isDevAdmin: false);
+
+  bool allowsRawRecovery(
+    Map<String, dynamic> rawFeatures, {
+    required bool isDevAdmin,
+  }) =>
+      allowsRaw(rawFeatures, isDevAdmin: isDevAdmin);
 }
 
 class FeatureAccessMatrix {
   const FeatureAccessMatrix._();
 
+  static bool _payrollOperational(AppFeatureService features) =>
+      features.isSubFeatureEnabled('finance', 'payroll') &&
+      features.isSubFeatureEnabled('human_resources', 'attendance');
+
+  static bool _payrollOperationalRaw(Map<String, dynamic> features) =>
+      const FeatureKey('finance', 'payroll').allowsRaw(features) &&
+      const FeatureKey('human_resources', 'attendance').allowsRaw(features);
+
+  static bool _inventoryWorkspace(AppFeatureService features) {
+    if (!features.isEnabled('inventory')) return false;
+    return features.isSubFeatureEnabled('inventory', 'stock_management') ||
+        features.isSubFeatureEnabled('inventory', 'waste_tracking') ||
+        features.isSubFeatureEnabled('inventory', 'stocktake') ||
+        features.isSubFeatureEnabled('inventory', 'actual_vs_theoretical') ||
+        features.isSubFeatureEnabled('inventory', 'global_stock_visibility') ||
+        features.isSubFeatureEnabled('settings', 'menu_management') ||
+        features.isSubFeatureEnabled('supply_chain', 'recipes') ||
+        features.isSubFeatureEnabled('ai', 'ai_trending');
+  }
+
+  static bool _inventoryWorkspaceRaw(Map<String, dynamic> features) =>
+      const FeatureKey('inventory').allowsRaw(features) &&
+      (const FeatureKey('inventory', 'stock_management').allowsRaw(features) ||
+          const FeatureKey('inventory', 'waste_tracking').allowsRaw(features) ||
+          const FeatureKey('inventory', 'stocktake').allowsRaw(features) ||
+          const FeatureKey('inventory', 'actual_vs_theoretical')
+              .allowsRaw(features) ||
+          const FeatureKey('inventory', 'global_stock_visibility')
+              .allowsRaw(features) ||
+          const FeatureKey('settings', 'menu_management').allowsRaw(features) ||
+          const FeatureKey('supply_chain', 'recipes').allowsRaw(features) ||
+          const FeatureKey('ai', 'ai_trending').allowsRaw(features));
+
   static const FeatureAccessRequirement always = FeatureAccessRequirement(
     label: 'Available',
+  );
+
+  static final FeatureAccessRequirement unknownRoute = FeatureAccessRequirement(
+    label: 'Unknown destination',
+    customAllows: (_) => false,
+    customAllowsRaw: (_) => false,
+  );
+
+  static final FeatureAccessRequirement unknownSettingsSection =
+      FeatureAccessRequirement(
+    label: 'Unknown settings section',
+    customAllows: (_) => false,
+    customAllowsRaw: (_) => false,
+  );
+
+  static final FeatureAccessRequirement unknownReportSection =
+      FeatureAccessRequirement(
+    label: 'Unknown report section',
+    customAllows: (_) => false,
+    customAllowsRaw: (_) => false,
+  );
+
+  static final FeatureAccessRequirement unknownStaffPermission =
+      FeatureAccessRequirement(
+    label: 'Unknown staff permission',
+    customAllows: (_) => false,
+    customAllowsRaw: (_) => false,
   );
 
   static final Map<AppTab, FeatureAccessRequirement> tabRequirements = {
@@ -93,31 +171,8 @@ class FeatureAccessMatrix {
     ),
     AppTab.inventory: FeatureAccessRequirement(
       label: 'Inventory',
-      customAllows: (features) =>
-          features.isEnabled('inventory') &&
-          (features.isSubFeatureEnabled('inventory', 'stock_management') ||
-              features.isSubFeatureEnabled('inventory', 'waste_tracking') ||
-              features.isSubFeatureEnabled('inventory', 'stocktake') ||
-              features.isSubFeatureEnabled(
-                  'inventory', 'actual_vs_theoretical') ||
-              features.isSubFeatureEnabled(
-                  'inventory', 'global_stock_visibility') ||
-              features.isSubFeatureEnabled('supply_chain', 'ingredients') ||
-              features.isSubFeatureEnabled('supply_chain', 'recipes')),
-      customAllowsRaw: (features) =>
-          const FeatureKey('inventory').allowsRaw(features) &&
-          (const FeatureKey('inventory', 'stock_management')
-                  .allowsRaw(features) ||
-              const FeatureKey('inventory', 'waste_tracking')
-                  .allowsRaw(features) ||
-              const FeatureKey('inventory', 'stocktake').allowsRaw(features) ||
-              const FeatureKey('inventory', 'actual_vs_theoretical')
-                  .allowsRaw(features) ||
-              const FeatureKey('inventory', 'global_stock_visibility')
-                  .allowsRaw(features) ||
-              const FeatureKey('supply_chain', 'ingredients')
-                  .allowsRaw(features) ||
-              const FeatureKey('supply_chain', 'recipes').allowsRaw(features)),
+      customAllows: _inventoryWorkspace,
+      customAllowsRaw: _inventoryWorkspaceRaw,
     ),
     AppTab.centralKitchen: const FeatureAccessRequirement(
       label: 'Central Kitchen',
@@ -139,9 +194,10 @@ class FeatureAccessMatrix {
       label: 'Expenses',
       anyOf: [FeatureKey('finance', 'expenses')],
     ),
-    AppTab.payroll: const FeatureAccessRequirement(
+    AppTab.payroll: FeatureAccessRequirement(
       label: 'Payroll',
-      anyOf: [FeatureKey('finance', 'payroll')],
+      customAllows: _payrollOperational,
+      customAllowsRaw: _payrollOperationalRaw,
     ),
     AppTab.promotions: FeatureAccessRequirement(
       label: 'Promotions',
@@ -209,7 +265,7 @@ class FeatureAccessMatrix {
     required bool isDevAdmin,
   }) {
     if (tab == AppTab.devControlPanel) return isDevAdmin;
-    return forTab(tab).allows(features, isDevAdmin: isDevAdmin);
+    return forTab(tab).allowsOperational(features);
   }
 
   static AppTab tabForRouteKey(String routeKey) {
@@ -219,28 +275,82 @@ class FeatureAccessMatrix {
       'rider_assignment' ||
       'assignments' =>
         AppTab.manualAssignment,
-      'inventory' || 'inventory_menu_items' || 'menu_items' => AppTab.inventory,
+      'inventory' ||
+      'inventory_menu_items' ||
+      'menu_items' ||
+      'menu_management' =>
+        AppTab.inventory,
+      'stock' ||
+      'stock_management' ||
+      'stock_overview' ||
+      'stock_list' ||
+      'quick_stock_in' ||
+      'ingredient_import' ||
+      'add_ingredient' ||
+      'network_stock' ||
+      'stock_network' ||
+      'waste' ||
+      'stocktake' ||
+      'audit' ||
+      'inventory_audit' ||
+      'actual_vs_theoretical' ||
+      'global_stock' ||
+      'global_stock_visibility' ||
+      'menu_categories' ||
+      'categories' ||
+      'ingredients' ||
+      'recipes' ||
+      'ai_reorder' ||
+      'ai_trending' =>
+        AppTab.inventory,
       'central_kitchen' || 'stock_transfer' => AppTab.centralKitchen,
       'attendance' || 'hr' => AppTab.attendance,
+      'staff' || 'staff_management' => AppTab.staffManagement,
       'orders' || 'order' => AppTab.orders,
+      'riders' || 'rider' || 'live_riders' || 'rider_live_map' => AppTab.riders,
       'procurement' ||
       'purchase_orders' ||
-      'purchase_request' =>
+      'purchase_request' ||
+      'po_receiving' =>
         AppTab.purchases,
+      'suppliers' || 'supplier' || 'supplier_prices' => AppTab.suppliers,
       'floor_plan' => AppTab.pos,
-      'pos' => AppTab.pos,
+      'pos' ||
+      'qr_requests' ||
+      'qr_service_requests' ||
+      'request_bill' ||
+      'call_waiter' ||
+      'bulk_orders' ||
+      'bulk_order' ||
+      'cash_register' ||
+      'register' ||
+      'delivery_orders' ||
+      'split_billing' ||
+      'table_reservations' ||
+      'reservations' ||
+      'reservation' =>
+        AppTab.pos,
       'kds' || 'kitchen_display' => AppTab.kitchenDisplay,
       'expenses' || 'expense' => AppTab.expenses,
       'payroll' => AppTab.payroll,
-      'promotions' || 'promotion' => AppTab.promotions,
+      'promotions' ||
+      'promotion' ||
+      'coupons' ||
+      'coupon' ||
+      'combo_meals' ||
+      'promo_sales' =>
+        AppTab.promotions,
       'customer_outreach' || 'customers' => AppTab.customerOutreach,
       'reports' || 'analytics' => AppTab.reportSales,
+      'settings' => AppTab.settings,
       _ => AppTab.dashboard,
     };
   }
 
   static FeatureAccessRequirement requirementForRouteKey(String routeKey) {
     final normalized = routeKey.trim().toLowerCase();
+    if (normalized.isEmpty) return unknownRoute;
+    if (normalized == 'pos') return forTab(AppTab.pos);
     if (normalized == 'floor_plan') {
       return const FeatureAccessRequirement(
         label: 'Floor Management',
@@ -276,8 +386,183 @@ class FeatureAccessMatrix {
         anyOf: [FeatureKey('pos', 'cash_register')],
       );
     }
-    return forTab(tabForRouteKey(normalized));
+    if (normalized == 'delivery_orders') {
+      return const FeatureAccessRequirement(
+        label: 'Delivery Orders',
+        anyOf: [FeatureKey('pos', 'delivery_orders')],
+      );
+    }
+    if (normalized == 'split_billing') {
+      return const FeatureAccessRequirement(
+        label: 'Split Billing',
+        anyOf: [FeatureKey('pos', 'split_billing')],
+      );
+    }
+    if (normalized == 'stock' ||
+        normalized == 'stock_management' ||
+        normalized == 'stock_overview' ||
+        normalized == 'stock_list' ||
+        normalized == 'quick_stock_in') {
+      return const FeatureAccessRequirement(
+        label: 'Stock Management',
+        anyOf: [FeatureKey('inventory', 'stock_management')],
+      );
+    }
+    if (normalized == 'ingredient_import' || normalized == 'add_ingredient') {
+      return const FeatureAccessRequirement(
+        label: 'Ingredients',
+        anyOf: [FeatureKey('supply_chain', 'ingredients')],
+      );
+    }
+    if (normalized == 'waste') {
+      return const FeatureAccessRequirement(
+        label: 'Waste Tracking',
+        anyOf: [FeatureKey('inventory', 'waste_tracking')],
+      );
+    }
+    if (normalized == 'stocktake') {
+      return const FeatureAccessRequirement(
+        label: 'Stocktake',
+        anyOf: [FeatureKey('inventory', 'stocktake')],
+      );
+    }
+    if (normalized == 'actual_vs_theoretical' ||
+        normalized == 'audit' ||
+        normalized == 'inventory_audit') {
+      return const FeatureAccessRequirement(
+        label: 'Actual vs Theoretical',
+        anyOf: [FeatureKey('inventory', 'actual_vs_theoretical')],
+      );
+    }
+    if (normalized == 'global_stock' ||
+        normalized == 'global_stock_visibility' ||
+        normalized == 'network_stock' ||
+        normalized == 'stock_network') {
+      return const FeatureAccessRequirement(
+        label: 'Global Stock Visibility',
+        anyOf: [FeatureKey('inventory', 'global_stock_visibility')],
+      );
+    }
+    if (normalized == 'menu_categories' ||
+        normalized == 'categories' ||
+        normalized == 'menu_management' ||
+        normalized == 'inventory_menu_items' ||
+        normalized == 'menu_items') {
+      return const FeatureAccessRequirement(
+        label: 'Menu Management',
+        anyOf: [FeatureKey('settings', 'menu_management')],
+      );
+    }
+    if (normalized == 'ingredients') {
+      return const FeatureAccessRequirement(
+        label: 'Ingredients',
+        anyOf: [FeatureKey('supply_chain', 'ingredients')],
+      );
+    }
+    if (normalized == 'recipes') {
+      return const FeatureAccessRequirement(
+        label: 'Recipes',
+        anyOf: [FeatureKey('supply_chain', 'recipes')],
+      );
+    }
+    if (normalized == 'ai_reorder') {
+      return const FeatureAccessRequirement(
+        label: 'AI Smart Reorder',
+        anyOf: [FeatureKey('ai', 'ai_reorder')],
+      );
+    }
+    if (normalized == 'ai_trending') {
+      return const FeatureAccessRequirement(
+        label: 'AI Trending',
+        anyOf: [FeatureKey('ai', 'ai_trending')],
+      );
+    }
+    if (normalized == 'suppliers' ||
+        normalized == 'supplier' ||
+        normalized == 'supplier_prices') {
+      return forTab(AppTab.suppliers);
+    }
+    if (normalized == 'coupons' || normalized == 'coupon') {
+      return const FeatureAccessRequirement(
+        label: 'Coupons',
+        anyOf: [FeatureKey('promotions', 'coupons')],
+      );
+    }
+    if (normalized == 'combo_meals') {
+      return const FeatureAccessRequirement(
+        label: 'Combo Meals',
+        anyOf: [FeatureKey('promotions', 'combo_meals')],
+      );
+    }
+    if (normalized == 'promo_sales') {
+      return const FeatureAccessRequirement(
+        label: 'Promo Sales',
+        anyOf: [FeatureKey('promotions', 'promo_sales')],
+      );
+    }
+    if (normalized == 'staff' || normalized == 'staff_management') {
+      return forTab(AppTab.staffManagement);
+    }
+    if (normalized == 'settings') return forTab(AppTab.settings);
+
+    final target = tabForRouteKey(normalized);
+    if (target == AppTab.dashboard && normalized != 'dashboard') {
+      return unknownRoute;
+    }
+    return forTab(target);
   }
+
+  static bool canOpenRouteKey(
+    AppFeatureService features,
+    String routeKey, {
+    required bool isDevAdmin,
+  }) {
+    return requirementForRouteKey(routeKey).allowsOperational(features);
+  }
+
+  static FeatureAccessRequirement requirementForNotification({
+    String routeKey = '',
+    String category = '',
+  }) {
+    final normalizedRoute = routeKey.trim().toLowerCase();
+    if (normalizedRoute.isNotEmpty) {
+      return requirementForRouteKey(normalizedRoute);
+    }
+
+    return switch (category.trim().toLowerCase()) {
+      'attendance' || 'hr' => forTab(AppTab.attendance),
+      'orders' || 'order' => forTab(AppTab.orders),
+      'pos' => forTab(AppTab.pos),
+      'inventory' => forTab(AppTab.inventory),
+      'central_kitchen' || 'ck' => forTab(AppTab.centralKitchen),
+      'procurement' || 'purchase' || 'purchases' => forTab(AppTab.purchases),
+      'suppliers' || 'supplier' => forTab(AppTab.suppliers),
+      'finance' || 'expenses' || 'expense' => forTab(AppTab.expenses),
+      'payroll' => forTab(AppTab.payroll),
+      'promotions' || 'promotion' => forTab(AppTab.promotions),
+      'delivery' || 'riders' || 'rider' => forTab(AppTab.riders),
+      _ => always,
+    };
+  }
+
+  static bool canShowNotification(
+    AppFeatureService features, {
+    String routeKey = '',
+    String category = '',
+  }) =>
+      requirementForNotification(routeKey: routeKey, category: category)
+          .allowsOperational(features);
+
+  static bool canShowNotificationRaw(
+    Map<String, dynamic> rawFeatures, {
+    String routeKey = '',
+    String category = '',
+  }) =>
+      requirementForNotification(routeKey: routeKey, category: category)
+          .allowsRawOperational(rawFeatures);
+
+  static FeatureAccessRequirement requirementForInternalRoute(String name) =>
+      requirementForRouteKey(name);
 
   static FeatureAccessRequirement requirementForSettingsSection(
     String section,
@@ -312,7 +597,7 @@ class FeatureAccessMatrix {
           label: 'Ingredients & Recipes',
           anyOf: [FeatureKey('settings', 'ingredients_recipes')],
         ),
-      _ => always,
+      _ => unknownSettingsSection,
     };
   }
 
@@ -323,8 +608,8 @@ class FeatureAccessMatrix {
   }) {
     return FeatureAccessRequirement(
       label: subFeature.replaceAll('_', ' '),
-        anyOf: [FeatureKey('pos', subFeature)],
-    ).allows(features, isDevAdmin: isDevAdmin);
+      anyOf: [FeatureKey('pos', subFeature)],
+    ).allowsOperational(features);
   }
 
   static FeatureAccessRequirement requirementForPosSubFeature(
@@ -364,12 +649,87 @@ class FeatureAccessMatrix {
     ScreenAction action, {
     required bool isDevAdmin,
   }) {
-    return requirementForScreenAction(action)
-        .allows(features, isDevAdmin: isDevAdmin);
+    return requirementForScreenAction(action).allowsOperational(features);
   }
+
+  static bool canRunAction(
+    AppFeatureService features,
+    ScreenAction action, {
+    required bool isDevAdmin,
+  }) =>
+      canRunScreenAction(features, action, isDevAdmin: isDevAdmin);
 
   static FeatureAccessRequirement requirementForDashboardTarget(AppTab tab) =>
       forTab(tab);
+
+  static FeatureAccessRequirement requirementForStaffPermission(
+    String permissionKey,
+  ) {
+    return switch (permissionKey.trim()) {
+      Permissions.canViewDashboard => always,
+      Permissions.canViewAnalytics ||
+      Permissions.canManageAnalytics =>
+        const FeatureAccessRequirement(
+          label: 'Reports',
+          anyOf: [
+            FeatureKey('reports', 'sales_report'),
+            FeatureKey('reports', 'finance_report'),
+            FeatureKey('reports', 'operations_report'),
+          ],
+        ),
+      Permissions.canManagePOS => forTab(AppTab.pos),
+      Permissions.canViewKitchenDisplay => forTab(AppTab.kitchenDisplay),
+      Permissions.canManageOrders => forTab(AppTab.orders),
+      Permissions.canManageRiders => forTab(AppTab.riders),
+      Permissions.canManageManualAssignment => forTab(AppTab.manualAssignment),
+      Permissions.canManageInventory => forTab(AppTab.inventory),
+      Permissions.canManageIngredients => const FeatureAccessRequirement(
+          label: 'Ingredients',
+          anyOf: [FeatureKey('supply_chain', 'ingredients')],
+        ),
+      Permissions.canManagePurchases => const FeatureAccessRequirement(
+          label: 'Procurement & Suppliers',
+          anyOf: [
+            FeatureKey('supply_chain', 'purchase_orders'),
+            FeatureKey('supply_chain', 'suppliers'),
+          ],
+        ),
+      Permissions.canMakePurchaseOrder => forTab(AppTab.purchases),
+      Permissions.canManageWaste => const FeatureAccessRequirement(
+          label: 'Waste Tracking',
+          anyOf: [FeatureKey('inventory', 'waste_tracking')],
+        ),
+      Permissions.canManageExpenses => forTab(AppTab.expenses),
+      Permissions.canManageStaff => forTab(AppTab.staffManagement),
+      Permissions.canManageAttendance => forTab(AppTab.attendance),
+      Permissions.canManagePayroll => forTab(AppTab.payroll),
+      Permissions.canManageSettings => forTab(AppTab.settings),
+      Permissions.canManageCoupons => const FeatureAccessRequirement(
+          label: 'Coupons',
+          anyOf: [FeatureKey('promotions', 'coupons')],
+        ),
+      Permissions.canManageCentralKitchen => forTab(AppTab.centralKitchen),
+      _ => unknownStaffPermission,
+    };
+  }
+
+  static bool canAssignStaffPermission(
+    AppFeatureService features,
+    String permissionKey, {
+    required bool isDevAdmin,
+  }) {
+    return requirementForStaffPermission(permissionKey)
+        .allowsOperational(features);
+  }
+
+  static bool canAssignStaffPermissionRaw(
+    Map<String, dynamic> rawFeatures,
+    String permissionKey, {
+    bool isDevAdmin = false,
+  }) {
+    return requirementForStaffPermission(permissionKey)
+        .allowsRawOperational(rawFeatures);
+  }
 
   static FeatureAccessRequirement requirementForReportSection(String section) {
     return switch (section.trim().toLowerCase()) {
@@ -388,46 +748,29 @@ class FeatureAccessMatrix {
       'balance_sheet' ||
       'profit_margin' =>
         forTab(AppTab.reportFinance),
-      'payroll_summary' => const FeatureAccessRequirement(
+      'payroll_summary' => FeatureAccessRequirement(
           label: 'Payroll Report',
-          anyOf: [
-            FeatureKey('reports', 'finance_report'),
-            FeatureKey('finance', 'payroll'),
-          ],
+          customAllows: _payrollOperational,
+          customAllowsRaw: _payrollOperationalRaw,
         ),
       'supplier_summary' => const FeatureAccessRequirement(
           label: 'Supplier Purchases Report',
-          anyOf: [
-            FeatureKey('reports', 'finance_report'),
-            FeatureKey('supply_chain', 'purchase_orders'),
-            FeatureKey('supply_chain', 'suppliers'),
-          ],
+          anyOf: [FeatureKey('reports', 'finance_report')],
         ),
       'inventory_stock' => const FeatureAccessRequirement(
           label: 'Inventory Stock Report',
-          anyOf: [
-            FeatureKey('reports', 'operations_report'),
-            FeatureKey('inventory', 'stock_management'),
-            FeatureKey('inventory', 'global_stock_visibility'),
-          ],
+          anyOf: [FeatureKey('reports', 'operations_report')],
         ),
       'staff_summary' => const FeatureAccessRequirement(
           label: 'Staff Report',
-          anyOf: [
-            FeatureKey('reports', 'operations_report'),
-            FeatureKey('human_resources', 'staff_management'),
-            FeatureKey('human_resources', 'attendance'),
-          ],
+          anyOf: [FeatureKey('reports', 'operations_report')],
         ),
       'ck_transfers' => const FeatureAccessRequirement(
           label: 'Central Kitchen Transfers Report',
-          anyOf: [
-            FeatureKey('reports', 'operations_report'),
-            FeatureKey('inventory', 'central_kitchen'),
-          ],
+          anyOf: [FeatureKey('reports', 'operations_report')],
         ),
       'promotions_performance' => forTab(AppTab.promotions),
-      _ => forTab(AppTab.reportSales),
+      _ => unknownReportSection,
     };
   }
 
@@ -439,8 +782,8 @@ class FeatureAccessMatrix {
     return sections
         .map((section) => section.trim().toLowerCase())
         .where((section) => section.isNotEmpty)
-        .where((section) => requirementForReportSection(section)
-            .allows(features, isDevAdmin: isDevAdmin))
+        .where((section) =>
+            requirementForReportSection(section).allowsOperational(features))
         .toSet();
   }
 
@@ -453,7 +796,7 @@ class FeatureAccessMatrix {
         .map((section) => section.trim().toLowerCase())
         .where((section) => section.isNotEmpty)
         .where((section) => requirementForReportSection(section)
-            .allowsRaw(rawFeatures, isDevAdmin: isDevAdmin))
+            .allowsRawOperational(rawFeatures))
         .toSet();
   }
 
@@ -461,16 +804,23 @@ class FeatureAccessMatrix {
     AppFeatureService features, {
     required bool isDevAdmin,
   }) {
-    if (isDevAdmin) return true;
-    return forTab(AppTab.reportSales).allows(features) ||
-        forTab(AppTab.reportFinance).allows(features) ||
-        forTab(AppTab.reportOperations).allows(features) ||
-        forTab(AppTab.promotions).allows(features) ||
-        forTab(AppTab.inventory).allows(features) ||
-        forTab(AppTab.purchases).allows(features) ||
-        forTab(AppTab.suppliers).allows(features) ||
-        forTab(AppTab.staffManagement).allows(features) ||
-        forTab(AppTab.attendance).allows(features);
+    return forTab(AppTab.reportSales).allowsOperational(features) ||
+        forTab(AppTab.reportFinance).allowsOperational(features) ||
+        forTab(AppTab.reportOperations).allowsOperational(features) ||
+        forTab(AppTab.promotions).allowsOperational(features) ||
+        forTab(AppTab.inventory).allowsOperational(features) ||
+        forTab(AppTab.purchases).allowsOperational(features) ||
+        forTab(AppTab.suppliers).allowsOperational(features) ||
+        forTab(AppTab.staffManagement).allowsOperational(features) ||
+        forTab(AppTab.attendance).allowsOperational(features);
+  }
+
+  static bool canExportSection(
+    AppFeatureService features,
+    String section, {
+    required bool isDevAdmin,
+  }) {
+    return requirementForReportSection(section).allowsOperational(features);
   }
 
   static String unavailableMessage(FeatureAccessRequirement requirement) =>

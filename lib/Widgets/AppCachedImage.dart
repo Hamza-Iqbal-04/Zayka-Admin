@@ -61,9 +61,17 @@ class AppCachedImage extends StatelessWidget {
 
   bool _looksLikeNetworkImage(String url) {
     final lower = url.toLowerCase();
-    return (lower.startsWith('http://') || lower.startsWith('https://')) &&
-        !lower.endsWith('.html') &&
-        !lower.endsWith('.htm');
+    if (lower.startsWith('<!doctype') ||
+        lower.startsWith('<html') ||
+        lower.startsWith('data:text/html')) {
+      return false;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      return false;
+    }
+    final path = uri.path.toLowerCase();
+    return !path.endsWith('.html') && !path.endsWith('.htm');
   }
 
   Widget _placeholder(Color bg) {

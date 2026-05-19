@@ -5,6 +5,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../pos/bulk_order_service.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import 'offline_inventory_queue.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -34,6 +35,98 @@ class ReplenishmentService {
   CollectionReference<Map<String, dynamic>> get _branchOrdersCol =>
       _db.collection(AppConstants.collectionBranchOrders);
 
+  List<IngredientModel> _safeIngredientModels(
+    Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    String operation,
+  ) {
+    final ingredients = <IngredientModel>[];
+    for (final doc in docs) {
+      try {
+        final ingredient = IngredientModel.fromFirestore(doc);
+        if (ingredient.isActive) ingredients.add(ingredient);
+      } catch (error) {
+        debugPrint('$operation skipped malformed ingredient ${doc.id}: $error');
+      }
+    }
+    return ingredients;
+  }
+
+  List<String> _visibleBranchIds({
+    required List<String> branchIds,
+    required Map<String, String> branchNames,
+    required bool isSuperAdmin,
+    required Iterable<IngredientModel> ingredients,
+  }) {
+    final scoped = BranchQuerySnapshotHelper.normalizeBranchIds(branchIds);
+    if (scoped.isNotEmpty) return scoped;
+
+    if (isSuperAdmin && branchNames.isNotEmpty) {
+      return BranchQuerySnapshotHelper.normalizeBranchIds(branchNames.keys);
+    }
+
+    final fromIngredients = <String>{};
+    for (final ingredient in ingredients) {
+      fromIngredients.addAll(ingredient.branchIds);
+    }
+    return BranchQuerySnapshotHelper.normalizeBranchIds(fromIngredients);
+  }
+
+  Stream<Map<String, Map<String, double>>> _reservationMapStream(
+    List<String> branchIds,
+    String operation,
+  ) {
+    final scoped = BranchQuerySnapshotHelper.normalizeBranchIds(branchIds);
+    if (scoped.isEmpty) {
+      return Stream.value(<String, Map<String, double>>{});
+    }
+
+    final streams = scoped.map((branchId) {
+      return _bulkOrderService
+          .streamIngredientReservationMap(branchId)
+          .onErrorReturnWith((error, stackTrace) {
+        debugPrint(
+            '$operation reservation stream failed for $branchId: $error');
+        return <String, double>{};
+      });
+    }).toList();
+
+    return Rx.combineLatestList<Map<String, double>>(streams).map((maps) {
+      final combined = <String, Map<String, double>>{};
+      for (var i = 0; i < scoped.length; i++) {
+        final branchId = scoped[i];
+        final map = i < maps.length ? maps[i] : <String, double>{};
+        for (final entry in map.entries) {
+          final value = entry.value;
+          if (!value.isFinite || value <= 0) continue;
+          combined.putIfAbsent(entry.key, () => {})[branchId] = value;
+        }
+      }
+      return combined;
+    }).onErrorReturnWith((error, stackTrace) {
+      debugPrint('$operation reservation merge failed: $error');
+      return <String, Map<String, double>>{};
+    });
+  }
+
+  List<IngredientModel> _applyReservations(
+    List<IngredientModel> ingredients,
+    Map<String, Map<String, double>> reservations,
+  ) {
+    if (reservations.isEmpty) return ingredients;
+    return ingredients.map((ingredient) {
+      final reservedByBranch = reservations[ingredient.id];
+      if (reservedByBranch == null || reservedByBranch.isEmpty) {
+        return ingredient;
+      }
+      return ingredient.copyWith(
+        branchReservedStocks: {
+          ...ingredient.branchReservedStocks,
+          ...reservedByBranch,
+        },
+      );
+    }).toList();
+  }
+
   // ─── GLOBAL STOCK VISIBILITY ──────────────────────────────────────────────
 
   /// Stream all active ingredients with full per-branch stock breakdown.
@@ -43,63 +136,44 @@ class ReplenishmentService {
     required Map<String, String> branchNames,
     bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q =
-        _ingredientsCol.where('isActive', isEqualTo: true);
+    final q = _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (!isSuperAdmin && branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else if (branchIds.length <= 10) {
-        q = q.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    final ingredientsStream = q.snapshots().map((snap) {
-      return snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+    final ingredientsStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Network stock ingredients',
+    ).map((snap) {
+      return _safeIngredientModels(snap.docs, 'Network stock');
     });
 
-    final targetBranchIds = branchIds.where((id) => id.isNotEmpty).toList();
+    final reservationBranchIds = _visibleBranchIds(
+      branchIds: branchIds,
+      branchNames: branchNames,
+      isSuperAdmin: isSuperAdmin,
+      ingredients: const <IngredientModel>[],
+    );
 
-    final mergedStream = targetBranchIds.isEmpty
-        ? ingredientsStream
-        : Rx.combineLatest2(
-            ingredientsStream,
-            Rx.combineLatest(
-              targetBranchIds.map((bid) =>
-                  _bulkOrderService.streamIngredientReservationMap(bid)),
-              (List<Map<String, double>> maps) {
-                final combined = <String, Map<String, double>>{};
-                for (int i = 0; i < targetBranchIds.length; i++) {
-                  final bid = targetBranchIds[i];
-                  final map = maps[i];
-                  for (final entry in map.entries) {
-                    combined.putIfAbsent(entry.key, () => {})[bid] =
-                        entry.value;
-                  }
-                }
-                return combined;
-              },
-            ),
-            (List<IngredientModel> ingredients,
-                Map<String, Map<String, double>> resMap) {
-              return ingredients.map((ing) {
-                final ingRes = resMap[ing.id];
-                if (ingRes == null) return ing;
-                return ing.copyWith(
-                  branchReservedStocks: {
-                    ...ing.branchReservedStocks,
-                    ...ingRes,
-                  },
-                );
-              }).toList();
-            },
-          );
+    final mergedStream = Rx.combineLatest2(
+      ingredientsStream,
+      _reservationMapStream(reservationBranchIds, 'Network stock'),
+      _applyReservations,
+    );
 
     return mergedStream.map((ingredients) {
+      final visibleBranches = _visibleBranchIds(
+        branchIds: branchIds,
+        branchNames: branchNames,
+        isSuperAdmin: isSuperAdmin,
+        ingredients: ingredients,
+      );
+
       return ingredients.map((ing) {
-        final relevantBranches = branchIds.isEmpty
+        final relevantBranches = visibleBranches.isEmpty
             ? ing.branchIds
-            : branchIds.where((id) => ing.branchIds.contains(id)).toList();
+            : visibleBranches
+                .where((id) => ing.branchIds.contains(id))
+                .toList();
 
         final perBranch = <String, StockBreakdown>{};
         double totalOnHand = 0, totalReserved = 0, totalInTransit = 0;
@@ -141,6 +215,9 @@ class ReplenishmentService {
               .compareTo(b.worstStatus.severityIndex);
           return cmp != 0 ? cmp : a.ingredientName.compareTo(b.ingredientName);
         });
+    }).onErrorReturnWith((error, stackTrace) {
+      debugPrint('Network stock stream failed: $error');
+      return <NetworkStockSummary>[];
     });
   }
 
@@ -153,64 +230,42 @@ class ReplenishmentService {
     required Map<String, String> branchNames,
     bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q =
-        _ingredientsCol.where('isActive', isEqualTo: true);
+    final q = _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (!isSuperAdmin && branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else if (branchIds.length <= 10) {
-        q = q.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    final ingredientsStream = q.snapshots().map((snap) {
-      return snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
+    final ingredientsStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Reorder suggestions',
+    ).map((snap) {
+      return _safeIngredientModels(snap.docs, 'Reorder suggestions');
     });
 
-    final targetBranchIds = branchIds.where((id) => id.isNotEmpty).toList();
+    final visibleBranches = _visibleBranchIds(
+      branchIds: branchIds,
+      branchNames: branchNames,
+      isSuperAdmin: isSuperAdmin,
+      ingredients: const <IngredientModel>[],
+    );
 
-    final mergedStream = targetBranchIds.isEmpty
-        ? ingredientsStream
-        : Rx.combineLatest2(
-            ingredientsStream,
-            Rx.combineLatest(
-              targetBranchIds.map((bid) =>
-                  _bulkOrderService.streamIngredientReservationMap(bid)),
-              (List<Map<String, double>> maps) {
-                final combined = <String, Map<String, double>>{};
-                for (int i = 0; i < targetBranchIds.length; i++) {
-                  final bid = targetBranchIds[i];
-                  final map = maps[i];
-                  for (final entry in map.entries) {
-                    combined.putIfAbsent(entry.key, () => {})[bid] =
-                        entry.value;
-                  }
-                }
-                return combined;
-              },
-            ),
-            (List<IngredientModel> ingredients,
-                Map<String, Map<String, double>> resMap) {
-              return ingredients.map((ing) {
-                final ingRes = resMap[ing.id];
-                if (ingRes == null) return ing;
-                return ing.copyWith(
-                  branchReservedStocks: {
-                    ...ing.branchReservedStocks,
-                    ...ingRes,
-                  },
-                );
-              }).toList();
-            },
-          );
+    final mergedStream = Rx.combineLatest2(
+      ingredientsStream,
+      _reservationMapStream(visibleBranches, 'Reorder suggestions'),
+      _applyReservations,
+    );
 
     return mergedStream.map((ingredients) {
       final suggestions = <ReorderSuggestion>[];
       // ... rest of the method logic ...
 
+      final targetBranches = _visibleBranchIds(
+        branchIds: branchIds,
+        branchNames: branchNames,
+        isSuperAdmin: isSuperAdmin,
+        ingredients: ingredients,
+      );
       for (final ing in ingredients) {
-        for (final bid in branchIds) {
+        for (final bid in targetBranches) {
           if (!ing.branchIds.contains(bid)) continue;
 
           final breakdown =
@@ -225,8 +280,9 @@ class ReplenishmentService {
           if (!needsReorder) continue;
 
           final suggestedQty = breakdown.reorderSuggestion;
-          if (suggestedQty <= 0 && breakdown.status != StockStatus.outOfStock)
+          if (suggestedQty <= 0 && breakdown.status != StockStatus.outOfStock) {
             continue;
+          }
 
           suggestions.add(ReorderSuggestion(
             ingredientId: ing.id,
@@ -255,6 +311,9 @@ class ReplenishmentService {
       });
 
       return suggestions;
+    }).onErrorReturnWith((error, stackTrace) {
+      debugPrint('Reorder suggestions stream failed: $error');
+      return <ReorderSuggestion>[];
     });
   }
 
@@ -583,6 +642,9 @@ class ReplenishmentService {
         map[doc.id] = (data['name'] ?? data['branchName'] ?? doc.id).toString();
       }
       return map;
+    }).onErrorReturnWith((error, stackTrace) {
+      debugPrint('Branch name stream failed: $error');
+      return <String, String>{};
     });
   }
 

@@ -71,6 +71,9 @@ class BranchQuerySnapshotHelper {
           sort,
         );
         return _SafeQuerySnapshot(docs, snap.metadata);
+      }).onErrorReturnWith((error, stackTrace) {
+        debugPrint('Branch query failed for $operation: $error');
+        return const _SafeQuerySnapshot.empty();
       }).asBroadcastStream();
     }
 
@@ -149,8 +152,10 @@ class BranchQuerySnapshotHelper {
           byId[doc.id] = doc;
         }
       } catch (error) {
+        // Launch-safe behavior: one bad branch chunk/index should not redscreen
+        // the whole large-screen surface. Callers still get any successful docs.
         debugPrint('Branch query failed for $operation: $error');
-        rethrow;
+        continue;
       }
     }
 

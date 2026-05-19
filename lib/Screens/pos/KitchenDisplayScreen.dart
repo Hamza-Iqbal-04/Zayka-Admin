@@ -31,20 +31,6 @@ const String _kdsCancelOrderAction = '__kds_cancel_order__';
 const String _kdsApproveCancellationAction = '__kds_approve_cancellation__';
 const String _kdsRejectCancellationAction = '__kds_reject_cancellation__';
 
-List<String> _kdsOrderBranchIds(Map<String, dynamic> data) {
-  final ids = KdsData.list(data['branchIds'])
-      .map((id) => id.toString().trim())
-      .where((id) => id.isNotEmpty)
-      .toSet()
-      .toList();
-  if (ids.isNotEmpty) return ids;
-  final legacyBranchId = data['branchId']?.toString().trim();
-  if (legacyBranchId != null && legacyBranchId.isNotEmpty) {
-    return [legacyBranchId];
-  }
-  return <String>[];
-}
-
 class KitchenDisplayScreen extends StatefulWidget {
   const KitchenDisplayScreen({super.key});
 
@@ -75,6 +61,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   String _lastCacheKey = '';
   String _lastSnapshotEffectSignature = '';
   bool _snapshotEffectsQueued = false;
+  // H1 FIX: Suppress alert flood on stream reconnection. When the stream is
+  // recreated (branch switch, date change, or network reconnect), all orders
+  // appear as "new". This flag seeds the tracking sets silently on first load.
+  bool _isInitialStreamLoad = true;
 
   @override
   void initState() {
@@ -124,6 +114,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       _autoAcceptingOrderIds.clear();
       _processingOrders.clear();
       _previousOrderCount = -1;
+      _isInitialStreamLoad = true; // H1 FIX: Next snapshot seeds silently
     }
   }
 
@@ -222,6 +213,23 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     _processedOrderIds.removeWhere((id) => !currentIds.contains(id));
     _alertedOrderIds.removeWhere((id) => !currentIds.contains(id));
     _autoAcceptingOrderIds.removeWhere((id) => !currentIds.contains(id));
+
+    // H1 FIX: On initial load after stream recreation, seed the tracking
+    // sets from the first snapshot WITHOUT triggering sounds or alerts.
+    // This prevents the flood of notifications when KDS reconnects.
+    if (_isInitialStreamLoad) {
+      _isInitialStreamLoad = false;
+      _processedOrderIds.addAll(currentIds);
+      _previousOrderCount = allDocs.length;
+      // Still run auto-accept for pending orders — those are time-critical
+      final activeToCookDocs = toCookDocs
+          .where((doc) =>
+              PosService.getOrderStatus(doc.data()) !=
+              AppConstants.statusCancelled)
+          .toList();
+      _autoAcceptDueOrders(activeToCookDocs);
+      return;
+    }
 
     if (_previousOrderCount >= 0) {
       final newIds = currentIds.difference(_processedOrderIds);
@@ -524,7 +532,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             ),
             const SizedBox(height: 10),
             Text(
-              PosService.displayError(error),
+              PosService.displayKdsError(error),
               textAlign: TextAlign.center,
               style: TextStyle(color: colors.textSecondary, height: 1.4),
             ),
@@ -1233,105 +1241,30 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     try {
       final posService = context.read<PosService>();
       final userScope = context.read<UserScopeService>();
-      String successMessage;
-      if (newStatus == 'dismiss_cancelled') {
-        await FirebaseFirestore.instance
-            .collection(AppConstants.collectionOrders)
-            .doc(orderId)
-            .update({
-          'isKdsDismissed': true,
-          'lastUpdated': FieldValue.serverTimestamp(),
-          'offlineUpdated': false,
-          'offlineSyncStatus': 'synced',
-          'offlineSyncedAt': FieldValue.serverTimestamp(),
-          'offlineSyncedBy': userScope.userIdentifier.isNotEmpty
-              ? userScope.userIdentifier
-              : userScope.userEmail,
-        });
-        successMessage = 'Cancelled ticket dismissed';
-      } else {
-        final data = orderData != null
-            ? Map<String, dynamic>.from(orderData)
-            : (await FirebaseFirestore.instance
-                        .collection(AppConstants.collectionOrders)
-                        .doc(orderId)
-                        .get())
-                    .data() ??
-                <String, dynamic>{};
-        if (data.isEmpty) {
-          throw Exception('Order not found');
-        }
-        final currentOS = PosService.getOrderStatus(data);
-
-        if (newStatus == _kdsRejectPendingAction ||
-            newStatus == _kdsCancelOrderAction) {
-          final canCancelDirectly =
-              PosService.canApproveCancellation(userScope);
-          final reason = await _promptKitchenCancellationReason(
-            title:
-                canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
-            confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
-          );
-          if (!mounted) return;
-          if (reason == null || reason.trim().isEmpty) return;
-          final result = await posService.requestOrCancelOrder(
-            orderId: orderId,
-            userScope: userScope,
-            reason: reason.trim(),
-            tableId: data['tableId']?.toString(),
-            branchIds: _kdsOrderBranchIds(data),
-            source: 'kds',
-            cancelledFromKitchen: true,
-            kitchenDecisionStatus: newStatus == _kdsRejectPendingAction
-                ? 'rejected'
-                : data['kitchenDecisionStatus']?.toString(),
-          );
-          successMessage = result.isCancelled
-              ? 'Order cancelled'
-              : 'Cancellation request sent for manager approval';
-        } else if (newStatus == _kdsApproveCancellationAction) {
-          await posService.approveCancellationRequest(
-            orderId: orderId,
-            userScope: userScope,
-            tableId: data['tableId']?.toString(),
-            branchIds: _kdsOrderBranchIds(data),
-          );
-          successMessage = 'Cancellation approved and order cancelled';
-        } else if (newStatus == _kdsRejectCancellationAction) {
-          final reason = await _promptKitchenCancellationReason(
-            title: 'Reject Cancellation Request?',
-            confirmText: 'Reject Request',
-          );
-          if (!mounted) return;
-          if (reason == null || reason.trim().isEmpty) return;
-          await posService.rejectCancellationRequest(
-            orderId: orderId,
-            userScope: userScope,
-            reason: reason.trim(),
-          );
-          successMessage = 'Cancellation request rejected';
-        } else if (newStatus == AppConstants.statusPreparing &&
-            PosService.requiresKitchenDecision(data)) {
-          await posService.acceptKitchenPendingOrder(
-            orderId: orderId,
-            userScope: userScope,
-          );
-          successMessage = 'Order -> PREPARING';
-        } else if ((newStatus == AppConstants.statusPreparing ||
-                newStatus == AppConstants.statusPending) &&
-            (currentOS == AppConstants.statusPrepared ||
-                currentOS == AppConstants.statusServed)) {
-          await posService.recallOrder(orderId, 'Recalled from KDS');
-          successMessage = 'Order recalled to kitchen';
-        } else {
-          await posService.updateOrderStatus(
-            orderId,
-            newStatus,
-            currentData: data,
-          );
-          successMessage = 'Order -> ${newStatus.toUpperCase()}';
-        }
+      String? reason;
+      if (newStatus == _kdsRejectPendingAction ||
+          newStatus == _kdsCancelOrderAction) {
+        final canCancelDirectly = PosService.canApproveCancellation(userScope);
+        reason = await _promptKitchenCancellationReason(
+          title: canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
+          confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
+        );
+        if (!mounted) return;
+        if (reason == null || reason.trim().isEmpty) return;
+      } else if (newStatus == _kdsRejectCancellationAction) {
+        reason = await _promptKitchenCancellationReason(
+          title: 'Reject Cancellation Request?',
+          confirmText: 'Reject Request',
+        );
+        if (!mounted) return;
+        if (reason == null || reason.trim().isEmpty) return;
       }
+
+      final successMessage = await posService.transitionKdsOrder(
+        orderId: orderId,
+        action: newStatus,
+        reason: reason?.trim(),
+      );
 
       debugPrint('KDS: Updated $orderId -> $newStatus');
 
@@ -1351,7 +1284,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception(PosService.displayError(e)));
+        showAppErrorDialog(context, Exception(PosService.displayKdsError(e)));
       }
     } finally {
       if (mounted) setState(() => _processingOrders.remove(orderId));
@@ -1391,7 +1324,8 @@ class OdooKdsCard extends StatefulWidget {
 class _OdooKdsCardState extends State<OdooKdsCard> {
   late Map<String, dynamic> _data;
   final Set<int> _bumpedItems = {};
-  final Set<int> _syncingItems = {};
+  final Set<String> _bumpedLineIds = {};
+  final Set<String> _syncingItems = {};
   Timer? _timer;
 
   @override
@@ -1419,31 +1353,65 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
   void _loadBumpedItems() {
     _bumpedItems.clear();
+    _bumpedLineIds.clear();
     final completed = KdsData.list(_data['completedItems']);
     for (final idx in completed) {
       final parsed = KdsData.intValue(idx, fallback: -1);
       if (parsed >= 0) _bumpedItems.add(parsed);
     }
+    final completedLineIds = KdsData.list(_data['completedItemLineIds']);
+    for (final id in completedLineIds) {
+      final clean = id.toString().trim();
+      if (clean.isNotEmpty) _bumpedLineIds.add(clean);
+    }
   }
 
-  Future<void> _bumpItem(int index) async {
-    if (_syncingItems.contains(index)) return;
-    final bool wasBumped = _bumpedItems.contains(index);
+  String? _lineIdForItem(Map<String, dynamic> item) {
+    for (final key in const [
+      'lineId',
+      'itemLineId',
+      'orderLineId',
+      'cartLineId',
+    ]) {
+      final value = item[key]?.toString().trim();
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return null;
+  }
+
+  String _itemSyncKey(int index, Map<String, dynamic> item) {
+    return _lineIdForItem(item) ?? 'index:$index';
+  }
+
+  bool _isItemBumped(int index, Map<String, dynamic> item) {
+    final lineId = _lineIdForItem(item);
+    if (lineId != null) return _bumpedLineIds.contains(lineId);
+    return _bumpedItems.contains(index);
+  }
+
+  Future<void> _bumpItem(int index, Map<String, dynamic> item) async {
+    final syncKey = _itemSyncKey(index, item);
+    if (_syncingItems.contains(syncKey)) return;
+    final lineId = _lineIdForItem(item);
+    final bool wasBumped = _isItemBumped(index, item);
 
     // Optimistic UI update
     setState(() {
-      _syncingItems.add(index);
-      wasBumped ? _bumpedItems.remove(index) : _bumpedItems.add(index);
+      _syncingItems.add(syncKey);
+      if (lineId != null) {
+        wasBumped ? _bumpedLineIds.remove(lineId) : _bumpedLineIds.add(lineId);
+      } else {
+        wasBumped ? _bumpedItems.remove(index) : _bumpedItems.add(index);
+      }
     });
 
     try {
-      // Industry Grade: Atomic array operations
-      await widget.orderDoc.reference.update({
-        'completedItems': wasBumped
-            ? FieldValue.arrayRemove([index])
-            : FieldValue.arrayUnion([index]),
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
+      await context.read<PosService>().updateKdsItemStatus(
+            orderId: widget.orderDoc.id,
+            itemIndex: index,
+            lineId: lineId,
+            completed: !wasBumped,
+          );
     } catch (e) {
       // Revert on failure
       if (mounted) {
@@ -1453,12 +1421,12 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         showAppErrorDialog(
           context,
           Exception(
-              'Could not update dish status: ${PosService.displayError(e)}'),
+              'Could not update dish status: ${PosService.displayDishStatusError(e)}'),
         );
       }
     } finally {
       if (mounted) {
-        setState(() => _syncingItems.remove(index));
+        setState(() => _syncingItems.remove(syncKey));
       }
     }
   }
@@ -1967,8 +1935,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         final qty = (item['quantity'] ?? 1).toString();
         final bool isItemCancelled = item['isCancelled'] == true;
 
-        final isBumped = _bumpedItems.contains(idx);
-        final isSyncingItem = _syncingItems.contains(idx);
+        final isBumped = _isItemBumped(idx, item);
+        final syncKey = _itemSyncKey(idx, item);
+        final isSyncingItem = _syncingItems.contains(syncKey);
         final isCurrentAddOn =
             !isItemCancelled && hasActiveAddOns && idx >= previousItemCount;
         final isCut = isBumped || isOrderServed || isItemCancelled;
@@ -1978,7 +1947,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
             !isSyncingItem;
 
         return GestureDetector(
-          onTap: canBumpItem ? () => _bumpItem(idx) : null,
+          onTap: canBumpItem ? () => _bumpItem(idx, item) : null,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 3),
             child: Row(

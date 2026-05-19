@@ -830,11 +830,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
+        // L2 FIX: Removed dead nested dark mode check — inner branch was unreachable
         color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF303134)
-                : Colors.white,
+            ? Colors.white.withValues(alpha: 0.02)
+            : Colors.white,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
@@ -874,92 +873,114 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 ],
               ),
             ),
-          Row(
-            children: [
-              // Order button — becomes "Select Table" when dine-in + no table
-              Expanded(
-                child: SizedBox(
-                  height: 52,
-                  child: ElevatedButton.icon(
-                    onPressed: (pos.isEmpty || isActionBusy)
-                        ? null
-                        : needsTable
-                            ? () => _showTableSelector(context, pos)
-                            : widget.onOrderSubmit,
-                    icon: isActionBusy
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                    Colors.white)))
-                        : Icon(
-                            needsTable
-                                ? Icons.table_bar
-                                : Icons.restaurant_menu,
-                            size: 20,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final compactActions = constraints.maxWidth < 360;
+              final buttonHeight = compactActions ? 46.0 : 52.0;
+              final fontSize = compactActions ? 13.0 : 16.0;
+              final iconSize = compactActions ? 18.0 : 20.0;
+
+              final orderButton = SizedBox(
+                width: double.infinity,
+                height: buttonHeight,
+                child: ElevatedButton.icon(
+                  onPressed: (pos.isEmpty || isActionBusy)
+                      ? null
+                      : needsTable
+                          ? () => _showTableSelector(context, pos)
+                          : widget.onOrderSubmit,
+                  icon: isActionBusy
+                      ? SizedBox(
+                          width: iconSize,
+                          height: iconSize,
+                          child: const CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor:
+                                AlwaysStoppedAnimation<Color>(Colors.white),
                           ),
-                    label: Text(
-                      isActionBusy
-                          ? 'Sending...'
-                          : needsTable
-                              ? 'Select Table'
-                              : pos.isAppendMode
-                                  ? 'Add to Order'
-                                  : 'Order',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor:
-                          needsTable ? Colors.orange : const Color(0xFF8AB4F8),
-                      foregroundColor: Colors.white,
-                      disabledBackgroundColor: Colors.grey[300],
-                      disabledForegroundColor: Colors.grey[600],
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      elevation: 0,
+                        )
+                      : Icon(
+                          needsTable ? Icons.table_bar : Icons.restaurant_menu,
+                          size: iconSize,
+                        ),
+                  label: Text(
+                    isActionBusy
+                        ? 'Sending...'
+                        : needsTable
+                            ? 'Select Table'
+                            : pos.isAppendMode
+                                ? 'Add to Order'
+                                : 'Order',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              // Payment button — disabled if dine-in + no table OR (empty cart AND no existing orders)
-              Expanded(
-                child: SizedBox(
-                  height: 52,
-                  child: ElevatedButton.icon(
-                    onPressed: (isActionBusy ||
-                            needsTable ||
-                            (pos.isEmpty && !pos.isAppendMode))
-                        ? null
-                        : widget.onPaymentTap,
-                    icon: const Icon(Icons.payments_rounded, size: 20),
-                    label: const Text(
-                      'Payment',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor:
+                        needsTable ? Colors.orange : const Color(0xFF8AB4F8),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Colors.grey[300],
+                    disabledForegroundColor: Colors.grey[600],
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.green[600],
-                      foregroundColor: Colors.white,
-                      disabledBackgroundColor: Colors.grey[200],
-                      disabledForegroundColor: Colors.grey[400],
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      elevation: 0,
-                    ),
+                    elevation: 0,
                   ),
                 ),
-              ),
-            ],
+              );
+
+              final paymentButton = SizedBox(
+                width: double.infinity,
+                height: buttonHeight,
+                child: ElevatedButton.icon(
+                  onPressed: (isActionBusy ||
+                          needsTable ||
+                          (pos.isEmpty && !pos.isAppendMode) ||
+                          pos.grandTotal <= 0)
+                      ? null
+                      : widget.onPaymentTap,
+                  icon: Icon(Icons.payments_rounded, size: iconSize),
+                  label: Text(
+                    'Payment',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green[600],
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Colors.grey[200],
+                    disabledForegroundColor: Colors.grey[400],
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    elevation: 0,
+                  ),
+                ),
+              );
+
+              if (compactActions) {
+                return Column(
+                  children: [
+                    orderButton,
+                    const SizedBox(height: 8),
+                    paymentButton,
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: orderButton),
+                  const SizedBox(width: 12),
+                  Expanded(child: paymentButton),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -1351,6 +1372,66 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       });
 
                       await batch.commit();
+
+                      // C3 FIX: Migrate active QR sessions to the new table
+                      // so the customer's QR app continues working after
+                      // transfer. Mirrors the H4 fix in TableOrdersDialog.
+                      try {
+                        final sessions = await FirebaseFirestore.instance
+                            .collection('qr_sessions')
+                            .where('branchIds', arrayContains: branchId)
+                            .where('tableId', isEqualTo: currentTableId)
+                            .where('status', whereIn: [
+                          'open',
+                          'ordering',
+                          'waiting_payment'
+                        ]).get();
+                        if (sessions.docs.isNotEmpty) {
+                          final sessionBatch =
+                              FirebaseFirestore.instance.batch();
+                          for (final doc in sessions.docs) {
+                            sessionBatch.update(doc.reference, {
+                              'tableId': t.key,
+                              'tableName': tName,
+                              'previousTableId': currentTableId,
+                              'tableTransferredAt':
+                                  FieldValue.serverTimestamp(),
+                            });
+                          }
+                          await sessionBatch.commit();
+                        }
+                      } catch (e) {
+                        debugPrint(
+                            '⚠️ CartTransfer: QR session migration failed: $e');
+                      }
+
+                      // C3 FIX: Migrate pending service requests so staff
+                      // notifications route to the correct (new) table.
+                      try {
+                        final requests = await FirebaseFirestore.instance
+                            .collection('qr_service_requests')
+                            .where('branchIds', arrayContains: branchId)
+                            .where('tableId', isEqualTo: currentTableId)
+                            .where('status',
+                                whereIn: ['pending', 'acknowledged']).get();
+                        if (requests.docs.isNotEmpty) {
+                          final requestBatch =
+                              FirebaseFirestore.instance.batch();
+                          for (final doc in requests.docs) {
+                            requestBatch.update(doc.reference, {
+                              'tableId': t.key,
+                              'tableName': tName,
+                              'previousTableId': currentTableId,
+                              'tableTransferredAt':
+                                  FieldValue.serverTimestamp(),
+                            });
+                          }
+                          await requestBatch.commit();
+                        }
+                      } catch (e) {
+                        debugPrint(
+                            '⚠️ CartTransfer: Service request migration failed: $e');
+                      }
 
                       // Update POS context to new table
                       await pos.loadTableContext(
@@ -1755,7 +1836,7 @@ class _OngoingOrderItemTile extends StatelessWidget {
         if (context.mounted) {
           showAppErrorDialog(
             context,
-            Exception('Failed to remove item: $e'),
+            Exception('Failed to remove item: ${PosService.displayError(e)}'),
           );
         }
       } finally {
@@ -1800,218 +1881,267 @@ class _CartItemTile extends StatelessWidget {
                 ? const Color(0xFF303134)
                 : Colors.white),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Item details
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${AppConstants.currencySymbol}${item.price.toStringAsFixed(2)}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey[600],
-                        ),
-                      ),
-                      // ── Add-ons Display ──
-                      if (item.addons.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: item.addons.map((addon) {
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 2),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 4,
-                                      height: 4,
-                                      decoration: const BoxDecoration(
-                                        color: Color(0xFF8AB4F8),
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        '${addon.name} (+${AppConstants.currencySymbol}${addon.price.toStringAsFixed(2)})',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                          color: Colors.deepPurple[700],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final colors = context.appColors;
+          final compact = constraints.maxWidth < 430;
+          final textSecondary = colors.textSecondary;
+          final accent = colors.primary;
+
+          Widget itemDetails() => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textPrimary,
+                    ),
+                    maxLines: compact ? 3 : 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${AppConstants.currencySymbol}${item.price.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: textSecondary,
+                    ),
+                  ),
+                  // ── Add-ons Display ──
+                  if (item.addons.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: item.addons.map((addon) {
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 4,
+                                  height: 4,
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF8AB4F8),
+                                    shape: BoxShape.circle,
+                                  ),
                                 ),
-                              );
-                            }).toList(),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${addon.name} (+${AppConstants.currencySymbol}${addon.price.toStringAsFixed(2)})',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: colors.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  if (item.notes.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Icon(Icons.notes, size: 12, color: colors.warning),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            item.notes,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.warning,
+                              fontStyle: FontStyle.italic,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      if (item.notes.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            Icon(Icons.notes,
-                                size: 12, color: Colors.orange[700]),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                item.notes,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.orange[700],
-                                  fontStyle: FontStyle.italic,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
                       ],
-                    ],
-                  ),
-                ),
-                // Quantity controls
-                Row(
-                  children: [
-                    _QuantityButton(
-                      icon: Icons.remove,
-                      onTap: onDecrement,
-                      color: Colors.red,
-                    ),
-                    Container(
-                      constraints: const BoxConstraints(minWidth: 36),
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Text(
-                        '${item.quantity}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    _QuantityButton(
-                      icon: Icons.add,
-                      onTap: onIncrement,
-                      color: Colors.green,
                     ),
                   ],
+                ],
+              );
+
+          Widget quantityControls() => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _QuantityButton(
+                    icon: Icons.remove,
+                    onTap: onDecrement,
+                    color: colors.danger,
+                  ),
+                  Container(
+                    constraints: BoxConstraints(minWidth: compact ? 30 : 36),
+                    padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 8),
+                    child: Text(
+                      '${item.quantity}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: compact ? 14 : 15,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  _QuantityButton(
+                    icon: Icons.add,
+                    onTap: onIncrement,
+                    color: colors.success,
+                  ),
+                ],
+              );
+
+          Widget subtotalChip() => Container(
+                constraints: BoxConstraints(
+                  minWidth: compact ? 0 : 66,
+                  maxWidth: compact ? 104 : 76,
                 ),
-                // Subtotal
-                SizedBox(
-                  width: 72,
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 8 : 0,
+                  vertical: compact ? 4 : 0,
+                ),
+                decoration: compact
+                    ? BoxDecoration(
+                        color: accent.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.20),
+                        ),
+                      )
+                    : null,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
                   child: Text(
                     '${AppConstants.currencySymbol}${item.subtotal.toStringAsFixed(2)}',
                     textAlign: TextAlign.right,
-                    style: const TextStyle(
-                      fontSize: 14,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: compact ? 13 : 14,
                       fontWeight: FontWeight.bold,
-                      color: Color(0xFF8AB4F8),
+                      color: accent,
                     ),
+                  ),
+                ),
+              );
+
+          Widget noteAction() {
+            if (item.notes.isNotEmpty) return const SizedBox.shrink();
+            return InkWell(
+              onTap: () => _showNotesDialog(context),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.edit_note, size: 14, color: colors.textMuted),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Add note',
+                    style: TextStyle(fontSize: 11, color: colors.textMuted),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          Widget setQtyAction() {
+            if (onSetQty == null) return const SizedBox.shrink();
+            return InkWell(
+              onTap: () async {
+                final result = await showBulkOrderDialog(
+                  context,
+                  productId: item.productId,
+                  productName: item.name,
+                  price: item.price,
+                  addons: item.addons,
+                  initialQuantity: item.quantity,
+                  initialNotes: item.notes,
+                );
+                if (result != null) {
+                  onSetQty!(result.quantity);
+                }
+              },
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: accent.withValues(alpha: 0.2)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.format_list_numbered_rounded,
+                        size: 11, color: accent),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Set Qty',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 12 : 16,
+              vertical: 10,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (compact) ...[
+                  itemDetails(),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      quantityControls(),
+                      const Spacer(),
+                      subtotalChip(),
+                    ],
+                  ),
+                ] else ...[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: itemDetails()),
+                      const SizedBox(width: 8),
+                      quantityControls(),
+                      const SizedBox(width: 8),
+                      subtotalChip(),
+                    ],
+                  ),
+                ],
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      noteAction(),
+                      setQtyAction(),
+                    ],
                   ),
                 ),
               ],
             ),
-            // Bottom row: Add note + Set Qty
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Row(
-                children: [
-                  // Add note
-                  if (item.notes.isEmpty)
-                    InkWell(
-                      onTap: () => _showNotesDialog(context),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.edit_note,
-                              size: 14, color: Colors.grey[400]),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Add note',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Colors.grey[400],
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    const SizedBox.shrink(),
-                  const Spacer(),
-                  // Set Qty button for bulk re-quantity
-                  if (onSetQty != null)
-                    InkWell(
-                      onTap: () async {
-                        final result = await showBulkOrderDialog(
-                          context,
-                          productId: item.productId,
-                          productName: item.name,
-                          price: item.price,
-                          addons: item.addons,
-                          initialQuantity: item.quantity,
-                          initialNotes: item.notes,
-                        );
-                        if (result != null) {
-                          onSetQty!(result.quantity);
-                        }
-                      },
-                      borderRadius: BorderRadius.circular(6),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF8AB4F8).withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: const Color(0xFF8AB4F8).withOpacity(0.2),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.format_list_numbered_rounded,
-                                size: 11, color: Colors.deepPurple[400]),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Set Qty',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.deepPurple[400],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

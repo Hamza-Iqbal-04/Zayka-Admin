@@ -418,9 +418,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     if (children.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(
       builder: (context, constraints) {
+        // LG-1 FIX: When maxWidth is infinite (e.g. inside a horizontal
+        // ScrollView), fall back to the screen width minus typical padding
+        // to prevent overflow issues.
         final maxWidth = constraints.maxWidth.isFinite
             ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width;
+            : (MediaQuery.sizeOf(context).width - 64).clamp(240.0, double.infinity);
         var columns = (maxWidth / minItemWidth).floor();
         if (columns < 1) columns = 1;
         if (columns > children.length) columns = children.length;

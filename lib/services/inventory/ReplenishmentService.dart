@@ -4,6 +4,7 @@ import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../pos/bulk_order_service.dart';
+import '../core/branch_query_snapshot_helper.dart';
 import 'package:rxdart/rxdart.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -41,18 +42,15 @@ class ReplenishmentService {
     required Map<String, String> branchNames,
     bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q =
+    final q =
         _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (!isSuperAdmin && branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else if (branchIds.length <= 10) {
-        q = q.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    final ingredientsStream = q.snapshots().map((snap) {
+    final ingredientsStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Network stock ingredients',
+    ).map((snap) {
       return snap.docs
           .map((d) => IngredientModel.fromFirestore(d))
           .toList();
@@ -148,18 +146,15 @@ class ReplenishmentService {
     required Map<String, String> branchNames,
     bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q =
+    final q =
         _ingredientsCol.where('isActive', isEqualTo: true);
 
-    if (!isSuperAdmin && branchIds.isNotEmpty) {
-      if (branchIds.length == 1) {
-        q = q.where('branchIds', arrayContains: branchIds.first);
-      } else if (branchIds.length <= 10) {
-        q = q.where('branchIds', arrayContainsAny: branchIds);
-      }
-    }
-
-    final ingredientsStream = q.snapshots().map((snap) {
+    final ingredientsStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      isSuperAdmin: isSuperAdmin,
+      operation: 'Reorder suggestions',
+    ).map((snap) {
       return snap.docs
           .map((d) => IngredientModel.fromFirestore(d))
           .toList();

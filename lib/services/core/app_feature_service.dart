@@ -75,8 +75,15 @@ class AppFeatureService extends ChangeNotifier {
     FirebaseAuth? auth,
   })  : _db = firestore ?? FirebaseFirestore.instance,
         _auth = auth ?? FirebaseAuth.instance {
-    _authSubscription = _auth.authStateChanges().listen((_) {
-      restartListening();
+    _authSubscription = _auth.authStateChanges().listen((user) {
+      if (_disposed) return;
+      if (user == null) {
+        unawaited(stopListening(resetResolvedState: true));
+        return;
+      }
+      if (_subscription != null) {
+        unawaited(restartListening());
+      }
     });
   }
 
@@ -116,13 +123,22 @@ class AppFeatureService extends ChangeNotifier {
   String _customTierBase = '';
   int _revision = 0;
   int? _cacheWrittenAtMs;
+  String _lastNotifySignature = '';
   final List<AppFeatureDiagnosticLog> _diagnosticLogs = [];
+  final ValueNotifier<int> diagnosticRevision = ValueNotifier<int>(0);
 
   bool get isLoaded => isReadyForUi;
   bool get isReadyForUi => _hasResolvedFeatureState;
   bool get isConfigUnavailable =>
-      _bootstrapState == AppFeatureBootstrapState.errorFallback &&
+      (_bootstrapState == AppFeatureBootstrapState.errorFallback ||
+          _bootstrapState == AppFeatureBootstrapState.missingConfig) &&
       !_hasResolvedFeatureState;
+  bool get isMissingConfig =>
+      _bootstrapState == AppFeatureBootstrapState.missingConfig;
+  bool get isRecoveryMode =>
+      isMissingConfig &&
+      _hasResolvedFeatureState &&
+      _auth.currentUser?.uid == devAdminUid;
   bool get isUsingCachedFeatures =>
       _bootstrapState == AppFeatureBootstrapState.readyFromCache ||
       (_bootstrapState == AppFeatureBootstrapState.errorFallback &&
@@ -155,6 +171,40 @@ class AppFeatureService extends ChangeNotifier {
   int get revision => _revision;
   List<AppFeatureModule> get modules => featureModules;
   Map<String, dynamic> get allModules => _deepCopy(_features);
+  String get accessSignature {
+    if (!isReadyForUi) return 'pending';
+    return _buildAccessSignature(_features);
+  }
+
+  String moduleSignature(String module) {
+    if (!isReadyForUi) return 'pending:$module';
+    final moduleMap = _moduleMap(_features, module);
+    final parts = <String>[
+      module,
+      _boolValue(moduleMap['enabled'], fallback: true) ? '1' : '0',
+    ];
+    for (final definition in featureModules) {
+      if (definition.key != module) continue;
+      for (final sub in definition.subFeatures) {
+        parts.add(
+          '${sub.key}:${_boolValue(moduleMap[sub.key], fallback: true) ? '1' : '0'}',
+        );
+      }
+      break;
+    }
+    return parts.join('|');
+  }
+
+  String featureSignature(String module, [String? subFeature]) {
+    if (!isReadyForUi) {
+      return 'pending:$module:${subFeature ?? 'enabled'}';
+    }
+    final value = subFeature == null || subFeature.trim().isEmpty
+        ? isEnabled(module)
+        : isSubFeatureEnabled(module, subFeature);
+    return '$module:${subFeature ?? 'enabled'}:${value ? '1' : '0'}';
+  }
+
   String get matchedTier => matchedPresetName(_features);
   List<String> get tierWarnings => customConfigWarnings(_features);
   List<AppFeatureDiagnosticLog> get diagnosticLogs =>
@@ -166,6 +216,15 @@ class AppFeatureService extends ChangeNotifier {
   void startListening() {
     if (_disposed) return;
     if (_subscription != null) return;
+    if (_auth.currentUser == null) {
+      _bootstrapTimer?.cancel();
+      if (!_hasResolvedFeatureState) {
+        _bootstrapState = AppFeatureBootstrapState.notStarted;
+        _notifySafely();
+      }
+      _logDiagnostic('Feature listener waiting for authenticated staff scope');
+      return;
+    }
     _logDiagnostic('Feature listener starting');
     _serverResolved = false;
     if (!_hasResolvedFeatureState) {
@@ -175,7 +234,7 @@ class AppFeatureService extends ChangeNotifier {
     }
     unawaited(_restoreCacheIfNeeded());
     _isListening = true;
-    _subscription = _configRef.snapshots(includeMetadataChanges: true).listen(
+    _subscription = _configRef.snapshots().listen(
       _handleSnapshot,
       onError: (error) {
         _subscription?.cancel();
@@ -196,14 +255,21 @@ class AppFeatureService extends ChangeNotifier {
     );
   }
 
-  Future<void> stopListening() async {
+  Future<void> stopListening({bool resetResolvedState = false}) async {
     await _subscription?.cancel();
     _subscription = null;
     _isListening = false;
-    if (!_hasResolvedFeatureState) {
+    _serverResolved = false;
+    _bootstrapTimer?.cancel();
+    if (resetResolvedState) {
+      _hasResolvedFeatureState = false;
+      _lastError = null;
+      _isOffline = false;
+      _bootstrapState = AppFeatureBootstrapState.notStarted;
+      _cacheRestoreFuture = null;
+    } else if (!_hasResolvedFeatureState) {
       _bootstrapState = AppFeatureBootstrapState.notStarted;
     }
-    _bootstrapTimer?.cancel();
     _notifySafely();
   }
 
@@ -253,9 +319,14 @@ class AppFeatureService extends ChangeNotifier {
       _customTierBase = '';
       _revision = 0;
       _bootstrapState = AppFeatureBootstrapState.missingConfig;
-      _hasResolvedFeatureState = true;
+      _hasResolvedFeatureState = _auth.currentUser?.uid == devAdminUid;
       _bootstrapTimer?.cancel();
-      _logDiagnostic('Feature config is missing; using all-enabled defaults');
+      _logDiagnostic(
+        _hasResolvedFeatureState
+            ? 'Feature config is missing; dev recovery mode enabled'
+            : 'Feature config is missing; operational UI blocked',
+        level: _hasResolvedFeatureState ? 'warning' : 'error',
+      );
       _notifySafely();
       return;
     }
@@ -355,6 +426,7 @@ class AppFeatureService extends ChangeNotifier {
       throw Exception('Feature module is required.');
     }
     _assertDevAdminWrite();
+    _assertKnownFeature(cleanModule, cleanSubFeature);
     if (_isOffline) {
       _logDiagnostic(
         'Blocked feature update while offline',
@@ -366,6 +438,7 @@ class AppFeatureService extends ChangeNotifier {
     await _runFeatureTransaction(
       action: 'toggle',
       presetName: null,
+      expectedRevision: _revision,
       mutate: (current) {
         final moduleMap = _moduleMap(current, cleanModule);
         final field = cleanSubFeature == null || cleanSubFeature.isEmpty
@@ -413,6 +486,7 @@ class AppFeatureService extends ChangeNotifier {
     await _runFeatureTransaction(
       action: 'preset_apply',
       presetName: normalized,
+      expectedRevision: _revision,
       mutate: (current) {
         final before = _normalizeFeatureMap(current);
         _mergeKnownFeatures(current, preset);
@@ -455,6 +529,7 @@ class AppFeatureService extends ChangeNotifier {
           ? 'custom_tier_save'
           : 'custom_tier_rename',
       presetName: null,
+      expectedRevision: _revision,
       mutate: (current) {
         current['activeTier'] = 'custom';
         current['customTierName'] = cleanName;
@@ -582,22 +657,41 @@ class AppFeatureService extends ChangeNotifier {
       );
       _isOffline = true;
       _bootstrapState = AppFeatureBootstrapState.errorFallback;
-      _logDiagnostic(
-        'Feature bootstrap timed out',
-        level: 'warning',
-      );
+
+      if (!_hasCachedFeatureConfig) {
+        _logDiagnostic(
+          'No feature cache available; operational UI remains blocked',
+          level: 'warning',
+        );
+      } else {
+        _logDiagnostic(
+          'Feature bootstrap timed out (using cached config)',
+          level: 'warning',
+        );
+      }
+
       _notifySafely();
+
+      // Schedule a reconnection attempt after 15 seconds
+      if (!_disposed) {
+        Timer(const Duration(seconds: 15), () {
+          if (_disposed || _serverResolved) return;
+          _logDiagnostic('Attempting reconnection after bootstrap timeout');
+          restartListening();
+        });
+      }
     });
   }
 
   Future<void> _runFeatureTransaction({
     required String action,
     required String? presetName,
+    required int expectedRevision,
     required List<AppFeatureChange> Function(Map<String, dynamic> current)
         mutate,
   }) async {
     _isSaving = true;
-    _notifySafely();
+    _notifyControlListeners();
     try {
       await _db.runTransaction<void>((transaction) async {
         final snap = await transaction.get(_configRef);
@@ -606,6 +700,11 @@ class AppFeatureService extends ChangeNotifier {
         final current = _normalizeRawForWrite(raw);
         final metadataBefore = _metadataSnapshot(current);
         final revisionBefore = _intValue(current['revision']);
+        if (revisionBefore != expectedRevision) {
+          throw Exception(
+            'Feature settings changed in another tab or device. Review the latest config and try again.',
+          );
+        }
         final changes = mutate(current)
             .where((change) => change.oldValue != change.newValue)
             .toList();
@@ -660,7 +759,7 @@ class AppFeatureService extends ChangeNotifier {
       rethrow;
     } finally {
       _isSaving = false;
-      _notifySafely();
+      _notifyControlListeners();
     }
   }
 
@@ -676,13 +775,33 @@ class AppFeatureService extends ChangeNotifier {
     }
   }
 
+  void _assertKnownFeature(String module, String? subFeature) {
+    AppFeatureModule? definition;
+    for (final item in featureModules) {
+      if (item.key == module) {
+        definition = item;
+        break;
+      }
+    }
+    if (definition == null) {
+      throw Exception('Unknown feature module "$module".');
+    }
+    final cleanSubFeature = subFeature?.trim();
+    if (cleanSubFeature == null || cleanSubFeature.isEmpty) return;
+    final known = definition.subFeatures.any(
+      (item) => item.key == cleanSubFeature,
+    );
+    if (!known) {
+      throw Exception('Unknown feature "$module.$cleanSubFeature".');
+    }
+  }
+
   void recordDiagnostic(
     String message, {
     String level = 'info',
     String details = '',
   }) {
     _logDiagnostic(message, level: level, details: details);
-    _notifySafely();
   }
 
   static List<AppFeatureChange> diffFeatureMaps(
@@ -735,6 +854,14 @@ class AppFeatureService extends ChangeNotifier {
     String? subFeature,
     required bool enabled,
   }) {
+    if (!isKnownModule(module)) {
+      throw Exception('Unknown feature module "$module".');
+    }
+    if (subFeature != null &&
+        subFeature.isNotEmpty &&
+        !isKnownSubFeature(module, subFeature)) {
+      throw Exception('Unknown feature "$module.$subFeature".');
+    }
     final current = _normalizeRawForWrite(raw);
     final moduleMap = _moduleMap(current, module);
     moduleMap[subFeature == null || subFeature.isEmpty
@@ -852,6 +979,14 @@ class AppFeatureService extends ChangeNotifier {
   static bool isKnownModule(String module) =>
       featureModules.any((item) => item.key == module);
 
+  static bool isKnownSubFeature(String module, String subFeature) {
+    for (final item in featureModules) {
+      if (item.key != module) continue;
+      return item.subFeatures.any((sub) => sub.key == subFeature);
+    }
+    return false;
+  }
+
   static Map<String, dynamic> metadataSnapshotForTesting(
     Map<String, dynamic> raw,
   ) =>
@@ -863,7 +998,10 @@ class AppFeatureService extends ChangeNotifier {
       final moduleMap = _moduleMap(current, module.key);
       moduleMap['enabled'] = _boolValue(moduleMap['enabled'], fallback: true);
       for (final sub in module.subFeatures) {
-        moduleMap[sub.key] = _boolValue(moduleMap[sub.key], fallback: true);
+        moduleMap[sub.key] = _boolValue(
+          moduleMap[sub.key],
+          fallback: _defaultSubFeatureValueFor(raw, module.key, sub.key),
+        );
       }
       current[module.key] = moduleMap;
     }
@@ -1012,14 +1150,50 @@ class AppFeatureService extends ChangeNotifier {
       normalized[module.key] = {
         'enabled': _boolValue(moduleMap['enabled'], fallback: true),
         for (final sub in module.subFeatures)
-          sub.key: _boolValue(moduleMap[sub.key], fallback: true),
+          sub.key: _boolValue(
+            moduleMap[sub.key],
+            fallback: _defaultSubFeatureValueFor(raw, module.key, sub.key),
+          ),
       };
     }
     return normalized;
   }
 
+  static bool _defaultSubFeatureValueFor(
+    Map<String, dynamic> raw,
+    String module,
+    String subFeature,
+  ) {
+    if (module == 'ai' &&
+        (subFeature == 'ai_reorder' || subFeature == 'ai_trending')) {
+      final moduleMap = _moduleMap(raw, module);
+      if (!moduleMap.containsKey(subFeature)) {
+        final tier = _tierValue(
+          raw['activeTier'],
+          fallback: _tierValue(
+            raw['lastAppliedPreset'],
+            fallback: _tierValue(
+              raw['customTierBase'],
+              fallback: '',
+              allowCustom: false,
+            ),
+            allowCustom: false,
+          ),
+          allowCustom: false,
+        );
+        if (tier == 'basic' || tier == 'intermediate') {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   static Map<String, dynamic> normalizeFeatureMap(Map<String, dynamic> raw) =>
       _normalizeFeatureMap(raw);
+
+  static String accessSignatureForTesting(Map<String, dynamic> raw) =>
+      _buildAccessSignature(_normalizeFeatureMap(raw));
 
   @visibleForTesting
   static Map<String, dynamic> normalizeFeatureMapForTesting(
@@ -1112,8 +1286,50 @@ class AppFeatureService extends ChangeNotifier {
         text.contains('timeout');
   }
 
-  void _notifySafely() {
-    if (!_disposed) notifyListeners();
+  void _notifySafely({bool force = false}) {
+    if (_disposed) return;
+    final signature = _buildNotifySignature();
+    if (!force && signature == _lastNotifySignature) return;
+    _lastNotifySignature = signature;
+    notifyListeners();
+  }
+
+  String _buildNotifySignature() {
+    return [
+      'ready=${_hasResolvedFeatureState ? 1 : 0}',
+      'state=${_bootstrapState.name}',
+      'offline=${_isOffline ? 1 : 0}',
+      'cache=${_hasCachedFeatureConfig ? 1 : 0}',
+      'rev=$_revision',
+      'tier=$activeTier',
+      'last=$_lastAppliedPreset',
+      'custom=$_customTierName|$_customTierDescription|$_customTierBase',
+      'updated=${_lastUpdatedAt?.millisecondsSinceEpoch ?? 0}',
+      'by=$_lastUpdatedByUid',
+      'features=${_buildAccessSignature(_features)}',
+    ].join('||');
+  }
+
+  static String _buildAccessSignature(Map<String, dynamic> raw) {
+    final normalized = _normalizeFeatureMap(raw);
+    final parts = <String>[];
+    for (final module in featureModules) {
+      final moduleMap = _moduleMap(normalized, module.key);
+      parts.add(
+        '${module.key}:${_boolValue(moduleMap['enabled'], fallback: true) ? '1' : '0'}',
+      );
+      for (final sub in module.subFeatures) {
+        parts.add(
+          '${module.key}.${sub.key}:${_boolValue(moduleMap[sub.key], fallback: true) ? '1' : '0'}',
+        );
+      }
+    }
+    return parts.join('|');
+  }
+
+  void _notifyControlListeners() {
+    if (_disposed) return;
+    diagnosticRevision.value++;
   }
 
   void _logDiagnostic(
@@ -1136,6 +1352,7 @@ class AppFeatureService extends ChangeNotifier {
     if (_diagnosticLogs.length > 100) {
       _diagnosticLogs.removeRange(100, _diagnosticLogs.length);
     }
+    _notifyControlListeners();
     debugPrint(
       'ℹ️ [AppFeatureService][$normalizedLevel] $message'
       '${details.trim().isEmpty ? '' : ' — $details'}',
@@ -1148,6 +1365,7 @@ class AppFeatureService extends ChangeNotifier {
     _bootstrapTimer?.cancel();
     _subscription?.cancel();
     _authSubscription?.cancel();
+    diagnosticRevision.dispose();
     super.dispose();
   }
 
@@ -1442,6 +1660,16 @@ class AppFeatureService extends ChangeNotifier {
           label: 'AI Insights',
           description: 'AI-generated operational insights.',
         ),
+        AppFeatureSubFeature(
+          key: 'ai_reorder',
+          label: 'AI Reorder',
+          description: 'AI smart reorder suggestions in inventory.',
+        ),
+        AppFeatureSubFeature(
+          key: 'ai_trending',
+          label: 'AI Trending',
+          description: 'AI menu trend suggestions and trending tabs.',
+        ),
       ],
     ),
   ];
@@ -1526,7 +1754,11 @@ class AppFeatureService extends ChangeNotifier {
       'customer_outreach': false,
     });
     _set(map, 'reports', {'operations_report': false});
-    _set(map, 'ai', {'ai_insights': false});
+    _set(map, 'ai', {
+      'ai_insights': false,
+      'ai_reorder': false,
+      'ai_trending': false,
+    });
     return map;
   }
 

@@ -181,7 +181,8 @@ class StaffService {
     }
 
     final String staffType = data['role'] == 'driver' ? 'driver' : 'staff';
-    final salary = _doubleFromValue(data['salary']);
+    final hasSalary = data.containsKey('salary');
+    final salary = hasSalary ? _doubleFromValue(data['salary']) : 0.0;
 
     final Map<String, dynamic> staffData = {
       'name': data['name'],
@@ -190,7 +191,7 @@ class StaffService {
       'role': data['role'],
       'qid': data['qid'] ?? '',
       'passportNumber': data['passportNumber'] ?? '',
-      'salary': salary,
+      if (hasSalary) 'salary': salary,
       'roleFields': data['roleFields'] ?? {},
       'isActive': true,
       'branchIds': branchIds,
@@ -222,18 +223,20 @@ class StaffService {
 
     final batch = _db.batch();
     batch.set(docRef, staffData);
-    batch.set(
-      _db.collection('staff_compensation_history').doc(),
-      _buildCompensationHistory(
-        staffId: email,
-        staffEmail: email,
-        staffName: data['name']?.toString() ?? email,
-        salary: salary,
-        branchIds: branchIds,
-        changedBy: createdBy,
-        reason: 'staff_created',
-      ),
-    );
+    if (hasSalary) {
+      batch.set(
+        _db.collection('staff_compensation_history').doc(),
+        _buildCompensationHistory(
+          staffId: email,
+          staffEmail: email,
+          staffName: data['name']?.toString() ?? email,
+          salary: salary,
+          branchIds: branchIds,
+          changedBy: createdBy,
+          reason: 'staff_created',
+        ),
+      );
+    }
     await batch.commit();
   }
 
@@ -274,7 +277,9 @@ class StaffService {
           'Developer administrator accounts cannot be edited here.');
     }
     final previousSalary = _doubleFromValue(existingData['salary']);
-    final salary = _doubleFromValue(data['salary']);
+    final hasSalary = data.containsKey('salary');
+    final salary =
+        hasSalary ? _doubleFromValue(data['salary']) : previousSalary;
 
     final Map<String, dynamic> updateData = {
       'name': data['name'],
@@ -282,7 +287,7 @@ class StaffService {
       'role': data['role'],
       'qid': data['qid'] ?? '',
       'passportNumber': data['passportNumber'] ?? '',
-      'salary': salary,
+      if (hasSalary) 'salary': salary,
       'roleFields': data['roleFields'] ?? {},
       'isActive': data['isActive'],
       'branchIds': branchIds,
@@ -301,7 +306,7 @@ class StaffService {
 
     final batch = _db.batch();
     batch.update(docRef, updateData);
-    if ((salary - previousSalary).abs() >= 0.01) {
+    if (hasSalary && (salary - previousSalary).abs() >= 0.01) {
       batch.set(
         _db.collection('staff_compensation_history').doc(),
         _buildCompensationHistory(
@@ -376,7 +381,8 @@ class StaffService {
   /// Stream shifts filtered by branch. Returns all 7-day schedules.
   Stream<QuerySnapshot> getShiftsStream(
       {String? selectedBranchId, List<String>? branchIds}) {
-    final query = _db.collection('shifts').orderBy('staffName').orderBy('dayOfWeek');
+    final query =
+        _db.collection('shifts').orderBy('staffName').orderBy('dayOfWeek');
     return _shareStream(_branchSnapshotStream(
       baseQuery: query,
       branchIds: branchIds ?? const [],

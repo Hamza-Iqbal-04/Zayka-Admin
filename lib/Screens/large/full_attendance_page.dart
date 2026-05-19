@@ -60,6 +60,7 @@ const _statusColors = <String, Color>{
   'overtime':            Color(0xFF8B5CF6),
   'unscheduled_present': Color(0xFF8B5CF6),
   'day_off':             Color(0xFF94A3B8),
+  'scheduled':           Color(0xFF06B6D4),
   'restaurant_closed':   Color(0xFF64748B),
 };
 
@@ -73,6 +74,7 @@ const _statusLabels = <String, String>{
   'overtime':            'OVERTIME',
   'unscheduled_present': 'UNSCHEDULED',
   'day_off':             'DAY OFF',
+  'scheduled':           'SCHEDULED',
   'restaurant_closed':   'CLOSED',
 };
 
@@ -86,6 +88,7 @@ const _statusIcons = <String, IconData>{
   'overtime':            Icons.more_time_rounded,
   'unscheduled_present': Icons.person_add_rounded,
   'day_off':             Icons.weekend_rounded,
+  'scheduled':           Icons.event_available_rounded,
   'restaurant_closed':   Icons.store_mall_directory_rounded,
 };
 
@@ -329,7 +332,10 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         } else if (date.isBefore(DateTime.now())) {
           status = 'absent';
         } else {
-          status = 'day_off'; // future
+          // ATT-1 FIX: Future dates with active shifts are 'scheduled', not 'day_off'.
+          // This prevents inflating the Day Off count and gives managers an
+          // accurate view of upcoming scheduled shifts.
+          status = 'scheduled';
         }
 
         rows.add(AttendanceRow(
@@ -371,6 +377,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           clockOut: (data['clockOut'] as Timestamp?)?.toDate(),
           status:   attStatus,
           lateMinutes: (data['lateMinutes'] as num?)?.toInt() ?? 0,
+          earlyLeaveMinutes: (data['earlyLeaveMinutes'] as num?)?.toInt() ?? 0,
           attendanceDocId: data['_docId'] as String?,
         ));
         seenKeys.add(key);

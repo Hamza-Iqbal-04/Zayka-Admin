@@ -609,13 +609,12 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
   Widget _presetButton(AppFeatureService service, String preset) {
     final colors = context.appColors;
     final busy = _isBusy('preset:$preset');
+    final selected = service.activeTier == preset;
     return ElevatedButton.icon(
       style: ElevatedButton.styleFrom(
-        backgroundColor:
-            preset == 'elite' ? colors.primary : colors.surfaceRaised,
-        foregroundColor:
-            preset == 'elite' ? colors.onPrimary : colors.textPrimary,
-        side: preset == 'elite' ? null : BorderSide(color: colors.border),
+        backgroundColor: selected ? colors.primary : colors.surfaceRaised,
+        foregroundColor: selected ? colors.onPrimary : colors.textPrimary,
+        side: selected ? null : BorderSide(color: colors.border),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       ),
       onPressed: service.isOffline || service.isSaving || busy
@@ -627,7 +626,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               height: 16,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: preset == 'elite' ? colors.onPrimary : colors.primary,
+                color: selected ? colors.onPrimary : colors.primary,
               ),
             )
           : Icon(_presetIcon(preset)),
@@ -813,7 +812,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                   activeTrackColor: colors.primary,
                   inactiveThumbColor: colors.textSecondary,
                   inactiveTrackColor: colors.surfaceSubtle,
-                  trackOutlineColor: WidgetStateProperty.resolveWith<Color>((states) {
+                  trackOutlineColor:
+                      WidgetStateProperty.resolveWith<Color>((states) {
                     if (states.contains(WidgetState.selected)) {
                       return Colors.transparent;
                     }
@@ -932,7 +932,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               activeTrackColor: colors.primary,
               inactiveThumbColor: colors.textSecondary,
               inactiveTrackColor: colors.surfaceSubtle,
-              trackOutlineColor: WidgetStateProperty.resolveWith<Color>((states) {
+              trackOutlineColor:
+                  WidgetStateProperty.resolveWith<Color>((states) {
                 if (states.contains(WidgetState.selected)) {
                   return Colors.transparent;
                 }
@@ -1246,106 +1247,111 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
 
   Widget _buildDiagnosticsCard(AppFeatureService service) {
     final colors = context.appColors;
-    final logs = service.diagnosticLogs;
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: colors.border),
-        boxShadow: colors.panelShadow(blur: 18, y: 8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.terminal_rounded, color: colors.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Local Feature Diagnostics',
-                  style: TextStyle(
-                    color: colors.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-              Text(
-                '${logs.length} event(s)',
-                style: TextStyle(color: colors.textMuted, fontSize: 12),
-              ),
-            ],
+    return ValueListenableBuilder<int>(
+      valueListenable: service.diagnosticRevision,
+      builder: (context, _, __) {
+        final logs = service.diagnosticLogs;
+        return Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 18, y: 8),
           ),
-          const SizedBox(height: 14),
-          if (logs.isEmpty)
-            _buildEmptyState(
-              icon: Icons.terminal_outlined,
-              title: 'No diagnostics yet',
-              body:
-                  'Feature-service cache, listener, and write events appear here.',
-            )
-          else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: logs.take(30).length,
-              separatorBuilder: (_, __) => Divider(color: colors.border),
-              itemBuilder: (_, index) {
-                final log = logs[index];
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        _diagnosticIcon(log.level),
-                        color: _diagnosticColor(log.level),
-                        size: 18,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.terminal_rounded, color: colors.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Local Feature Diagnostics',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              log.message,
-                              style: TextStyle(
-                                color: colors.textPrimary,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            if (log.details.trim().isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 3),
-                                child: Text(
-                                  log.details,
+                    ),
+                  ),
+                  Text(
+                    '${logs.length} event(s)',
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (logs.isEmpty)
+                _buildEmptyState(
+                  icon: Icons.terminal_outlined,
+                  title: 'No diagnostics yet',
+                  body:
+                      'Feature-service cache, listener, and write events appear here.',
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: logs.take(30).length,
+                  separatorBuilder: (_, __) => Divider(color: colors.border),
+                  itemBuilder: (_, index) {
+                    final log = logs[index];
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            _diagnosticIcon(log.level),
+                            color: _diagnosticColor(log.level),
+                            size: 18,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  log.message,
                                   style: TextStyle(
-                                    color: colors.textSecondary,
-                                    fontSize: 12,
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w800,
                                   ),
                                 ),
-                              ),
-                            const SizedBox(height: 3),
-                            Text(
-                              DateFormat('d MMM, h:mm:ss a')
-                                  .format(log.timestamp),
-                              style: TextStyle(
-                                color: colors.textMuted,
-                                fontSize: 11,
-                              ),
+                                if (log.details.trim().isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 3),
+                                    child: Text(
+                                      log.details,
+                                      style: TextStyle(
+                                        color: colors.textSecondary,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  DateFormat('d MMM, h:mm:ss a')
+                                      .format(log.timestamp),
+                                  style: TextStyle(
+                                    color: colors.textMuted,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                );
-              },
-            ),
-        ],
-      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 

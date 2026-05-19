@@ -3,6 +3,7 @@
 // Handles ingredient pre-reservation so event stock is locked before the event date.
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -18,6 +19,7 @@ class BulkOrderService {
       AppConstants.collectionIngredients;
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFunctions _functions = FirebaseFunctions.instance;
 
   // ── Collection Refs ─────────────────────────────────────────────────────────
 
@@ -29,9 +31,6 @@ class BulkOrderService {
 
   DocumentReference<Map<String, dynamic>> _branchRef(String branchId) =>
       _db.collection(_branchCollection).doc(branchId);
-
-  DocumentReference<Map<String, dynamic>> _posOrderRef(String orderId) =>
-      _db.collection(AppConstants.collectionOrders).doc(orderId);
 
   Map<String, dynamic> _depositPaymentRecord({
     required double amount,
@@ -62,17 +61,10 @@ class BulkOrderService {
 
   /// Stream only upcoming confirmed bulk orders (for ingredient reservation display).
   Stream<List<BulkOrder>> streamConfirmedUpcoming(String branchId) {
-    final now = TimeUtils.nowQatar();
-    final today = DateTime(now.year, now.month, now.day);
     return _bulkOrdersRef(branchId)
         .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
         .snapshots()
-        .map((snap) => snap.docs
-            .map((d) => BulkOrder.fromFirestore(d))
-            .where((order) =>
-                order.eventDate.isAfter(today) ||
-                order.eventDate.isAtSameMomentAs(today))
-            .toList()
+        .map((snap) => snap.docs.map((d) => BulkOrder.fromFirestore(d)).toList()
           ..sort((a, b) => a.eventDate.compareTo(b.eventDate)));
   }
 
@@ -642,106 +634,29 @@ class BulkOrderService {
   /// Marks a confirmed bulk order as fulfilled and links it to the POS order.
   /// Ingredient quantities will be deducted by InventoryService when the POS
   /// order completes — so we only release the reservation here.
-  Future<void> fulfillBulkOrder({
+  Future<Map<String, dynamic>> fulfillBulkOrder({
     required String branchId,
     required String orderId,
-    required String posOrderId,
-    required List<BulkIngredientReservation> ingredientReservations,
-    Map<String, dynamic>? posOrderData,
-    Map<String, dynamic>? paymentRecord,
-    String? fulfilledBy,
-    Future<void> Function(Transaction txn)? onDeductStock,
+    Map<String, dynamic>? payment,
+    Map<String, dynamic>? provider,
   }) async {
-    final resolvedPosOrderId =
-        posOrderId.trim().isNotEmpty ? posOrderId.trim() : 'bulk_$orderId';
-
-    await _db.runTransaction((txn) async {
-      final orderRef = _bulkOrdersRef(branchId).doc(orderId);
-      final branchRef = _branchRef(branchId);
-      final linkedOrderRef =
-          posOrderData == null ? null : _posOrderRef(resolvedPosOrderId);
-
-      final orderSnap = await txn.get(orderRef);
-      final branchSnap = await txn.get(branchRef);
-      final linkedOrderSnap =
-          linkedOrderRef == null ? null : await txn.get(linkedOrderRef);
-      if (!orderSnap.exists) {
-        throw StateError('Bulk order no longer exists.');
-      }
-      final order = BulkOrder.fromFirestore(orderSnap);
-      if (order.isFulfilled) return;
-      if (order.isCancelled) {
-        throw StateError('Cancelled bulk orders cannot be fulfilled.');
-      }
-      if (!order.isConfirmed) {
-        throw StateError('Only confirmed bulk orders can be fulfilled.');
-      }
-
-      final liveReservations = order.ingredientReservations.isNotEmpty
-          ? order.ingredientReservations
-          : ingredientReservations;
-      final immediateReservations =
-          liveReservations.where((r) => !r.isDeferred).toList();
-      final branchData = branchSnap.data() ?? {};
-      final rawRes = branchData['bulkIngredientReservations'];
-      final currentRes = (rawRes is Map)
-          ? rawRes
-              .cast<String, dynamic>()
-              .map((k, v) => MapEntry(k, _safeDouble(v)))
-          : <String, double>{};
-
-      final updates = <String, dynamic>{};
-      for (final res in immediateReservations) {
-        if (res.totalQty <= 0) continue;
-        final current = currentRes[res.ingredientId] ?? 0.0;
-        final newValue = (current - res.totalQty).clamp(0.0, double.infinity);
-        updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
-      }
-
-      // Execute external reads/writes from onDeductStock BEFORE local writes
-      // Firestore requires all reads to be done before any writes in a transaction
-      if (onDeductStock != null) {
-        await onDeductStock(txn);
-      }
-
-      if (linkedOrderRef != null) {
-        final payload = Map<String, dynamic>.from(posOrderData!);
-        payload.addAll({
-          'bulkOrderId': orderId,
-          'branchIds': [branchId],
-          'lastUpdated': FieldValue.serverTimestamp(),
-          if (linkedOrderSnap?.exists != true)
-            'timestamp': FieldValue.serverTimestamp(),
-          if (linkedOrderSnap?.exists != true)
-            'createdAt': FieldValue.serverTimestamp(),
-        });
-        txn.set(linkedOrderRef, payload, SetOptions(merge: true));
-      }
-
-      final paymentHistoryUpdates = <Map<String, dynamic>>[];
-      if (paymentRecord != null) {
-        paymentHistoryUpdates.add(Map<String, dynamic>.from(paymentRecord));
-      }
-      final paidAmount = double.parse(order.totalAmount.toStringAsFixed(2));
-
-      txn.update(orderRef, {
-        'status': BulkOrderStatus.fulfilled.firestoreValue,
-        'fulfilledAt': FieldValue.serverTimestamp(),
-        'fulfilledOrderId': resolvedPosOrderId,
-        if (fulfilledBy != null && fulfilledBy.trim().isNotEmpty)
-          'fulfilledBy': fulfilledBy.trim(),
-        'paidAmount': paidAmount,
-        'balanceDue': 0,
-        'paymentStatus': 'paid',
-        if (paymentHistoryUpdates.isNotEmpty)
-          'paymentHistory': FieldValue.arrayUnion(paymentHistoryUpdates),
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-
-      if (updates.isNotEmpty) {
-        txn.update(branchRef, updates);
-      }
+    if (branchId.trim().isEmpty) {
+      throw ArgumentError('Branch is required.');
+    }
+    if (orderId.trim().isEmpty) {
+      throw ArgumentError('Bulk order ID is required.');
+    }
+    final callable = _functions.httpsCallable('posFulfillBulkOrder');
+    final response = await callable.call({
+      'branchId': branchId.trim(),
+      'orderId': orderId.trim(),
+      if (payment != null && payment.isNotEmpty)
+        'payment': _callablePaymentMap(payment),
+      if (provider != null && provider.isNotEmpty) 'provider': provider,
     });
+    final data = response.data;
+    if (data is Map) return Map<String, dynamic>.from(data);
+    return <String, dynamic>{};
   }
 
   // ── Update Bulk Order (Handles confirmed & draft) ──────────────────────────
@@ -867,18 +782,23 @@ class BulkOrderService {
         'notes': notes,
         'lineItems': lineItems.map((e) => e.toMap()).toList(),
         'totalAmount': totalAmount,
-        'advanceDeposit': advanceDeposit,
-        'paidAmount': advanceDeposit,
+        'advanceDeposit':
+            liveOrder.isConfirmed ? liveOrder.advanceDeposit : advanceDeposit,
+        'paidAmount':
+            liveOrder.isConfirmed ? liveOrder.paidAmount : advanceDeposit,
         'balanceDue': double.parse(
-          (totalAmount - advanceDeposit)
+          (totalAmount -
+                  (liveOrder.isConfirmed
+                      ? liveOrder.paidAmount
+                      : advanceDeposit))
               .clamp(0.0, double.infinity)
               .toStringAsFixed(2),
         ),
-        'paymentStatus': advanceDeposit <= 0
-            ? 'unpaid'
-            : advanceDeposit >= totalAmount
-                ? 'paid'
-                : 'partial',
+        'paymentStatus': _paymentStatusFor(
+          totalAmount: totalAmount,
+          paidAmount:
+              liveOrder.isConfirmed ? liveOrder.paidAmount : advanceDeposit,
+        ),
         'ingredientReservations':
             newReservations.map((e) => e.toMap()).toList(),
         'procurementSchedule': newProcurement.map((e) => e.toMap()).toList(),
@@ -986,10 +906,11 @@ class BulkOrderService {
     return result.reservations;
   }
 
-  // ── Auto-Release Past-Due Reservations ──────────────────────────────────────
+  // ── Past-Due Reservation Review Count ───────────────────────────────────────
 
-  /// Finds confirmed bulk orders where eventDate < yesterday and auto-cancels
-  /// them, releasing their ingredient reservations. Returns count released.
+  /// Counts confirmed bulk orders whose event date has passed.
+  /// Production orders are never auto-cancelled here; managers must explicitly
+  /// fulfill or cancel them from the UI.
   Future<int> releaseExpiredReservations(String branchId) async {
     final now = TimeUtils.nowQatar();
     final yesterday = DateTime(now.year, now.month, now.day)
@@ -1009,15 +930,7 @@ class BulkOrderService {
           order.eventDate.day,
         );
         if (eventDay.isBefore(yesterday)) {
-          await cancelBulkOrder(
-            branchId: branchId,
-            orderId: order.id,
-            ingredientReservations: order.ingredientReservations,
-          );
           released++;
-          debugPrint(
-              'BulkOrderService: Auto-released expired order ${order.id} '
-              '(${order.eventName}, event: ${order.eventDateDisplay})');
         }
       }
       return released;
@@ -1110,6 +1023,31 @@ class BulkOrderService {
   }
 }
 
+Map<String, dynamic> _callablePaymentMap(Map<String, dynamic> payment) {
+  final result = <String, dynamic>{};
+  for (final key in ['method', 'label', 'amount', 'change', 'appliedAmount']) {
+    final value = payment[key];
+    if (value != null) result[key] = value;
+  }
+  final rawSplits = payment['payments'];
+  if (rawSplits is Iterable) {
+    result['payments'] = rawSplits
+        .whereType<Map>()
+        .map((entry) => _callablePaymentMap(Map<String, dynamic>.from(entry)))
+        .toList();
+  }
+  return result;
+}
+
+String _paymentStatusFor({
+  required double totalAmount,
+  required double paidAmount,
+}) {
+  if (paidAmount <= 0) return 'unpaid';
+  if (paidAmount >= totalAmount - 0.01) return 'paid';
+  return 'partial';
+}
+
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 class _IngAccum {
@@ -1176,8 +1114,8 @@ void _validateBulkInput({
   if (lineItems.any((item) => item.unitPrice < 0 || !item.unitPrice.isFinite)) {
     throw ArgumentError('Every bulk order line must have a valid price.');
   }
-  final totalAmount =
-      lineItems.fold<double>(0.0, (sum, item) => sum + item.subtotal);
+  final totalAmount = lineItems.fold<double>(
+      0.0, (runningTotal, item) => runningTotal + item.subtotal);
   if (!totalAmount.isFinite || totalAmount < 0) {
     throw ArgumentError('Bulk order total is invalid.');
   }

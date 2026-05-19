@@ -167,6 +167,26 @@ class AppUpdateService {
     }
   }
 
+  Future<void> reloadForWorkspaceRecovery() async {
+    if (!kIsWeb || _isReloading) return;
+    _isReloading = true;
+    AppErrorDialog.suppressTransientErrors(
+      duration: _shutdownSuppressionWindow,
+      reason: 'workspace recovery reload',
+    );
+    await _cancelListener();
+
+    try {
+      await web_update.clearCacheAndReload();
+    } catch (e) {
+      if (AppErrorDialog.isFirebaseShutdownNoise(e)) return;
+      AppErrorDialog.clearTransientSuppression();
+      _isReloading = false;
+      debugPrint('⚠️ [AppUpdateService] Workspace recovery reload failed: $e');
+      rethrow;
+    }
+  }
+
   int _parseBuildVersion(dynamic value) {
     if (value is int) return value;
     if (value is num) return value.toInt();

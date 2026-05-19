@@ -1224,7 +1224,11 @@ class _RestaurantTimingScreenLargeState
       Color glassBorder,
       bool isDark,
       Color primary) {
-    final branchIds = userScope.branchIds.toSet().toList();
+    final branchIds = userScope.branchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
     final safeCurrentBranchId = branchIds.contains(_currentBranchId)
         ? _currentBranchId
         : (branchIds.isNotEmpty ? branchIds.first : null);
@@ -2003,8 +2007,10 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
                     separatorBuilder: (_, __) =>
                         Divider(color: glassBorder, height: 1),
                     itemBuilder: (context, index) {
-                      final data = snapshot.data!.docs[index].data()
-                          as Map<String, dynamic>;
+                      final rawData = snapshot.data!.docs[index].data();
+                      final data = rawData is Map
+                          ? Map<String, dynamic>.from(rawData)
+                          : <String, dynamic>{};
                       final desc =
                           data['description'] ?? 'System configuration updated';
                       final user = data['usedBy'] ?? data['user'] ?? 'System';

@@ -179,6 +179,74 @@ class PosOrderLifecycle {
         stage == AppConstants.statusServed;
   }
 
+  static bool isActiveDineInTableOccupant(
+    Map<String, dynamic> data, {
+    String? tableId,
+    String? tableName,
+  }) {
+    if (!AppConstants.isDineInOrder(
+      data['Order_type']?.toString() ?? data['orderType']?.toString(),
+    )) {
+      return false;
+    }
+    if (data['forceCleared'] == true || data['tableForceCleared'] == true) {
+      return false;
+    }
+    if (!_matchesTableReference(data, tableId: tableId, tableName: tableName)) {
+      return false;
+    }
+    if (isCancelled(data) || isCompleted(data)) return false;
+
+    final stage = stageFromData(data);
+    final isPaid = isPaymentCaptured(data);
+    if (stage == AppConstants.statusServed) return !isPaid;
+    if (stage == AppConstants.statusPending ||
+        stage == AppConstants.statusPreparing ||
+        stage == AppConstants.statusPrepared) {
+      return true;
+    }
+
+    final normalizedStatus =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+    return normalizedStatus.isNotEmpty &&
+        !AppConstants.isTerminalStatus(normalizedStatus);
+  }
+
+  static bool _matchesTableReference(
+    Map<String, dynamic> data, {
+    String? tableId,
+    String? tableName,
+  }) {
+    final candidates = <String>[
+      data['tableId']?.toString() ?? '',
+      data['tableName']?.toString() ?? '',
+      data['tableNumber']?.toString() ?? '',
+    ].where((value) => value.trim().isNotEmpty).toList();
+
+    if ((tableId == null || tableId.trim().isEmpty) &&
+        (tableName == null || tableName.trim().isEmpty)) {
+      return true;
+    }
+
+    for (final candidate in candidates) {
+      if (_stringEqualsLoose(candidate, tableId) ||
+          _stringEqualsLoose(candidate, tableName)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _stringEqualsLoose(String? a, String? b) {
+    final left = a?.trim().toLowerCase();
+    final right = b?.trim().toLowerCase();
+    return left != null &&
+        right != null &&
+        left.isNotEmpty &&
+        right.isNotEmpty &&
+        left == right;
+  }
+
   static String terminalStatusForOrderType(String orderType) {
     switch (AppConstants.normalizeOrderType(orderType)) {
       case AppConstants.orderTypePickup:

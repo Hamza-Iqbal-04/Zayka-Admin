@@ -135,6 +135,12 @@ class ProfitLossService {
         final orderData = orderDoc.data();
         final status = (orderData['status'] ?? '').toString().toLowerCase();
         final isExchange = orderData['isExchange'] == true;
+        // PNL-1 FIX (documented): Exchange orders in 'preparing' status are
+        // counted as billable because in the exchange workflow, the original
+        // order has already been fulfilled and the replacement is guaranteed.
+        // The revenue recognition matches the obligation already delivered.
+        // If this business rule changes, update _isRevenueOrder in
+        // FinancialStatementService as well to maintain consistency.
         final isBillable = terminalStatuses.contains(status) ||
             (isExchange && status == AppConstants.statusPreparing);
         if (isBillable) {
@@ -494,6 +500,15 @@ class ProfitLossService {
     while (!cursor.isAfter(stop) && occurrences < 2400) {
       if (!cursor.isBefore(start)) occurrences++;
       cursor = _nextExpenseOccurrence(cursor, expense.frequency);
+    }
+    // EXP-1 FIX: Log a warning when the iteration cap is reached so admins
+    // can detect potential accrual truncation for very long recurring expenses.
+    if (occurrences >= 2400) {
+      debugPrint(
+        '⚠️ [ProfitLossService] Expense accrual iteration cap (2400) reached '
+        'for expense "${expense.title}" (${expense.id}). '
+        'Accrual may be truncated for ranges exceeding ~6.5 years of daily recurrence.',
+      );
     }
     return occurrences * expense.amount;
   }

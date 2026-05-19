@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../Models/IngredientModel.dart';
+import 'AppCachedImage.dart';
 import 'AppErrorDialog.dart';
 import 'TimeUtils.dart';
 import '../services/ingredients/ingredient_service.dart';
@@ -51,6 +52,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   late bool _isActive;
   late bool _isGlobal; // ✅ Apply to All Branches
   File? _pickedImage;
+  String _pickedImageExtension = 'jpg';
   String? _existingImageUrl;
   bool _isLoading = false;
   final _imagePicker = ImagePicker();
@@ -67,11 +69,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     final e = widget.existing;
     _nameCtr.text = e?.name ?? '';
     _costCtr.text = e != null ? e.costPerUnit.toString() : '';
-    final targetBranch =
-        widget.branchIds.isNotEmpty ? widget.branchIds.first : "default";
-    _stockCtr.text = e != null ? e.getStock(targetBranch).toString() : '';
-    _minThresholdCtr.text =
-        e != null ? e.getMinThreshold(targetBranch).toString() : '';
+    final targetBranch = _primaryBranchId();
+    _stockCtr.text = e != null && targetBranch != null
+        ? e.getStock(targetBranch).toString()
+        : '';
+    _minThresholdCtr.text = e != null && targetBranch != null
+        ? e.getMinThreshold(targetBranch).toString()
+        : '';
     _shelfLifeCtr.text = e?.shelfLifeDays?.toString() ?? '';
     _skuCtr.text = e?.sku ?? '';
     _barcodeCtr.text = e?.barcode ?? widget.prefilledBarcode ?? '';
@@ -151,18 +155,104 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   }
 
   Future<void> _pickImage() async {
-    final xFile = await _imagePicker.pickImage(source: ImageSource.gallery);
-    if (xFile != null) {
-      setState(() => _pickedImage = File(xFile.path));
+    try {
+      final xFile = await _imagePicker.pickImage(source: ImageSource.gallery);
+      if (xFile == null) return;
+      final bytes = await xFile.readAsBytes();
+      final extension = _detectImageExtension(bytes);
+      if (extension == null) {
+        if (mounted) {
+          showAppErrorDialog(
+            context,
+            Exception('Please choose a valid JPG, PNG, or WebP image.'),
+          );
+        }
+        return;
+      }
+      if (bytes.length > 5 * 1024 * 1024) {
+        if (mounted) {
+          showAppErrorDialog(
+            context,
+            Exception('Image is too large. Please choose an image under 5 MB.'),
+          );
+        }
+        return;
+      }
+      setState(() {
+        _pickedImage = File(xFile.path);
+        _pickedImageExtension = extension;
+      });
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('Could not read this image. Please choose another file.'),
+        );
+      }
     }
   }
 
   Future<String?> _uploadImage(String ingredientId) async {
     if (_pickedImage == null) return _existingImageUrl;
-    final ref =
-        FirebaseStorage.instance.ref().child('ingredients/$ingredientId.jpg');
-    await ref.putFile(_pickedImage!);
+    final ref = FirebaseStorage.instance
+        .ref()
+        .child('ingredients/$ingredientId.$_pickedImageExtension');
+    await ref.putFile(
+      _pickedImage!,
+      SettableMetadata(contentType: _contentTypeFor(_pickedImageExtension)),
+    );
     return await ref.getDownloadURL();
+  }
+
+  String? _detectImageExtension(Uint8List bytes) {
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return 'png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'webp';
+    }
+    return null;
+  }
+
+  String _contentTypeFor(String extension) {
+    switch (extension.toLowerCase()) {
+      case 'png':
+        return 'image/png';
+      case 'webp':
+        return 'image/webp';
+      default:
+        return 'image/jpeg';
+    }
+  }
+
+  String? _primaryBranchId() {
+    for (final raw in widget.branchIds) {
+      final id = raw.trim();
+      if (id.isNotEmpty) return id;
+    }
+    return null;
   }
 
   Future<void> _save() async {
@@ -195,8 +285,10 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       final String? finalImageUrl = await _uploadImage(docId);
       final now = DateTime.now();
 
-      final targetBranch =
-          widget.branchIds.isNotEmpty ? widget.branchIds.first : "default";
+      final targetBranch = _primaryBranchId();
+      if (targetBranch == null) {
+        throw Exception('Select a branch before saving ingredient stock.');
+      }
       final parsedStock = _parseNonNegativeDouble(_stockCtr.text);
       final parsedMin = _parseNonNegativeDouble(_minThresholdCtr.text);
       final parsedCost = _parseNonNegativeDouble(_costCtr.text);
@@ -261,7 +353,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
 
       final Set<String> allBranchIds =
           Set.from(baseIngredient?.branchIds ?? []);
-      allBranchIds.addAll(widget.branchIds);
+      allBranchIds.addAll(
+        widget.branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty),
+      );
 
       final i = IngredientModel(
         id: docId,
@@ -338,19 +432,36 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     return GestureDetector(
       onTap: _pickImage,
       child: Center(
-        child: CircleAvatar(
-          radius: 40,
-          backgroundColor: colors.primary.withValues(alpha: 0.1),
-          backgroundImage: _pickedImage != null
-              ? FileImage(_pickedImage!)
-              : (_existingImageUrl != null
-                  ? NetworkImage(_existingImageUrl!)
-                  : null) as ImageProvider?,
-          child: _pickedImage == null && _existingImageUrl == null
-              ? Icon(Icons.add_a_photo, size: 30, color: colors.primary)
-              : null,
+        child: ClipOval(
+          child: SizedBox(
+            width: 80,
+            height: 80,
+            child: _pickedImage != null
+                ? Image.file(
+                    _pickedImage!,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => _photoFallback(colors),
+                  )
+                : AppCachedImage(
+                    imageUrl: _existingImageUrl,
+                    width: 80,
+                    height: 80,
+                    fallbackIcon: Icons.add_a_photo,
+                    fallbackIconSize: 30,
+                    fallbackColor: colors.primary,
+                    backgroundColor: colors.primary.withValues(alpha: 0.1),
+                  ),
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _photoFallback(AppThemeColors colors) {
+    return Container(
+      color: colors.primary.withValues(alpha: 0.1),
+      alignment: Alignment.center,
+      child: Icon(Icons.add_a_photo, size: 30, color: colors.primary),
     );
   }
 

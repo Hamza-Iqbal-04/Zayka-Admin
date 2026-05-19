@@ -50,6 +50,7 @@ import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
 import 'services/core/app_feature_service.dart';
+import 'services/core/workspace_bootstrap_error.dart';
 import 'services/firestore_index_logger.dart';
 import 'theme/app_theme_tokens.dart';
 
@@ -165,6 +166,16 @@ bool _isDropdownValueAssertion(Object exception) {
 
 Future<void> _configureFirestoreOfflinePersistence() async {
   try {
+    if (kIsWeb) {
+      FirebaseFirestore.instance.settings = const Settings(
+        persistenceEnabled: false,
+        ignoreUndefinedProperties: true,
+      );
+      debugPrint(
+          '✅ [DIAGNOSTIC] Firestore web memory cache enabled for stable relogin');
+      return;
+    }
+
     FirebaseFirestore.instance.settings = const Settings(
       persistenceEnabled: true,
       cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
@@ -324,11 +335,7 @@ class MyApp extends StatelessWidget {
           create: (_) => UserScopeService(),
         ),
         ChangeNotifierProvider<AppFeatureService>(
-          create: (_) {
-            final service = AppFeatureService();
-            service.startListening();
-            return service;
-          },
+          create: (_) => AppFeatureService(),
         ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflinePosSyncService>(
@@ -418,18 +425,10 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<CKAlertService>(create: (_) => CKAlertService()),
         ChangeNotifierProvider<AttendanceConfigService>(
-          create: (ctx) {
-            final svc = AttendanceConfigService();
-            svc.startListening();
-            return svc;
-          },
+          create: (ctx) => AttendanceConfigService(),
         ),
         ChangeNotifierProvider<PayrollConfigService>(
-          create: (ctx) {
-            final svc = PayrollConfigService();
-            svc.startListening();
-            return svc;
-          },
+          create: (ctx) => PayrollConfigService(),
         ),
         // AttendanceAutoAbsentService needs StaffService injected
         // so it can delegate absent-record creation and stale-session
@@ -1243,6 +1242,107 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildScopeLoadError(UserScopeService scopeService) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final title = scopeService.isCacheRecoveryScopeError
+        ? 'Workspace Cache Needs Refresh'
+        : 'Workspace Could Not Load';
+    final message = scopeService.errorMessage.isNotEmpty
+        ? scopeService.errorMessage
+        : 'Workspace data could not be loaded right now. Please try again.';
+
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32.0),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: colors.outlineVariant),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 24,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 64,
+                      height: 64,
+                      decoration: BoxDecoration(
+                        color: colors.errorContainer,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Icon(
+                        scopeService.isCacheRecoveryScopeError
+                            ? Icons.refresh_rounded
+                            : Icons.wifi_off_rounded,
+                        color: colors.onErrorContainer,
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      message,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _isLoadingScope
+                              ? null
+                              : () {
+                                  scopeService.clearLoadError();
+                                  _loadScope();
+                                },
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Retry'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              AppUpdateService().reloadForWorkspaceRecovery(),
+                          icon: const Icon(Icons.restart_alt_rounded),
+                          label: const Text('Reload app'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scopeService = context.watch<UserScopeService>();
@@ -1293,43 +1393,7 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
     if (!scopeService.isLoaded) {
       if (scopeService.errorMessage.isNotEmpty) {
-        final isHotRestartError =
-            scopeService.errorMessage.contains('INTERNAL ASSERTION FAILED') ||
-                scopeService.errorMessage.contains('Unexpected state');
-        return Scaffold(
-          body: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32.0),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                      isHotRestartError
-                          ? Icons.refresh_rounded
-                          : Icons.error_outline,
-                      color: Colors.red,
-                      size: 64),
-                  const SizedBox(height: 24),
-                  Text(
-                    isHotRestartError
-                        ? 'Hot Restart Detected'
-                        : 'Loading Error',
-                    style: const TextStyle(
-                        fontSize: 24, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    isHotRestartError
-                        ? 'The Firebase Web SDK has crashed due to a Flutter hot restart.\n\nPlease perform a FULL PAGE RELOAD (Cmd+R or F5) in your browser to fix this.'
-                        : scopeService.errorMessage,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.black87, fontSize: 16),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
+        return _buildScopeLoadError(scopeService);
       }
 
       return const Scaffold(
@@ -1371,6 +1435,8 @@ class UserScopeService with ChangeNotifier {
   Map<String, bool> _permissions = {};
   bool _isLoaded = false;
   bool _isAccountMissing = false;
+  bool _isRecoverableScopeError = false;
+  bool _isCacheRecoveryScopeError = false;
   String _errorMessage = '';
   String _userEmail = '';
   String _userIdentifier = '';
@@ -1392,10 +1458,13 @@ class UserScopeService with ChangeNotifier {
   String get staffDocumentId => _staffDocumentId;
   bool get isLoaded => _isLoaded;
   bool get isAccountMissing => _isAccountMissing;
+  bool get isRecoverableScopeError => _isRecoverableScopeError;
+  bool get isCacheRecoveryScopeError => _isCacheRecoveryScopeError;
   String get errorMessage => _errorMessage;
   bool get isSuperAdmin => _isSuperAdminRole(_role);
   bool get isDevAdmin => _isDevAdminRole(_role);
   Map<String, bool> get permissions => _permissions;
+  int _scopeLoadGeneration = 0;
 
   /// Normalized check for super_admin role
   bool _isSuperAdminRole(String? role) {
@@ -1412,6 +1481,7 @@ class UserScopeService with ChangeNotifier {
     if (user == null) return false;
     final nextIdentifier = _authIdentifier(user);
     if (_isLoaded && _userIdentifier == nextIdentifier) return true;
+    final loadGeneration = ++_scopeLoadGeneration;
     await _scopeSubscription?.cancel();
     _scopeSubscription = null;
     await _branchSubscription?.cancel();
@@ -1419,6 +1489,8 @@ class UserScopeService with ChangeNotifier {
 
     _isLoaded = false;
     _isAccountMissing = false;
+    _isRecoverableScopeError = false;
+    _isCacheRecoveryScopeError = false;
     _errorMessage = '';
     _role = 'unknown';
     _branchIds = [];
@@ -1434,81 +1506,104 @@ class UserScopeService with ChangeNotifier {
     _userIdentifier = nextIdentifier;
     notifyListeners();
 
-    try {
-      // Prevent Web hot-restart assertion errors by delaying ALL Firestore ops
-      if (kIsWeb) {
-        await Future.delayed(const Duration(milliseconds: 1500));
-      }
-
-      if (_userIdentifier.isEmpty) {
-        throw Exception('User identifier (email or phone) is null.');
-      }
-
-      final staffSnap = await _findStaffDocument(user);
-
-      if (staffSnap == null || !staffSnap.exists) {
-        _markAccountMissing(
-          'No staff profile was found for ${_userEmail.isNotEmpty ? _userEmail : _userIdentifier}. '
-          'Create the staff document using the login email as the document ID, or save the same email in the staff record.',
-        );
-        return false;
-      }
-
-      final data = staffSnap.data();
-      if (data?['isActive'] != true) {
-        _markAccountMissing(
-          'This staff account is inactive. Please activate the staff profile or contact the super administrator.',
-        );
-        return false;
-      }
-
-      _staffDocumentId = staffSnap.id;
-      await _applyData(data, notify: false);
-
-      if (!isSuperAdmin && !isDevAdmin && _branchIds.isEmpty) {
-        _markAccountMissing(
-          'This staff account is active but has no branch assignment. Assign at least one branch and try again.',
-        );
-        return false;
-      }
-
+    for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        _scopeSubscription = staffSnap.reference.snapshots().listen(
-              (snapshot) => _handleScopeUpdate(snapshot, authService),
-              onError: (error) => _handleScopeError(error, authService),
-            );
-      } catch (e) {
-        debugPrint(
-            '⚠️ [UserScopeService] Ignored listener attachment error (likely hot restart): $e');
-      }
+        // Prevent Web hot-restart assertion errors by delaying ALL Firestore ops
+        if (kIsWeb) {
+          await Future.delayed(
+            Duration(milliseconds: attempt == 0 ? 900 : 650),
+          );
+        }
 
-      _isLoaded = true;
-      _isAccountMissing = false;
-      _errorMessage = '';
-      notifyListeners();
-      return true;
-    } catch (e) {
-      debugPrint('Error loading user scope: $e');
-      await _scopeSubscription?.cancel();
-      _scopeSubscription = null;
-      await _branchSubscription?.cancel();
-      _branchSubscription = null;
-      _role = 'unknown';
-      _branchIds = [];
-      _explicitBranchIds = [];
-      _permissions = {};
-      _displayName = '';
-      _phone = '';
-      _profileImageUrl = '';
-      _qid = '';
-      _passportNumber = '';
-      _isLoaded = false;
-      _isAccountMissing = false;
-      _errorMessage = _friendlyScopeError(e);
-      notifyListeners();
-      return false;
+        if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
+
+        if (_userIdentifier.isEmpty) {
+          throw Exception('User identifier (email or phone) is null.');
+        }
+
+        final staffSnap = await _findStaffDocument(user);
+        if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
+
+        if (staffSnap == null || !staffSnap.exists) {
+          _markAccountMissing(
+            'No staff profile was found for ${_userEmail.isNotEmpty ? _userEmail : _userIdentifier}. '
+            'Create the staff document using the login email as the document ID, or save the same email in the staff record.',
+          );
+          return false;
+        }
+
+        final data = staffSnap.data();
+        if (data?['isActive'] != true) {
+          _markAccountMissing(
+            'This staff account is inactive. Please activate the staff profile or contact the super administrator.',
+          );
+          return false;
+        }
+
+        _staffDocumentId = staffSnap.id;
+        await _applyData(data, notify: false);
+        if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
+
+        if (!isSuperAdmin && !isDevAdmin && _branchIds.isEmpty) {
+          _markAccountMissing(
+            'This staff account is active but has no branch assignment. Assign at least one branch and try again.',
+          );
+          return false;
+        }
+
+        try {
+          _scopeSubscription = staffSnap.reference.snapshots().listen(
+                (snapshot) => _handleScopeUpdate(snapshot, authService),
+                onError: (error) => _handleScopeError(error, authService),
+              );
+        } catch (e) {
+          debugPrint(
+              '⚠️ [UserScopeService] Ignored listener attachment error (likely hot restart): $e');
+        }
+
+        _isLoaded = true;
+        _isAccountMissing = false;
+        _isRecoverableScopeError = false;
+        _isCacheRecoveryScopeError = false;
+        _errorMessage = '';
+        notifyListeners();
+        return true;
+      } catch (e) {
+        if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
+        if (attempt == 0 && isRecoverableWorkspaceLoadError(e)) {
+          debugPrint(
+              '⚠️ [UserScopeService] Transient scope load failure, retrying once: $e');
+          continue;
+        }
+
+        debugPrint('Error loading user scope: $e');
+        await _scopeSubscription?.cancel();
+        _scopeSubscription = null;
+        await _branchSubscription?.cancel();
+        _branchSubscription = null;
+        _role = 'unknown';
+        _branchIds = [];
+        _explicitBranchIds = [];
+        _permissions = {};
+        _displayName = '';
+        _phone = '';
+        _profileImageUrl = '';
+        _qid = '';
+        _passportNumber = '';
+        _isLoaded = false;
+        _isAccountMissing = false;
+        _isRecoverableScopeError = isRecoverableWorkspaceLoadError(e);
+        _isCacheRecoveryScopeError = isFirestoreWebCacheError(e);
+        _errorMessage = _friendlyScopeError(e);
+        notifyListeners();
+        return false;
+      }
     }
+    return false;
   }
+
+  bool _isCurrentScopeLoad(int generation, String identifier) =>
+      _scopeLoadGeneration == generation && _userIdentifier == identifier;
 
   String _authIdentifier(User user) {
     final email = _normalizeEmail(user.email);
@@ -1661,6 +1756,8 @@ class UserScopeService with ChangeNotifier {
   void _markAccountMissing(String message) {
     _isLoaded = false;
     _isAccountMissing = true;
+    _isRecoverableScopeError = false;
+    _isCacheRecoveryScopeError = false;
     _errorMessage = message;
     notifyListeners();
   }
@@ -1673,7 +1770,19 @@ class UserScopeService with ChangeNotifier {
     if (text.contains('permission-denied')) {
       return 'Your login succeeded, but Firestore rejected the staff profile lookup. Make sure the staff document ID or email matches the authenticated email.';
     }
-    return text;
+    return friendlyWorkspaceLoadError(error);
+  }
+
+  void clearLoadError() {
+    if (_errorMessage.isEmpty &&
+        !_isRecoverableScopeError &&
+        !_isCacheRecoveryScopeError) {
+      return;
+    }
+    _errorMessage = '';
+    _isRecoverableScopeError = false;
+    _isCacheRecoveryScopeError = false;
+    notifyListeners();
   }
 
   /// Internal method to apply data from staff document,
@@ -1933,6 +2042,7 @@ class UserScopeService with ChangeNotifier {
   }
 
   Future<void> clearScope() async {
+    _scopeLoadGeneration++;
     await _scopeSubscription?.cancel();
     _scopeSubscription = null;
     await _branchSubscription?.cancel();
@@ -1949,6 +2059,8 @@ class UserScopeService with ChangeNotifier {
     _passportNumber = '';
     _isLoaded = false;
     _isAccountMissing = false;
+    _isRecoverableScopeError = false;
+    _isCacheRecoveryScopeError = false;
     _errorMessage = '';
     _userEmail = '';
     _userIdentifier = '';

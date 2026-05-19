@@ -1000,6 +1000,7 @@ class InventoryService {
             'sourceType': 'order_inventory',
             'sourceScreen': 'pos_order',
             'quantity': signedQty,
+            'unit': (ingData['unit'] ?? '').toString(),
             'balanceBefore': before,
             'balanceAfter': after,
             'referenceId': orderId,

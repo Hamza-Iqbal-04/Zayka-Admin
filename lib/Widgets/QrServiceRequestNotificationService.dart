@@ -21,7 +21,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   final QrTokenService _qrService = QrTokenService();
   final List<StreamSubscription> _subscriptions = [];
   final Queue<String> _queue = Queue<String>();
-  final Set<String> _seenRequestIds = {};
+  final Set<String> _seenRequestIds = LinkedHashSet<String>();
 
   UserScopeService? _scopeService;
   AppFeatureService? _featureService;
@@ -172,7 +172,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     return FeatureAccessMatrix.isPosSubFeatureAllowed(
       features,
       'qr_ordering',
-      isDevAdmin: scopeService.isDevAdmin,
+      isDevAdmin: false,
     );
   }
 
@@ -280,7 +280,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
-      await _readActionableRequest(requestId);
+      await _qrService.readActionableRequest(requestId);
       await _qrService.acknowledgeServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
@@ -307,7 +307,8 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
-      await _readActionableRequest(requestId, allowAcknowledged: true);
+      await _qrService.readActionableRequest(requestId,
+          allowAcknowledged: true);
       await _qrService.resolveServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
@@ -337,8 +338,8 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   ) async {
     final Map<String, dynamic> latestData;
     try {
-      latestData =
-          await _readActionableRequest(requestId, allowAcknowledged: true);
+      latestData = await _qrService.readActionableRequest(requestId,
+          allowAcknowledged: true);
       if ((latestData['status'] ?? '').toString() == 'pending') {
         await _qrService.acknowledgeServiceRequest(
           requestId: requestId,
@@ -405,33 +406,16 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     });
   }
 
+  /// Delegates to [QrTokenService.readActionableRequest] to avoid
+  /// duplicating validation logic.
   Future<Map<String, dynamic>> _readActionableRequest(
     String requestId, {
     bool allowAcknowledged = false,
-  }) async {
-    final snap =
-        await _db.collection('qr_service_requests').doc(requestId).get();
-    if (!snap.exists) throw StateError('Request not found.');
-    final data = snap.data() ?? <String, dynamic>{};
-    final status = (data['status'] ?? '').toString();
-    final isActionable =
-        status == 'pending' || (allowAcknowledged && status == 'acknowledged');
-    if (!isActionable) {
-      throw QrRequestAlreadyHandledException(_handledByLabel(data));
-    }
-    return data;
-  }
-
-  String _handledByLabel(Map<String, dynamic> data) {
-    return [
-      data['handledByName'],
-      data['handledBy'],
-      data['resolvedBy'],
-      data['acknowledgedBy'],
-    ]
-        .map((value) => value?.toString().trim() ?? '')
-        .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
-  }
+  }) =>
+      _qrService.readActionableRequest(
+        requestId,
+        allowAcknowledged: allowAcknowledged,
+      );
 
   void _showAlreadyHandled(BuildContext context, String handledBy) {
     final messenger = ScaffoldMessenger.maybeOf(context);

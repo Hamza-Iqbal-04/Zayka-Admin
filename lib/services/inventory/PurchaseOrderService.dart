@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../constants.dart';
+import '../core/branch_query_snapshot_helper.dart';
 
 class PurchaseOrderService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -61,11 +62,6 @@ class PurchaseOrderService {
   }) {
     if (branchIds.isEmpty) return Stream.value([]);
     Query<Map<String, dynamic>> q = _poCol;
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
     if (status != 'all') {
       q = q.where('status', isEqualTo: status);
     }
@@ -73,7 +69,11 @@ class PurchaseOrderService {
       q = q.where('supplierId', isEqualTo: supplierId);
     }
 
-    return q.snapshots().map(
+    return BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      operation: 'Purchase orders',
+    ).map(
       (snap) {
         final orders = snap.docs
             .map((d) => PurchaseOrder.fromMap(d.id, d.data()))
@@ -94,20 +94,18 @@ class PurchaseOrderService {
     List<String>? statuses,
   }) async {
     if (branchIds.isEmpty) return [];
-    Query<Map<String, dynamic>> q = _poCol;
-    if (branchIds.length == 1) {
-      q = q.where('branchIds', arrayContains: branchIds.first);
-    } else {
-      q = q.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-    q = q
+    Query<Map<String, dynamic>> q = _poCol
         .where('orderDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
         .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(end));
     if (statuses != null && statuses.isNotEmpty) {
       q = q.where('status', whereIn: statuses.take(10).toList());
     }
-    final snap = await q.get();
-    final orders = snap.docs.map((d) => PurchaseOrder.fromMap(d.id, d.data())).toList();
+    final docs = await BranchQuerySnapshotHelper.getByBranches(
+      baseQuery: q,
+      branchIds: branchIds,
+      operation: 'Purchase orders range',
+    );
+    final orders = docs.map((d) => PurchaseOrder.fromMap(d.id, d.data())).toList();
     
     // Client-side sorting
     orders.sort((a, b) => b.orderDate.compareTo(a.orderDate));
@@ -120,18 +118,19 @@ class PurchaseOrderService {
     final yyyyMm = '${now.year}${now.month.toString().padLeft(2, '0')}';
     final prefix = 'PO-$yyyyMm-';
 
-    Query<Map<String, dynamic>> query = _poCol;
-    if (branchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
-    }
-    
-    final latest = await query
+    final query = _poCol
         .orderBy('createdAt', descending: true)
-        .limit(50)
-        .get();
+        .limit(50);
+    final latestDocs = branchIds.isEmpty
+        ? (await query.get()).docs
+        : await BranchQuerySnapshotHelper.getByBranches(
+            baseQuery: query,
+            branchIds: branchIds,
+            operation: 'Purchase order number',
+          );
 
     int maxN = 0;
-    for (final d in latest.docs) {
+    for (final d in latestDocs) {
       final po = (d.data()['poNumber'] ?? '').toString();
       if (po.startsWith(prefix)) {
         final n = int.tryParse(po.substring(prefix.length)) ?? 0;
