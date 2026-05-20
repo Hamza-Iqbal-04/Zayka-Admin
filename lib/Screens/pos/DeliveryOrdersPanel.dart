@@ -403,6 +403,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
   // ── Platform Tabs ──────────────────────────────────────────────
   Widget _buildPlatformTabs() {
+    final colors = context.appColors;
     final customAggregators = _aggregatorConfigs
         .where((config) =>
             config.isActive &&
@@ -412,14 +413,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF303134)
-                : Colors.white,
+        color: colors.surface,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
+            color: colors.shadow,
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -444,7 +441,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
             decoration: BoxDecoration(
               color: Theme.of(context).scaffoldBackgroundColor,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.grey.withValues(alpha: 0.2)),
+              border: Border.all(color: colors.border),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -468,6 +465,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   }
 
   Widget _buildPlatformChip(DeliveryPlatform platform) {
+    final colors = context.appColors;
     final isSelected =
         _selectedPlatform == platform && _selectedAggregatorSourceKey == null;
     return Padding(
@@ -488,13 +486,13 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
             decoration: BoxDecoration(
               color: isSelected
-                  ? platform.color.withValues(alpha: 0.12)
-                  : Colors.grey[100],
+                  ? platform.color.withOpacity(0.12)
+                  : colors.surfaceSubtle,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isSelected
                     ? platform.color
-                    : Colors.grey.withValues(alpha: 0.2),
+                    : colors.border,
                 width: isSelected ? 1.5 : 1,
               ),
             ),
@@ -503,14 +501,14 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
               children: [
                 Icon(platform.icon,
                     size: 18,
-                    color: isSelected ? platform.color : Colors.grey[600]),
+                    color: isSelected ? platform.color : colors.textSecondary),
                 const SizedBox(width: 8),
                 Text(
                   platform.label,
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: isSelected ? platform.color : Colors.grey[700],
+                    color: isSelected ? platform.color : colors.textSecondary,
                   ),
                 ),
               ],
@@ -522,6 +520,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   }
 
   Widget _buildAggregatorChipFilter(AggregatorConfig config) {
+    final colors = context.appColors;
     final isSelected = _selectedAggregatorSourceKey == config.sourceKey;
     const color = Color(0xFF0F9D58);
     return Padding(
@@ -543,10 +542,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
             decoration: BoxDecoration(
               color:
-                  isSelected ? color.withValues(alpha: 0.12) : Colors.grey[100],
+                  isSelected ? color.withOpacity(0.12) : colors.surfaceSubtle,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: isSelected ? color : Colors.grey.withValues(alpha: 0.2),
+                color: isSelected ? color : colors.border,
                 width: isSelected ? 1.5 : 1,
               ),
             ),
@@ -554,14 +553,14 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.hub_outlined,
-                    size: 18, color: isSelected ? color : Colors.grey[600]),
+                    size: 18, color: isSelected ? color : colors.textSecondary),
                 const SizedBox(width: 8),
                 Text(
                   config.name,
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: isSelected ? color : Colors.grey[700],
+                    color: isSelected ? color : colors.textSecondary,
                   ),
                 ),
               ],
@@ -577,6 +576,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     required bool isSelected,
     required VoidCallback onTap,
   }) {
+    final colors = context.appColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
@@ -586,15 +586,13 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: isSelected
-              ? (isDark
-                  ? const Color(0xFF8AB4F8).withOpacity(0.1)
-                  : Colors.white)
+              ? colors.primary.withOpacity(0.1)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           boxShadow: isSelected && !isDark
               ? [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
+                    color: colors.shadow,
                     blurRadius: 4,
                     offset: const Offset(0, 2),
                   )
@@ -604,7 +602,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         child: Icon(
           icon,
           size: 20,
-          color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey[400],
+          color: isSelected ? colors.primary : colors.textMuted,
         ),
       ),
     );
@@ -984,6 +982,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final orderNumber = OrderNumberHelper.getDisplayNumber(widget.data,
         orderId: widget.orderId);
     final customerName = widget.data['customerName']?.toString() ?? 'Customer';
@@ -1000,13 +999,13 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: widget.isSelected
-            ? const Color(0xFF8AB4F8).withValues(alpha: 0.05)
-            : Colors.white,
+            ? colors.primary.withOpacity(0.08)
+            : colors.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: widget.isSelected
-              ? const Color(0xFF8AB4F8)
-              : Colors.grey.withValues(alpha: 0.12),
+              ? colors.primary
+              : colors.border,
           width: widget.isSelected ? 1.5 : 1,
         ),
       ),
@@ -1021,8 +1020,10 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                   children: [
                     Text(
                       '#$orderNumber',
-                      style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 16),
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                          color: colors.textPrimary),
                     ),
                     if (tableNum != null) ...[
                       const SizedBox(width: 8),
@@ -1030,7 +1031,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: Colors.indigo.withValues(alpha: 0.1),
+                          color: Colors.indigo.withOpacity(0.1),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
@@ -1056,7 +1057,7 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
                 const SizedBox(height: 4),
                 Text(
                   customerName,
-                  style: TextStyle(color: Colors.grey[600], fontSize: 13),
+                  style: TextStyle(color: colors.textSecondary, fontSize: 13),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1081,10 +1082,10 @@ class _DeliveryOrderCardState extends State<_DeliveryOrderCard> {
             children: [
               Text(
                 '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
-                style: const TextStyle(
+                style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
-                    color: Color(0xFF8AB4F8)),
+                    color: colors.primary),
               ),
               const SizedBox(height: 4),
               _buildStatusBadge(),
@@ -1290,15 +1291,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           configs: widget.aggregatorConfigs,
         );
 
+        final colors = context.appColors;
         return Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF303134)
-                    : Colors.white,
-            border:
-                Border(left: BorderSide(color: Theme.of(context).dividerColor)),
+            color: colors.surface,
+            border: Border(left: BorderSide(color: colors.border)),
           ),
           child: Column(
             children: [
@@ -1707,6 +1704,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
   }
 
   Widget _buildTotalRow(double total) {
+    final colors = context.appColors;
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -1716,10 +1714,10 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         ),
         Text(
           '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 24,
             fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
+            color: colors.primary,
           ),
         ),
       ],
@@ -1728,6 +1726,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
 
   Widget _buildFooter(
       BuildContext context, DocumentSnapshot doc, Map<String, dynamic> data) {
+    final colors = context.appColors;
     String? nextStatus;
     String statusLabel = '';
     Color statusColor = Colors.green;
@@ -1800,15 +1799,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF303134)
-                : Colors.white,
-        border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+        color: colors.surface,
+        border: Border(top: BorderSide(color: colors.border)),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
+              color: colors.shadow,
               blurRadius: 10,
               offset: const Offset(0, -5))
         ],
@@ -1830,10 +1825,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                         height: 24,
                         child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? const Color(0xFF303134)
-                                    : Colors.white))
+                            color: colors.surface))
                     : Icon(statusIcon, size: 28),
                 label: Text(statusLabel,
                     style: const TextStyle(
@@ -2236,6 +2228,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final orderNumber =
         OrderNumberHelper.getDisplayNumber(data, orderId: orderId);
     final customerName = data['customerName']?.toString() ?? 'Customer';
@@ -2256,19 +2249,19 @@ class _DeliveryOrderGridCard extends StatelessWidget {
       padding: const EdgeInsets.all(10), // Reduced padding
       decoration: BoxDecoration(
         color: isSelected
-            ? const Color(0xFF8AB4F8).withValues(alpha: 0.05)
-            : Colors.white,
+            ? colors.primary.withOpacity(0.08)
+            : colors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isSelected
-              ? const Color(0xFF8AB4F8)
-              : Colors.grey.withValues(alpha: 0.12),
+              ? colors.primary
+              : colors.border,
           width: isSelected ? 2 : 1,
         ),
         boxShadow: isSelected
             ? [
                 BoxShadow(
-                  color: const Color(0xFF8AB4F8).withValues(alpha: 0.1),
+                  color: colors.primary.withOpacity(0.1),
                   blurRadius: 8,
                   offset: const Offset(0, 4),
                 )
@@ -2284,8 +2277,10 @@ class _DeliveryOrderGridCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   '#$orderNumber',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 13),
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: colors.textPrimary),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -2314,7 +2309,7 @@ class _DeliveryOrderGridCard extends StatelessWidget {
               margin: const EdgeInsets.only(bottom: 4),
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: Colors.indigo.withValues(alpha: 0.1),
+                color: Colors.indigo.withOpacity(0.1),
                 borderRadius: BorderRadius.circular(4),
               ),
               child: Text(
@@ -2328,17 +2323,17 @@ class _DeliveryOrderGridCard extends StatelessWidget {
             ),
           Text(
             customerName,
-            style: TextStyle(color: Colors.grey[600], fontSize: 12),
+            style: TextStyle(color: colors.textSecondary, fontSize: 12),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           const Spacer(),
           Text(
             '${AppConstants.currencySymbol}${totalAmount.toStringAsFixed(2)}',
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 14,
-              color: Color(0xFF8AB4F8),
+              color: colors.primary,
             ),
           ),
           const SizedBox(height: 8),

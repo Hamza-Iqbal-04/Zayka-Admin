@@ -2278,12 +2278,17 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                   ],
                 ),
                 const Spacer(),
-                // Legend
-                _buildLegendDot(Colors.green, 'Available'),
+                _buildLegendDot(
+                    Theme.of(context).brightness == Brightness.dark ? Colors.green[300]! : Colors.green,
+                    'Available'),
                 const SizedBox(width: 12),
-                _buildLegendDot(Colors.red, 'Occupied'),
+                _buildLegendDot(
+                    Theme.of(context).brightness == Brightness.dark ? Colors.red[300]! : Colors.red,
+                    'Occupied'),
                 const SizedBox(width: 12),
-                _buildLegendDot(Colors.orange, 'Reserved'),
+                _buildLegendDot(
+                    Theme.of(context).brightness == Brightness.dark ? Colors.orange[300]! : Colors.orange,
+                    'Reserved'),
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: () => Navigator.pop(context),
@@ -2520,7 +2525,7 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
           ),
         ),
         const SizedBox(width: 4),
-        Text(label, style: TextStyle(fontSize: 11, color: Colors.grey[600])),
+        Text(label, style: TextStyle(fontSize: 11, color: context.appColors.textSecondary)),
       ],
     );
   }
@@ -2637,26 +2642,27 @@ class _FloorPlanTable extends StatelessWidget {
         tableStatus != 'occupied';
 
     // Color coding
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     Color borderColor;
     Color bgColor;
     Color textColor;
 
     if (isDirty) {
-      borderColor = Colors.brown;
-      bgColor = Colors.brown.withValues(alpha: 0.08);
-      textColor = Colors.brown[800]!;
+      borderColor = isDark ? Colors.brown[300]! : Colors.brown;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.brown[200]! : Colors.brown[800]!;
     } else if (isAvailable) {
-      borderColor = Colors.green;
-      bgColor = Colors.green.withValues(alpha: 0.08);
-      textColor = Colors.green[800]!;
+      borderColor = isDark ? Colors.green[300]! : Colors.green;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.green[200]! : Colors.green[800]!;
     } else if (isReserved) {
-      borderColor = Colors.orange;
-      bgColor = Colors.orange.withValues(alpha: 0.08);
-      textColor = Colors.orange[800]!;
+      borderColor = isDark ? Colors.orange[300]! : Colors.orange;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.orange[200]! : Colors.orange[800]!;
     } else {
-      borderColor = Colors.red;
-      bgColor = Colors.red.withValues(alpha: 0.08);
-      textColor = Colors.red[800]!;
+      borderColor = isDark ? Colors.red[300]! : Colors.red;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.red[200]! : Colors.red[800]!;
     }
 
     final isRound = shape == 'circle' || shape == 'round';
@@ -2681,7 +2687,8 @@ class _FloorPlanTable extends StatelessWidget {
                 builder: (ctx) => AlertDialog(
                   title: Row(
                     children: [
-                      Icon(Icons.cleaning_services, color: Colors.brown[800]),
+                      Icon(Icons.cleaning_services,
+                          color: isDark ? Colors.brown[300] : Colors.brown[800]),
                       const SizedBox(width: 8),
                       const Text('Table Needs Cleaning'),
                     ],
@@ -2695,7 +2702,7 @@ class _FloorPlanTable extends StatelessWidget {
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.brown,
+                          backgroundColor: isDark ? Colors.brown[600] : Colors.brown,
                           foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Yes, Mark Clean'),

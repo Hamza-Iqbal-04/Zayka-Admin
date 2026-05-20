@@ -319,15 +319,35 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     const SizedBox(width: 24),
                   ],
                   // Legend
-                  _buildLegendDot(Colors.green, 'Available'),
+                  _buildLegendDot(
+                      Theme.of(context).brightness == Brightness.dark
+                          ? Colors.green[300]!
+                          : Colors.green,
+                      'Available'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(Colors.red, 'Occupied'),
+                  _buildLegendDot(
+                      Theme.of(context).brightness == Brightness.dark
+                          ? Colors.red[300]!
+                          : Colors.red,
+                      'Occupied'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(Colors.orange, 'Reserved'),
+                  _buildLegendDot(
+                      Theme.of(context).brightness == Brightness.dark
+                          ? Colors.orange[300]!
+                          : Colors.orange,
+                      'Reserved'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(Colors.brown, 'Needs Cleaning'),
+                  _buildLegendDot(
+                      Theme.of(context).brightness == Brightness.dark
+                          ? Colors.brown[300]!
+                          : Colors.brown,
+                      'Needs Cleaning'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(Colors.cyan, 'QR Active'),
+                  _buildLegendDot(
+                      Theme.of(context).brightness == Brightness.dark
+                          ? Colors.cyan[300]!
+                          : Colors.cyan,
+                      'QR Active'),
                 ],
               ),
               const SizedBox(height: 24),
@@ -697,7 +717,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
             style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w500,
-                color: Colors.grey[700])),
+                color: context.appColors.textSecondary)),
       ],
     );
   }
@@ -1439,34 +1459,35 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         tableStatus != 'occupied';
 
     // Color coding
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     Color borderColor;
     Color bgColor;
     Color textColor;
 
     if (isEditMode) {
-      borderColor = Colors.blue;
-      bgColor = Colors.blue.withValues(alpha: 0.08);
-      textColor = Colors.blue[800]!;
+      borderColor = isDark ? Colors.blue[300]! : Colors.blue;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.blue[200]! : Colors.blue[800]!;
     } else if (isDirty) {
-      borderColor = Colors.brown;
-      bgColor = Colors.brown.withValues(alpha: 0.08);
-      textColor = Colors.brown[800]!;
+      borderColor = isDark ? Colors.brown[300]! : Colors.brown;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.brown[200]! : Colors.brown[800]!;
     } else if (isQrActive && isAvailable) {
-      borderColor = Colors.cyan;
-      bgColor = Colors.cyan.withValues(alpha: 0.08);
-      textColor = Colors.cyan[800]!;
+      borderColor = isDark ? Colors.cyan[300]! : Colors.cyan;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.cyan[200]! : Colors.cyan[800]!;
     } else if (isAvailable) {
-      borderColor = Colors.green;
-      bgColor = Colors.green.withValues(alpha: 0.08);
-      textColor = Colors.green[800]!;
+      borderColor = isDark ? Colors.green[300]! : Colors.green;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.green[200]! : Colors.green[800]!;
     } else if (isReserved) {
-      borderColor = Colors.orange;
-      bgColor = Colors.orange.withValues(alpha: 0.08);
-      textColor = Colors.orange[800]!;
+      borderColor = isDark ? Colors.orange[300]! : Colors.orange;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.orange[200]! : Colors.orange[800]!;
     } else {
-      borderColor = Colors.red;
-      bgColor = Colors.red.withValues(alpha: 0.08);
-      textColor = Colors.red[800]!;
+      borderColor = isDark ? Colors.red[300]! : Colors.red;
+      bgColor = borderColor.withValues(alpha: 0.08);
+      textColor = isDark ? Colors.red[200]! : Colors.red[800]!;
     }
 
     final isRound = shape == 'circle' || shape == 'round';
@@ -1519,7 +1540,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                   title: Row(
                     children: [
                       Icon(Icons.cleaning_services_rounded,
-                          color: Colors.brown[800]),
+                          color: isDark ? Colors.brown[300] : Colors.brown[800]),
                       const SizedBox(width: 8),
                       Text('Table Needs Cleaning',
                           style:
@@ -1537,7 +1558,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.brown,
+                          backgroundColor: isDark ? Colors.brown[600] : Colors.brown,
                           foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Yes, Mark Clean'),
@@ -1707,17 +1728,17 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                           child: Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: Colors.brown.withValues(alpha: 0.15),
+                              color: (isDark ? Colors.brown[300]! : Colors.brown).withValues(alpha: 0.15),
                               shape: BoxShape.circle,
                               border: Border.all(
-                                color: Colors.brown.withValues(alpha: 0.4),
+                                color: (isDark ? Colors.brown[300]! : Colors.brown).withValues(alpha: 0.4),
                                 width: 1.5,
                               ),
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.cleaning_services_rounded,
                               size: 18,
-                              color: Colors.brown,
+                              color: isDark ? Colors.brown[300] : Colors.brown,
                             ),
                           ),
                         ),

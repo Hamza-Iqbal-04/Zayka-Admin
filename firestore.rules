@@ -11,6 +11,24 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Check if a user ID matches the authenticated user's credentials
+    function isOwnId(id) {
+      return isAuthenticated() && (
+        id == request.auth.uid ||
+        (request.auth.token.email != null && id == request.auth.token.email.lower()) ||
+        (request.auth.token.phone_number != null && id == request.auth.token.phone_number)
+      );
+    }
+
+    // Check if the order document belongs to the authenticated customer
+    function isOwnOrder(data) {
+      return isAuthenticated() && (
+        data.customerId == request.auth.uid ||
+        (request.auth.token.email != null && data.customerId == request.auth.token.email) ||
+        (request.auth.token.phone_number != null && data.customerId == request.auth.token.phone_number)
+      );
+    }
+
     function isRider() {
       return isAuthenticated() && 
         exists(/databases/$(database)/documents/staff/$(request.auth.uid)) &&
@@ -106,25 +124,24 @@ service cloud.firestore {
     // ORDERS COLLECTION
     // =====================
     match /Orders/{orderId} {
-      // Read access: staff and riders only (not public)
-      allow read: if isAuthenticated() && (isStaff() || isRider());
+      // Read access: staff, riders, and the customer who owns the order
+      allow read: if isAuthenticated() && (isStaff() || isRider() || isOwnOrder(resource.data));
       
-      // Update: Staff can update with validation, Riders restricted to delivery fields only
-      // SECURITY: All writes must pass data validation
-      // H4 FIX: Riders can ONLY update delivery-related fields, not financial data
+      // Update: Staff can update anything, Riders restricted, Customer can update only payment/status fields
       allow update: if isAuthenticated() && isValidOrderData() && (
-        // Staff can update anything
         isStaff() ||
-        // Riders can ONLY update whitelisted delivery fields
         (isRider() && !isStatusBeingChanged() &&
           request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['location', 'deliveredAt', 'deliveryPhoto', 'riderNotes',
                       'riderLocation', 'lastRiderUpdate', 'deliveryAttempt'])
-        )
+        ) ||
+        (isOwnOrder(resource.data) && isOwnOrder(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'paymentStatus', 'paymentType', 'paymentDate', 'paymentDetails']))
       );
       
-      // Only staff can create/delete orders, must pass validation
-      allow create: if isStaff() && isValidOrderData();
+      // Only staff or own customer can create orders, must pass validation
+      allow create: if (isStaff() || isOwnOrder(request.resource.data)) && isValidOrderData();
       allow delete: if isStaff();
 
       // POS inventory operations are written as immutable audit docs
@@ -181,13 +198,8 @@ service cloud.firestore {
     // BRANCH COLLECTION
     // =====================
     match /Branch/{branchId} {
-      // Read: staff members can read branches they have access to
-      allow read: if isAuthenticated() && (
-        isStaff() ||
-        // Riders can read branch info for their assigned branches
-        (isRider() && 
-          branchId in get(/databases/$(database)/documents/Drivers/$(request.auth.uid)).data.branchIds)
-      );
+      // Read: Publicly readable so customers can check operational status and branch listings
+      allow read: if true;
       
       // Write: only staff (super_admin for all, branchadmin for their branch)
       allow write: if isStaff() && (
@@ -353,6 +365,37 @@ service cloud.firestore {
     match /shifts/{docId} {
       allow read: if isStaff();
       allow write: if isStaff();
+    }
+
+    // =====================
+    // USERS COLLECTION
+    // =====================
+    match /Users/{userId} {
+      allow read, write: if isOwnId(userId);
+      allow read: if isStaff();
+    }
+
+    // =====================
+    // DAILY COUNTERS
+    // =====================
+    match /daily_counters/{counterId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // =====================
+    // COUPON USAGE
+    // =====================
+    match /coupon_usage/{usageId} {
+      allow create: if isAuthenticated() && isOwnId(request.resource.data.userId);
+      allow read: if isAuthenticated() && (isStaff() || isOwnId(resource.data.userId));
+      allow update, delete: if isStaff();
+    }
+
+    // =====================
+    // OTP SECURITY
+    // =====================
+    match /OTP_Security/{phone} {
+      allow read, write: if true;
     }
   }
 }
