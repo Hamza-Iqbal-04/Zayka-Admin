@@ -12,6 +12,7 @@ class SupplierCard extends StatefulWidget {
   final Supplier supplier;
   final List<String> branchIds;
   final VoidCallback onEdit;
+  final VoidCallback onEmail;
   final bool initiallyExpanded;
 
   const SupplierCard({
@@ -19,6 +20,7 @@ class SupplierCard extends StatefulWidget {
     required this.supplier,
     required this.branchIds,
     required this.onEdit,
+    required this.onEmail,
     this.initiallyExpanded = false,
   });
 
@@ -162,10 +164,7 @@ class _SupplierCardState extends State<SupplierCard> {
                 _buildInfoRow(
                   Icons.email_outlined,
                   s.email.isEmpty ? 'No email' : s.email,
-                  onTap: s.email.isEmpty
-                      ? null
-                      : () => _launchUri(
-                          Uri.parse('mailto:${s.email}'), 'Cannot open email'),
+                  onTap: widget.onEmail,
                 ),
               ],
             ),
@@ -472,10 +471,12 @@ class _SupplierCardState extends State<SupplierCard> {
       onSelected: (val) {
         if (val == 'priceList') setState(() => _isExpanded = true);
         if (val == 'edit') widget.onEdit();
+        if (val == 'email') widget.onEmail();
         if (val == 'status') _toggleStatus();
       },
       itemBuilder: (ctx) => [
         const PopupMenuItem(value: 'priceList', child: Text('Price List')),
+        const PopupMenuItem(value: 'email', child: Text('Email Supplier')),
         const PopupMenuItem(value: 'edit', child: Text('Edit Profile')),
         PopupMenuItem(
           value: 'status',

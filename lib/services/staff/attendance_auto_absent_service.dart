@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import '../core/safe_change_notifier.dart';
 import 'attendance_config_service.dart';
 import 'staff_service.dart';
 
@@ -35,6 +37,8 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
   bool _isCycleRunning = false; // EC-7: mutex to prevent concurrent cycles
   bool _disposed = false; // EC-8: guard notifyListeners after dispose
   List<String> _currentBranchIds = [];
+  final SafeChangeNotifierDispatch _notifyDispatch =
+      SafeChangeNotifierDispatch();
 
   AttendanceAutoAbsentService({required StaffService staffService})
       : _staffService = staffService;
@@ -63,8 +67,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
     _timer?.cancel();
     _running = true;
 
-    // Run immediately then repeat every 3 minutes.
-    _runCycle(branchIds: normalizedBranchIds, config: config);
+    _scheduleInitialCycle(branchIds: normalizedBranchIds, config: config);
     _timer = Timer.periodic(const Duration(minutes: 3), (_) {
       _runCycle(branchIds: normalizedBranchIds, config: config);
     });
@@ -72,16 +75,45 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
   }
 
   void stop() {
+    if (_disposed) return;
+    final hadState = _running ||
+        _timer != null ||
+        _isCycleRunning ||
+        _currentBranchIds.isNotEmpty;
+    if (!hadState) return;
+
     _timer?.cancel();
     _timer = null;
     _running = false;
     _isCycleRunning = false;
+    _currentBranchIds = [];
     _safeNotify();
   }
 
-  /// Safe wrapper — never calls notifyListeners after dispose
+  /// Safe wrapper — never calls notifyListeners during a widget build.
   void _safeNotify() {
-    if (!_disposed) notifyListeners();
+    _notifyDispatch.notify(
+      isDisposed: () => _disposed,
+      hasListeners: () => hasListeners,
+      notifyListeners: notifyListeners,
+    );
+  }
+
+  void _scheduleInitialCycle({
+    required List<String> branchIds,
+    required AttendanceConfigService config,
+  }) {
+    void run() {
+      if (_disposed || !_running) return;
+      if (!_sameBranchIds(_currentBranchIds, branchIds)) return;
+      unawaited(_runCycle(branchIds: branchIds, config: config));
+    }
+
+    try {
+      SchedulerBinding.instance.addPostFrameCallback((_) => run());
+    } catch (_) {
+      Future<void>.microtask(run);
+    }
   }
 
   // ── Internal ─────────────────────────────────────────────────────────────
@@ -249,6 +281,14 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
         .toSet()
         .toList()
       ..sort();
+  }
+
+  static bool _sameBranchIds(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   static bool _hasBranchOverlap(dynamic rawBranchIds, List<String> filter) {

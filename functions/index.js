@@ -3407,6 +3407,435 @@ function posPaymentWriteFields(paymentParts, sourcePayment = {}, recordedAt = Ti
     };
 }
 
+function posSubmitCanUsePos(staffData) {
+    if (!staffData || staffData.isActive === false) return false;
+    const role = normalizeStaffRole(staffData.role);
+    if (['dev_admin', 'super_admin', 'superadmin', 'admin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role)) {
+        return true;
+    }
+    return hasTruthyPermission(staffData, [
+        'pos',
+        'canManagePOS',
+        'canUsePOS',
+        'canCreateOrders',
+        'canManageOrders',
+    ]);
+}
+
+function posSubmitOrderType(raw) {
+    const value = firstNonEmpty(raw, 'takeaway').toLowerCase().replace(/[\s-]+/g, '_');
+    if (value === 'dinein' || value === 'dine_in') return 'dine_in';
+    return 'takeaway';
+}
+
+function posSubmitCleanText(value, fallback = '', max = 500) {
+    const clean = firstNonEmpty(value, fallback);
+    return clean.length > max ? clean.substring(0, max) : clean;
+}
+
+function posSubmitQuantity(value) {
+    const quantity = Math.floor(safeStockNumber(value));
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 999) {
+        throw new HttpsError('invalid-argument', 'Each POS item needs a valid quantity.');
+    }
+    return quantity;
+}
+
+function posSubmitLineId(item, menuItemId) {
+    const existing = firstNonEmpty(item?.lineId, item?.itemLineId, item?.orderLineId, item?.cartLineId);
+    if (existing) return existing.substring(0, 120);
+    const safeId = menuItemId.replace(/[^A-Za-z0-9_-]+/g, '_').substring(0, 60) || 'item';
+    return `pos_${safeId}_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+}
+
+function posSubmitAddonCatalog(menuData) {
+    const buckets = [
+        menuData?.addons,
+        menuData?.addOns,
+        menuData?.modifiers,
+        menuData?.modifierGroups,
+        menuData?.options,
+    ].filter(Array.isArray);
+    const rows = [];
+    const visit = (entry) => {
+        if (!entry || typeof entry !== 'object') return;
+        if (Array.isArray(entry.items)) entry.items.forEach(visit);
+        if (Array.isArray(entry.options)) entry.options.forEach(visit);
+        if (Array.isArray(entry.addons)) entry.addons.forEach(visit);
+        const name = firstNonEmpty(entry.name, entry.label, entry.title);
+        if (name) rows.push({ name: name.toLowerCase(), price: posPaymentMoney(entry.price) });
+    };
+    buckets.flat().forEach(visit);
+    return rows;
+}
+
+function posSubmitTrustedAddons(rawAddons, menuData) {
+    const source = Array.isArray(rawAddons) ? rawAddons : [];
+    const catalog = posSubmitAddonCatalog(menuData);
+    return source
+        .filter((addon) => addon && typeof addon === 'object')
+        .slice(0, 30)
+        .map((addon) => {
+            const name = posSubmitCleanText(addon.name || addon.label || addon.title, 'Addon', 120);
+            const trusted = catalog.find((row) => row.name === name.toLowerCase());
+            const price = trusted ? trusted.price : posPaymentMoney(addon.price);
+            return { name, price: Math.max(0, price) };
+        })
+        .filter((addon) => addon.name && addon.price >= 0);
+}
+
+async function posSubmitTrustedItems(transaction, rawItems, branchId) {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        throw new HttpsError('invalid-argument', 'Add at least one item before submitting.');
+    }
+    if (rawItems.length > 100) {
+        throw new HttpsError('invalid-argument', 'This order has too many line items. Split it into smaller orders.');
+    }
+
+    const trustedItems = [];
+    for (const item of rawItems) {
+        if (!item || typeof item !== 'object') {
+            throw new HttpsError('invalid-argument', 'POS item data is invalid. Refresh POS and try again.');
+        }
+        const menuItemId = posPaymentItemId(item);
+        if (!menuItemId || menuItemId.includes('/') || menuItemId.length > 180) {
+            throw new HttpsError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.');
+        }
+        const menuSnap = await transaction.get(db.collection('menu_items').doc(menuItemId));
+        if (!menuSnap.exists) {
+            throw new HttpsError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.');
+        }
+        const menuData = menuSnap.data() || {};
+        const availability = persistedAvailabilityStatus(menuData, branchId);
+        const menuName = posSubmitCleanText(menuData.name || menuData.itemName || item.name, 'Menu item', 160);
+        if (menuData.isActive === false || menuData.isAvailable === false || menuData.isDeleted === true || availability.isSellable === false) {
+            throw new HttpsError('failed-precondition', `${menuName} is not available right now. Refresh POS and choose another item.`);
+        }
+        const assignedBranches = normalizeIdList(menuData.branchIds);
+        if (assignedBranches.length && !assignedBranches.includes(branchId) && menuData.isGlobal !== true) {
+            throw new HttpsError('failed-precondition', `${menuName} is not available for this branch.`);
+        }
+        const price = posPaymentDocPrice(menuData);
+        if (price <= 0) {
+            throw new HttpsError('failed-precondition', `${menuName} has no valid selling price. Update the menu item before selling it.`);
+        }
+        const quantity = posSubmitQuantity(item.quantity || 1);
+        const discountPercent = Math.max(0, Math.min(100, posPaymentMoney(item.discountPercent)));
+        const addons = posSubmitTrustedAddons(item.addons, menuData);
+        const addonTotal = addons.reduce((sum, addon) => sum + posPaymentMoney(addon.price), 0);
+        const lineBeforeDiscount = price * quantity;
+        const lineDiscount = lineBeforeDiscount * discountPercent / 100;
+        const total = posPaymentMoney(Math.max(0, lineBeforeDiscount - lineDiscount + (addonTotal * quantity)));
+        trustedItems.push({
+            productId: menuItemId,
+            menuItemId,
+            itemId: menuItemId,
+            lineId: posSubmitLineId(item, menuItemId),
+            name: menuName,
+            ...(firstNonEmpty(menuData.name_ar, menuData.nameAr, item.name_ar) ? { name_ar: firstNonEmpty(menuData.name_ar, menuData.nameAr, item.name_ar) } : {}),
+            price,
+            quantity,
+            total,
+            ...(posSubmitCleanText(item.notes, '', 500) ? { notes: posSubmitCleanText(item.notes, '', 500) } : {}),
+            ...(discountPercent > 0 ? { discountPercent } : {}),
+            ...(firstNonEmpty(menuData.imageUrl, menuData.image, item.imageUrl) ? { imageUrl: firstNonEmpty(menuData.imageUrl, menuData.image, item.imageUrl) } : {}),
+            ...(addons.length ? { addons } : {}),
+            ...(item.isAddOn === true ? { isAddOn: true } : {}),
+        });
+    }
+    return trustedItems;
+}
+
+function posSubmitTotals(items, orderDiscountPercent = 0) {
+    const subtotal = posPaymentMoney(items.reduce((sum, item) => sum + posPaymentMoney(item.total), 0));
+    const discountPercent = Math.max(0, Math.min(100, posPaymentMoney(orderDiscountPercent)));
+    const discount = posPaymentMoney(subtotal * discountPercent / 100);
+    const totalAmount = posPaymentMoney(Math.max(0, subtotal - discount));
+    const itemCount = items.reduce((sum, item) => sum + posSubmitQuantity(item.quantity), 0);
+    return { subtotal, discount, totalAmount, itemCount, discountPercent };
+}
+
+function posSubmitIsAppendableOrder(data) {
+    if (!data || posPaymentIsCaptured(data)) return false;
+    const stage = posPaymentStageFromOrder(data);
+    return stage !== 'completed' && stage !== 'cancelled';
+}
+
+function posSubmitExistingItems(data) {
+    return posKdsRawItems(data).map((item) => ({ ...item, isNew: false, isSent: item.isSent === true }));
+}
+
+function posSubmitKitchenDecisionForStage(stage) {
+    return stage === 'pending' ? 'pending' : 'accepted';
+}
+
+async function posSubmitAssertEnabled(orderType) {
+    if (await isAppFeatureExplicitlyDisabled('pos')) {
+        throw new HttpsError('permission-denied', 'POS is not enabled for this tier.');
+    }
+    if (orderType === 'dine_in' && await isAppFeatureExplicitlyDisabled('pos', 'floor_management')) {
+        throw new HttpsError('permission-denied', 'Dine-in floor management is not enabled for this tier.');
+    }
+}
+
+exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || !posSubmitCanUsePos(staff.data || {})) {
+            throw new HttpsError('permission-denied', 'POS order permission is required.');
+        }
+
+        const branchId = firstNonEmpty(request.data?.branchId, normalizeIdList(request.data?.branchIds)[0]).trim();
+        const orderType = posSubmitOrderType(request.data?.orderType);
+        const tableId = posSubmitCleanText(request.data?.tableId, '', 120);
+        const tableName = posSubmitCleanText(request.data?.tableName || request.data?.tableNumber, '', 120);
+        const operationId = posSubmitCleanText(request.data?.operationId, '', 160);
+        const registerSessionId = posSubmitCleanText(request.data?.registerSessionId, '', 180);
+        const initialStatus = posPaymentNormalizeStage(request.data?.initialStatus) === 'preparing' ? 'preparing' : 'pending';
+        const rawItems = Array.isArray(request.data?.items) ? request.data.items : [];
+        const existingOrderIds = normalizeIdList(request.data?.existingOrderIds);
+        if (!branchId) throw new HttpsError('invalid-argument', 'Select one branch before submitting POS orders.');
+        if (orderType === 'dine_in' && !tableId) throw new HttpsError('invalid-argument', 'Select a table before submitting a dine-in order.');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        await posSubmitAssertEnabled(orderType);
+        const cashRegisterRequired = !(await isAppFeatureExplicitlyDisabled('pos', 'cash_register'));
+
+        const actor = posKdsActor(staff, request.auth);
+        const result = await db.runTransaction(async (transaction) => {
+            if (cashRegisterRequired) {
+                if (!registerSessionId) {
+                    throw new HttpsError('failed-precondition', 'Open the POS register before submitting orders.');
+                }
+                const registerSnap = await transaction.get(db.collection('pos_registers').doc(registerSessionId));
+                if (!registerSnap.exists) {
+                    throw new HttpsError('failed-precondition', 'The POS register session could not be found. Reopen the register and try again.');
+                }
+                const registerData = registerSnap.data() || {};
+                const registerBranchIds = normalizeIdList(registerData.branchIds);
+                if (!registerBranchIds.includes(branchId) || registerData.closedAt) {
+                    throw new HttpsError('failed-precondition', 'The POS register is not open for this branch. Reopen the register and try again.');
+                }
+            }
+
+            if (operationId) {
+                const existingOpSnap = await transaction.get(
+                    db.collection('Orders').where('orderOperationId', '==', operationId).limit(1),
+                );
+                if (!existingOpSnap.empty) {
+                    const doc = existingOpSnap.docs[0];
+                    return {
+                        orderId: doc.id,
+                        orderIds: [doc.id],
+                        keepOpenOrderIds: posKdsIsActiveTableOccupying(doc.data() || {}) ? [doc.id] : [],
+                        alreadyHandled: true,
+                        created: false,
+                        appended: false,
+                        message: 'Order was already submitted.',
+                    };
+                }
+            }
+
+            const trustedItems = await posSubmitTrustedItems(transaction, rawItems, branchId);
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = orderType === 'dine_in' ? await transaction.get(branchRef) : null;
+            if (orderType === 'dine_in' && !branchSnap?.exists) {
+                throw new HttpsError('not-found', 'Branch table data could not be loaded. Refresh POS and try again.');
+            }
+            const branchData = branchSnap?.data() || {};
+            const tableRootKey = posPaymentTableRootKey(branchData);
+            const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object' ? branchData[tableRootKey] : {};
+            const tableData = tableId && tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : {};
+            const currentOrderId = firstNonEmpty(tableData.currentOrderId);
+
+            const candidates = new Map();
+            const collectOrder = async (orderId) => {
+                const clean = firstNonEmpty(orderId).trim();
+                if (!clean || candidates.has(clean)) return;
+                const snap = await transaction.get(db.collection('Orders').doc(clean));
+                if (snap.exists) candidates.set(snap.id, snap);
+            };
+            for (const id of existingOrderIds) await collectOrder(id);
+            if (orderType === 'dine_in') await collectOrder(currentOrderId);
+            if (orderType === 'dine_in') {
+                const tableOrderSnap = await transaction.get(
+                    db.collection('Orders')
+                        .where('branchIds', 'array-contains', branchId)
+                        .where('tableId', '==', tableId)
+                        .limit(50),
+                );
+                tableOrderSnap.docs.forEach((doc) => candidates.set(doc.id, doc));
+            }
+
+            let appendSnap = null;
+            for (const snap of candidates.values()) {
+                const data = snap.data() || {};
+                const orderBranches = posPaymentOrderBranchIds(data);
+                if (!orderBranches.includes(branchId)) continue;
+                if (orderType === 'dine_in' && !posKdsMatchesTable(data, tableId, tableName)) continue;
+                if (posSubmitIsAppendableOrder(data)) {
+                    appendSnap = snap;
+                    break;
+                }
+            }
+
+            const now = FieldValue.serverTimestamp();
+            const qatarNow = Timestamp.now();
+            const orderDiscountPercent = posPaymentMoney(request.data?.discountPercent);
+            const customerName = posSubmitCleanText(request.data?.customerName, 'Walk-in Customer', 100);
+            const customerPhone = posSubmitCleanText(request.data?.customerPhone, '', 40);
+            const notes = posSubmitCleanText(request.data?.notes, '', 500);
+            const guestCount = Math.max(0, Math.floor(safeStockNumber(request.data?.guestCount || request.data?.numberOfGuests)));
+
+            if (appendSnap) {
+                const data = appendSnap.data() || {};
+                const priorOperationIds = normalizeIdList(data.posOperationIds);
+                if (operationId && (priorOperationIds.includes(operationId) || firstNonEmpty(data.lastOrderOperationId) === operationId)) {
+                    return {
+                        orderId: appendSnap.id,
+                        orderIds: [appendSnap.id],
+                        keepOpenOrderIds: orderType === 'dine_in' ? [appendSnap.id] : [],
+                        alreadyHandled: true,
+                        created: false,
+                        appended: true,
+                        totalAmount: posPaymentMoney(data.totalAmount),
+                        message: 'Items were already added to this order.',
+                    };
+                }
+                const previousItems = posSubmitExistingItems(data);
+                const addOnRound = Math.max(0, Math.floor(safeStockNumber(data.addOnRound))) + 1;
+                const previousItemCount = previousItems.length;
+                const addOnItems = trustedItems.map((item) => ({ ...item, isAddOn: true, addOnRound, isNew: true }));
+                const mergedItems = [...previousItems, ...addOnItems];
+                const totals = posSubmitTotals(mergedItems, data.discountPercent ?? orderDiscountPercent);
+                const update = {
+                    items: mergedItems,
+                    subtotal: totals.subtotal,
+                    totalAmount: totals.totalAmount,
+                    discount: totals.discount,
+                    itemCount: totals.itemCount,
+                    addOnRound,
+                    previousItemCount,
+                    hasActiveAddOns: true,
+                    hasAddons: true,
+                    kotPrinted: false,
+                    status: 'preparing',
+                    orderStatus: 'preparing',
+                    isKdsDismissed: false,
+                    ...(registerSessionId ? { registerSessionId } : {}),
+                    lastUpdated: now,
+                    'timestamps.preparing': now,
+                    _cloudFunctionUpdate: true,
+                    ...(operationId ? { lastOrderOperationId: operationId, posOperationIds: FieldValue.arrayUnion(operationId) } : {}),
+                };
+                if (notes) update.notes = [firstNonEmpty(data.notes), notes].filter(Boolean).join(' | ').substring(0, 500);
+                transaction.update(appendSnap.ref, update);
+                if (orderType === 'dine_in' && branchSnap?.exists) {
+                    transaction.update(branchRef, {
+                        [`${tableRootKey}.${tableId}.status`]: 'occupied',
+                        [`${tableRootKey}.${tableId}.currentOrderId`]: appendSnap.id,
+                        ...(!tableData.occupiedAt ? { [`${tableRootKey}.${tableId}.occupiedAt`]: now } : {}),
+                    });
+                }
+                return {
+                    orderId: appendSnap.id,
+                    orderIds: [appendSnap.id],
+                    keepOpenOrderIds: orderType === 'dine_in' ? [appendSnap.id] : [],
+                    alreadyHandled: false,
+                    created: false,
+                    appended: true,
+                    totalAmount: totals.totalAmount,
+                    message: 'Items added to order.',
+                };
+            }
+
+            const counterRef = db.collection('orderCounters').doc(branchId);
+            const counterSnap = await transaction.get(counterRef);
+            const orderNumber = Math.max(0, Math.floor(safeStockNumber(counterSnap.data()?.counter))) + 1;
+            const orderRef = db.collection('Orders').doc();
+            const totals = posSubmitTotals(trustedItems, orderDiscountPercent);
+            const pendingAt = now;
+            const orderData = {
+                branchIds: [branchId],
+                source: 'pos',
+                orderOperationId: operationId || `pos_${branchId}_${Date.now()}_${orderRef.id}`,
+                ...(operationId ? { posOperationIds: [operationId] } : {}),
+                Order_type: orderType,
+                orderType,
+                status: initialStatus,
+                orderStatus: initialStatus,
+                paymentStatus: 'unpaid',
+                items: trustedItems,
+                customerName,
+                ...(customerPhone ? { customerPhone } : {}),
+                ...(orderType === 'dine_in' ? { tableId, tableName, tableNumber: tableName || tableId } : {}),
+                ...(guestCount > 0 ? { guestCount, numberOfGuests: guestCount } : {}),
+                subtotal: totals.subtotal,
+                discount: totals.discount,
+                discountPercent: totals.discountPercent,
+                totalAmount: totals.totalAmount,
+                itemCount: totals.itemCount,
+                ...(notes ? { notes, specialInstructions: notes } : {}),
+                timestamp: now,
+                createdAt: now,
+                createdBy: actor,
+                createdByUid: request.auth.uid,
+                kotPrinted: true,
+                posOrder: true,
+                orderNumber,
+                [`timestamps.${initialStatus}`]: pendingAt,
+                ...(initialStatus === 'pending' ? { pendingAt } : { preparingAt: pendingAt, acceptedAt: pendingAt }),
+                autoAcceptDeadline: Timestamp.fromMillis(qatarNow.toMillis() + (KITCHEN_RESPONSE_TIMEOUT_SECONDS * 1000)),
+                isAutoAccepted: false,
+                kitchenDecisionStatus: posSubmitKitchenDecisionForStage(initialStatus),
+                showPopupAlert: false,
+                inventoryDeducted: false,
+                inventoryRestored: false,
+                ...(registerSessionId ? { registerSessionId } : {}),
+                _cloudFunctionUpdate: true,
+            };
+            transaction.set(orderRef, orderData);
+            transaction.set(counterRef, { counter: orderNumber }, { merge: true });
+            if (orderType === 'dine_in' && branchSnap?.exists) {
+                transaction.update(branchRef, {
+                    [`${tableRootKey}.${tableId}.status`]: 'occupied',
+                    [`${tableRootKey}.${tableId}.currentOrderId`]: orderRef.id,
+                    ...(!tableData.occupiedAt ? { [`${tableRootKey}.${tableId}.occupiedAt`]: now } : {}),
+                });
+            }
+            return {
+                orderId: orderRef.id,
+                orderIds: [orderRef.id],
+                keepOpenOrderIds: orderType === 'dine_in' ? [orderRef.id] : [],
+                alreadyHandled: false,
+                created: true,
+                appended: false,
+                orderNumber,
+                totalAmount: totals.totalAmount,
+                message: 'Order submitted.',
+            };
+        });
+        logger.log('posSubmitOrder completed', {
+            orderId: result.orderId,
+            branchId,
+            orderType,
+            created: result.created === true,
+            appended: result.appended === true,
+            alreadyHandled: result.alreadyHandled === true,
+        });
+        return result;
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posSubmitOrder failed', {
+            message: error?.message || String(error),
+            stack: error?.stack,
+            branchId: request.data?.branchId,
+            orderType: request.data?.orderType,
+        });
+        throw new HttpsError('internal', 'Order could not be submitted. Refresh POS and try again.');
+    }
+});
+
 async function myFatoorahRequest(path, payload) {
     const apiKey = process.env.MYFATOORAH_API_KEY || MYFATOORAH_API_KEY_SECRET.value();
     const baseUrl = (
@@ -3897,6 +4326,7 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
         const orderId = firstNonEmpty(request.data?.orderId).trim();
         const action = firstNonEmpty(request.data?.action, request.data?.newStatus).trim();
         const reason = firstNonEmpty(request.data?.reason).trim();
+        const isAutoAccepted = request.data?.isAutoAccepted === true;
         if (!orderId || !action) throw new HttpsError('invalid-argument', 'Order id and action are required.');
         const actor = posKdsActor(staff, request.auth);
         return await db.runTransaction(async (transaction) => {
@@ -4005,11 +4435,13 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
                 if (currentStage === 'preparing' && action === 'preparing') {
                     alreadyHandled = true;
                 } else {
+                    const decisionStatus = isAutoAccepted ? 'auto_accepted' : 'accepted';
                     update = {
                         status: 'preparing',
                         orderStatus: 'preparing',
-                        kitchenDecisionStatus: 'accepted',
+                        kitchenDecisionStatus: decisionStatus,
                         kitchenAcceptedAt: FieldValue.serverTimestamp(),
+                        ...(isAutoAccepted ? { autoAcceptedAt: FieldValue.serverTimestamp(), isAutoAccepted: true } : { isAutoAccepted: false }),
                         lastUpdated: FieldValue.serverTimestamp(),
                         'timestamps.preparing': FieldValue.serverTimestamp(),
                         completedItems: [],
@@ -5027,16 +5459,26 @@ function inventoryCanManageWaste(staffData) {
         'waste',
         'stock_management',
         'canManageInventory',
+        'canManageWaste',
         'canManageIngredients',
         'canRecordWaste',
     ]);
+}
+
+async function inventoryExpiredWriteOffFeatureEnabled() {
+    const stockDisabled = await isAppFeatureExplicitlyDisabled('inventory', 'stock_management');
+    const wasteDisabled = await isAppFeatureExplicitlyDisabled('inventory', 'waste_tracking');
+    return !(stockDisabled && wasteDisabled);
 }
 
 async function inventoryLoadWasteStaff(request) {
     if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
     const staff = await loadCallableStaffData(request.auth);
     if (!staff || !inventoryCanManageWaste(staff.data || {})) {
-        throw new HttpsError('permission-denied', 'Waste management permission is required.');
+        throw new HttpsError('permission-denied', 'Stock write-off permission is required.');
+    }
+    if (!(await inventoryExpiredWriteOffFeatureEnabled())) {
+        throw new HttpsError('permission-denied', 'Expired stock write-off is not enabled for this tier.');
     }
     return staff;
 }
@@ -5055,6 +5497,58 @@ function inventoryExpiredWriteOffId(ingredientId, branchId, batchId) {
     return `expired_${ingredientId}_${branchId}_${batchId}`
         .replace(/[^A-Za-z0-9_-]/g, '_')
         .replace(/_+/g, '_');
+}
+
+function inventoryExpiryReviewId(ingredientId, branchId, batchId, action) {
+    return `expiry_review_${action}_${ingredientId}_${branchId}_${batchId}`
+        .replace(/[^A-Za-z0-9_-]/g, '_')
+        .replace(/_+/g, '_');
+}
+
+function inventoryNormalizeExpiryBatchesForBranch({
+    rawBatches,
+    ingredientId,
+    branchId,
+    unit,
+    unitCost,
+    branchStock,
+    preserveMissingExpiry = true,
+}) {
+    const cleanBatches = Array.isArray(rawBatches)
+        ? rawBatches
+            .filter((entry) => entry && typeof entry === 'object' && !Array.isArray(entry))
+            .map((entry, index) => ({
+                ...entry,
+                batchId: firstNonEmpty(entry.batchId, `batch_${index}`),
+                quantity: safeStockNumber(entry.quantity),
+            }))
+            .filter((entry) => entry.quantity > 0)
+        : [];
+    const explicitQty = cleanBatches.reduce((sum, entry) => sum + safeStockNumber(entry.quantity), 0);
+    const remainingStock = posPaymentMoney(branchStock);
+    const missingQty = posPaymentMoney(Math.max(0, remainingStock - explicitQty));
+    if (preserveMissingExpiry && missingQty > 0) {
+        const existingMissing = cleanBatches.find((entry) =>
+            firstNonEmpty(entry.status) === 'unknown_expiry' || !timestampMillis(entry.expiryDate || entry.expiryAt)
+        );
+        if (existingMissing) {
+            existingMissing.quantity = posPaymentMoney(safeStockNumber(existingMissing.quantity) + missingQty);
+            existingMissing.status = 'unknown_expiry';
+            existingMissing.warning = 'Expiry date is unknown. This stock needs review.';
+        } else {
+            cleanBatches.push({
+                batchId: inventoryExpiryReviewId(ingredientId, branchId, 'missing', 'batch'),
+                quantity: missingQty,
+                initialQuantity: missingQty,
+                receivedAt: Timestamp.now(),
+                unit,
+                costPerUnit: posPaymentMoney(unitCost),
+                status: 'unknown_expiry',
+                warning: 'Expiry date is unknown. This stock needs review.',
+            });
+        }
+    }
+    return cleanBatches.map(inventoryFormatBatch);
 }
 
 function inventoryCleanFirestoreValue(value) {
@@ -5122,6 +5616,19 @@ exports.inventoryWriteOffExpiredBatch = onCall({ region: GCP_LOCATION, timeoutSe
         inventoryAssertBranchAccess(staff, branchId);
 
         const recordedBy = inventoryStaffName(staff, request.auth, request.data?.recordedBy);
+        const recordedByName = inventoryStaffName(staff, request.auth, request.data?.recordedByName);
+        const recordedByEmail = firstNonEmpty(
+            request.data?.recordedByEmail,
+            staff?.data?.email,
+            request.auth?.token?.email,
+            '',
+        );
+        const recordedByUid = firstNonEmpty(
+            request.data?.recordedByUid,
+            request.auth?.uid,
+            staff?.id,
+            '',
+        );
         const operationId = inventoryExpiredWriteOffId(ingredientId, branchId, batchId);
         const ingredientRef = db.collection('ingredients').doc(ingredientId);
         const wasteRef = db.collection('waste_entries').doc(operationId);
@@ -5192,10 +5699,16 @@ exports.inventoryWriteOffExpiredBatch = onCall({ region: GCP_LOCATION, timeoutSe
 
             batches[batchIndex] = { ...batch, quantity: 0 };
             const nextExpiryMap = { ...rawExpiryMap };
-            nextExpiryMap[branchId] = batches
-                .filter((entry) => entry && safeStockNumber(entry.quantity) > 0)
-                .map(inventoryFormatBatch);
             branchStocks[branchId] = newStock;
+            nextExpiryMap[branchId] = inventoryNormalizeExpiryBatchesForBranch({
+                rawBatches: batches.filter((entry) => entry && safeStockNumber(entry.quantity) > 0),
+                ingredientId,
+                branchId,
+                unit,
+                unitCost,
+                branchStock: newStock,
+                preserveMissingExpiry: true,
+            });
 
             const allocation = inventoryFormatAllocation(batch, quantity);
             transaction.update(ingredientRef, {
@@ -5222,6 +5735,9 @@ exports.inventoryWriteOffExpiredBatch = onCall({ region: GCP_LOCATION, timeoutSe
                 reason: 'Expired stock write-off',
                 batchAllocations: [allocation],
                 recordedBy,
+                recordedByName,
+                recordedByEmail,
+                recordedByUid,
                 createdAt: FieldValue.serverTimestamp(),
             });
 
@@ -5247,6 +5763,9 @@ exports.inventoryWriteOffExpiredBatch = onCall({ region: GCP_LOCATION, timeoutSe
                 operationId,
                 sourceType: 'expired_stock_write_off',
                 sourceScreen: 'inventory_waste',
+                recordedByName,
+                recordedByEmail,
+                recordedByUid,
             });
 
             return {
@@ -5271,6 +5790,592 @@ exports.inventoryWriteOffExpiredBatch = onCall({ region: GCP_LOCATION, timeoutSe
             uid: request.auth?.uid,
         });
         throw new HttpsError('internal', 'Waste could not be saved right now. Please try again.');
+    }
+});
+
+exports.inventoryResolveExpiryReviewStock = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await inventoryLoadWasteStaff(request);
+        const ingredientId = firstNonEmpty(request.data?.ingredientId);
+        const branchId = firstNonEmpty(request.data?.branchId);
+        const batchId = firstNonEmpty(request.data?.batchId);
+        const action = firstNonEmpty(request.data?.action).toLowerCase();
+        if (!ingredientId || !branchId || !batchId) {
+            throw new HttpsError('invalid-argument', 'Stock review row is incomplete.');
+        }
+        if (!['assign_expiry', 'write_off'].includes(action)) {
+            throw new HttpsError('invalid-argument', 'Choose whether to assign an expiry date or write off the stock.');
+        }
+        inventoryAssertBranchAccess(staff, branchId);
+
+        const requestedQty = safeStockNumber(request.data?.quantity);
+        const expiryMs = timestampMillis(request.data?.expiryDate);
+        if (action === 'assign_expiry' && (!expiryMs || expiryMs <= Date.now())) {
+            throw new HttpsError('invalid-argument', 'Choose a future expiry date for this stock.');
+        }
+
+        const recordedBy = inventoryStaffName(staff, request.auth, request.data?.recordedBy);
+        const recordedByName = inventoryStaffName(staff, request.auth, request.data?.recordedByName);
+        const recordedByEmail = firstNonEmpty(
+            request.data?.recordedByEmail,
+            staff?.data?.email,
+            request.auth?.token?.email,
+            '',
+        );
+        const recordedByUid = firstNonEmpty(
+            request.data?.recordedByUid,
+            request.auth?.uid,
+            staff?.id,
+            '',
+        );
+
+        const operationId = inventoryExpiryReviewId(ingredientId, branchId, batchId, action);
+        const ingredientRef = db.collection('ingredients').doc(ingredientId);
+        const movementRef = db.collection('stock_movements').doc(operationId);
+        const wasteRef = db.collection('waste_entries').doc(operationId);
+
+        return await db.runTransaction(async (transaction) => {
+            const [existingMovement, existingWaste, ingredientSnap] = await Promise.all([
+                transaction.get(movementRef),
+                transaction.get(wasteRef),
+                transaction.get(ingredientRef),
+            ]);
+            if (existingMovement.exists || existingWaste.exists) {
+                return {
+                    operationId,
+                    ingredientId,
+                    branchId,
+                    batchId,
+                    action,
+                    alreadyHandled: true,
+                };
+            }
+            if (!ingredientSnap.exists) {
+                throw new HttpsError('not-found', 'This ingredient no longer exists.');
+            }
+            const ingredient = ingredientSnap.data() || {};
+            if (ingredient.isActive === false) {
+                throw new HttpsError('failed-precondition', 'This ingredient is inactive.');
+            }
+            if (ingredient.isPerishable !== true) {
+                throw new HttpsError('failed-precondition', 'This ingredient is no longer tracked as perishable.');
+            }
+
+            const rawExpiryMap = ingredient.branchExpiryBatches && typeof ingredient.branchExpiryBatches === 'object'
+                ? ingredient.branchExpiryBatches
+                : {};
+            const rawBatches = Array.isArray(rawExpiryMap[branchId]) ? rawExpiryMap[branchId] : [];
+            const batches = rawBatches
+                .filter((entry) => entry && typeof entry === 'object' && !Array.isArray(entry))
+                .map((raw, index) => ({
+                    ...raw,
+                    batchId: firstNonEmpty(raw.batchId, `batch_${index}`),
+                    quantity: safeStockNumber(raw.quantity),
+                }));
+            let batchIndex = batches.findIndex((batch) => firstNonEmpty(batch.batchId) === batchId);
+            const branchStocks = ingredient.branchStocks && typeof ingredient.branchStocks === 'object'
+                ? { ...ingredient.branchStocks }
+                : {};
+            const currentStock = safeStockNumber(branchStocks[branchId]);
+            const unit = firstNonEmpty(ingredient.unit);
+            const unitCost = safeStockNumber(ingredient.costPerUnit);
+            if (batchIndex < 0 && batchId === inventoryExpiryReviewId(ingredientId, branchId, 'missing', 'batch')) {
+                const explicitQty = batches.reduce((sum, entry) => sum + safeStockNumber(entry.quantity), 0);
+                const missingQty = posPaymentMoney(Math.max(0, currentStock - explicitQty));
+                if (missingQty > 0) {
+                    batches.push({
+                        batchId,
+                        quantity: missingQty,
+                        initialQuantity: missingQty,
+                        receivedAt: Timestamp.now(),
+                        unit,
+                        costPerUnit: unitCost,
+                        status: 'unknown_expiry',
+                        warning: 'Expiry date is unknown. This stock needs review.',
+                    });
+                    batchIndex = batches.length - 1;
+                }
+            }
+            if (batchIndex < 0) {
+                return {
+                    operationId,
+                    ingredientId,
+                    branchId,
+                    batchId,
+                    action,
+                    alreadyHandled: true,
+                };
+            }
+
+            const batch = { ...batches[batchIndex] };
+            const currentQty = safeStockNumber(batch.quantity);
+            const batchExpiryMs = timestampMillis(batch.expiryDate || batch.expiryAt);
+            const isMissingExpiry = !batchExpiryMs || firstNonEmpty(batch.status) === 'unknown_expiry';
+            if (currentQty <= 0) {
+                return {
+                    operationId,
+                    ingredientId,
+                    branchId,
+                    batchId,
+                    action,
+                    alreadyHandled: true,
+                };
+            }
+            if (!isMissingExpiry && action === 'assign_expiry') {
+                return {
+                    operationId,
+                    ingredientId,
+                    branchId,
+                    batchId,
+                    action,
+                    alreadyHandled: true,
+                };
+            }
+
+            const batchUnit = firstNonEmpty(batch.unit, unit);
+            const batchUnitCost = safeStockNumber(batch.costPerUnit) > 0
+                ? safeStockNumber(batch.costPerUnit)
+                : unitCost;
+            const quantity = requestedQty > 0 ? Math.min(currentQty, requestedQty) : currentQty;
+            const now = Timestamp.now();
+            const nextExpiryMap = { ...rawExpiryMap };
+
+            if (action === 'assign_expiry') {
+                const expiry = Timestamp.fromDate(new Date(expiryMs));
+                batches[batchIndex] = {
+                    ...batch,
+                    quantity: currentQty,
+                    initialQuantity: safeStockNumber(batch.initialQuantity) || currentQty,
+                    expiryDate: expiry,
+                    status: 'active',
+                    warning: null,
+                    reviewedAt: now,
+                    reviewedByUid: recordedByUid,
+                    reviewedByName: recordedByName,
+                };
+                nextExpiryMap[branchId] = inventoryNormalizeExpiryBatchesForBranch({
+                    rawBatches: batches,
+                    ingredientId,
+                    branchId,
+                    unit: batchUnit,
+                    unitCost: batchUnitCost,
+                    branchStock: currentStock,
+                    preserveMissingExpiry: false,
+                });
+                transaction.update(ingredientRef, {
+                    branchExpiryBatches: nextExpiryMap,
+                    updatedAt: FieldValue.serverTimestamp(),
+                });
+                transaction.set(movementRef, {
+                    branchIds: [branchId],
+                    ingredientId,
+                    ingredientName: firstNonEmpty(ingredient.name, 'Ingredient'),
+                    movementType: 'expiry_review',
+                    operationId,
+                    sourceType: 'expiry_review_assign',
+                    sourceScreen: 'inventory_stock_review',
+                    quantity: 0,
+                    unit: batchUnit,
+                    unitCost: batchUnitCost,
+                    balanceBefore: currentStock,
+                    balanceAfter: currentStock,
+                    referenceId: operationId,
+                    reason: 'Assigned expiry date to reviewed stock',
+                    expiryDate: expiry,
+                    batchAllocations: [inventoryFormatAllocation({ ...batch, unit: batchUnit, costPerUnit: batchUnitCost, expiryDate: expiry, status: 'active' }, currentQty)],
+                    recordedBy,
+                    recordedByName,
+                    recordedByEmail,
+                    recordedByUid,
+                    createdAt: FieldValue.serverTimestamp(),
+                });
+                return {
+                    operationId,
+                    ingredientId,
+                    branchId,
+                    batchId,
+                    action,
+                    quantity: currentQty,
+                    alreadyHandled: false,
+                };
+            }
+
+            const newStock = posPaymentMoney(Math.max(0, currentStock - quantity));
+            const remainingQty = posPaymentMoney(Math.max(0, currentQty - quantity));
+            if (remainingQty > 0) {
+                batches[batchIndex] = { ...batch, quantity: remainingQty };
+            } else {
+                batches[batchIndex] = { ...batch, quantity: 0 };
+            }
+            branchStocks[branchId] = newStock;
+            nextExpiryMap[branchId] = inventoryNormalizeExpiryBatchesForBranch({
+                rawBatches: batches.filter((entry) => safeStockNumber(entry.quantity) > 0),
+                ingredientId,
+                branchId,
+                unit: batchUnit,
+                unitCost: batchUnitCost,
+                branchStock: newStock,
+                preserveMissingExpiry: true,
+            });
+            const allocation = inventoryFormatAllocation({ ...batch, unit: batchUnit, costPerUnit: batchUnitCost }, quantity);
+            const estimatedLoss = posPaymentMoney(quantity * batchUnitCost);
+            transaction.update(ingredientRef, {
+                branchStocks,
+                branchExpiryBatches: nextExpiryMap,
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            transaction.set(movementRef, {
+                branchIds: [branchId],
+                ingredientId,
+                ingredientName: firstNonEmpty(ingredient.name, 'Ingredient'),
+                movementType: 'waste',
+                operationId,
+                sourceType: 'expiry_review_write_off',
+                sourceScreen: 'inventory_stock_review',
+                quantity: -quantity,
+                unit: batchUnit,
+                unitCost: batchUnitCost,
+                balanceBefore: currentStock,
+                balanceAfter: newStock,
+                referenceId: operationId,
+                reason: 'Missing expiry stock write-off',
+                batchAllocations: [allocation],
+                recordedBy,
+                recordedByName,
+                recordedByEmail,
+                recordedByUid,
+                createdAt: FieldValue.serverTimestamp(),
+            });
+            transaction.set(wasteRef, {
+                branchIds: [branchId],
+                itemType: 'ingredient',
+                itemId: ingredientId,
+                itemName: firstNonEmpty(ingredient.name, 'Ingredient'),
+                unit: batchUnit,
+                quantity,
+                actualDeducted: quantity,
+                batchAllocations: [allocation],
+                reason: 'missing_expiry',
+                reasonNote: 'Missing expiry stock write-off',
+                estimatedLoss,
+                wasteDate: FieldValue.serverTimestamp(),
+                recordedBy,
+                notes: `Missing expiry stock ${batchId} written off. This is a non-cash inventory write-off.`,
+                photoUrls: [],
+                createdAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+                inventoryDeducted: true,
+                operationId,
+                sourceType: 'expiry_review_write_off',
+                sourceScreen: 'inventory_stock_review',
+                recordedByName,
+                recordedByEmail,
+                recordedByUid,
+            });
+            return {
+                wasteEntryId: wasteRef.id,
+                operationId,
+                ingredientId,
+                branchId,
+                batchId,
+                action,
+                quantity,
+                estimatedLoss,
+                alreadyHandled: false,
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('inventoryResolveExpiryReviewStock failed', {
+            message: error?.message,
+            stack: error?.stack,
+            ingredientId: request.data?.ingredientId,
+            branchId: request.data?.branchId,
+            batchId: request.data?.batchId,
+            action: request.data?.action,
+            uid: request.auth?.uid,
+        });
+        throw new HttpsError('internal', 'Stock review could not be saved right now. Please try again.');
+    }
+});
+
+function supplierEmailNormalize(raw) {
+    return (raw || '').toString().trim();
+}
+
+function supplierEmailEscape(raw) {
+    return supplierEmailNormalize(raw)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function supplierEmailIsValid(email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(supplierEmailNormalize(email));
+}
+
+function supplierEmailActorName(staff, auth) {
+    return firstNonEmpty(
+        staff?.data?.displayName,
+        staff?.data?.name,
+        staff?.data?.email,
+        auth?.token?.email,
+        auth?.uid,
+        'Staff',
+    );
+}
+
+function supplierEmailCanDirectSend(staffData) {
+    if (!staffData || staffData.isActive === false) return false;
+    const role = normalizeStaffRole(staffData.role || staffData.staffType);
+    return [
+        'dev_admin',
+        'super_admin',
+        'superadmin',
+        'admin',
+        'branch_admin',
+        'branchadmin',
+        'branch_manager',
+        'branchmanager',
+        'manager',
+    ].includes(role);
+}
+
+function supplierEmailAssertBranchAccess(staff, branchIds) {
+    const role = normalizeStaffRole(staff?.data?.role || staff?.data?.staffType);
+    if (['dev_admin', 'super_admin', 'superadmin'].includes(role)) return;
+    const target = normalizeIdList(branchIds);
+    if (!target.length) return;
+    const assigned = normalizeIdList(staff?.data?.branchIds);
+    if (!target.some((branchId) => assigned.includes(branchId))) {
+        throw new HttpsError('permission-denied', 'This supplier is outside your branch access.');
+    }
+}
+
+async function supplierEmailLoadStaff(request) {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Only active staff can send supplier email.');
+    }
+    return staff;
+}
+
+function supplierEmailBuildHtml({ supplier, subject, body, senderName }) {
+    const supplierName = supplierEmailEscape(firstNonEmpty(supplier.companyName, supplier.name, 'Supplier'));
+    const contact = supplierEmailEscape(firstNonEmpty(supplier.contactPerson, supplierName));
+    const cleanBody = supplierEmailEscape(body).replace(/\n/g, '<br>');
+    return `<!doctype html>
+<html>
+  <body style="margin:0;background:#F5F3FF;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">
+    <div style="max-width:720px;margin:0 auto;padding:28px 16px;">
+      <div style="background:#4527A0;color:#fff;border-radius:18px 18px 0 0;padding:28px;">
+        <div style="font-size:13px;letter-spacing:1.4px;text-transform:uppercase;color:#D1C4E9;">Qore Suite Procurement</div>
+        <h1 style="margin:8px 0 0;font-size:26px;line-height:1.25;">${supplierEmailEscape(subject)}</h1>
+      </div>
+      <div style="background:#fff;border:1px solid #E5E7EB;border-top:0;border-radius:0 0 18px 18px;padding:28px;">
+        <p style="font-size:16px;margin:0 0 18px;">Dear ${contact},</p>
+        <div style="font-size:15px;line-height:1.62;margin:0 0 24px;">${cleanBody}</div>
+        <div style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:12px;padding:14px;margin-top:22px;">
+          <div style="font-weight:700;color:#4527A0;">Supplier</div>
+          <div style="margin-top:4px;">${supplierName}</div>
+        </div>
+        <p style="font-size:13px;color:#6B7280;margin-top:28px;">Sent by ${supplierEmailEscape(senderName)} through Qore Admin.</p>
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
+function supplierEmailBuildText({ supplier, body, senderName }) {
+    const contact = firstNonEmpty(supplier.contactPerson, supplier.companyName, 'Supplier');
+    return `Dear ${contact},\n\n${body}\n\nSupplier: ${firstNonEmpty(supplier.companyName, 'Supplier')}\nSent by ${senderName} through Qore Admin.`;
+}
+
+async function supplierEmailLoadRequestAndSupplier(requestId) {
+    const requestRef = db.collection('supplier_email_requests').doc(requestId);
+    const requestSnap = await requestRef.get();
+    if (!requestSnap.exists) throw new HttpsError('not-found', 'Email request not found.');
+    const data = requestSnap.data() || {};
+    return { requestRef, data };
+}
+
+exports.supplierSendOrRequestEmail = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await supplierEmailLoadStaff(request);
+        const supplierId = supplierEmailNormalize(request.data?.supplierId);
+        const to = supplierEmailNormalize(request.data?.to).toLowerCase();
+        const subject = supplierEmailNormalize(request.data?.subject);
+        const body = supplierEmailNormalize(request.data?.body);
+        if (!supplierId) throw new HttpsError('invalid-argument', 'Supplier is required.');
+        if (!supplierEmailIsValid(to)) throw new HttpsError('invalid-argument', 'Please enter a valid supplier email address.');
+        if (!subject || subject.length > 180) throw new HttpsError('invalid-argument', 'Subject must be between 1 and 180 characters.');
+        if (!body || body.length > 6000) throw new HttpsError('invalid-argument', 'Message must be between 1 and 6000 characters.');
+
+        const supplierSnap = await db.collection('suppliers').doc(supplierId).get();
+        if (!supplierSnap.exists) throw new HttpsError('not-found', 'Supplier not found.');
+        const supplier = supplierSnap.data() || {};
+        if (supplier.isActive === false) throw new HttpsError('failed-precondition', 'Supplier is inactive.');
+        const branchIds = normalizeIdList(supplier.branchIds);
+        supplierEmailAssertBranchAccess(staff, branchIds);
+
+        const requestRef = db.collection('supplier_email_requests').doc();
+        const mailRef = db.collection('mail').doc();
+        const senderName = supplierEmailActorName(staff, request.auth);
+        const html = supplierEmailBuildHtml({ supplier, subject, body, senderName });
+        const text = supplierEmailBuildText({ supplier, body, senderName });
+        const mailPayload = {
+            to,
+            message: { subject, html, text },
+        };
+        const direct = supplierEmailCanDirectSend(staff.data || {});
+        const baseRequest = {
+            type: 'supplier_custom',
+            supplierId,
+            supplierName: firstNonEmpty(supplier.companyName, supplier.name, 'Supplier'),
+            branchIds,
+            to,
+            subject,
+            bodyText: body,
+            htmlPreview: html,
+            textPreview: text,
+            mailPayload,
+            requestedById: request.auth.uid,
+            requestedByUid: request.auth.uid,
+            requestedByName: senderName,
+            requestedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        const batch = db.batch();
+        if (direct) {
+            batch.set(requestRef, {
+                ...baseRequest,
+                status: 'sent',
+                mailDocumentId: mailRef.id,
+                sentAt: FieldValue.serverTimestamp(),
+                reviewedById: request.auth.uid,
+                reviewedByName: senderName,
+                reviewedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+            });
+            batch.set(mailRef, mailPayload);
+            await batch.commit();
+            return { requestId: requestRef.id, status: 'sent', mailDocumentId: mailRef.id };
+        }
+
+        batch.set(requestRef, {
+            ...baseRequest,
+            status: 'pending_approval',
+        });
+        await batch.commit();
+        return { requestId: requestRef.id, status: 'pending_approval' };
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('supplierSendOrRequestEmail failed', {
+            message: error?.message,
+            stack: error?.stack,
+            supplierId: request.data?.supplierId,
+            uid: request.auth?.uid,
+        });
+        throw new HttpsError('internal', 'Supplier email could not be processed right now.');
+    }
+});
+
+exports.supplierApproveEmailRequest = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await supplierEmailLoadStaff(request);
+        if (!supplierEmailCanDirectSend(staff.data || {})) {
+            throw new HttpsError('permission-denied', 'Only an admin can approve supplier emails.');
+        }
+        const requestId = supplierEmailNormalize(request.data?.requestId);
+        if (!requestId) throw new HttpsError('invalid-argument', 'Email request is required.');
+        const actorName = supplierEmailActorName(staff, request.auth);
+        const mailRef = db.collection('mail').doc();
+        return await db.runTransaction(async (transaction) => {
+            const requestRef = db.collection('supplier_email_requests').doc(requestId);
+            const snap = await transaction.get(requestRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Email request not found.');
+            const data = snap.data() || {};
+            if (data.status === 'sent') {
+                return { requestId, status: 'sent', mailDocumentId: firstNonEmpty(data.mailDocumentId), alreadyHandled: true };
+            }
+            if (data.status !== 'pending_approval') {
+                throw new HttpsError('failed-precondition', 'Only pending email requests can be approved.');
+            }
+            supplierEmailAssertBranchAccess(staff, normalizeIdList(data.branchIds));
+            const payload = data.mailPayload;
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                throw new HttpsError('failed-precondition', 'Email request is missing the mail payload.');
+            }
+            transaction.set(mailRef, payload);
+            transaction.update(requestRef, {
+                status: 'sent',
+                mailDocumentId: mailRef.id,
+                reviewedById: request.auth.uid,
+                reviewedByName: actorName,
+                reviewedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+                sentAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { requestId, status: 'sent', mailDocumentId: mailRef.id, alreadyHandled: false };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('supplierApproveEmailRequest failed', {
+            message: error?.message,
+            stack: error?.stack,
+            requestId: request.data?.requestId,
+            uid: request.auth?.uid,
+        });
+        throw new HttpsError('internal', 'Supplier email approval could not be processed right now.');
+    }
+});
+
+exports.supplierRejectEmailRequest = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await supplierEmailLoadStaff(request);
+        if (!supplierEmailCanDirectSend(staff.data || {})) {
+            throw new HttpsError('permission-denied', 'Only an admin can reject supplier emails.');
+        }
+        const requestId = supplierEmailNormalize(request.data?.requestId);
+        const reason = supplierEmailNormalize(request.data?.reason);
+        if (!requestId) throw new HttpsError('invalid-argument', 'Email request is required.');
+        const actorName = supplierEmailActorName(staff, request.auth);
+        return await db.runTransaction(async (transaction) => {
+            const requestRef = db.collection('supplier_email_requests').doc(requestId);
+            const snap = await transaction.get(requestRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Email request not found.');
+            const data = snap.data() || {};
+            if (data.status === 'rejected') {
+                return { requestId, status: 'rejected', alreadyHandled: true };
+            }
+            if (data.status !== 'pending_approval') {
+                throw new HttpsError('failed-precondition', 'Only pending email requests can be rejected.');
+            }
+            supplierEmailAssertBranchAccess(staff, normalizeIdList(data.branchIds));
+            transaction.update(requestRef, {
+                status: 'rejected',
+                rejectionReason: reason,
+                reviewedById: request.auth.uid,
+                reviewedByName: actorName,
+                reviewedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+                rejectedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { requestId, status: 'rejected', alreadyHandled: false };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('supplierRejectEmailRequest failed', {
+            message: error?.message,
+            stack: error?.stack,
+            requestId: request.data?.requestId,
+            uid: request.auth?.uid,
+        });
+        throw new HttpsError('internal', 'Supplier email rejection could not be processed right now.');
     }
 });
 

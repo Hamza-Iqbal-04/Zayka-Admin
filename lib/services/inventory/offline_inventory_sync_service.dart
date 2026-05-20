@@ -159,6 +159,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
           delta: _double(payload['delta'], allowNegative: true),
           reason: _str(payload['reason']),
           recordedBy: _str(payload['recordedBy']),
+          recordedByName: _optionalStr(payload['recordedByName']),
+          recordedByEmail: _optionalStr(payload['recordedByEmail']),
+          recordedByUid: _optionalStr(payload['recordedByUid']),
           note: _optionalStr(payload['note']),
         );
         return;
@@ -167,6 +170,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
           stocktakeIdOverride: _optionalStr(payload['stocktakeId']),
           branchIds: _stringList(payload['branchIds']),
           recordedBy: _str(payload['recordedBy']),
+          recordedByName: _optionalStr(payload['recordedByName']),
+          recordedByEmail: _optionalStr(payload['recordedByEmail']),
+          recordedByUid: _optionalStr(payload['recordedByUid']),
           actualCounts: _doubleMap(payload['actualCounts']),
           reasons: _stringMap(payload['reasons']),
           notes: _stringMap(payload['notes']),
@@ -176,6 +182,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
         await InventoryService().approveStocktake(
           _str(payload['stocktakeId']),
           _str(payload['approvedBy']),
+          approvedByName: _optionalStr(payload['approvedByName']),
+          approvedByEmail: _optionalStr(payload['approvedByEmail']),
+          approvedByUid: _optionalStr(payload['approvedByUid']),
         );
         return;
       case 'inventory.reject_stocktake':
@@ -183,6 +192,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
           _str(payload['stocktakeId']),
           _str(payload['rejectedBy']),
           _str(payload['reason']),
+          rejectedByName: _optionalStr(payload['rejectedByName']),
+          rejectedByEmail: _optionalStr(payload['rejectedByEmail']),
+          rejectedByUid: _optionalStr(payload['rejectedByUid']),
         );
         return;
       case 'inventory.deduct_order':
@@ -202,12 +214,20 @@ class OfflineInventorySyncService extends ChangeNotifier {
       case 'ingredient.add':
         await IngredientService().addIngredient(
           IngredientModel.fromMap(_str(payload['id']), _map(payload['data'])),
+          recordedBy: _optionalStr(payload['recordedBy']),
+          recordedByName: _optionalStr(payload['recordedByName']),
+          recordedByEmail: _optionalStr(payload['recordedByEmail']),
+          recordedByUid: _optionalStr(payload['recordedByUid']),
         );
         return;
       case 'ingredient.update':
         await IngredientService().updateIngredient(
           IngredientModel.fromMap(_str(payload['id']), _map(payload['data'])),
           _stringList(payload['previousSupplierIds']),
+          recordedBy: _optionalStr(payload['recordedBy']),
+          recordedByName: _optionalStr(payload['recordedByName']),
+          recordedByEmail: _optionalStr(payload['recordedByEmail']),
+          recordedByUid: _optionalStr(payload['recordedByUid']),
         );
         return;
       case 'ingredient.delete':
@@ -223,6 +243,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
           delta: _double(payload['delta'], allowNegative: true),
           movementType: _str(payload['movementType']),
           recordedBy: _str(payload['recordedBy']),
+          recordedByName: _optionalStr(payload['recordedByName']),
+          recordedByEmail: _optionalStr(payload['recordedByEmail']),
+          recordedByUid: _optionalStr(payload['recordedByUid']),
           referenceId: _optionalStr(payload['referenceId']),
           reason: _optionalStr(payload['reason']),
           expiryDate: _dateOrNull(payload['expiryDate']),

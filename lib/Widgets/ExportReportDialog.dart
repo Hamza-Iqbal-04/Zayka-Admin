@@ -265,75 +265,26 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     'promotions_performance',
   };
 
-  static final List<_ExportReportOption> _reportOptions = [
-    _ExportReportOption(
-      key: 'sales_report',
-      label: 'Sales Report',
-      icon: Icons.bar_chart,
-      desc: 'Sales, orders, branches, items, aggregators, customers',
-      sectionKeys: _salesReportSections,
-      allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportSales)
-          .allowsOperational(features),
-      allowsRaw: (features) => FeatureAccessMatrix.forTab(AppTab.reportSales)
-          .allowsRawOperational(features),
-    ),
-    _ExportReportOption(
-      key: 'finance_report',
-      label: 'Finance Report',
-      icon: Icons.account_balance,
-      desc: 'Expenses, suppliers, margins, cash flow, balance sheet',
-      sectionKeys: _financeReportSections,
-      allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportFinance)
-          .allowsOperational(features),
-      allowsRaw: (features) => FeatureAccessMatrix.forTab(AppTab.reportFinance)
-          .allowsRawOperational(features),
-    ),
-    _ExportReportOption(
-      key: 'payroll_report',
-      label: 'Payroll & Salaries',
-      icon: Icons.payments,
-      desc: 'Payroll breakdown when Payroll and Attendance are enabled',
-      sectionKeys: _payrollReportSections,
-      allows: (features) =>
-          FeatureAccessMatrix.forTab(AppTab.reportFinance)
-              .allowsOperational(features) &&
-          FeatureAccessMatrix.requirementForReportSection('payroll_summary')
-              .allowsOperational(features),
-      allowsRaw: (features) =>
-          FeatureAccessMatrix.forTab(AppTab.reportFinance)
-              .allowsRawOperational(features) &&
-          FeatureAccessMatrix.requirementForReportSection('payroll_summary')
-              .allowsRawOperational(features),
-    ),
-    _ExportReportOption(
-      key: 'operations_report',
-      label: 'Operations Report',
-      icon: Icons.insights,
-      desc: 'Inventory, staff, and Central Kitchen operations',
-      sectionKeys: _operationsReportSections,
-      allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportOperations)
-          .allowsOperational(features),
-      allowsRaw: (features) =>
-          FeatureAccessMatrix.forTab(AppTab.reportOperations)
-              .allowsRawOperational(features),
-    ),
-    _ExportReportOption(
-      key: 'promotions_report',
-      label: 'Promotions Report',
-      icon: Icons.campaign,
-      desc: 'Promotion performance and usage',
-      sectionKeys: _promotionsReportSections,
-      allows: (features) => FeatureAccessMatrix.requirementForReportSection(
-              'promotions_performance')
-          .allowsOperational(features),
-      allowsRaw: (features) => FeatureAccessMatrix.requirementForReportSection(
-              'promotions_performance')
-          .allowsRawOperational(features),
-    ),
-  ];
+  static final _ExportReportOption _salesBundleOption = _ExportReportOption(
+    key: 'sales_report',
+    label: 'Sales Report',
+    icon: Icons.bar_chart,
+    desc: 'Sales, orders, branches, items, aggregators, customers',
+    sectionKeys: _salesReportSections,
+    allows: (features) => FeatureAccessMatrix.forTab(AppTab.reportSales)
+        .allowsOperational(features),
+    allowsRaw: (features) => FeatureAccessMatrix.forTab(AppTab.reportSales)
+        .allowsRawOperational(features),
+  );
 
-  static final Set<String> _reportOptionKeys =
-      _reportOptions.map((option) => option.key).toSet();
+  static final Map<String, Map<String, dynamic>> _sectionsByKey = {
+    for (final section in _allSections) section['key'] as String: section,
+  };
+
+  static final Set<String> _reportOptionKeys = {
+    'sales_report',
+    ..._sectionKeys,
+  };
 
   static Set<String> get allReportOptionKeys =>
       Set<String>.from(_reportOptionKeys);
@@ -430,10 +381,10 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       final key = raw.trim().toLowerCase();
       if (_reportOptionKeys.contains(key)) selected.add(key);
     }
-    for (final option in _reportOptions) {
-      if (option.sectionKeys.any(normalizedSections.contains)) {
-        selected.add(option.key);
-      }
+    selected.addAll(normalizedSections.where(_sectionKeys.contains));
+    if (selected.isEmpty &&
+        normalizedSections.any(_salesReportSections.contains)) {
+      selected.add('sales_report');
     }
     return selected;
   }
@@ -471,61 +422,100 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     }
   }
 
-  static Set<String> _allowedSectionsForOptionRaw(
-    _ExportReportOption option,
-    Map<String, dynamic> rawFeatures,
-  ) {
-    if (!option.allowsRaw(rawFeatures)) return {};
-    return option.sectionKeys
-        .where((key) => _sectionAllowedForOptionRaw(
-              option.key,
-              key,
-              rawFeatures,
-            ))
-        .toSet();
-  }
-
-  static bool _rawFeatureOn(
-    Map<String, dynamic> rawFeatures,
-    String module, [
-    String? subFeature,
-  ]) =>
-      FeatureKey(module, subFeature).allowsRaw(rawFeatures);
-
-  static bool _sectionAllowedForOptionRaw(
-    String optionKey,
+  static bool _sectionAllowedRaw(
     String sectionKey,
     Map<String, dynamic> rawFeatures,
   ) {
-    return switch (optionKey) {
-      'sales_report' => _rawFeatureOn(rawFeatures, 'reports', 'sales_report') &&
-          _salesReportSections.contains(sectionKey),
-      'finance_report' =>
-        _rawFeatureOn(rawFeatures, 'reports', 'finance_report') &&
-            _financeReportSections.contains(sectionKey),
-      'payroll_report' =>
-        _rawFeatureOn(rawFeatures, 'reports', 'finance_report') &&
-            FeatureAccessMatrix.requirementForReportSection('payroll_summary')
-                .allowsRawOperational(rawFeatures) &&
-            _payrollReportSections.contains(sectionKey),
-      'operations_report' =>
-        _rawFeatureOn(rawFeatures, 'reports', 'operations_report') &&
-            _operationsReportSections.contains(sectionKey),
-      'promotions_report' => FeatureAccessMatrix.requirementForReportSection(
-                  'promotions_performance')
-              .allowsRawOperational(rawFeatures) &&
-          _promotionsReportSections.contains(sectionKey),
-      _ => false,
-    };
+    if (sectionKey == 'payroll_summary' &&
+        !FeatureKey('reports', 'finance_report').allowsRaw(rawFeatures)) {
+      return false;
+    }
+    return FeatureAccessMatrix.requirementForReportSection(sectionKey)
+        .allowsRawOperational(rawFeatures);
+  }
+
+  static bool _sectionAllowed(
+    String sectionKey,
+    AppFeatureService features,
+  ) {
+    if (sectionKey == 'payroll_summary' &&
+        !features.isSubFeatureEnabled('reports', 'finance_report')) {
+      return false;
+    }
+    return FeatureAccessMatrix.requirementForReportSection(sectionKey)
+        .allowsOperational(features);
+  }
+
+  static bool _salesBundleOnlyRaw(Map<String, dynamic> rawFeatures) {
+    final allowed = _sectionKeys
+        .where((section) => _sectionAllowedRaw(section, rawFeatures))
+        .toSet();
+    return allowed.isNotEmpty &&
+        allowed.difference(_salesReportSections).isEmpty;
+  }
+
+  bool _salesBundleOnly(AppFeatureService features) {
+    final allowed = _sectionKeys
+        .where((section) => _sectionAllowed(section, features))
+        .toSet();
+    return allowed.isNotEmpty &&
+        allowed.difference(_salesReportSections).isEmpty;
+  }
+
+  static _ExportReportOption _sectionOption(String sectionKey) {
+    final meta = _sectionsByKey[sectionKey] ?? const <String, dynamic>{};
+    return _ExportReportOption(
+      key: sectionKey,
+      label: (meta['label'] ?? sectionKey).toString(),
+      icon: meta['icon'] is IconData ? meta['icon'] as IconData : Icons.article,
+      desc: (meta['desc'] ?? 'Tier-enabled report section').toString(),
+      sectionKeys: {sectionKey},
+      allows: (features) => _sectionAllowed(sectionKey, features),
+      allowsRaw: (features) => _sectionAllowedRaw(sectionKey, features),
+    );
+  }
+
+  static Set<String> _sectionsForOptionRaw(
+    String optionKey,
+    Map<String, dynamic> rawFeatures,
+  ) {
+    final key = optionKey.trim().toLowerCase();
+    if (key == 'sales_report') {
+      if (!_salesBundleOption.allowsRaw(rawFeatures)) return {};
+      return _salesReportSections
+          .where((section) => _sectionAllowedRaw(section, rawFeatures))
+          .toSet();
+    }
+    if (!_sectionKeys.contains(key) || !_sectionAllowedRaw(key, rawFeatures)) {
+      return {};
+    }
+    return {key};
+  }
+
+  Set<String> _sectionsForOption(
+    String optionKey,
+    AppFeatureService features,
+  ) {
+    final key = optionKey.trim().toLowerCase();
+    if (key == 'sales_report') {
+      if (!_salesBundleOption.allows(features)) return {};
+      return _salesReportSections
+          .where((section) => _sectionAllowed(section, features))
+          .toSet();
+    }
+    if (!_sectionKeys.contains(key) || !_sectionAllowed(key, features)) {
+      return {};
+    }
+    return {key};
   }
 
   static List<String> visibleReportOptionKeysRaw(
     Map<String, dynamic> rawFeatures,
   ) {
-    return _reportOptions
-        .where((option) =>
-            _allowedSectionsForOptionRaw(option, rawFeatures).isNotEmpty)
-        .map((option) => option.key)
+    if (_salesBundleOnlyRaw(rawFeatures)) return ['sales_report'];
+    return _allSections
+        .map((section) => section['key'] as String)
+        .where((key) => _sectionAllowedRaw(key, rawFeatures))
         .toList(growable: false);
   }
 
@@ -533,73 +523,24 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     Map<String, dynamic> rawFeatures,
     Iterable<String> optionKeys,
   ) {
+    final visible = visibleReportOptionKeysRaw(rawFeatures).toSet();
     final selected = optionKeys
         .map((key) => key.trim().toLowerCase())
-        .where(_reportOptionKeys.contains)
+        .where(visible.contains)
         .toSet();
     return {
-      for (final option in _reportOptions)
-        if (selected.contains(option.key))
-          ..._allowedSectionsForOptionRaw(option, rawFeatures),
-    };
-  }
-
-  Set<String> _allowedSectionsForOption(
-    _ExportReportOption option,
-    AppFeatureService features,
-  ) {
-    if (!option.allows(features)) return {};
-    return option.sectionKeys
-        .where((key) => _sectionAllowedForOption(
-              option.key,
-              key,
-              features,
-            ))
-        .toSet();
-  }
-
-  bool _featureOn(
-    AppFeatureService features,
-    String module, [
-    String? subFeature,
-  ]) {
-    if (subFeature == null || subFeature.trim().isEmpty) {
-      return features.isEnabled(module);
-    }
-    return features.isSubFeatureEnabled(module, subFeature);
-  }
-
-  bool _sectionAllowedForOption(
-    String optionKey,
-    String sectionKey,
-    AppFeatureService features,
-  ) {
-    return switch (optionKey) {
-      'sales_report' => _featureOn(features, 'reports', 'sales_report') &&
-          _salesReportSections.contains(sectionKey),
-      'finance_report' => _featureOn(features, 'reports', 'finance_report') &&
-          _financeReportSections.contains(sectionKey),
-      'payroll_report' => _featureOn(features, 'reports', 'finance_report') &&
-          FeatureAccessMatrix.requirementForReportSection('payroll_summary')
-              .allowsOperational(features) &&
-          _payrollReportSections.contains(sectionKey),
-      'operations_report' =>
-        _featureOn(features, 'reports', 'operations_report') &&
-            _operationsReportSections.contains(sectionKey),
-      'promotions_report' => FeatureAccessMatrix.requirementForReportSection(
-                  'promotions_performance')
-              .allowsOperational(features) &&
-          _promotionsReportSections.contains(sectionKey),
-      _ => false,
+      for (final key in selected) ..._sectionsForOptionRaw(key, rawFeatures),
     };
   }
 
   List<_ExportReportOption> _availableReportOptions(
     AppFeatureService features,
   ) {
-    return _reportOptions
-        .where(
-            (option) => _allowedSectionsForOption(option, features).isNotEmpty)
+    if (_salesBundleOnly(features)) return [_salesBundleOption];
+    return _allSections
+        .map((section) => section['key'] as String)
+        .where((key) => _sectionAllowed(key, features))
+        .map(_sectionOption)
         .toList(growable: false);
   }
 
@@ -607,14 +548,13 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     Iterable<String> optionKeys,
     AppFeatureService features,
   ) {
+    final visible = _availableReportOptions(features).map((o) => o.key).toSet();
     final selected = optionKeys
         .map((key) => key.trim().toLowerCase())
-        .where(_reportOptionKeys.contains)
+        .where(visible.contains)
         .toSet();
     return {
-      for (final option in _reportOptions)
-        if (selected.contains(option.key))
-          ..._allowedSectionsForOption(option, features),
+      for (final key in selected) ..._sectionsForOption(key, features),
     };
   }
 

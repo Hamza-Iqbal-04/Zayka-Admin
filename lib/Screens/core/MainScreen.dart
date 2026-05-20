@@ -82,11 +82,20 @@ class _HomeScreenState extends State<HomeScreen> {
   String _lastCkScopeKey = '';
   String _lastAutoAbsentScopeKey = '';
   String _lastHrConfigScopeKey = '';
+  bool _operationalListenerSyncScheduled = false;
   List<AppTab> _visibleTabs = const [];
 
   // CK alert popup subscription
   StreamSubscription<CKAlert>? _ckAlertSub;
+  StreamSubscription<bool>? _closingPopupSub;
   bool _isCKDialogOpen = false;
+
+  RestaurantStatusService? _restaurantStatusService;
+  CKAlertService? _ckAlertService;
+  AttendanceAutoAbsentService? _attendanceAutoAbsentService;
+  AttendanceConfigService? _attendanceConfigService;
+  PayrollConfigService? _payrollConfigService;
+  BadgeCountProvider? _badgeCountProvider;
 
   // ── Draggable AI Button position ──
   final double _fabX =
@@ -321,55 +330,84 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final statusService = context.read<RestaurantStatusService>();
-      statusService.closingPopupStream.listen((shouldShow) {
-        if (shouldShow && mounted) {
-          _showClosingWarningDialog(context);
-        }
-      });
-
-      // ✅ Subscribe to CK alert stream for popup dialogs
-      final ckAlertService = context.read<CKAlertService>();
-      _ckAlertSub?.cancel();
-      _ckAlertSub = ckAlertService.newAlertStream.listen(_showCKAlertPopup);
+      if (!mounted) return;
+      _cacheLifecycleServices();
+      _ensureShellPopupSubscriptions();
     });
   }
 
   @override
   void dispose() {
+    _closingPopupSub?.cancel();
     _ckAlertSub?.cancel();
-    try {
-      context.read<AttendanceAutoAbsentService>().stop();
-    } catch (_) {}
-    try {
-      unawaited(context.read<AttendanceConfigService>().stopListening());
-      unawaited(context.read<PayrollConfigService>().stopListening());
-    } catch (_) {}
+    _stopOperationalListeners(useContextFallback: false);
     super.dispose();
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
+  void _cacheLifecycleServices() {
+    final restaurantStatusService = context.read<RestaurantStatusService>();
+    if (!identical(_restaurantStatusService, restaurantStatusService)) {
+      _closingPopupSub?.cancel();
+      _closingPopupSub = null;
+      _restaurantStatusService = restaurantStatusService;
+    }
 
-    final userScope = context.watch<UserScopeService>();
-    final branchFilter = context.watch<BranchFilterService>();
-    final featureDependency = context.select<AppFeatureService, String>(
-      (service) => [
-        service.isReadyForUi ? 'ready' : 'pending',
-        service.accessSignature,
-      ].join('|'),
-    );
+    final ckAlertService = context.read<CKAlertService>();
+    if (!identical(_ckAlertService, ckAlertService)) {
+      _ckAlertSub?.cancel();
+      _ckAlertSub = null;
+      _ckAlertService = ckAlertService;
+    }
+
+    _attendanceAutoAbsentService =
+        context.read<AttendanceAutoAbsentService>();
+    _attendanceConfigService = context.read<AttendanceConfigService>();
+    _payrollConfigService = context.read<PayrollConfigService>();
+    _badgeCountProvider = context.read<BadgeCountProvider>();
+  }
+
+  void _ensureShellPopupSubscriptions() {
+    if (!mounted) return;
+
+    final statusService = _restaurantStatusService;
+    if (statusService != null && _closingPopupSub == null) {
+      _closingPopupSub =
+          statusService.closingPopupStream.listen((shouldShow) {
+        if (!mounted || !shouldShow) return;
+        _showClosingWarningDialog(context);
+      });
+    }
+
+    final ckAlertService = _ckAlertService;
+    if (ckAlertService != null && _ckAlertSub == null) {
+      _ckAlertSub = ckAlertService.newAlertStream.listen((alert) {
+        if (!mounted) return;
+        _showCKAlertPopup(alert);
+      });
+    }
+  }
+
+  void _scheduleOperationalListenerSync() {
+    if (_operationalListenerSyncScheduled) return;
+    _operationalListenerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _operationalListenerSyncScheduled = false;
+      if (!mounted) return;
+      _syncOperationalListeners();
+    });
+  }
+
+  void _syncOperationalListeners() {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
     final featureService = context.read<AppFeatureService>();
-    final badgeProvider = context.read<BadgeCountProvider>();
-    final _ = featureDependency;
 
     if (userScope.isLoaded) {
       featureService.startListening();
     }
 
-    if (!featureService.isReadyForUi) {
-      context.read<CKAlertService>().stopListening();
+    if (!userScope.isLoaded || !featureService.isReadyForUi) {
+      _stopOperationalListeners();
       return;
     }
 
@@ -382,15 +420,15 @@ class _HomeScreenState extends State<HomeScreen> {
       ...filteredBranchIds,
     ].join('|');
 
-    // Re-initialize badge stream only when user/branch scope changes. Feature
-    // toggles should not restart order/inventory listeners.
     if (_lastBadgeScopeKey != branchScopeKey) {
       _lastBadgeScopeKey = branchScopeKey;
-      badgeProvider.initializeStream(userScope, branchFilter);
+      (_badgeCountProvider ?? context.read<BadgeCountProvider>())
+          .initializeStream(
+            userScope,
+            branchFilter,
+          );
     }
 
-    // Initialize CK alert listening whenever branch IDs or global filter changes
-    final ckAlertService = context.read<CKAlertService>();
     final canUseCentralKitchen =
         FeatureAccessMatrix.forTab(AppTab.centralKitchen)
                 .allows(featureService, isDevAdmin: false) &&
@@ -398,6 +436,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final ckScopeKey = '$branchScopeKey|ck=${canUseCentralKitchen ? 1 : 0}';
     if (_lastCkScopeKey != ckScopeKey) {
       _lastCkScopeKey = ckScopeKey;
+      final ckAlertService = _ckAlertService ?? context.read<CKAlertService>();
       if (canUseCentralKitchen) {
         ckAlertService.startListening(
           filteredBranchIds,
@@ -410,9 +449,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    // Start auto-absent monitoring only when Attendance is enabled for the
-    // active tier. This prevents disabled tiers from creating attendance writes
-    // or related notifications in the background.
     final canUseAttendance = FeatureAccessMatrix.forTab(AppTab.attendance)
         .allows(featureService, isDevAdmin: false);
     final canUsePayroll = FeatureAccessMatrix.forTab(AppTab.payroll)
@@ -421,8 +457,10 @@ class _HomeScreenState extends State<HomeScreen> {
         '${canUseAttendance ? 1 : 0}|payrollConfig=${canUsePayroll ? 1 : 0}';
     if (_lastHrConfigScopeKey != hrConfigScopeKey) {
       _lastHrConfigScopeKey = hrConfigScopeKey;
-      final attendanceConfig = context.read<AttendanceConfigService>();
-      final payrollConfig = context.read<PayrollConfigService>();
+      final attendanceConfig =
+          _attendanceConfigService ?? context.read<AttendanceConfigService>();
+      final payrollConfig =
+          _payrollConfigService ?? context.read<PayrollConfigService>();
       if (canUseAttendance) {
         unawaited(attendanceConfig.startListening());
       } else {
@@ -434,25 +472,68 @@ class _HomeScreenState extends State<HomeScreen> {
         unawaited(payrollConfig.stopListening());
       }
     }
-    final autoAbsentService = context.read<AttendanceAutoAbsentService>();
+
     final autoAbsentScopeKey =
         '$branchScopeKey|autoAbsent=${canUseAttendance ? 1 : 0}';
-
     if (_lastAutoAbsentScopeKey != autoAbsentScopeKey) {
       _lastAutoAbsentScopeKey = autoAbsentScopeKey;
+      final autoAbsentService = _attendanceAutoAbsentService ??
+          context.read<AttendanceAutoAbsentService>();
       if (canUseAttendance && userScope.branchIds.isNotEmpty) {
-        final configService = context.read<AttendanceConfigService>();
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            autoAbsentService.startMonitoring(
-              branchIds: filteredBranchIds,
-              config: configService,
-            );
-          }
-        });
+        autoAbsentService.startMonitoring(
+          branchIds: filteredBranchIds,
+          config: _attendanceConfigService ??
+              context.read<AttendanceConfigService>(),
+        );
       } else {
         autoAbsentService.stop();
       }
+    }
+  }
+
+  void _stopOperationalListeners({bool useContextFallback = true}) {
+    _lastCkScopeKey = '';
+    _lastAutoAbsentScopeKey = '';
+    _lastHrConfigScopeKey = '';
+    final ckAlertService = _ckAlertService ??
+        (useContextFallback && mounted ? context.read<CKAlertService>() : null);
+    final autoAbsentService = _attendanceAutoAbsentService ??
+        (useContextFallback && mounted
+            ? context.read<AttendanceAutoAbsentService>()
+            : null);
+    final attendanceConfig = _attendanceConfigService ??
+        (useContextFallback && mounted
+            ? context.read<AttendanceConfigService>()
+            : null);
+    final payrollConfig = _payrollConfigService ??
+        (useContextFallback && mounted
+            ? context.read<PayrollConfigService>()
+            : null);
+
+    ckAlertService?.stopListening();
+    autoAbsentService?.stop();
+    if (attendanceConfig != null) {
+      unawaited(attendanceConfig.stopListening());
+    }
+    if (payrollConfig != null) {
+      unawaited(payrollConfig.stopListening());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+
+    _cacheLifecycleServices();
+    _ensureShellPopupSubscriptions();
+
+    final userScope = Provider.of<UserScopeService>(context);
+    Provider.of<BranchFilterService>(context);
+    final featureService = Provider.of<AppFeatureService>(context);
+
+    _scheduleOperationalListenerSync();
+    if (!featureService.isReadyForUi) {
+      return;
     }
     if (_allScreens.isEmpty ||
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null) !=
@@ -1899,22 +1980,18 @@ class _HomeScreenState extends State<HomeScreen> {
       {bool isMobile = true, Color? backgroundColor}) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final canAskQore = context.select<AppFeatureService, bool>(
-      (service) => const FeatureAccessRequirement(
-        label: 'Ask Qore',
-        anyOf: [FeatureKey('ai', 'ask_qore')],
-      ).allowsOperational(service),
-    );
-    final canUseAttendanceClock = context.select<AppFeatureService, bool>(
-      (service) => FeatureAccessMatrix.forTab(AppTab.attendance)
-          .allows(service, isDevAdmin: false),
-    );
+    final featureService = context.read<AppFeatureService>();
+    final canAskQore = const FeatureAccessRequirement(
+      label: 'Ask Qore',
+      anyOf: [FeatureKey('ai', 'ask_qore')],
+    ).allowsOperational(featureService);
+    final canUseAttendanceClock = FeatureAccessMatrix.forTab(AppTab.attendance)
+        .allows(featureService, isDevAdmin: false);
     final subtitle = _getScreenSubtitle(appBarTitle);
     final pageActions = _getScreenActions(appBarTitle, context);
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
     final colors = context.appColors;
     final primary = colors.primary;
-    final featureService = context.read<AppFeatureService>();
     final canRunQuickStockIn = FeatureAccessMatrix.requirementForScreenAction(
       ScreenAction.quickStockIn,
     ).allows(featureService, isDevAdmin: false);

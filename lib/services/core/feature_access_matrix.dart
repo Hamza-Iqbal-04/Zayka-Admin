@@ -285,6 +285,7 @@ class FeatureAccessMatrix {
       'stock_overview' ||
       'stock_list' ||
       'quick_stock_in' ||
+      'expired_stock_writeoff' ||
       'ingredient_import' ||
       'add_ingredient' ||
       'network_stock' ||
@@ -406,6 +407,16 @@ class FeatureAccessMatrix {
       return const FeatureAccessRequirement(
         label: 'Stock Management',
         anyOf: [FeatureKey('inventory', 'stock_management')],
+      );
+    }
+    if (normalized == 'expired_stock_writeoff' ||
+        normalized == 'expired_stock_write_off') {
+      return const FeatureAccessRequirement(
+        label: 'Expired Stock Write-Off',
+        anyOf: [
+          FeatureKey('inventory', 'stock_management'),
+          FeatureKey('inventory', 'waste_tracking'),
+        ],
       );
     }
     if (normalized == 'ingredient_import' || normalized == 'add_ingredient') {
@@ -541,7 +552,7 @@ class FeatureAccessMatrix {
       'payroll' => forTab(AppTab.payroll),
       'promotions' || 'promotion' => forTab(AppTab.promotions),
       'delivery' || 'riders' || 'rider' => forTab(AppTab.riders),
-      _ => always,
+      _ => unknownRoute,
     };
   }
 
@@ -807,12 +818,19 @@ class FeatureAccessMatrix {
     return forTab(AppTab.reportSales).allowsOperational(features) ||
         forTab(AppTab.reportFinance).allowsOperational(features) ||
         forTab(AppTab.reportOperations).allowsOperational(features) ||
-        forTab(AppTab.promotions).allowsOperational(features) ||
-        forTab(AppTab.inventory).allowsOperational(features) ||
-        forTab(AppTab.purchases).allowsOperational(features) ||
-        forTab(AppTab.suppliers).allowsOperational(features) ||
-        forTab(AppTab.staffManagement).allowsOperational(features) ||
-        forTab(AppTab.attendance).allowsOperational(features);
+        requirementForReportSection('promotions_performance')
+            .allowsOperational(features);
+  }
+
+  static bool canExportAnyReportRaw(
+    Map<String, dynamic> rawFeatures, {
+    bool isDevAdmin = false,
+  }) {
+    return forTab(AppTab.reportSales).allowsRawOperational(rawFeatures) ||
+        forTab(AppTab.reportFinance).allowsRawOperational(rawFeatures) ||
+        forTab(AppTab.reportOperations).allowsRawOperational(rawFeatures) ||
+        requirementForReportSection('promotions_performance')
+            .allowsRawOperational(rawFeatures);
   }
 
   static bool canExportSection(

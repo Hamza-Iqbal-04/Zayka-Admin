@@ -27,12 +27,12 @@ class WasteService {
       final normalized = message.toLowerCase();
       switch (error.code) {
         case 'unauthenticated':
-          return 'Please sign in again before saving waste.';
+          return 'Please sign in again before saving this stock write-off.';
         case 'permission-denied':
-          return 'Waste could not be saved because your current access does not allow this change.';
+          return 'Stock write-off could not be saved because your current access does not allow this change.';
         case 'unavailable':
         case 'deadline-exceeded':
-          return 'Waste could not be saved because the connection is unavailable. Reconnect and try again.';
+          return 'Stock write-off could not be saved because the connection is unavailable. Reconnect and try again.';
         case 'not-found':
           return 'This ingredient or expired batch no longer exists. Refresh the waste screen and try again.';
         case 'already-exists':
@@ -56,14 +56,14 @@ class WasteService {
 
     if (normalized.contains('permission-denied') ||
         normalized.contains('missing or insufficient permissions')) {
-      return 'Waste could not be saved because your current access does not allow this change. Refresh and try again.';
+      return 'Stock write-off could not be saved because your current access does not allow this change. Refresh and try again.';
     }
     if (normalized.contains('offline') ||
         normalized.contains('unavailable') ||
         normalized.contains('network') ||
         normalized.contains('deadline-exceeded') ||
         normalized.contains('timeout')) {
-      return 'Waste could not be saved because the connection is unavailable. Reconnect and try again.';
+      return 'Stock write-off could not be saved because the connection is unavailable. Reconnect and try again.';
     }
     if (normalized.contains('already handled') ||
         normalized.contains('already written off')) {
@@ -79,10 +79,10 @@ class WasteService {
     if (normalized.contains('dart exception thrown from converted future') ||
         normalized.contains('firebase internal') ||
         normalized.contains('internal')) {
-      return 'Waste could not be saved right now. Refresh the screen and try again.';
+      return 'Stock write-off could not be saved right now. Refresh the screen and try again.';
     }
     return message.isEmpty
-        ? 'Waste could not be saved right now. Please try again.'
+        ? 'Stock write-off could not be saved right now. Please try again.'
         : message;
   }
 
@@ -180,32 +180,47 @@ class WasteService {
         final unit = (ingredient['unit'] ?? '').toString();
         final defaultUnitCost = _safeDouble(ingredient['costPerUnit']);
         final rawBatches = ingredient['branchExpiryBatches'];
-        if (rawBatches is! Map) continue;
-        for (final branchEntry in rawBatches.entries) {
-          final branchId = branchEntry.key.toString();
-          if (!isSuperAdmin &&
-              scopedBranches.isNotEmpty &&
-              !scopedBranches.contains(branchId)) {
+        final expiryMap = rawBatches is Map ? rawBatches : const {};
+        final branchStocks = ingredient['branchStocks'] is Map
+            ? ingredient['branchStocks'] as Map
+            : const {};
+        final candidateBranchIds = <String>{
+          if (scopedBranches.isNotEmpty) ...scopedBranches,
+          if (scopedBranches.isEmpty)
+            ...branchStocks.keys.map((id) => id.toString()),
+          if (scopedBranches.isEmpty)
+            ...expiryMap.keys.map((id) => id.toString()),
+        }.where((id) => id.trim().isNotEmpty).toList();
+        for (final branchId in candidateBranchIds) {
+          if (scopedBranches.isNotEmpty && !scopedBranches.contains(branchId)) {
             continue;
           }
-          final batches = branchEntry.value is Iterable
-              ? List<dynamic>.from(branchEntry.value as Iterable)
+          final rawBranchBatches = expiryMap[branchId];
+          final batches = rawBranchBatches is Iterable
+              ? List<dynamic>.from(rawBranchBatches)
               : const <dynamic>[];
+          var explicitBatchQty = 0.0;
           for (var index = 0; index < batches.length; index++) {
             final raw = batches[index];
             if (raw is! Map) continue;
             final batch = Map<String, dynamic>.from(raw);
             final qty = _safeDouble(batch['quantity']);
             if (qty <= 0) continue;
+            explicitBatchQty += qty;
             final expiry = _safeDate(batch['expiryDate']);
-            if (expiry == null ||
-                !PerishableBatchUtils.isExpired(expiry, now: now)) {
+            final status = (batch['status'] ?? '').toString();
+            final isMissingExpiry = expiry == null ||
+                status == PerishableBatchUtils.statusUnknownExpiry;
+            final isExpired = expiry != null &&
+                PerishableBatchUtils.isExpired(expiry, now: now);
+            if (!isMissingExpiry && !isExpired) {
               continue;
             }
             final unitCost = _safeDouble(batch['costPerUnit']) > 0
                 ? _safeDouble(batch['costPerUnit'])
                 : defaultUnitCost;
             candidates.add({
+              'reviewType': isMissingExpiry ? 'missing_expiry' : 'expired',
               'ingredientId': ingredientId,
               'ingredientName': ingredientName,
               'branchId': branchId,
@@ -217,9 +232,29 @@ class WasteService {
               'expiryDate': expiry,
             });
           }
+          final stockQty = _safeDouble(branchStocks[branchId]);
+          final missingQty = stockQty - explicitBatchQty;
+          if (missingQty > 0.0001) {
+            final unitCost = defaultUnitCost;
+            candidates.add({
+              'reviewType': 'missing_expiry',
+              'ingredientId': ingredientId,
+              'ingredientName': ingredientName,
+              'branchId': branchId,
+              'batchId': _missingExpiryBatchId(ingredientId, branchId),
+              'quantity': missingQty,
+              'unit': unit,
+              'unitCost': unitCost,
+              'totalCost': missingQty * unitCost,
+              'expiryDate': null,
+            });
+          }
         }
       }
       candidates.sort((a, b) {
+        final ar = (a['reviewType'] ?? '').toString();
+        final br = (b['reviewType'] ?? '').toString();
+        if (ar != br) return ar == 'expired' ? -1 : 1;
         final ad = a['expiryDate'] as DateTime? ?? DateTime(0);
         final bd = b['expiryDate'] as DateTime? ?? DateTime(0);
         return ad.compareTo(bd);
@@ -406,6 +441,9 @@ class WasteService {
     required String branchId,
     required String batchId,
     required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
   }) async {
     final cleanIngredientId = ingredientId.trim();
     final cleanBranchId = branchId.trim();
@@ -423,9 +461,69 @@ class WasteService {
       'branchId': cleanBranchId,
       'batchId': cleanBatchId,
       'recordedBy': recordedBy.trim(),
+      if (recordedByName?.trim().isNotEmpty ?? false)
+        'recordedByName': recordedByName!.trim(),
+      if (recordedByEmail?.trim().isNotEmpty ?? false)
+        'recordedByEmail': recordedByEmail!.trim(),
+      if (recordedByUid?.trim().isNotEmpty ?? false)
+        'recordedByUid': recordedByUid!.trim(),
     });
     final data = result.data;
     return data is Map && data['alreadyHandled'] == true;
+  }
+
+  Future<bool> resolveExpiryReviewStock({
+    required String ingredientId,
+    required String branchId,
+    required String batchId,
+    required String action,
+    DateTime? expiryDate,
+    double? quantity,
+    required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
+  }) async {
+    final cleanIngredientId = ingredientId.trim();
+    final cleanBranchId = branchId.trim();
+    final cleanBatchId = batchId.trim();
+    final cleanAction = action.trim();
+    if (cleanIngredientId.isEmpty ||
+        cleanBranchId.isEmpty ||
+        cleanBatchId.isEmpty) {
+      throw ArgumentError('Stock review row is incomplete.');
+    }
+    if (cleanAction != 'assign_expiry' && cleanAction != 'write_off') {
+      throw ArgumentError('Choose how to resolve this reviewed stock.');
+    }
+    await ConnectionUtils.requireOnline(action: 'resolving stock review');
+
+    final callable =
+        _functions.httpsCallable('inventoryResolveExpiryReviewStock');
+    final result = await callable.call(<String, dynamic>{
+      'ingredientId': cleanIngredientId,
+      'branchId': cleanBranchId,
+      'batchId': cleanBatchId,
+      'action': cleanAction,
+      if (expiryDate != null) 'expiryDate': Timestamp.fromDate(expiryDate),
+      if (quantity != null && quantity > 0) 'quantity': quantity,
+      'recordedBy': recordedBy.trim(),
+      if (recordedByName?.trim().isNotEmpty ?? false)
+        'recordedByName': recordedByName!.trim(),
+      if (recordedByEmail?.trim().isNotEmpty ?? false)
+        'recordedByEmail': recordedByEmail!.trim(),
+      if (recordedByUid?.trim().isNotEmpty ?? false)
+        'recordedByUid': recordedByUid!.trim(),
+    });
+    final data = result.data;
+    return data is Map && data['alreadyHandled'] == true;
+  }
+
+  static String _missingExpiryBatchId(String ingredientId, String branchId) {
+    final raw = 'expiry_review_batch_${ingredientId}_${branchId}_missing';
+    return raw
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
   }
 
   Future<void> deleteWasteEntry(String wasteEntryId) async {

@@ -78,6 +78,9 @@ class TableForceClearResult {
 }
 
 class PosService extends ChangeNotifier {
+  static const String posOnlineRequiredMessage =
+      'POS needs internet to submit orders safely. Reconnect and try again.';
+
   // ── Industry-grade limits ──────────────────────────────────
   static const int maxCartItems = 50;
   static const int maxQuantityPerItem = 999;
@@ -369,6 +372,7 @@ class PosService extends ChangeNotifier {
   String _orderNotes = '';
   bool _isSubmitting = false; // Debounce guard
   final Set<String> _activeOperationIds = <String>{};
+  String? _pendingSubmitOperationId;
   String? _existingOrderId; // Legacy: used to track the first active order
   List<DocumentSnapshot> _ongoingOrders = []; // Generalize to DocumentSnapshot
   String? _activeBranchId; // Explicit branch for this POS session
@@ -399,6 +403,7 @@ class PosService extends ChangeNotifier {
     _orderDiscount = 0;
     _orderNotes = '';
     _isSubmitting = false;
+    _pendingSubmitOperationId = null;
     _tableOccupiedAt = null;
     notifyListeners();
   }
@@ -814,6 +819,9 @@ class PosService extends ChangeNotifier {
     final isDineInSubmit =
         _orderType == PosOrderType.dineIn && _selectedTableId != null;
     final isOnline = await ConnectionUtils.hasInternetConnection();
+    if (!isOnline) {
+      throw const OfflineOperationException(posOnlineRequiredMessage);
+    }
 
     // 🛠️ FIX: Allow appending for takeaway orders if they were manually loaded
     final canUseCachedTableContext =
@@ -821,12 +829,6 @@ class PosService extends ChangeNotifier {
             _activeBranchId == primaryBranchId;
 
     if (canUseCachedTableContext && _existingOrderId != null) {
-      if (!isOnline) {
-        return _appendToExistingOrderOffline(
-          userScope: userScope,
-          branchIds: singleBranchList,
-        );
-      }
       try {
         return await _appendToExistingOrder(
           userScope: userScope,
@@ -835,10 +837,7 @@ class PosService extends ChangeNotifier {
         );
       } catch (e, stackTrace) {
         if (ConnectionUtils.isOfflineError(e)) {
-          return _appendToExistingOrderOffline(
-            userScope: userScope,
-            branchIds: singleBranchList,
-          );
+          throw const OfflineOperationException(posOnlineRequiredMessage);
         }
         if (!_isRecoverableAppendTargetError(e)) rethrow;
 
@@ -866,107 +865,23 @@ class PosService extends ChangeNotifier {
       }
     }
 
-    if (!isOnline) {
-      return _submitOrderOffline(
-        userScope: userScope,
-        branchIds: singleBranchList,
-        initialStatus: initialStatus,
-      );
-    }
-
     _isSubmitting = true;
     notifyListeners();
 
     try {
-      final docRef = FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .doc();
-      final String orderId = docRef.id;
-
-      // ── INDUSTRY GRADE FIX: Wrap in Transaction for Table & Counter Safety ──
-      // 🛠️ FIX: Explicit <String> generic ensures Flutter Web compilation doesn't fail
-      final String finalOrderId = await FirebaseFirestore.instance
-          .runTransaction<String>((transaction) async {
-        try {
-          // 1. ALL READS (Must happen before any writes)
-          DocumentSnapshot<Map<String, dynamic>>? branchSnap;
-          final branchRef = FirebaseFirestore.instance
-              .collection(AppConstants.collectionBranch)
-              .doc(primaryBranchId);
-          if (_orderType == PosOrderType.dineIn && _selectedTableId != null) {
-            branchSnap = await transaction.get(branchRef);
-          }
-
-          // ── Per-branch order number counter read ──
-          final counterRef = FirebaseFirestore.instance
-              .collection(AppConstants.collectionOrderCounters)
-              .doc(primaryBranchId);
-          final counterSnap = await transaction.get(counterRef);
-
-          // 2. LOGIC / CALCULATIONS
-          Map<String, dynamic>? tableData;
-          if (branchSnap != null) {
-            // 🛠️ FIX: Safer casting for Web
-            final data = branchSnap.data();
-            final tables = (data?['Tables'] as Map?)?.cast<String, dynamic>() ??
-                (data?['tables'] as Map?)?.cast<String, dynamic>() ??
-                {};
-            final tableDataRaw = tables[_selectedTableId];
-            tableData = tableDataRaw is Map
-                ? tableDataRaw.cast<String, dynamic>()
-                : null;
-
-            final currentOrderId = tableData?['currentOrderId']?.toString();
-            if (tableData?['status'] == 'occupied' &&
-                currentOrderId != null &&
-                currentOrderId.isNotEmpty) {
-              final currentOrderSnap = await transaction.get(
-                FirebaseFirestore.instance
-                    .collection(AppConstants.collectionOrders)
-                    .doc(currentOrderId),
-              );
-              if (_isActiveOccupyingOrder(currentOrderSnap, _selectedTableId)) {
-                throw Exception(
-                    'Table already has an active order. Please wait a moment and try again.');
-              }
-            }
-          }
-
-          // Compute next order number for this branch (atomic increment)
-          final newOrderNumber =
-              ((counterSnap.data()?['counter'] as int?) ?? 0) + 1;
-
-          final orderData =
-              _buildOrderData(singleBranchList, userScope, initialStatus);
-          // Attach the atomically-assigned order number
-          orderData['orderNumber'] = newOrderNumber;
-
-          // 3. ALL WRITES (Strictly after all reads)
-
-          // Persist the incremented counter
-          transaction.set(
-              counterRef, {'counter': newOrderNumber}, SetOptions(merge: true));
-
-          if (_orderType == PosOrderType.dineIn && _selectedTableId != null) {
-            final existingOccupiedAt = tableData?['occupiedAt'];
-            transaction.update(branchRef, {
-              'Tables.$_selectedTableId.status': 'occupied',
-              'Tables.$_selectedTableId.currentOrderId': orderId,
-              if (existingOccupiedAt == null)
-                'Tables.$_selectedTableId.occupiedAt':
-                    FieldValue.serverTimestamp(),
-            });
-          }
-
-          transaction.set(docRef, orderData);
-
-          return orderId;
-        } catch (e, stackTrace) {
-          _logError('POS: Internal transaction error in submitOrder', e,
-              stackTrace: stackTrace);
-          rethrow;
-        }
-      }).timeout(_firestoreWriteTimeout);
+      final result = await _submitCartOnServer(
+        userScope: userScope,
+        branchIds: singleBranchList,
+        initialStatus: initialStatus,
+      );
+      final finalOrderId =
+          result['orderId']?.toString().trim().isNotEmpty == true
+              ? result['orderId'].toString().trim()
+              : '';
+      if (finalOrderId.isEmpty) {
+        throw Exception(
+            'Order could not be submitted. Refresh POS and try again.');
+      }
 
       // ── Ingredient deduction (with retry) ──
       // C2 FIX: Ensure deduction is retried on failure so inventory stays accurate.
@@ -992,11 +907,7 @@ class PosService extends ChangeNotifier {
       }
       _logError('POS: Failed to submit order', e, stackTrace: stackTrace);
       if (ConnectionUtils.isOfflineError(e) && e is! TimeoutException) {
-        return _submitOrderOffline(
-          userScope: userScope,
-          branchIds: singleBranchList,
-          initialStatus: initialStatus,
-        );
+        throw const OfflineOperationException(posOnlineRequiredMessage);
       }
       if (e is TimeoutException) {
         throw Exception(
@@ -1044,7 +955,44 @@ class PosService extends ChangeNotifier {
 
     if (normalized.contains('permission-denied') ||
         normalized.contains('missing or insufficient permissions')) {
+      if (normalized.contains('pos is not enabled')) {
+        return 'POS is not enabled for this tier.';
+      }
+      if (normalized.contains('floor management')) {
+        return 'Dine-in floor management is not enabled for this tier.';
+      }
+      if (normalized.contains('pos order permission')) {
+        return 'Your staff profile does not have permission to create POS orders. Ask an admin to enable POS access.';
+      }
+      if (normalized.contains('assigned branches') ||
+          normalized.contains('assigned branch')) {
+        return 'Select a branch assigned to your staff profile, then try again.';
+      }
       return permissionMessage;
+    }
+
+    if (normalized.contains('pos needs internet to submit orders safely') ||
+        normalized.contains('cannot submit pos orders while offline')) {
+      return posOnlineRequiredMessage;
+    }
+
+    if (normalized.contains('function') &&
+        (normalized.contains('not-found') ||
+            normalized.contains('not found') ||
+            normalized.contains('not deployed'))) {
+      return 'POS order service is still updating. Refresh POS in a minute and try again.';
+    }
+
+    if (normalized.contains('open the pos register') ||
+        normalized.contains('pos register') ||
+        normalized.contains('register is not open')) {
+      return 'Open the POS register for this branch, then submit the order again.';
+    }
+
+    if (normalized.contains('menu item') ||
+        normalized.contains('not available right now') ||
+        normalized.contains('no valid selling price')) {
+      return message.replaceFirst(RegExp(r'^Firebase [^:]+:\s*'), '');
     }
 
     if (normalized.contains('firebase internal') ||
@@ -1143,9 +1091,105 @@ class PosService extends ChangeNotifier {
           .timeout(_firestoreWriteTimeout);
       return _callableMap(result.data);
     } on FirebaseFunctionsException catch (e) {
+      _logError(
+        'POS callable $name failed keys=${payload.keys.join(',')} '
+        'order=${payload['orderId'] ?? ''} branch=${payload['branchId'] ?? ''}',
+        e,
+      );
       throw Exception(formatter(e));
     } catch (e) {
+      _logError(
+        'POS callable $name failed keys=${payload.keys.join(',')} '
+        'order=${payload['orderId'] ?? ''} branch=${payload['branchId'] ?? ''}',
+        e,
+      );
       throw Exception(formatter(e));
+    }
+  }
+
+  String _nextSubmitOperationId(String branchId) {
+    return _pendingSubmitOperationId ??=
+        'pos_${branchId}_${DateTime.now().microsecondsSinceEpoch}';
+  }
+
+  List<String> _cleanExistingOrderIds(Iterable<dynamic> values) {
+    return values
+        .map((value) => value?.toString().trim() ?? '')
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> _submitCartOnServer({
+    required UserScopeService userScope,
+    required List<String> branchIds,
+    required String initialStatus,
+    List<String> existingOrderIds = const [],
+  }) async {
+    if (branchIds.isEmpty) {
+      throw Exception('No branch selected');
+    }
+    if (_cartItems.isEmpty) {
+      throw Exception('Cart is empty');
+    }
+
+    final primaryBranchId = branchIds.first;
+    final operationId = _nextSubmitOperationId(primaryBranchId);
+    final payload = <String, dynamic>{
+      'branchId': primaryBranchId,
+      'branchIds': [primaryBranchId],
+      'orderType': _orderType.firestoreValue,
+      'items': _cartItems.map((item) => item.toOrderItemMap()).toList(),
+      'customerName': _customerName,
+      if (_customerPhone != null && _customerPhone!.trim().isNotEmpty)
+        'customerPhone': _customerPhone!.trim(),
+      if (_selectedTableId != null && _selectedTableId!.trim().isNotEmpty)
+        'tableId': _selectedTableId!.trim(),
+      if (_selectedTableName != null && _selectedTableName!.trim().isNotEmpty)
+        'tableName': _selectedTableName!.trim(),
+      if (_guestCount != null && _guestCount! > 0) 'guestCount': _guestCount,
+      if (_orderDiscount > 0) 'discountPercent': _orderDiscount,
+      if (_orderNotes.trim().isNotEmpty) 'notes': _orderNotes.trim(),
+      if (_registerSessionId != null && _registerSessionId!.trim().isNotEmpty)
+        'registerSessionId': _registerSessionId!.trim(),
+      'initialStatus': initialStatus,
+      'operationId': operationId,
+      if (existingOrderIds.isNotEmpty) 'existingOrderIds': existingOrderIds,
+      'clientActor': userScope.userIdentifier,
+    };
+
+    try {
+      final response = await _posFunctions
+          .httpsCallable('posSubmitOrder')
+          .call<Map<String, dynamic>>(payload)
+          .timeout(_firestoreWriteTimeout);
+      final result = _callableMap(response.data);
+      _pendingSubmitOperationId = null;
+      final orderId = result['orderId']?.toString().trim();
+      if (orderId != null && orderId.isNotEmpty) {
+        _existingOrderId = orderId;
+      }
+      return result;
+    } on TimeoutException {
+      // Keep operation id for a manual retry so the server can return the
+      // existing order instead of creating a duplicate after a slow commit.
+      rethrow;
+    } on FirebaseFunctionsException catch (e) {
+      _pendingSubmitOperationId = null;
+      _logError(
+        'POS callable posSubmitOrder failed branch=$primaryBranchId '
+        'operation=$operationId keys=${payload.keys.join(',')}',
+        e,
+      );
+      throw Exception(displayError(e));
+    } catch (e) {
+      _pendingSubmitOperationId = null;
+      _logError(
+        'POS callable posSubmitOrder failed branch=$primaryBranchId '
+        'operation=$operationId keys=${payload.keys.join(',')}',
+        e,
+      );
+      rethrow;
     }
   }
 
@@ -1153,12 +1197,14 @@ class PosService extends ChangeNotifier {
     required String orderId,
     required String action,
     String? reason,
+    bool isAutoAccepted = false,
   }) async {
     final result = await _callPosAction(
         'posKdsTransitionOrder',
         {
           'orderId': orderId,
           'action': action,
+          if (isAutoAccepted) 'isAutoAccepted': true,
           if (reason != null && reason.trim().isNotEmpty)
             'reason': reason.trim(),
         },
@@ -1450,6 +1496,75 @@ class PosService extends ChangeNotifier {
     return isActiveTableOccupyingOrderData(data, tableId: tableId);
   }
 
+  Future<Map<String, dynamic>> _preparePaymentOrderOnServer({
+    required UserScopeService userScope,
+    required List<String> branchIds,
+    required List<DocumentSnapshot> existingOrders,
+  }) async {
+    final existingOrderIds = _cleanExistingOrderIds(
+      existingOrders.map((doc) => doc.id),
+    );
+    final unpaidExistingOrderIds = <String>{};
+    final keepOpenOrderIds = <String>{};
+
+    for (final doc in existingOrders) {
+      final raw = doc.data();
+      final data =
+          raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+      if (data.isEmpty) continue;
+      if (!PosOrderLifecycle.isPaymentCaptured(data)) {
+        unpaidExistingOrderIds.add(doc.id);
+      }
+      if (PosOrderLifecycle.isActiveDineInTableOccupant(
+        data,
+        tableId: data['tableId']?.toString(),
+        tableName:
+            data['tableName']?.toString() ?? data['tableNumber']?.toString(),
+      )) {
+        keepOpenOrderIds.add(doc.id);
+      }
+    }
+
+    if (_cartItems.isEmpty) {
+      return {
+        'orderId': unpaidExistingOrderIds.isNotEmpty
+            ? unpaidExistingOrderIds.first
+            : (existingOrderIds.isNotEmpty ? existingOrderIds.first : null),
+        'orderIds': unpaidExistingOrderIds.toList(growable: false),
+        'keepOpenOrderIds': keepOpenOrderIds.toList(growable: false),
+        'tableIds': const <String>[],
+      };
+    }
+
+    final result = await _submitCartOnServer(
+      userScope: userScope,
+      branchIds: branchIds,
+      initialStatus: AppConstants.statusPending,
+      existingOrderIds: existingOrderIds,
+    );
+    final submittedOrderId = result['orderId']?.toString().trim();
+    if (submittedOrderId != null && submittedOrderId.isNotEmpty) {
+      unpaidExistingOrderIds.add(submittedOrderId);
+    }
+    final serverKeepOpen = result['keepOpenOrderIds'];
+    if (serverKeepOpen is Iterable) {
+      for (final value in serverKeepOpen) {
+        final id = value?.toString().trim() ?? '';
+        if (id.isNotEmpty) keepOpenOrderIds.add(id);
+      }
+    }
+
+    return {
+      'orderId': submittedOrderId ??
+          (unpaidExistingOrderIds.isNotEmpty
+              ? unpaidExistingOrderIds.first
+              : null),
+      'orderIds': unpaidExistingOrderIds.toList(growable: false),
+      'keepOpenOrderIds': keepOpenOrderIds.toList(growable: false),
+      'tableIds': const <String>[],
+    };
+  }
+
   /// Submits the order and immediately marks it as paid.
   Future<String> submitOrderWithPayment({
     required UserScopeService userScope,
@@ -1489,314 +1604,11 @@ class PosService extends ChangeNotifier {
     Map<String, dynamic>? committedPaymentPrep;
     bool paymentFinalized = false;
     try {
-      final Map<String, dynamic> paymentPrep;
-
-      // ── INDUSTRY GRADE FIX: Wrap EVERYTHING in an atomic Transaction ──
-      // 🛠️ FIX: Explicit <String?> generic ensures Flutter Web compilation doesn't fail
-      paymentPrep = await FirebaseFirestore.instance
-          .runTransaction<Map<String, dynamic>>((transaction) async {
-        try {
-          // 1. ALL READS (Must happen before any writes)
-          final List<Map<String, dynamic>> itemsToDeduct = [];
-          final List<DocumentSnapshot<Map<String, dynamic>>> orderSnaps = [];
-          for (final doc in existingOrders) {
-            final orderSnap = await transaction
-                .get(doc.reference as DocumentReference<Map<String, dynamic>>);
-            if (orderSnap.exists) {
-              orderSnaps.add(orderSnap);
-              final data = orderSnap.data()!;
-              if (data['inventoryDeducted'] != true) {
-                final rawItems = data['items'] ?? data['orderItems'] ?? [];
-                final items =
-                    List<dynamic>.from(rawItems is Iterable ? rawItems : []);
-                // 🛠️ FIX: Safer map conversion for Web
-                itemsToDeduct.addAll(items
-                    .map((e) => Map<String, dynamic>.from(e as Map))
-                    .toList());
-              }
-            }
-          }
-
-          // ── MERGE LOGIC: Identify if we can add cart items to an existing unpaid order ──
-          DocumentSnapshot<Map<String, dynamic>>? mergeTargetSnap;
-          if (_cartItems.isNotEmpty) {
-            for (final snap in orderSnaps) {
-              if (!PosOrderLifecycle.isPaymentCaptured(snap.data()!)) {
-                mergeTargetSnap = snap;
-                break;
-              }
-            }
-          }
-
-          if (_cartItems.isNotEmpty) {
-            itemsToDeduct.addAll(
-                _cartItems.map((item) => item.toOrderItemMap()).toList());
-          }
-
-          DocumentReference? newOrderDocRef;
-          String? newOrderId;
-          if (_cartItems.isNotEmpty && mergeTargetSnap == null) {
-            newOrderDocRef = FirebaseFirestore.instance
-                .collection(AppConstants.collectionOrders)
-                .doc();
-            newOrderId = newOrderDocRef.id;
-          } else if (mergeTargetSnap != null) {
-            newOrderId = mergeTargetSnap.id;
-          }
-
-          // ── Per-branch order number counter read (only needed for new orders) ──
-          DocumentSnapshot<Map<String, dynamic>>? counterSnap;
-          DocumentReference<Map<String, dynamic>>? counterRef;
-          if (newOrderDocRef != null) {
-            counterRef = FirebaseFirestore.instance
-                .collection(AppConstants.collectionOrderCounters)
-                .doc(primaryBranchId);
-            counterSnap = await transaction.get(counterRef);
-          }
-
-          final hasDineInPaymentContext = _orderType == PosOrderType.dineIn ||
-              orderSnaps.any((snap) =>
-                  PosOrderLifecycle.orderTypeFromData(snap.data()!) ==
-                  AppConstants.orderTypeDineIn);
-          DocumentReference<Map<String, dynamic>>? tableBranchRef;
-          DocumentSnapshot<Map<String, dynamic>>? tableBranchSnap;
-          String tableRootKey = 'Tables';
-          Map<String, dynamic> branchTables = <String, dynamic>{};
-          if (hasDineInPaymentContext) {
-            tableBranchRef = FirebaseFirestore.instance
-                .collection(AppConstants.collectionBranch)
-                .doc(primaryBranchId);
-            tableBranchSnap = await transaction.get(tableBranchRef);
-            final branchData = tableBranchSnap.data() ?? <String, dynamic>{};
-            tableRootKey = branchData.containsKey('Tables')
-                ? 'Tables'
-                : branchData.containsKey('tables')
-                    ? 'tables'
-                    : 'Tables';
-            final rawTables = branchData[tableRootKey];
-            if (rawTables is Map) {
-              branchTables = Map<String, dynamic>.from(rawTables);
-            }
-          }
-
-          void markTableOccupiedForOpenOrder({
-            required String tableId,
-            required String orderId,
-          }) {
-            if (tableBranchRef == null ||
-                tableBranchSnap?.exists != true ||
-                tableId.trim().isEmpty ||
-                orderId.trim().isEmpty) {
-              return;
-            }
-            final tableDataRaw = branchTables[tableId];
-            final tableData = tableDataRaw is Map
-                ? Map<String, dynamic>.from(tableDataRaw)
-                : <String, dynamic>{};
-            final updates = <String, dynamic>{
-              '$tableRootKey.$tableId.status': 'occupied',
-              '$tableRootKey.$tableId.currentOrderId': orderId,
-            };
-            if (tableData['occupiedAt'] == null) {
-              updates['$tableRootKey.$tableId.occupiedAt'] =
-                  FieldValue.serverTimestamp();
-            }
-            transaction.update(tableBranchRef, updates);
-          }
-
-          final paymentDues = <double>[];
-          final unpaidOrderIds = <String>[];
-          final keepOpenOrderIds = <String>[];
-          final tablesToCleanup = <String>{};
-
-          for (final snap in orderSnaps) {
-            final data = snap.data()!;
-            if (PosOrderLifecycle.isPaymentCaptured(data)) continue;
-
-            double due = PosOrderLifecycle.outstandingAmount(data);
-            if (snap.id == mergeTargetSnap?.id) {
-              due += total; // Merge cart items total into this order's due
-            }
-
-            if (due <= _currencyEpsilon) continue;
-            unpaidOrderIds.add(snap.id);
-            paymentDues.add(_roundMoney(due));
-          }
-
-          if (newOrderDocRef != null && newOrderId != null) {
-            paymentDues.add(_roundMoney(total));
-          }
-
-          if (paymentDues.isEmpty) {
-            throw Exception('Nothing left to pay for this bill');
-          }
-
-          final totalDue = _roundMoney(
-            paymentDues.fold(0.0, (dueTotal, amount) => dueTotal + amount),
-          );
-          // C5 FIX: Dynamic tolerance for split payment rounding. Each order's
-          // share is independently rounded, so accumulated error can exceed a
-          // fixed 0.01 cent for multi-order splits.
-          final tolerance = _currencyEpsilon *
-              (paymentDues.length > 1 ? paymentDues.length : 1);
-          if ((payment.appliedAmount - totalDue).abs() > tolerance) {
-            throw Exception('Collected amount does not match the bill total');
-          }
-
-          final orderIdsToFinalize = <String>[
-            ...unpaidOrderIds,
-            if (newOrderId != null) newOrderId,
-          ];
-
-          // 2. ALL WRITES
-          if (newOrderDocRef != null && newOrderId != null) {
-            // Compute and persist the per-branch order number atomically
-            final newOrderNumber =
-                ((counterSnap?.data()?['counter'] as int?) ?? 0) + 1;
-            if (counterRef != null) {
-              transaction.set(
-                counterRef,
-                {'counter': newOrderNumber},
-                SetOptions(merge: true),
-              );
-            }
-
-            final newOrderData = _buildOrderData(
-                singleBranchList, userScope, AppConstants.statusPending);
-            newOrderData['orderNumber'] = newOrderNumber;
-            newOrderData['orderStatus'] = AppConstants.statusPending;
-            newOrderData['paymentStatus'] = PosOrderLifecycle.paymentUnpaid;
-            keepOpenOrderIds.add(newOrderId);
-
-            transaction.set(newOrderDocRef, newOrderData);
-            if (_orderType == PosOrderType.dineIn &&
-                _selectedTableId != null &&
-                _selectedTableId!.trim().isNotEmpty) {
-              markTableOccupiedForOpenOrder(
-                tableId: _selectedTableId!,
-                orderId: newOrderId,
-              );
-            }
-          }
-
-          for (final snap in orderSnaps) {
-            final docData = snap.data()!;
-            final isAlreadyPaid = PosOrderLifecycle.isPaymentCaptured(docData);
-
-            if (!isAlreadyPaid) {
-              final currentStage = PosOrderLifecycle.stageFromData(docData);
-              final orderType = PosOrderLifecycle.orderTypeFromData(docData);
-              final updateData = <String, dynamic>{};
-
-              // ── MERGE WRITE LOGIC ──
-              if (snap.id == mergeTargetSnap?.id) {
-                // Support both 'items' and 'orderItems' field names
-                final existingItemsRaw =
-                    docData['items'] ?? docData['orderItems'] ?? [];
-                final existingItems = List<dynamic>.from(
-                        existingItemsRaw is Iterable ? existingItemsRaw : [])
-                    .map((e) => Map<String, dynamic>.from(e as Map))
-                    .toList();
-
-                final int previousAddOnRound =
-                    (docData['addOnRound'] as num?)?.toInt() ?? 0;
-                final int newAddOnRound = previousAddOnRound + 1;
-                final int previousItemCount = existingItems.length;
-
-                // If adding new items, the order status should revert to 'preparing'
-                // for the kitchen, while the payment status becomes 'paid'.
-                final bool isAlreadyPrepared =
-                    currentStage == AppConstants.statusPrepared ||
-                        currentStage == AppConstants.statusServed;
-
-                if (isAlreadyPrepared) {
-                  // Mark old items as completed so they stay struck through
-                  updateData['completedItems'] =
-                      List.generate(previousItemCount, (i) => i);
-                  updateData['status'] = AppConstants.statusPreparing;
-                }
-
-                // CRITICAL: Always reset these if new items are added to ensure KDS visibility
-                updateData['orderStatus'] = AppConstants.statusPreparing;
-                updateData['status'] =
-                    updateData['status'] ?? AppConstants.statusPreparing;
-                updateData['isKdsDismissed'] = false;
-
-                for (final cartItem in _cartItems) {
-                  final addOnItem = cartItem.copyWith()..isAddOn = true;
-                  final map = addOnItem.toOrderItemMap();
-                  map['addOnRound'] = newAddOnRound;
-                  existingItems.add(map);
-                }
-
-                double newSubtotal = 0;
-                int newItemCount = 0;
-                for (final item in existingItems) {
-                  final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-                  final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-                  newSubtotal += price * qty;
-                  newItemCount += qty;
-                }
-                newSubtotal = _roundMoney(newSubtotal);
-
-                final discountPct =
-                    (docData['discountPercent'] as num?)?.toDouble() ?? 0.0;
-                final discountAmt =
-                    _roundMoney(newSubtotal * (discountPct / 100));
-                final newTotal = _roundMoney(newSubtotal - discountAmt);
-
-                updateData.addAll({
-                  'items': existingItems,
-                  'subtotal': newSubtotal,
-                  'totalAmount': newTotal,
-                  'discount': discountAmt,
-                  'itemCount': newItemCount,
-                  'addOnRound': newAddOnRound,
-                  'previousItemCount': previousItemCount,
-                  'hasActiveAddOns': true,
-                });
-                keepOpenOrderIds.add(snap.id);
-              }
-
-              if (orderType == AppConstants.orderTypeDineIn) {
-                final tableId = docData['tableId']?.toString();
-                if (tableId != null && tableId.isNotEmpty) {
-                  final shouldRemainOpenAfterPayment =
-                      currentStage != AppConstants.statusServed &&
-                          currentStage != PosOrderLifecycle.stageCompleted &&
-                          currentStage != PosOrderLifecycle.stageCancelled;
-                  if (shouldRemainOpenAfterPayment) {
-                    keepOpenOrderIds.add(snap.id);
-                    markTableOccupiedForOpenOrder(
-                      tableId: tableId,
-                      orderId: snap.id,
-                    );
-                  } else {
-                    tablesToCleanup.add(tableId);
-                  }
-                }
-              }
-
-              if (updateData.isNotEmpty) {
-                transaction.update(snap.reference, updateData);
-              }
-            }
-          }
-
-          return {
-            'orderId': newOrderId ??
-                (existingOrders.isNotEmpty ? existingOrders.first.id : null),
-            'orderIds': orderIdsToFinalize,
-            'keepOpenOrderIds': keepOpenOrderIds,
-            'tableIds': tablesToCleanup.toList(),
-          };
-        } catch (e, stackTrace) {
-          _logError(
-              'POS: Internal transaction error in submitOrderWithPayment', e,
-              stackTrace: stackTrace);
-          rethrow;
-        }
-      }).timeout(_firestoreWriteTimeout);
+      final paymentPrep = await _preparePaymentOrderOnServer(
+        userScope: userScope,
+        branchIds: singleBranchList,
+        existingOrders: existingOrders,
+      );
       committedPaymentPrep = paymentPrep;
 
       final orderIdToReturn = paymentPrep['orderId']?.toString();
@@ -1980,52 +1792,7 @@ class PosService extends ChangeNotifier {
     required List<String> branchIds,
     required String initialStatus,
   }) async {
-    _isSubmitting = true;
-    notifyListeners();
-
-    try {
-      final docRef = FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .doc();
-      final offlineNumber = 'OFF-${docRef.id.substring(0, 6).toUpperCase()}';
-      final orderData = _buildOrderData(
-        branchIds,
-        userScope,
-        initialStatus,
-        offlineCreated: true,
-        offlineLocalOrderNumber: offlineNumber,
-      );
-
-      await docRef.set(orderData);
-
-      if (_orderType == PosOrderType.dineIn &&
-          _selectedTableId != null &&
-          branchIds.isNotEmpty) {
-        try {
-          await FirebaseFirestore.instance
-              .collection(AppConstants.collectionBranch)
-              .doc(branchIds.first)
-              .update({
-            'Tables.$_selectedTableId.status': 'occupied',
-            'Tables.$_selectedTableId.currentOrderId': docRef.id,
-            'Tables.$_selectedTableId.occupiedAt':
-                Timestamp.fromDate(TimeUtils.nowQatar()),
-          });
-        } catch (e) {
-          debugPrint('⚠️ POS offline: table cache update skipped: $e');
-        }
-      }
-
-      clearCart();
-      return docRef.id;
-    } catch (e, stackTrace) {
-      _logError('POS: Failed to queue offline order', e,
-          stackTrace: stackTrace);
-      rethrow;
-    } finally {
-      _isSubmitting = false;
-      notifyListeners();
-    }
+    throw const OfflineOperationException(posOnlineRequiredMessage);
   }
 
   /// C2 FIX: Retries inventory deduction up to 2 times on failure.
@@ -2159,42 +1926,13 @@ class PosService extends ChangeNotifier {
   // ── Order Management (Instance Methods for Provider Compatibility) ──
 
   Future<void> recallOrder(String orderId, String reason) async {
-    if (!await ConnectionUtils.hasInternetConnection()) {
-      await _updateOrderStatusOffline(
-        orderId,
-        AppConstants.statusPreparing,
-        reason: reason,
-        recalled: true,
-      );
-      return;
-    }
     await ConnectionUtils.requireOnline(action: 'recall POS orders');
     try {
-      final orderRef = FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId);
-      final snap = await orderRef.get();
-      if (!snap.exists) throw Exception("Order not found");
-
-      final data = snap.data() as Map<String, dynamic>;
-      final os = PosOrderLifecycle.stageFromData(data);
-
-      if (os == PosOrderLifecycle.stageCompleted ||
-          os == PosOrderLifecycle.stageCancelled) {
-        throw Exception("Cannot recall order in $os status");
-      }
-
-      await orderRef.update({
-        'status': AppConstants.statusPreparing,
-        'orderStatus': 'preparing',
-        'recallReason': reason,
-        'recalledAt': FieldValue.serverTimestamp(),
-        'timestamp': FieldValue.serverTimestamp(),
-        'timestamps.recalled': FieldValue.serverTimestamp(),
-        'timestamps.preparing': FieldValue.serverTimestamp(),
-        'completedItems': [], // [MOD] Clear strikethroughs on recall
-        ..._onlineSyncRecoveryFields(by: 'kds_recall'),
-      });
+      await transitionKdsOrder(
+        orderId: orderId,
+        action: AppConstants.statusPreparing,
+        reason: reason,
+      );
       notifyListeners();
     } catch (e) {
       _logError('POS: Failed to recall order', e);
@@ -2208,60 +1946,13 @@ class PosService extends ChangeNotifier {
     bool isAutoAccepted = false,
     String? acceptedBy,
   }) async {
-    final recordedBy = acceptedBy ?? _getRecorder(userScope);
-    if (!await ConnectionUtils.hasInternetConnection()) {
-      await _updateOrderStatusOffline(
-        orderId,
-        AppConstants.statusPreparing,
-        by: recordedBy,
-        kitchenDecisionStatus: isAutoAccepted
-            ? PosOrderLifecycle.kitchenDecisionAutoAccepted
-            : PosOrderLifecycle.kitchenDecisionAccepted,
-      );
-      return;
-    }
     await ConnectionUtils.requireOnline(action: 'accept kitchen orders');
-    final decisionStatus = isAutoAccepted
-        ? PosOrderLifecycle.kitchenDecisionAutoAccepted
-        : PosOrderLifecycle.kitchenDecisionAccepted;
-
     try {
-      await FirebaseFirestore.instance
-          .runTransaction<void>((transaction) async {
-        final orderRef = FirebaseFirestore.instance
-            .collection(AppConstants.collectionOrders)
-            .doc(orderId);
-        final orderSnap = await transaction.get(orderRef);
-
-        if (!orderSnap.exists) throw Exception("Order not found");
-        final orderData = orderSnap.data()!;
-
-        if (!PosOrderLifecycle.requiresChefDecision(orderData)) {
-          final currentStage = PosOrderLifecycle.stageFromData(orderData);
-          if (currentStage == AppConstants.statusPreparing) return;
-          throw Exception('Order is no longer awaiting kitchen confirmation.');
-        }
-
-        transaction.update(orderRef, {
-          'status': AppConstants.statusPreparing,
-          'orderStatus': AppConstants.statusPreparing,
-          'preparingAt': FieldValue.serverTimestamp(),
-          'acceptedAt': FieldValue.serverTimestamp(),
-          'acceptedBy': recordedBy,
-          'isAutoAccepted': isAutoAccepted,
-          'kitchenDecisionStatus': decisionStatus,
-          'kitchenDecisionAt': FieldValue.serverTimestamp(),
-          'kitchenDecisionBy': recordedBy,
-          'lastUpdated': FieldValue.serverTimestamp(),
-          'timestamps.${AppConstants.statusPreparing}':
-              FieldValue.serverTimestamp(),
-          ..._onlineSyncRecoveryFields(by: recordedBy),
-        });
-      }).timeout(const Duration(seconds: 15), onTimeout: () {
-        throw TimeoutException(
-            'KDS auto-accept took too long (Firestore contention?)');
-      });
-
+      await transitionKdsOrder(
+        orderId: orderId,
+        action: AppConstants.statusPreparing,
+        isAutoAccepted: isAutoAccepted,
+      );
       notifyListeners();
     } catch (e, stackTrace) {
       _logError('POS: Failed to accept pending kitchen order', e,
@@ -2390,93 +2081,7 @@ class PosService extends ChangeNotifier {
     bool cancelledFromKitchen = false,
     String? kitchenDecisionStatus,
   }) async {
-    final orderRef = FirebaseFirestore.instance
-        .collection(AppConstants.collectionOrders)
-        .doc(orderId);
-    final now = Timestamp.fromDate(TimeUtils.nowQatar());
-    final normalizedStage = PosOrderLifecycle.normalizeOrderStage(newStatus);
-    final data = currentData == null
-        ? <String, dynamic>{}
-        : Map<String, dynamic>.from(currentData);
-    final orderType =
-        data.isEmpty ? '' : PosOrderLifecycle.orderTypeFromData(data);
-    final terminalStatus = data.isEmpty
-        ? newStatus
-        : PosOrderLifecycle.terminalStatusForOrderType(orderType);
-    final shouldAutoComplete = data.isNotEmpty &&
-        PosOrderLifecycle.shouldAutoCompleteOnKitchenUpdate(data, newStatus);
-
-    final updateData = <String, dynamic>{
-      'status': shouldAutoComplete ? terminalStatus : newStatus,
-      'orderStatus': shouldAutoComplete
-          ? PosOrderLifecycle.stageCompleted
-          : normalizedStage,
-      'lastUpdated': now,
-      'offlineUpdated': true,
-      'offlineSyncStatus': 'pending_upload',
-      'timestamps.$newStatus': now,
-      'statusHistory': FieldValue.arrayUnion([
-        {
-          'status': newStatus,
-          'timestamp': now,
-          'by': by ?? 'offline_kds',
-          'offline': true,
-          if (reason != null && reason.trim().isNotEmpty)
-            'reason': reason.trim(),
-        }
-      ]),
-    };
-
-    if (newStatus == AppConstants.statusPreparing) {
-      updateData.addAll({
-        'preparingAt': now,
-        'acceptedAt': now,
-        'acceptedBy': by ?? 'offline_kds',
-        'kitchenDecisionStatus':
-            kitchenDecisionStatus ?? PosOrderLifecycle.kitchenDecisionAccepted,
-        'kitchenDecisionAt': now,
-        'kitchenDecisionBy': by ?? 'offline_kds',
-      });
-      if (recalled) {
-        updateData['recallReason'] = reason ?? 'Recalled from KDS';
-        updateData['recalledAt'] = now;
-        updateData['completedItems'] = [];
-      }
-    } else if (newStatus == AppConstants.statusPrepared) {
-      updateData['preparedAt'] = now;
-      final items = List<dynamic>.from(
-          data['items'] is Iterable ? data['items'] as Iterable : const []);
-      if (items.isNotEmpty) {
-        updateData['completedItems'] = List.generate(items.length, (i) => i);
-      }
-    } else if (newStatus == AppConstants.statusServed) {
-      updateData['servedAt'] = now;
-      final items = List<dynamic>.from(
-          data['items'] is Iterable ? data['items'] as Iterable : const []);
-      if (items.isNotEmpty) {
-        updateData['completedItems'] = List.generate(items.length, (i) => i);
-      }
-    } else if (newStatus == AppConstants.statusCancelled) {
-      updateData.addAll({
-        'cancelledAt': now,
-        'cancelledBy': by ?? 'offline_kds',
-        'cancelledFromKitchen': cancelledFromKitchen,
-        'cancellationReason': reason ?? 'Cancelled offline from KDS',
-        'rejectedBy': by ?? 'offline_kds',
-        'rejectedAt': now,
-        'kitchenDecisionStatus':
-            kitchenDecisionStatus ?? PosOrderLifecycle.kitchenDecisionRejected,
-        'kitchenDecisionAt': now,
-        'kitchenDecisionBy': by ?? 'offline_kds',
-        'paymentStatus':
-            data.isNotEmpty && PosOrderLifecycle.isPaymentCaptured(data)
-                ? PosOrderLifecycle.paymentRefunded
-                : PosOrderLifecycle.paymentUnpaid,
-      });
-    }
-
-    await orderRef.update(updateData);
-    notifyListeners();
+    throw const OfflineOperationException(posOnlineRequiredMessage);
   }
 
   Future<OrderCancellationResult> requestOrCancelOrder({
@@ -3624,103 +3229,29 @@ class PosService extends ChangeNotifier {
     try {
       // Snapshot cart for this transaction attempt
       final currentCart = List<PosCartItem>.from(_cartItems);
-
-      await FirebaseFirestore.instance
-          .runTransaction<String>((transaction) async {
-        try {
-          final orderRef = FirebaseFirestore.instance
-              .collection(AppConstants.collectionOrders)
-              .doc(orderId);
-          final orderSnap = await transaction.get(orderRef);
-
-          if (!orderSnap.exists) {
-            throw Exception(
-                'Target order does not exist. It may have been completed.');
-          }
-
-          final orderData = orderSnap.data() as Map<String, dynamic>;
-          if (PosOrderLifecycle.isPaymentCaptured(orderData)) {
-            throw Exception(
-                'The selected table is already prepaid. Submit again to open a new add-on ticket.');
-          }
-          _assertMutableOrderData(orderData, action: 'receive add-ons');
-          final existingItems = safeOrderItemsFromData(orderData)
-              .map((item) => Map<String, dynamic>.from(item))
-              .toList();
-
-          // ── ADD-ON ROUND TRACKING ──
-          final int previousAddOnRound =
-              (orderData['addOnRound'] as num?)?.toInt() ?? 0;
-          final int newAddOnRound = previousAddOnRound + 1;
-          final int previousItemCount = existingItems.length;
-
-          for (final cartItem in currentCart) {
-            final addOnItem = cartItem.copyWith()..isAddOn = true;
-            final map = addOnItem.toOrderItemMap();
-            map['addOnRound'] = newAddOnRound;
-            existingItems.add(map);
-          }
-
-          double newSubtotal = 0;
-          int newItemCount = 0;
-          for (final item in existingItems) {
-            final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-            final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-            newSubtotal += price * qty;
-            newItemCount += qty;
-          }
-          newSubtotal = double.parse(newSubtotal.toStringAsFixed(2));
-
-          final discountPct =
-              (orderData['discountPercent'] as num?)?.toDouble() ?? 0.0;
-          final discountAmt = double.parse(
-              (newSubtotal * (discountPct / 100)).toStringAsFixed(2));
-          final newTotal =
-              double.parse((newSubtotal - discountAmt).toStringAsFixed(2));
-
-          // ── 2. PERFORM WRITES ──
-          final updateData = <String, dynamic>{
-            'items': existingItems,
-            'subtotal': newSubtotal,
-            'totalAmount': newTotal,
-            'discount': discountAmt,
-            'itemCount': newItemCount,
-            'lastUpdated': FieldValue.serverTimestamp(),
-            'kotPrinted': false,
-            'addOnRound': newAddOnRound,
-            'previousItemCount': previousItemCount,
-            'hasActiveAddOns': true,
-            'orderStatus': 'preparing',
-            'paymentStatus': getPaymentStatus(orderData),
-            'status': AppConstants.statusPreparing,
-            'timestamps.${AppConstants.statusPreparing}':
-                FieldValue.serverTimestamp(),
-            'timestamp': FieldValue.serverTimestamp(),
-            '_cloudFunctionUpdate': true,
-          };
-
-          transaction.update(orderRef, updateData);
-          return orderId;
-        } catch (e, stackTrace) {
-          _logError(
-              'POS: Internal transaction error in _appendToExistingOrder', e,
-              stackTrace: stackTrace);
-          rethrow;
-        }
-      }).timeout(_firestoreWriteTimeout);
+      final result = await _submitCartOnServer(
+        userScope: userScope,
+        branchIds: singleBranchList,
+        initialStatus: initialStatus,
+        existingOrderIds: [orderId],
+      );
+      final submittedOrderId =
+          result['orderId']?.toString().trim().isNotEmpty == true
+              ? result['orderId'].toString().trim()
+              : orderId;
 
       // ── Ingredient deduction (background, non-blocking but logged) for new items ──
       _deductForNewItems(
         newItems: currentCart.map((i) => i.toOrderItemMap()).toList(),
         branchIds: singleBranchList,
-        orderId: orderId,
+        orderId: submittedOrderId,
         recordedBy: _getRecorder(userScope),
       ).catchError((e) {
         _logError('POS: Appended item ingredient deduction failed', e);
       });
 
       clearCart();
-      return orderId;
+      return submittedOrderId;
     } catch (e, stackTrace) {
       _logError('POS: Failed to append to order', e, stackTrace: stackTrace);
       rethrow;
@@ -3734,115 +3265,7 @@ class PosService extends ChangeNotifier {
     required UserScopeService userScope,
     required List<String> branchIds,
   }) async {
-    final orderId = _existingOrderId;
-    if (orderId == null || orderId.isEmpty) {
-      return _submitOrderOffline(
-        userScope: userScope,
-        branchIds: branchIds,
-        initialStatus: AppConstants.statusPending,
-      );
-    }
-
-    _isSubmitting = true;
-    notifyListeners();
-
-    try {
-      final orderRef = FirebaseFirestore.instance
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId);
-      DocumentSnapshot? cached;
-      for (final doc in _ongoingOrders) {
-        if (doc.id == orderId) {
-          cached = doc;
-          break;
-        }
-      }
-      cached ??= await orderRef.get(const GetOptions(source: Source.cache));
-      final cachedData = cached.data();
-      final Map<String, dynamic> orderData = cachedData is Map
-          ? Map<String, dynamic>.from(cachedData)
-          : <String, dynamic>{};
-      if (orderData.isEmpty) {
-        throw Exception(
-            'Existing order is not available in offline cache. Create a new order instead.');
-      }
-      if (PosOrderLifecycle.isPaymentCaptured(orderData)) {
-        throw Exception(
-            'The selected table is already prepaid. Reconnect before adding more items.');
-      }
-
-      _assertMutableOrderData(orderData, action: 'receive add-ons');
-      final existingItems = safeOrderItemsFromData(orderData)
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList();
-      final previousAddOnRound =
-          (orderData['addOnRound'] as num?)?.toInt() ?? 0;
-      final newAddOnRound = previousAddOnRound + 1;
-      final previousItemCount = existingItems.length;
-
-      for (final cartItem in List<PosCartItem>.from(_cartItems)) {
-        final addOnItem = cartItem.copyWith()..isAddOn = true;
-        final itemMap = addOnItem.toOrderItemMap();
-        itemMap['addOnRound'] = newAddOnRound;
-        itemMap['offlineAdded'] = true;
-        existingItems.add(itemMap);
-      }
-
-      double newSubtotal = 0;
-      int newItemCount = 0;
-      for (final item in existingItems) {
-        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        final addons = List<dynamic>.from(
-            item['addons'] is Iterable ? item['addons'] as Iterable : const []);
-        final addonTotal = addons.fold<double>(
-          0,
-          (runningTotal, addon) =>
-              runningTotal +
-              ((addon as Map?)?['price'] as num? ?? 0).toDouble() * qty,
-        );
-        newSubtotal += price * qty + addonTotal;
-        newItemCount += qty;
-      }
-      newSubtotal = double.parse(newSubtotal.toStringAsFixed(2));
-      final discountPct =
-          (orderData['discountPercent'] as num?)?.toDouble() ?? 0.0;
-      final discountAmt =
-          double.parse((newSubtotal * (discountPct / 100)).toStringAsFixed(2));
-      final newTotal =
-          double.parse((newSubtotal - discountAmt).toStringAsFixed(2));
-      final now = Timestamp.fromDate(TimeUtils.nowQatar());
-
-      await orderRef.update({
-        'items': existingItems,
-        'subtotal': newSubtotal,
-        'totalAmount': newTotal,
-        'discount': discountAmt,
-        'itemCount': newItemCount,
-        'lastUpdated': now,
-        'kotPrinted': false,
-        'addOnRound': newAddOnRound,
-        'previousItemCount': previousItemCount,
-        'hasActiveAddOns': true,
-        'orderStatus': AppConstants.statusPreparing,
-        'paymentStatus': getPaymentStatus(orderData),
-        'status': AppConstants.statusPreparing,
-        'timestamps.${AppConstants.statusPreparing}': now,
-        'timestamp': now,
-        'offlineUpdated': true,
-        'offlineSyncStatus': 'pending_upload',
-      });
-
-      clearCart();
-      return orderId;
-    } catch (e, stackTrace) {
-      _logError('POS: Failed to append offline order', e,
-          stackTrace: stackTrace);
-      rethrow;
-    } finally {
-      _isSubmitting = false;
-      notifyListeners();
-    }
+    throw const OfflineOperationException(posOnlineRequiredMessage);
   }
 
   /// Deducts inventory for a specific set of items (used when appending to orders).

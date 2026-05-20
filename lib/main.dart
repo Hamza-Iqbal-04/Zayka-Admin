@@ -22,7 +22,9 @@ import 'Widgets/FCM_Service.dart';
 import 'services/ingredients/ingredient_service.dart';
 import 'services/ingredients/recipe_service.dart';
 import 'services/inventory/inventory_service.dart';
+import 'services/inventory/purchase_order_email_service.dart';
 import 'services/inventory/purchase_order_service.dart';
+import 'services/inventory/supplier_email_service.dart';
 import 'services/inventory/waste_service.dart';
 import 'services/inventory/offline_inventory_sync_service.dart';
 import 'firebase_options.dart';
@@ -327,6 +329,10 @@ class MyApp extends StatelessWidget {
         Provider<RecipeService>(create: (_) => RecipeService()),
         Provider<InventoryService>(create: (_) => InventoryService()),
         Provider<PurchaseOrderService>(create: (_) => PurchaseOrderService()),
+        Provider<PurchaseOrderEmailService>(
+          create: (_) => PurchaseOrderEmailService(),
+        ),
+        Provider<SupplierEmailService>(create: (_) => SupplierEmailService()),
         Provider<WasteService>(create: (_) => WasteService()),
         ChangeNotifierProvider<ExpenseService>(
           create: (_) => ExpenseService(),
@@ -979,7 +985,11 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
       if (featureConfigReady) {
         try {
-          notificationService.init(scopeService, navigatorKey);
+          notificationService.init(
+            scopeService,
+            navigatorKey,
+            featureService: appFeatureService,
+          );
         } catch (e) {
           debugPrint('⚠️ Order notification initialization skipped: $e');
         }
@@ -999,7 +1009,10 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
 
       if (featureConfigReady) {
         try {
-          appNotificationService.init(scopeService);
+          appNotificationService.init(
+            scopeService,
+            featureService: appFeatureService,
+          );
           AppErrorDialog.notificationRecorder = null;
         } catch (e) {
           debugPrint('⚠️ App notification initialization skipped: $e');

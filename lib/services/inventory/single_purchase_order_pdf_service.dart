@@ -14,7 +14,7 @@ class SinglePurchaseOrderPdfService {
   static const _bgLight = PdfColor.fromInt(0xFFF8F9FA);
   static const _borderColor = PdfColor.fromInt(0xFFE0E0E0);
 
-  static Future<void> downloadPoPdf(Map<String, dynamic> po,
+  static Future<Uint8List> generatePoPdfBytes(Map<String, dynamic> po,
       [Map<String, dynamic>? supplier]) async {
     final branchIdentity = await _loadBranchIdentity(po);
     final pdf = pw.Document(
@@ -117,9 +117,16 @@ class SinglePurchaseOrderPdfService {
     );
 
     final bytes = await pdf.save();
+    return Uint8List.fromList(bytes);
+  }
+
+  static Future<void> downloadPoPdf(Map<String, dynamic> po,
+      [Map<String, dynamic>? supplier]) async {
+    final poNumber = (po['poNumber'] ?? 'DRAFT').toString();
+    final bytes = await generatePoPdfBytes(po, supplier);
     await FileSaver.instance.saveFile(
       name: 'PO_$poNumber',
-      bytes: Uint8List.fromList(bytes),
+      bytes: bytes,
       fileExtension: 'pdf',
       mimeType: MimeType.pdf,
     );

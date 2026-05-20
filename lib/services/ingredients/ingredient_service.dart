@@ -14,6 +14,83 @@ class IngredientService {
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection(AppConstants.collectionIngredients);
 
+  String _clean(String? value) => (value ?? '').trim();
+
+  String _firstNonEmpty(Iterable<String?> values, {String fallback = ''}) {
+    for (final value in values) {
+      final clean = _clean(value);
+      if (clean.isNotEmpty) return clean;
+    }
+    return fallback;
+  }
+
+  double _safeStockDouble(dynamic value, {bool allowNegative = false}) {
+    final parsed = value is num ? value.toDouble() : double.tryParse('$value');
+    if (parsed == null || parsed.isNaN || parsed.isInfinite) return 0.0;
+    if (!allowNegative && parsed < 0) return 0.0;
+    return parsed;
+  }
+
+  Map<String, dynamic> _actorFields({
+    String? recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
+  }) {
+    final actor = _firstNonEmpty(
+      [recordedBy, recordedByEmail, recordedByUid, recordedByName],
+      fallback: 'system',
+    );
+    return {
+      'recordedBy': actor,
+      if (_clean(recordedByName).isNotEmpty)
+        'recordedByName': _clean(recordedByName),
+      if (_clean(recordedByEmail).isNotEmpty)
+        'recordedByEmail': _clean(recordedByEmail),
+      if (_clean(recordedByUid).isNotEmpty)
+        'recordedByUid': _clean(recordedByUid),
+    };
+  }
+
+  void _writeStockMovement(
+    WriteBatch batch, {
+    required String ingredientId,
+    required String ingredientName,
+    required String branchId,
+    required double quantity,
+    required double balanceBefore,
+    required double balanceAfter,
+    required String movementType,
+    required String sourceType,
+    required String reason,
+    required String unit,
+    required double unitCost,
+    required Map<String, dynamic> actorFields,
+    String? referenceId,
+  }) {
+    if (!quantity.isFinite || quantity.abs() < 0.000001) return;
+    final movementRef =
+        _db.collection(AppConstants.collectionStockMovements).doc();
+    batch.set(movementRef, {
+      'branchIds': [branchId],
+      'ingredientId': ingredientId,
+      'ingredientName': ingredientName,
+      'movementType': movementType,
+      'operationId': movementRef.id,
+      'sourceType': sourceType,
+      'sourceScreen': 'ingredient_form',
+      'quantity': quantity,
+      'unit': unit,
+      'unitCost': unitCost,
+      'balanceBefore': balanceBefore,
+      'balanceAfter': balanceAfter,
+      'referenceId': referenceId ?? ingredientId,
+      'reason': reason,
+      ...actorFields,
+      'createdAt': Timestamp.fromDate(DateTime.now()),
+    });
+  }
+
   // ─── STREAMS ──────────────────────────────────────────────────────────────
 
   /// All active ingredients for a branch, ordered by name.
@@ -56,17 +133,31 @@ class IngredientService {
 
   // ─── CRUD ─────────────────────────────────────────────────────────────────
 
-  Future<void> addIngredient(IngredientModel ingredient) async {
+  Future<void> addIngredient(
+    IngredientModel ingredient, {
+    String? recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
+  }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'ingredient.add',
         branchIds: ingredient.branchIds,
+        createdBy: _firstNonEmpty(
+          [recordedBy, recordedByEmail, recordedByUid],
+          fallback: 'system',
+        ),
         description: 'Add ingredient ${ingredient.name}',
         idempotencyKey:
             'ingredient_add_${ingredient.name}_${DateTime.now().millisecondsSinceEpoch}',
         payload: {
           'id': ingredient.id,
           'data': ingredient.toFirestore(),
+          'recordedBy': recordedBy,
+          'recordedByName': recordedByName,
+          'recordedByEmail': recordedByEmail,
+          'recordedByUid': recordedByUid,
         },
       );
       return;
@@ -113,6 +204,33 @@ class IngredientService {
 
     batch.set(docRef, data);
 
+    final actorFields = _actorFields(
+      recordedBy: recordedBy,
+      recordedByName: recordedByName,
+      recordedByEmail: recordedByEmail,
+      recordedByUid: recordedByUid,
+    );
+    for (final entry in initialBranchStocks.entries) {
+      final quantity = entry.value;
+      if (quantity.abs() < 0.000001) continue;
+      _writeStockMovement(
+        batch,
+        ingredientId: docRef.id,
+        ingredientName: ingredient.name,
+        branchId: entry.key,
+        quantity: quantity,
+        balanceBefore: 0.0,
+        balanceAfter: quantity,
+        movementType: 'ingredient_initial_stock',
+        sourceType: 'ingredient_create',
+        reason: 'Initial ingredient stock',
+        unit: ingredient.unit,
+        unitCost: ingredient.costPerUnit,
+        actorFields: actorFields,
+        referenceId: docRef.id,
+      );
+    }
+
     // Bidirectional sync: add this ingredient to each linked supplier
     await _syncSuppliersAdd(batch, docRef.id, ingredient.supplierIds);
 
@@ -121,12 +239,20 @@ class IngredientService {
 
   Future<void> updateIngredient(
     IngredientModel updated,
-    List<String> previousSupplierIds,
-  ) async {
+    List<String> previousSupplierIds, {
+    String? recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
+  }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'ingredient.update',
         branchIds: updated.branchIds,
+        createdBy: _firstNonEmpty(
+          [recordedBy, recordedByEmail, recordedByUid],
+          fallback: 'system',
+        ),
         description: 'Update ingredient ${updated.name}',
         idempotencyKey:
             'ingredient_update_${updated.id}_${DateTime.now().millisecondsSinceEpoch}',
@@ -134,20 +260,63 @@ class IngredientService {
           'id': updated.id,
           'data': updated.toFirestore(),
           'previousSupplierIds': previousSupplierIds,
+          'recordedBy': recordedBy,
+          'recordedByName': recordedByName,
+          'recordedByEmail': recordedByEmail,
+          'recordedByUid': recordedByUid,
         },
       );
       return;
     }
-    final batch = _db.batch();
     final docRef = _col.doc(updated.id);
+    final previousSnap = await docRef.get();
     final normalized = updated.isGlobal
         ? await _withAllBranchSlots(updated)
         : _withBranchSlots(updated, updated.branchIds);
+    final batch = _db.batch();
 
     batch.update(docRef, {
       ...normalized.toFirestore(),
       'updatedAt': Timestamp.fromDate(DateTime.now()),
     });
+
+    if (previousSnap.exists) {
+      final previousData = previousSnap.data() ?? const <String, dynamic>{};
+      final previousStocks =
+          previousData['branchStocks'] as Map<String, dynamic>? ?? {};
+      final actorFields = _actorFields(
+        recordedBy: recordedBy,
+        recordedByName: recordedByName,
+        recordedByEmail: recordedByEmail,
+        recordedByUid: recordedByUid,
+      );
+      final branchKeys = <String>{
+        ...previousStocks.keys.map((key) => key.toString()),
+        ...normalized.branchStocks.keys,
+      }..removeWhere((branchId) => branchId.trim().isEmpty);
+      for (final branchId in branchKeys) {
+        final before = _safeStockDouble(previousStocks[branchId]);
+        final after = normalized.branchStocks[branchId] ?? 0.0;
+        final delta = after - before;
+        if (delta.abs() < 0.000001) continue;
+        _writeStockMovement(
+          batch,
+          ingredientId: normalized.id,
+          ingredientName: normalized.name,
+          branchId: branchId,
+          quantity: delta,
+          balanceBefore: before,
+          balanceAfter: after,
+          movementType: 'manual_adjustment',
+          sourceType: 'ingredient_edit_stock',
+          reason: 'Ingredient stock edited',
+          unit: normalized.unit,
+          unitCost: normalized.costPerUnit,
+          actorFields: actorFields,
+          referenceId: normalized.id,
+        );
+      }
+    }
 
     // Bidirectional sync: compute added/removed supplier links
     final added = normalized.supplierIds
@@ -271,6 +440,9 @@ class IngredientService {
     required double delta,
     required String movementType,
     required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
     String? referenceId,
     String? reason,
     DateTime? expiryDate,
@@ -300,6 +472,9 @@ class IngredientService {
           'delta': delta,
           'movementType': movementType,
           'recordedBy': recordedBy,
+          'recordedByName': recordedByName,
+          'recordedByEmail': recordedByEmail,
+          'recordedByUid': recordedByUid,
           'referenceId': referenceId,
           'reason': reason,
           'expiryDate': expiryDate,
@@ -391,7 +566,12 @@ class IngredientService {
         'reason': reason,
         if (warning != null) 'warning': warning,
         if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
-        'recordedBy': recordedBy,
+        ..._actorFields(
+          recordedBy: recordedBy,
+          recordedByName: recordedByName,
+          recordedByEmail: recordedByEmail,
+          recordedByUid: recordedByUid,
+        ),
         'createdAt': Timestamp.fromDate(DateTime.now()),
       });
     });

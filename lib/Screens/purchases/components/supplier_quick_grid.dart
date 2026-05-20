@@ -165,7 +165,7 @@ class _SupplierQuickCard extends StatelessWidget {
                 onEmail: onEmail,
                 createLabel: createLabel,
                 hasPhone: supplier.phone.isNotEmpty,
-                hasEmail: supplier.email.isNotEmpty,
+                hasEmail: true,
               ),
             ],
           ),

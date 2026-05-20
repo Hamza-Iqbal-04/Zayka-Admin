@@ -9,6 +9,8 @@ class PurchaseOrderTable extends StatelessWidget {
   final Function(PurchaseOrder) onReceive;
   final Function(PurchaseOrder) onDelete;
   final Function(PurchaseOrder) onDownload;
+  final Function(PurchaseOrder) onEmail;
+  final Set<String> emailedOrderIds;
 
   const PurchaseOrderTable({
     super.key,
@@ -17,6 +19,8 @@ class PurchaseOrderTable extends StatelessWidget {
     required this.onReceive,
     required this.onDelete,
     required this.onDownload,
+    required this.onEmail,
+    this.emailedOrderIds = const {},
   });
 
   @override
@@ -157,6 +161,7 @@ class PurchaseOrderTable extends StatelessWidget {
   }
 
   DataRow _buildDataRow(PurchaseOrder order, ThemeData theme) {
+    final hasEmail = emailedOrderIds.contains(order.id);
     return DataRow(
       cells: [
         DataCell(
@@ -235,6 +240,14 @@ class PurchaseOrderTable extends StatelessWidget {
                       ? Colors.greenAccent
                       : Colors.green,
                 ),
+              _ActionButton(
+                icon: hasEmail
+                    ? Icons.mark_email_read_outlined
+                    : Icons.email_outlined,
+                tooltip: hasEmail ? 'Email history' : 'Email supplier',
+                onTap: () => onEmail(order),
+                color: hasEmail ? theme.colorScheme.primary : Colors.blueGrey,
+              ),
               _ActionButton(
                 icon: Icons.download_outlined,
                 tooltip: 'Download PDF',

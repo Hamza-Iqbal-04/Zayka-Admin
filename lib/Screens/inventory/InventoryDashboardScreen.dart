@@ -29,6 +29,7 @@ import 'QuickStockInScreen.dart';
 
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
+import 'components/expired_stock_review_panel.dart';
 import '../../Widgets/ai/reorder_predictions_panel.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../utils/currency_formatter.dart';
@@ -96,7 +97,7 @@ class InventoryDashboardScreen extends StatefulWidget {
 }
 
 class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
   final String _searchQuery = '';
@@ -536,6 +537,9 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final aiReorderEnabled = FeatureAccessMatrix.requirementForRouteKey(
       'ai_reorder',
     ).allows(featureService, isDevAdmin: false);
+    final canWriteOffExpired = FeatureAccessMatrix.requirementForRouteKey(
+      'expired_stock_writeoff',
+    ).allows(featureService, isDevAdmin: false);
     final visibleTabs = _allowedTabs(featureService);
     _visibleTabs = visibleTabs;
     _syncTabController(visibleTabs);
@@ -597,6 +601,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                             tab,
                             currentSearchQuery,
                             aiReorderEnabled,
+                            canWriteOffExpired,
                             visibleTabs,
                           ),
                         )
@@ -612,12 +617,14 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     _InventoryTabSpec tab,
     String currentSearchQuery,
     bool aiReorderEnabled,
+    bool canWriteOffExpired,
     List<_InventoryTabSpec> visibleTabs,
   ) {
     switch (tab.routeKey) {
       case 'stock_overview':
         return _StockOverviewTab(
           showAiReorder: aiReorderEnabled,
+          showExpiredWriteOff: canWriteOffExpired,
           onGoStockList: () => _animateToTab('stock_list', visibleTabs),
           onGoStocktake: () => _animateToTab('stocktake', visibleTabs),
           onGoWaste: () => _animateToTab('waste', visibleTabs),
@@ -711,21 +718,30 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   Widget _buildHeader(
       int idx, bool isCategoryTab, bool isMenuTab, bool isRecipeTab) {
+    final featureService = context.watch<AppFeatureService>();
+    final canQuickStockIn = FeatureAccessMatrix.requirementForScreenAction(
+      ScreenAction.quickStockIn,
+    ).allows(featureService, isDevAdmin: false);
+    final canManageIngredients = FeatureAccessMatrix.requirementForRouteKey(
+      'add_ingredient',
+    ).allows(featureService, isDevAdmin: false);
+
     return AppScreenHeader(
       title: 'Inventory Management',
       subtitle: 'Track stock levels, manage waste, and monitor categories.',
       actions: [
         // Export button
         if (idx == 0 || idx == 3) ...[
-          AppHeaderButton(
-            icon: Icons.qr_code_scanner,
-            label: 'Quick Stock-In',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
+          if (canQuickStockIn)
+            AppHeaderButton(
+              icon: Icons.qr_code_scanner,
+              label: 'Quick Stock-In',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
+              ),
             ),
-          ),
-          if (idx == 3) ...[
+          if (idx == 3 && canManageIngredients) ...[
             AppHeaderButton(
               icon: Icons.upload_file_rounded,
               label: 'Bulk Upload',
@@ -911,12 +927,14 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 // ═══════════════════════════════════════════════════════════════════════════
 class _StockOverviewTab extends StatefulWidget {
   final bool showAiReorder;
+  final bool showExpiredWriteOff;
   final VoidCallback onGoStockList;
   final VoidCallback onGoStocktake;
   final VoidCallback onGoWaste;
 
   const _StockOverviewTab({
     required this.showAiReorder,
+    required this.showExpiredWriteOff,
     required this.onGoStockList,
     required this.onGoStocktake,
     required this.onGoWaste,
@@ -982,7 +1000,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
         if (ingSnap.hasError) {
           return Center(
             child: Text(
-              'Failed to load inventory data: ${ingSnap.error}',
+              'Inventory insights could not be loaded right now. Refresh the screen and try again.',
               style: const TextStyle(color: Colors.red),
             ),
           );
@@ -997,8 +1015,11 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
             items.where((i) => i.isLowStockInAnyBranch(branchIds)).length;
         final outCount =
             items.where((i) => i.isOutOfStockInAnyBranch(branchIds)).length;
-        final expiringCount =
-            items.where((i) => i.isExpiringSoon || i.isExpired).length;
+        final expiringCount = items
+            .where((i) =>
+                i.isExpiringSoonForBranches(branchIds) ||
+                i.isExpiredForBranches(branchIds))
+            .length;
 
         return StreamBuilder<List<Map<String, dynamic>>>(
           stream: _service.streamRecentMovements(branchIds,
@@ -1067,6 +1088,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                   onTapOut: widget.onGoStockList,
                   onTapExpiring: widget.onGoStockList,
                 ),
+                if (widget.showExpiredWriteOff) ...[
+                  const SizedBox(height: 18),
+                  ExpiredStockReviewPanel(
+                    branchIds: branchIds,
+                    userScope: userScope,
+                    maxRows: 4,
+                  ),
+                ],
                 const SizedBox(height: 24),
                 // ─── AI Reorder + Stock Movement Side-by-Side ──
                 Row(

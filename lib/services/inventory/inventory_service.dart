@@ -230,6 +230,9 @@ class InventoryService {
     required double delta,
     required String reason,
     required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
     String? note,
   }) async {
     final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
@@ -257,6 +260,9 @@ class InventoryService {
           'delta': delta,
           'reason': reason,
           'recordedBy': recordedBy,
+          'recordedByName': recordedByName,
+          'recordedByEmail': recordedByEmail,
+          'recordedByUid': recordedByUid,
           'note': note,
         },
       );
@@ -271,6 +277,9 @@ class InventoryService {
       delta: delta,
       movementType: 'manual_adjustment',
       recordedBy: recordedBy,
+      recordedByName: recordedByName,
+      recordedByEmail: recordedByEmail,
+      recordedByUid: recordedByUid,
       reason: mergedReason,
     );
   }
@@ -279,6 +288,9 @@ class InventoryService {
     String? stocktakeIdOverride,
     required List<String> branchIds,
     required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
     required Map<String, double> actualCounts, // ingredientId -> count
     Map<String, String>? reasons,
     Map<String, String>? notes,
@@ -300,6 +312,12 @@ class InventoryService {
           .set({
         'branchIds': scopedBranchIds,
         'recordedBy': recordedBy,
+        if (recordedByName?.trim().isNotEmpty ?? false)
+          'recordedByName': recordedByName!.trim(),
+        if (recordedByEmail?.trim().isNotEmpty ?? false)
+          'recordedByEmail': recordedByEmail!.trim(),
+        if (recordedByUid?.trim().isNotEmpty ?? false)
+          'recordedByUid': recordedByUid!.trim(),
         'status': 'queued_offline',
         'items': actualCounts.entries
             .map((entry) => {
@@ -333,6 +351,9 @@ class InventoryService {
           'stocktakeId': stocktakeId,
           'branchIds': scopedBranchIds,
           'recordedBy': recordedBy,
+          'recordedByName': recordedByName,
+          'recordedByEmail': recordedByEmail,
+          'recordedByUid': recordedByUid,
           'actualCounts': actualCounts,
           'reasons': reasons ?? const <String, String>{},
           'notes': notes ?? const <String, String>{},
@@ -440,6 +461,12 @@ class InventoryService {
             'referenceId': stocktakeId,
             'reason': mergedReason,
             'recordedBy': recordedBy,
+            if (recordedByName?.trim().isNotEmpty ?? false)
+              'recordedByName': recordedByName!.trim(),
+            if (recordedByEmail?.trim().isNotEmpty ?? false)
+              'recordedByEmail': recordedByEmail!.trim(),
+            if (recordedByUid?.trim().isNotEmpty ?? false)
+              'recordedByUid': recordedByUid!.trim(),
             if (batchAllocations.isNotEmpty)
               'batchAllocations': batchAllocations,
           });
@@ -479,6 +506,12 @@ class InventoryService {
       transaction.set(stRef, {
         'branchIds': scopedBranchIds,
         'recordedBy': recordedBy,
+        if (recordedByName?.trim().isNotEmpty ?? false)
+          'recordedByName': recordedByName!.trim(),
+        if (recordedByEmail?.trim().isNotEmpty ?? false)
+          'recordedByEmail': recordedByEmail!.trim(),
+        if (recordedByUid?.trim().isNotEmpty ?? false)
+          'recordedByUid': recordedByUid!.trim(),
         'status': needsApproval ? 'pending_approval' : 'completed',
         'items': itemsList,
         'createdAt': FieldValue.serverTimestamp(),
@@ -494,7 +527,13 @@ class InventoryService {
   }
 
   /// Approves a pending stocktake and applies the inventory changes.
-  Future<void> approveStocktake(String stocktakeId, String approvedBy) async {
+  Future<void> approveStocktake(
+    String stocktakeId,
+    String approvedBy, {
+    String? approvedByName,
+    String? approvedByEmail,
+    String? approvedByUid,
+  }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'inventory.approve_stocktake',
@@ -504,6 +543,9 @@ class InventoryService {
         payload: {
           'stocktakeId': stocktakeId,
           'approvedBy': approvedBy,
+          'approvedByName': approvedByName,
+          'approvedByEmail': approvedByEmail,
+          'approvedByUid': approvedByUid,
         },
       );
       return;
@@ -597,6 +639,12 @@ class InventoryService {
             'referenceId': stocktakeId,
             'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
             'recordedBy': approvedBy,
+            if (approvedByName?.trim().isNotEmpty ?? false)
+              'recordedByName': approvedByName!.trim(),
+            if (approvedByEmail?.trim().isNotEmpty ?? false)
+              'recordedByEmail': approvedByEmail!.trim(),
+            if (approvedByUid?.trim().isNotEmpty ?? false)
+              'recordedByUid': approvedByUid!.trim(),
             'createdAt': FieldValue.serverTimestamp(),
             if (batchAllocations.isNotEmpty)
               'batchAllocations': batchAllocations,
@@ -607,6 +655,12 @@ class InventoryService {
       transaction.update(stRef, {
         'status': 'completed',
         'approvedBy': approvedBy,
+        if (approvedByName?.trim().isNotEmpty ?? false)
+          'approvedByName': approvedByName!.trim(),
+        if (approvedByEmail?.trim().isNotEmpty ?? false)
+          'approvedByEmail': approvedByEmail!.trim(),
+        if (approvedByUid?.trim().isNotEmpty ?? false)
+          'approvedByUid': approvedByUid!.trim(),
         'approvedAt': FieldValue.serverTimestamp(),
       });
     });
@@ -614,7 +668,13 @@ class InventoryService {
 
   /// Rejects a pending stocktake without applying changes.
   Future<void> rejectStocktake(
-      String stocktakeId, String rejectedBy, String reason) async {
+    String stocktakeId,
+    String rejectedBy,
+    String reason, {
+    String? rejectedByName,
+    String? rejectedByEmail,
+    String? rejectedByUid,
+  }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'inventory.reject_stocktake',
@@ -624,6 +684,9 @@ class InventoryService {
         payload: {
           'stocktakeId': stocktakeId,
           'rejectedBy': rejectedBy,
+          'rejectedByName': rejectedByName,
+          'rejectedByEmail': rejectedByEmail,
+          'rejectedByUid': rejectedByUid,
           'reason': reason,
         },
       );
@@ -635,9 +698,39 @@ class InventoryService {
         .update({
       'status': 'rejected',
       'rejectedBy': rejectedBy,
+      if (rejectedByName?.trim().isNotEmpty ?? false)
+        'rejectedByName': rejectedByName!.trim(),
+      if (rejectedByEmail?.trim().isNotEmpty ?? false)
+        'rejectedByEmail': rejectedByEmail!.trim(),
+      if (rejectedByUid?.trim().isNotEmpty ?? false)
+        'rejectedByUid': rejectedByUid!.trim(),
       'rejectionReason': reason,
       'rejectedAt': FieldValue.serverTimestamp(),
     });
+  }
+
+  static String displayError(dynamic error) {
+    final message = error.toString();
+    final lower = message.toLowerCase();
+    if (lower.contains('permission-denied')) {
+      return 'Your current access does not allow this inventory action.';
+    }
+    if (lower.contains('unavailable') ||
+        lower.contains('network') ||
+        lower.contains('offline')) {
+      return 'Inventory could not be saved because the connection is unavailable. Please reconnect and try again.';
+    }
+    if (lower.contains('single branch') || lower.contains('select a branch')) {
+      return 'Select one branch before continuing.';
+    }
+    if (lower.contains('dart exception') ||
+        lower.contains('firebase internal') ||
+        lower.contains('internal')) {
+      return 'Inventory could not be saved right now. Refresh the screen and try again.';
+    }
+    return message
+        .replaceFirst('Exception: ', '')
+        .replaceFirst('Invalid argument(s): ', '');
   }
 
   static double? convertQuantity(double qty, String fromUnit, String toUnit) {

@@ -7,6 +7,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/Permissions.dart';
 import '../../main.dart';
 import '../../services/inventory/purchase_order_service.dart';
+import '../../services/inventory/purchase_order_email_service.dart';
 import '../../services/inventory/purchase_order_export_service.dart';
 import 'CreatePurchaseOrderScreen.dart';
 import 'ReceivePurchaseOrderScreen.dart';
@@ -14,7 +15,9 @@ import 'SuppliersScreen.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../services/inventory/single_purchase_order_pdf_service.dart';
+import 'components/purchase_order_email_dialog.dart';
 import 'components/purchase_order_table.dart';
+import 'components/supplier_email_dialog.dart';
 import 'components/supplier_quick_grid.dart';
 import 'components/purchase_order_filters.dart';
 import '../../services/core/global_search_service.dart';
@@ -30,6 +33,7 @@ class PurchaseOrdersScreen extends StatefulWidget {
 
 class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   late final PurchaseOrderService _service;
+  late final PurchaseOrderEmailService _emailService;
   bool _servicesInitialized = false;
   PurchaseFilterSelection _filters = const PurchaseFilterSelection.all();
   // bool _isImportingSuppliers = false;
@@ -62,6 +66,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     if (!_servicesInitialized) {
       _servicesInitialized = true;
       _service = Provider.of<PurchaseOrderService>(context, listen: false);
+      _emailService =
+          Provider.of<PurchaseOrderEmailService>(context, listen: false);
     }
   }
 
@@ -461,7 +467,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                         initialExpandedSupplierId: s.id,
                       ))),
           onCall: (s) => _launchSupplierCall(s.phone),
-          onEmail: (s) => _launchSupplierEmail(s.email),
+          onEmail: _openSupplierEmailDialog,
         );
       },
     );
@@ -1150,19 +1156,48 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         _latestPurchaseOrders = snapshot.data!;
         final filtered =
             _applyOrderFilters(_latestPurchaseOrders, currentSearchQuery);
-        return PurchaseOrderTable(
-          orders: filtered,
-          onEdit: (o) => _openPurchaseDrawer(editingPo: o),
-          onReceive: (o) => Navigator.push(
-              context,
-              MaterialPageRoute(
-                  builder: (_) =>
-                      ReceivePurchaseOrderScreen(purchaseOrder: o.toMap()))),
-          onDownload: (o) =>
-              SinglePurchaseOrderPdfService.downloadPoPdf(o.toMap()),
-          onDelete: _confirmDeletePO,
+        return StreamBuilder<List<PurchaseOrderEmailRequest>>(
+          stream: _emailService.streamEmailRequests(
+            status: PurchaseOrderEmailService.statusSent,
+          ),
+          builder: (context, emailSnapshot) {
+            final emailedIds = (emailSnapshot.data ?? const [])
+                .map((request) => request.poId)
+                .where((poId) => poId.isNotEmpty)
+                .toSet();
+            return PurchaseOrderTable(
+              orders: filtered,
+              emailedOrderIds: emailedIds,
+              onEmail: _openPurchaseOrderEmailDialog,
+              onEdit: (o) => _openPurchaseDrawer(editingPo: o),
+              onReceive: (o) => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => ReceivePurchaseOrderScreen(
+                          purchaseOrder: o.toMap()))),
+              onDownload: (o) =>
+                  SinglePurchaseOrderPdfService.downloadPoPdf(o.toMap()),
+              onDelete: _confirmDeletePO,
+            );
+          },
         );
       },
+    );
+  }
+
+  Future<void> _openPurchaseOrderEmailDialog(PurchaseOrder order) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PurchaseOrderEmailDialog(order: order),
+    );
+  }
+
+  Future<void> _openSupplierEmailDialog(Supplier supplier) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SupplierEmailDialog(supplier: supplier),
     );
   }
 
@@ -1272,13 +1307,6 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       return _showSnackBar('No phone number available.');
     }
     launchUrl(Uri.parse('tel:$phone'));
-  }
-
-  void _launchSupplierEmail(String email) {
-    if (email.isEmpty) {
-      return _showSnackBar('No email available.');
-    }
-    launchUrl(Uri.parse('mailto:$email'));
   }
 
   List<Map<String, String>> _buildSupplierFilterOptions(

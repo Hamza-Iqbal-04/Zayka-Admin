@@ -52,12 +52,11 @@ class _ManualAssignmentReminderListenerState
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final featureDependency = context.select<AppFeatureService, String>(
-      (service) => [
-        service.featureSignature('orders', 'manual_assignment'),
-        service.featureSignature('delivery', 'manual_assignment'),
-      ].join('|'),
-    );
+    final featureService = Provider.of<AppFeatureService>(context);
+    final featureDependency = [
+      featureService.featureSignature('orders', 'manual_assignment'),
+      featureService.featureSignature('delivery', 'manual_assignment'),
+    ].join('|');
     final _ = featureDependency;
     final nextService = context.read<AppNotificationService>();
     if (_service == nextService && _serviceListener != null) return;

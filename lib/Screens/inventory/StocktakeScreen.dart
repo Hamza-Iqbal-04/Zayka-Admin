@@ -16,6 +16,8 @@ import '../../constants.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../utils/currency_formatter.dart';
 
 class StocktakeScreen extends StatefulWidget {
@@ -77,10 +79,19 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final List<String> branchIds = branchFilter.selectedBranchId != null
-        ? [branchFilter.selectedBranchId!]
-        : [];
-    final bool isAllBranches = branchFilter.selectedBranchId == null;
+    final stocktakeEnabled = context.select<AppFeatureService, bool>(
+      (features) => FeatureAccessMatrix.requirementForRouteKey('stocktake')
+          .allows(features, isDevAdmin: false),
+    );
+    if (!stocktakeEnabled) {
+      return _buildFeatureUnavailableState();
+    }
+
+    final concreteBranchId =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    final List<String> branchIds =
+        concreteBranchId == null ? [] : [concreteBranchId];
+    final bool isAllBranches = concreteBranchId == null;
     final String? draftKey = branchIds.isNotEmpty ? _draftKey(branchIds) : null;
 
     if (!isAllBranches && branchIds.isEmpty && userScope.branchIds.isEmpty) {
@@ -132,12 +143,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                             ));
                           }
                           if (snapshot.hasError) {
-                            return Center(
-                                child: Padding(
-                              padding: const EdgeInsets.all(32.0),
-                              child: Text('Error: ${snapshot.error}',
-                                  style: const TextStyle(color: Colors.red)),
-                            ));
+                            return _buildLoadErrorState(
+                              'Stocktake could not load right now. Refresh the screen and try again.',
+                            );
                           }
 
                           final allItems = snapshot.data ?? [];
@@ -333,10 +341,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildApprovalsTab(
       List<String> branchIds, UserScopeService userScope) {
-    final filterIds = branchIds.isEmpty ? userScope.branchIds : branchIds;
+    final filterIds = BranchQuerySnapshotHelper.normalizeBranchIds(branchIds);
 
-    if (filterIds.isEmpty) {
-      return const Center(child: Text('No branches assigned.'));
+    if (filterIds.length != 1) {
+      return _buildSelectBranchPrompt();
     }
 
     final query = FirebaseFirestore.instance
@@ -351,10 +359,14 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         operation: 'Stocktake pending approvals',
       ),
       builder: (context, snapshot) {
-        if (snapshot.hasError)
-          return Center(child: Text('Error: ${snapshot.error}'));
-        if (!snapshot.hasData)
+        if (snapshot.hasError) {
+          return _buildLoadErrorState(
+            'Pending stocktake approvals could not be loaded right now. Refresh the screen and try again.',
+          );
+        }
+        if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
+        }
 
         final docs = snapshot.data!.docs;
 
@@ -482,16 +494,16 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             TextButton.icon(
-                              onPressed: () => _handleRejection(
-                                  docs[index].id, userScope.userEmail),
+                              onPressed: () =>
+                                  _handleRejection(docs[index].id, userScope),
                               icon: const Icon(Icons.close, color: Colors.red),
                               label: const Text('Reject',
                                   style: TextStyle(color: Colors.red)),
                             ),
                             const SizedBox(width: 16),
                             ElevatedButton.icon(
-                              onPressed: () => _handleApproval(
-                                  docs[index].id, userScope.userEmail),
+                              onPressed: () =>
+                                  _handleApproval(docs[index].id, userScope),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor:
                                     Theme.of(context).colorScheme.primary,
@@ -514,7 +526,23 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     );
   }
 
-  Future<void> _handleApproval(String stocktakeId, String email) async {
+  String _actorId(UserScopeService userScope) => userScope.userEmail.isNotEmpty
+      ? userScope.userEmail
+      : (userScope.userIdentifier.isNotEmpty
+          ? userScope.userIdentifier
+          : 'system');
+
+  String _actorName(UserScopeService userScope) =>
+      userScope.displayName.isNotEmpty
+          ? userScope.displayName
+          : (userScope.userEmail.isNotEmpty
+              ? userScope.userEmail
+              : (userScope.userIdentifier.isNotEmpty
+                  ? userScope.userIdentifier
+                  : 'system'));
+
+  Future<void> _handleApproval(
+      String stocktakeId, UserScopeService userScope) async {
     try {
       final confirm = await showDialog<bool>(
         context: context,
@@ -545,7 +573,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
               const Center(child: CircularProgressIndicator()),
         );
 
-        await _service.approveStocktake(stocktakeId, email);
+        await _service.approveStocktake(
+          stocktakeId,
+          _actorId(userScope),
+          approvedByName: _actorName(userScope),
+          approvedByEmail: userScope.userEmail,
+          approvedByUid: userScope.userIdentifier,
+        );
 
         if (!mounted) return;
         Navigator.pop(context); // Close loading
@@ -584,12 +618,17 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     } catch (e) {
       if (mounted) {
         Navigator.pop(context); // Close loading if open
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(
+          context,
+          Exception(InventoryService.displayError(e)),
+          title: 'Notice',
+        );
       }
     }
   }
 
-  Future<void> _handleRejection(String stocktakeId, String email) async {
+  Future<void> _handleRejection(
+      String stocktakeId, UserScopeService userScope) async {
     final controller = TextEditingController();
     final confirm = await showDialog<bool>(
       context: context,
@@ -633,7 +672,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         );
 
         await _service.rejectStocktake(
-            stocktakeId, email, controller.text.trim());
+          stocktakeId,
+          _actorId(userScope),
+          controller.text.trim(),
+          rejectedByName: _actorName(userScope),
+          rejectedByEmail: userScope.userEmail,
+          rejectedByUid: userScope.userIdentifier,
+        );
 
         if (!mounted) return;
         Navigator.pop(context); // Close loading
@@ -643,7 +688,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       } catch (e) {
         if (mounted) {
           Navigator.pop(context); // Close loading if open
-          showAppErrorDialog(context, e);
+          showAppErrorDialog(
+            context,
+            Exception(InventoryService.displayError(e)),
+            title: 'Notice',
+          );
         }
       }
     }
@@ -736,12 +785,14 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                   const SizedBox(width: 8),
                   _iconButton(Icons.history, onTap: () {
                     final branchId = _stocktakeBranchId(branchIds);
-                    final fallbackBranchId =
-                        _stocktakeBranchId(userScope.branchIds);
                     if (branchId.isNotEmpty) {
                       _showHistoryDialog(branchId);
-                    } else if (fallbackBranchId.isNotEmpty) {
-                      _showHistoryDialog(fallbackBranchId);
+                    } else {
+                      showAppErrorDialog(
+                        context,
+                        Exception('Select one branch before viewing history.'),
+                        title: 'Notice',
+                      );
                     }
                   }),
                 ],
@@ -923,6 +974,58 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
             'Please select a specific branch from the header to start a stocktake session.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFeatureUnavailableState() {
+    return _centeredInfoPanel(
+      icon: Icons.lock_outline,
+      title: 'Stocktake is not enabled',
+      message:
+          'This tier can still use Stock Overview and Stock List, but full physical stocktake is not enabled.',
+    );
+  }
+
+  Widget _buildLoadErrorState(String message) {
+    return _centeredInfoPanel(
+      icon: Icons.error_outline,
+      title: 'Stocktake unavailable',
+      message: message,
+    );
+  }
+
+  Widget _centeredInfoPanel({
+    required IconData icon,
+    required String title,
+    required String message,
+  }) {
+    return Container(
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 58, color: Theme.of(context).dividerColor),
+          const SizedBox(height: 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.color
+                  ?.withOpacity(0.65),
+            ),
           ),
         ],
       ),
@@ -1217,9 +1320,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       final actualStr = _actualControllers[item.id]?.text ?? '';
       if (actualStr.isNotEmpty) completedCount++;
 
-      final actual =
-          double.tryParse(actualStr) ??
-              item.getStock(_stocktakeBranchId(branchIds));
+      final actual = double.tryParse(actualStr) ??
+          item.getStock(_stocktakeBranchId(branchIds));
       final diff = actual - item.getStock(_stocktakeBranchId(branchIds));
       if (diff.abs() > 0.001) {
         itemsWithVariance++;
@@ -1288,9 +1390,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                         setState(() {
                           final branchId = _stocktakeBranchId(branchIds);
                           for (var item in allItems) {
-                            _actualControllers[item.id]?.text = item
-                                .getStock(branchId)
-                                .toStringAsFixed(2);
+                            _actualControllers[item.id]?.text =
+                                item.getStock(branchId).toStringAsFixed(2);
                           }
                         });
                       }),
@@ -1756,7 +1857,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                 const Icon(Icons.error_outline,
                                     color: Colors.red, size: 48),
                                 const SizedBox(height: 16),
-                                Text('Error loading history',
+                                Text('History unavailable',
                                     style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         color: Theme.of(context)
@@ -1764,7 +1865,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                             .bodyLarge
                                             ?.color)),
                                 const SizedBox(height: 8),
-                                Text('${snapshot.error}',
+                                Text(
+                                    'Stocktake history could not be loaded right now. Refresh the screen and try again.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                         fontSize: 12,
@@ -2172,9 +2274,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       // ✅ INDUSTRY GRADE: Transactional, Delta-based adjustment with threshold checking
       final stocktakeId = await _service.applyStocktake(
         branchIds: branchIds,
-        recordedBy: userScope.userEmail.isNotEmpty
-            ? userScope.userEmail
-            : userScope.userIdentifier,
+        recordedBy: _actorId(userScope),
+        recordedByName: _actorName(userScope),
+        recordedByEmail: userScope.userEmail,
+        recordedByUid: userScope.userIdentifier,
         actualCounts: actualCountsMap,
         reasons: reasonsMap,
         notes: notesMap,
@@ -2234,7 +2337,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       }
     } catch (e) {
       if (context.mounted) {
-        showAppErrorDialog(context, Exception('Failed: $e'));
+        showAppErrorDialog(
+          context,
+          Exception(InventoryService.displayError(e)),
+          title: 'Notice',
+        );
       }
     } finally {
       if (mounted) setState(() => _isConfirming = false);

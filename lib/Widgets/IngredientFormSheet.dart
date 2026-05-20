@@ -16,6 +16,7 @@ import 'BarcodeScannerListener.dart';
 import 'SafeDropdown.dart';
 import '../theme/app_theme_tokens.dart';
 import '../utils/perishable_batch_utils.dart';
+import '../main.dart';
 
 class IngredientFormSheet extends StatefulWidget {
   final IngredientModel? existing;
@@ -260,6 +261,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     setState(() => _isLoading = true);
 
     try {
+      final userScope = context.read<UserScopeService>();
+      final recordedBy = userScope.userIdentifier.isNotEmpty
+          ? userScope.userIdentifier
+          : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'system');
+      final recordedByName = userScope.displayName.isNotEmpty
+          ? userScope.displayName
+          : (userScope.userEmail.isNotEmpty ? userScope.userEmail : recordedBy);
       final String docId =
           widget.existing?.id ?? _selectedMasterId ?? _nameCtr.text.trim();
 
@@ -382,7 +390,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       );
 
       if (widget.existing == null && baseIngredient == null) {
-        await widget.service.addIngredient(i);
+        await widget.service.addIngredient(
+          i,
+          recordedBy: recordedBy,
+          recordedByName: recordedByName,
+          recordedByEmail: userScope.userEmail,
+          recordedByUid: userScope.userIdentifier,
+        );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -391,7 +405,14 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           );
         }
       } else {
-        await widget.service.updateIngredient(i, _previousSupplierIds);
+        await widget.service.updateIngredient(
+          i,
+          _previousSupplierIds,
+          recordedBy: recordedBy,
+          recordedByName: recordedByName,
+          recordedByEmail: userScope.userEmail,
+          recordedByUid: userScope.userIdentifier,
+        );
         // Propagate unit change to all linked recipes
         final oldUnit = widget.existing?.unit;
         if (oldUnit != null && oldUnit != _unit) {
@@ -412,11 +433,32 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Error saving: $e'));
+        showAppErrorDialog(context, Exception(_friendlySaveError(e)));
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  String _friendlySaveError(dynamic error) {
+    final message = error.toString();
+    final lower = message.toLowerCase();
+    if (lower.contains('permission-denied')) {
+      return 'Your current access does not allow this ingredient change.';
+    }
+    if (lower.contains('unavailable') ||
+        lower.contains('network') ||
+        lower.contains('offline')) {
+      return 'Ingredient could not be saved because the connection is unavailable. Please reconnect and try again.';
+    }
+    if (lower.contains('dart exception') ||
+        lower.contains('firebase internal') ||
+        lower.contains('internal')) {
+      return 'Ingredient could not be saved right now. Refresh the screen and try again.';
+    }
+    return message
+        .replaceFirst('Exception: ', '')
+        .replaceFirst('Invalid argument(s): ', '');
   }
 
   double _parseNonNegativeDouble(String value) {

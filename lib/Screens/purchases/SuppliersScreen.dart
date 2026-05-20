@@ -10,6 +10,7 @@ import '../../Models/inventory/supplier.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import 'components/supplier_card.dart';
+import 'components/supplier_email_dialog.dart';
 import 'components/supplier_form_sheet.dart';
 import 'components/supplier_price_list_panel.dart';
 import 'components/supplier_purchase_orders_list.dart';
@@ -236,6 +237,14 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       _showSnackBar(existing == null ? 'Supplier added' : 'Supplier updated',
           backgroundColor: Colors.green);
     }
+  }
+
+  Future<void> _openSupplierEmailDialog(Supplier supplier) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SupplierEmailDialog(supplier: supplier),
+    );
   }
 
   @override
@@ -589,6 +598,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                         supplier: s,
                         branchIds: branchIds,
                         onEdit: () => _openSupplierForm(branchIds, existing: s),
+                        onEmail: () => _openSupplierEmailDialog(s),
                         initiallyExpanded: _expandedSupplierId == s.id,
                       ),
                     ))
@@ -724,6 +734,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                       if (value == 'edit') {
                         _openSupplierForm(branchIds, existing: supplier);
                       }
+                      if (value == 'email') {
+                        _openSupplierEmailDialog(supplier);
+                      }
                       if (value == 'status') {
                         _toggleSupplierStatus(supplier);
                       }
@@ -732,6 +745,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                       const PopupMenuItem(
                         value: 'edit',
                         child: Text('Edit Profile'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'email',
+                        child: Text('Email Supplier'),
                       ),
                       PopupMenuItem(
                         value: 'status',

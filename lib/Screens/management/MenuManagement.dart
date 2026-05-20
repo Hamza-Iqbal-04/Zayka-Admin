@@ -39,7 +39,7 @@ class InventoryScreen extends StatefulWidget {
 }
 
 class _InventoryScreenState extends State<InventoryScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late TabController _tabController;
   String _searchQuery = '';
   bool _showAiTrendingTab = true;
@@ -54,10 +54,10 @@ class _InventoryScreenState extends State<InventoryScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final aiTrendingEnabled = context.select<AppFeatureService, bool>(
-      (features) => FeatureAccessMatrix.requirementForRouteKey('ai_trending')
-          .allowsOperational(features),
-    );
+    final featureService = Provider.of<AppFeatureService>(context);
+    final aiTrendingEnabled =
+        FeatureAccessMatrix.requirementForRouteKey('ai_trending')
+            .allowsOperational(featureService);
     _syncTabController(aiTrendingEnabled);
   }
 

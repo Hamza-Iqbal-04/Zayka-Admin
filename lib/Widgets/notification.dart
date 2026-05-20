@@ -9,9 +9,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
 
 import '../main.dart'; // Imports UserScopeService
+import '../services/core/app_feature_service.dart';
+import '../services/core/feature_access_matrix.dart';
 import '../services/aggregators/aggregator_service.dart';
 import '../utils/order_address_formatter.dart';
 import '../utils/responsive_helper.dart';
+import 'Permissions.dart';
 import 'PrintingService.dart';
 import 'RiderAssignment.dart';
 
@@ -73,8 +76,11 @@ class OrderNotificationService with ChangeNotifier {
 
   // ✅ NEW: Track scope service and branch changes
   UserScopeService? _scopeService;
+  AppFeatureService? _featureService;
   List<String> _lastKnownBranchIds = [];
   VoidCallback? _scopeListener;
+  VoidCallback? _featureListener;
+  bool? _lastOrderAlertsEnabled;
 
   bool get playSound => _playSound;
   bool get vibrate => _vibrate;
@@ -107,22 +113,36 @@ class OrderNotificationService with ChangeNotifier {
     notifyListeners();
   }
 
-  void init(UserScopeService scopeService, GlobalKey<NavigatorState> key) {
+  void init(
+    UserScopeService scopeService,
+    GlobalKey<NavigatorState> key, {
+    AppFeatureService? featureService,
+  }) {
     _navigatorKey = key;
     _scopeService = scopeService;
+    final previousFeatureService = _featureService;
+    _featureService = featureService;
 
     // Clean up any existing listener
     if (_scopeListener != null) {
       scopeService.removeListener(_scopeListener!);
     }
+    if (_featureListener != null && previousFeatureService != null) {
+      previousFeatureService.removeListener(_featureListener!);
+    }
 
     // ✅ NEW: Listen for branch changes
     _scopeListener = () => _onScopeChanged(scopeService);
     scopeService.addListener(_scopeListener!);
+    if (featureService != null) {
+      _featureListener = () => _onFeatureChanged(scopeService);
+      featureService.addListener(_featureListener!);
+    } else {
+      _featureListener = null;
+    }
 
     // START FIX: Ensure listener starts immediately on init
     debugPrint("🚀 OrderNotificationService: Initializing listeners...");
-    _startAggregatorConfigListener();
     _startBackupListener(scopeService);
 
     debugPrint("✅ OrderNotificationService initialized with navigator key");
@@ -144,6 +164,20 @@ class OrderNotificationService with ChangeNotifier {
       // Restart the backup listener with new branches
       _startBackupListener(scopeService);
     }
+  }
+
+  void _onFeatureChanged(UserScopeService scopeService) {
+    if (!scopeService.isLoaded) return;
+    final enabled = _orderAlertsEnabled(scopeService);
+    if (_lastOrderAlertsEnabled == enabled) return;
+    _startBackupListener(scopeService);
+  }
+
+  bool _orderAlertsEnabled(UserScopeService scopeService) {
+    final features = _featureService;
+    if (features == null || !features.isReadyForUi) return false;
+    return FeatureAccessMatrix.forTab(AppTab.pos).allowsOperational(features) ||
+        FeatureAccessMatrix.forTab(AppTab.orders).allowsOperational(features);
   }
 
   /// Compare two lists for equality
@@ -177,9 +211,15 @@ class OrderNotificationService with ChangeNotifier {
     if (_scopeService != null && _scopeListener != null) {
       _scopeService!.removeListener(_scopeListener!);
     }
+    if (_featureService != null && _featureListener != null) {
+      _featureService!.removeListener(_featureListener!);
+    }
     _scopeListener = null;
+    _featureListener = null;
     _scopeService = null;
+    _featureService = null;
     _lastKnownBranchIds = [];
+    _lastOrderAlertsEnabled = null;
     _orderQueue.clear();
     _seenOrderIds.clear();
     _currentOrderId = null;
@@ -215,6 +255,27 @@ class OrderNotificationService with ChangeNotifier {
       sub.cancel();
     }
     _backupSubscriptions.clear();
+    _orderQueue.clear();
+
+    _lastOrderAlertsEnabled = _orderAlertsEnabled(scopeService);
+    if (_lastOrderAlertsEnabled != true) {
+      _aggregatorConfigSubscription?.cancel();
+      _aggregatorConfigSubscription = null;
+      _aggregatorConfigs = const [];
+      if (_isDialogOpen) {
+        final context = _navigatorKey?.currentContext;
+        if (context != null && context.mounted) {
+          Navigator.of(context, rootNavigator: true).maybePop();
+        }
+      }
+      _isDialogOpen = false;
+      _isProcessingQueue = false;
+      _currentOrderId = null;
+      notifyListeners();
+      return;
+    }
+
+    _startAggregatorConfigListener();
 
     try {
       final branchIds = scopeService.branchIds;
@@ -304,6 +365,10 @@ class OrderNotificationService with ChangeNotifier {
   }
 
   void handleFCMOrder(Map<String, dynamic> data, UserScopeService scope) {
+    if (!_orderAlertsEnabled(scope)) {
+      debugPrint("⏭️ FCM order ignored because order alerts are disabled.");
+      return;
+    }
     // Robustly extract orderId from data payload
     final String? orderId = data['orderId']?.toString() ??
         data['id']?.toString() ??
@@ -331,6 +396,10 @@ class OrderNotificationService with ChangeNotifier {
   void _processOrderQueue(UserScopeService scopeService) async {
     // ✅ Mutex: prevent concurrent queue processing (race condition fix)
     if (_isDialogOpen || _orderQueue.isEmpty || _isProcessingQueue) return;
+    if (!_orderAlertsEnabled(scopeService)) {
+      _orderQueue.clear();
+      return;
+    }
     _isProcessingQueue = true;
 
     final String nextOrderId = _orderQueue.removeFirst();

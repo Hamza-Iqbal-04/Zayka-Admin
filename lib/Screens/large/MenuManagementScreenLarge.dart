@@ -86,7 +86,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
           Expanded(
             child: Column(
               children: [
-                _buildMenuItemsHeader(),
+                _buildMenuItemsHeader(showAiTrending: showAiTrending),
                 Expanded(
                   child: _showTrending && showAiTrending
                       ? const TrendingSuggestionsPanel()
@@ -161,7 +161,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
     );
   }
 
-  Widget _buildMenuItemsHeader() {
+  Widget _buildMenuItemsHeader({required bool showAiTrending}) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
@@ -196,11 +196,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               onChanged: (val) => setState(() => _searchQuery = val),
             ),
           ),
-          if (context.select<AppFeatureService, bool>(
-            (features) => FeatureAccessMatrix.requirementForRouteKey(
-              'ai_trending',
-            ).allowsOperational(features),
-          )) ...[
+          if (showAiTrending) ...[
             const SizedBox(width: 16),
             ElevatedButton.icon(
               icon: Icon(Icons.trending_up,

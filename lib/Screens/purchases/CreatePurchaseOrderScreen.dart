@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -68,7 +67,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   final List<_PoLine> _garbageLines = [];
   String? _supplierId;
   String _supplierName = '';
-  String _supplierEmail = '';
   String _poNumber = '';
   final DateTime _orderDate = DateTime.now();
   DateTime? _expectedDate;
@@ -176,7 +174,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     } else {
       _supplierId = widget.prefilledSupplierId ?? widget.initialSupplierId;
       _supplierName = widget.initialSupplierName;
-      _supplierEmail = widget.initialSupplierEmail;
 
       if (widget.prefilledIngredient != null) {
         _lines.first.ingredientIdCtrl.text = widget.prefilledIngredient!;
@@ -224,12 +221,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   void didUpdateWidget(covariant CreatePurchaseOrderScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialSupplierId != oldWidget.initialSupplierId ||
-        widget.initialSupplierName != oldWidget.initialSupplierName ||
-        widget.initialSupplierEmail != oldWidget.initialSupplierEmail) {
+        widget.initialSupplierName != oldWidget.initialSupplierName) {
       setState(() {
         _supplierId = widget.initialSupplierId;
         _supplierName = widget.initialSupplierName;
-        _supplierEmail = widget.initialSupplierEmail;
       });
     }
   }
@@ -371,7 +366,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                     if (!mounted) return;
                     setState(() {
                       _supplierName = selectedSupplier.companyName;
-                      _supplierEmail = selectedSupplier.email;
                     });
                   });
                 }
@@ -488,7 +482,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       setState(() {
                                         _supplierId = hit.id;
                                         _supplierName = hit.companyName;
-                                        _supplierEmail = hit.email;
                                       });
                                     },
                                     icon: Icons.business_outlined,
@@ -2320,33 +2313,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           userName: userScope.userEmail,
         );
       }
-      if (status == 'submitted') {
-        try {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Generating PDF for Email Attachment...'),
-              backgroundColor: Colors.blue,
-            ));
-          }
-          final poData = {
-            'poNumber': _poNumber,
-            'supplierName': _supplierName,
-            'supplierId': _supplierId,
-            'orderDate': Timestamp.fromDate(_orderDate),
-            'expectedDeliveryDate': _expectedDate != null
-                ? Timestamp.fromDate(_expectedDate!)
-                : null,
-            'totalAmount': total,
-            'notes': _notesCtrl.text.trim(),
-            'lineItems': rows,
-            'branchIds': branchIds,
-          };
-          await SinglePurchaseOrderPdfService.downloadPoPdf(poData);
-        } catch (e) {
-          debugPrint('Failed to download PDF before email: $e');
-        }
-        await _openSupplierEmail(rows, total);
-      }
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2375,33 +2341,6 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
-    }
-  }
-
-  Future<void> _openSupplierEmail(
-    List<Map<String, dynamic>> rows,
-    double totalAmount,
-  ) async {
-    if (_supplierEmail.trim().isEmpty) return;
-    final subject = Uri.encodeComponent('Purchase Order - $_poNumber');
-    final itemLines = rows
-        .map((item) =>
-            '${item['ingredientName']}: ${item['orderedQty']} ${item['unit']} @ ${item['unitCost']} = ${item['lineTotal']}')
-        .join('\n');
-    final body = Uri.encodeComponent('Dear Supplier,\n\n'
-        'Please find attached our Purchase Order ($_poNumber).\n\n'
-        'Purchase Order: $_poNumber\n'
-        'Date: ${DateFormat('dd/MM/yyyy').format(DateTime.now())}\n'
-        'Expected Delivery: ${_expectedDate != null ? DateFormat('dd/MM/yyyy').format(_expectedDate!) : "TBD"}\n\n'
-        'Items Summary:\n$itemLines\n\n'
-        'Total: $totalAmount QAR\n\n'
-        'Notes: ${_notesCtrl.text.trim().isEmpty ? "None" : _notesCtrl.text.trim()}\n\n'
-        'Thank you.');
-
-    final emailUri = Uri.parse(
-        'mailto:${_supplierEmail.trim()}?subject=$subject&body=$body');
-    if (await canLaunchUrl(emailUri)) {
-      await launchUrl(emailUri, mode: LaunchMode.externalApplication);
     }
   }
 }

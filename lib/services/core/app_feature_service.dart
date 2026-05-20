@@ -6,6 +6,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'safe_change_notifier.dart';
+
 enum AppFeatureBootstrapState {
   notStarted,
   loading,
@@ -126,6 +128,8 @@ class AppFeatureService extends ChangeNotifier {
   String _lastNotifySignature = '';
   final List<AppFeatureDiagnosticLog> _diagnosticLogs = [];
   final ValueNotifier<int> diagnosticRevision = ValueNotifier<int>(0);
+  final SafeChangeNotifierDispatch _notifyDispatch =
+      SafeChangeNotifierDispatch();
 
   bool get isLoaded => isReadyForUi;
   bool get isReadyForUi => _hasResolvedFeatureState;
@@ -1291,7 +1295,11 @@ class AppFeatureService extends ChangeNotifier {
     final signature = _buildNotifySignature();
     if (!force && signature == _lastNotifySignature) return;
     _lastNotifySignature = signature;
-    notifyListeners();
+    _notifyDispatch.notify(
+      isDisposed: () => _disposed,
+      hasListeners: () => hasListeners,
+      notifyListeners: notifyListeners,
+    );
   }
 
   String _buildNotifySignature() {

@@ -103,7 +103,10 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
       );
       final recordedBy = userScope.userIdentifier.isNotEmpty
           ? userScope.userIdentifier
-          : 'Admin';
+          : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'system');
+      final recordedByName = userScope.displayName.isNotEmpty
+          ? userScope.displayName
+          : (userScope.userEmail.isNotEmpty ? userScope.userEmail : recordedBy);
 
       for (final item in _sessionItems.values) {
         final ingredient = item['ingredient'] as IngredientModel;
@@ -116,6 +119,9 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
           movementType: 'waste',
           reason: _selectedReason,
           recordedBy: recordedBy,
+          recordedByName: recordedByName,
+          recordedByEmail: userScope.userEmail,
+          recordedByUid: userScope.userIdentifier,
         );
       }
 

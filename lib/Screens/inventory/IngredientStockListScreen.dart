@@ -16,6 +16,7 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../Widgets/Permissions.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
+import 'components/expired_stock_review_panel.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
 import '../../utils/unit_utils.dart';
@@ -93,6 +94,16 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         features,
       ),
     );
+    final canManageIngredients = context.select<AppFeatureService, bool>(
+      (features) => FeatureAccessMatrix.requirementForRouteKey(
+        'add_ingredient',
+      ).allowsOperational(features),
+    );
+    final canWriteOffExpired = context.select<AppFeatureService, bool>(
+      (features) => FeatureAccessMatrix.requirementForRouteKey(
+        'expired_stock_writeoff',
+      ).allowsOperational(features),
+    );
 
     if (branchIds.isEmpty && !userScope.isSuperAdmin) {
       return _buildNoBranchState(
@@ -138,6 +149,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 userScope,
                 branchIds,
                 canRestock,
+                canManageIngredients,
+                canWriteOffExpired,
               );
             }
 
@@ -166,6 +179,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                   _filter == 'all' &&
                                   _search.isEmpty)
                                 _buildAlertBanner(allItems, branchIds),
+                              if (canWriteOffExpired)
+                                ExpiredStockReviewPanel(
+                                  branchIds: branchIds,
+                                  userScope: userScope,
+                                  maxRows: 3,
+                                  margin:
+                                      const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                                ),
                               Expanded(
                                 child: ListView.separated(
                                   padding:
@@ -205,38 +226,24 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
     bool canRestock,
+    bool canManageIngredients,
+    bool canWriteOffExpired,
   ) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'add_ingredient_fab',
-        onPressed: () {
-          final effectiveBranchIds =
-              branchIds.isNotEmpty ? branchIds : userScope.branchIds;
-
-          if (effectiveBranchIds.isEmpty) {
-            _showSnackBar('Select a branch before adding an ingredient.');
-            return;
-          }
-
-          showModalBottomSheet(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            builder: (_) => IngredientFormSheet(
-              existing: null,
-              branchIds: effectiveBranchIds,
-              service: IngredientService(),
-            ),
-          );
-        },
-        backgroundColor: Theme.of(context).colorScheme.primary,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add),
-        label: const Text('Add Ingredient',
-            style: TextStyle(fontWeight: FontWeight.bold)),
-        elevation: 4,
-      ),
+      floatingActionButton: canManageIngredients
+          ? FloatingActionButton.extended(
+              heroTag: 'add_ingredient_fab',
+              onPressed: () => _openAddIngredientForm(context, userScope,
+                  branchIds.isNotEmpty ? branchIds : userScope.branchIds),
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add),
+              label: const Text('Add Ingredient',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              elevation: 4,
+            )
+          : null,
       body: Column(
         children: [
           Expanded(
@@ -246,6 +253,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _buildSummaryStatsRow(all, branchIds),
+                  if (canWriteOffExpired)
+                    ExpiredStockReviewPanel(
+                      branchIds: branchIds,
+                      userScope: userScope,
+                      maxRows: 5,
+                      margin: const EdgeInsets.only(top: 22),
+                    ),
                   const SizedBox(height: 28),
                   _buildFiltersBarPC(),
                   const SizedBox(height: 28),
@@ -296,6 +310,40 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _openAddIngredientForm(
+    BuildContext context,
+    UserScopeService userScope,
+    List<String> effectiveBranchIds,
+  ) {
+    final requirement = FeatureAccessMatrix.requirementForRouteKey(
+      'add_ingredient',
+    );
+    if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
+      _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
+      return;
+    }
+
+    final branchIds = effectiveBranchIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList(growable: false);
+    if (branchIds.isEmpty) {
+      _showSnackBar('Select a branch before adding an ingredient.');
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => IngredientFormSheet(
+        existing: null,
+        branchIds: branchIds,
+        service: IngredientService(),
       ),
     );
   }
@@ -1186,7 +1234,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         ),
                       if (i.isPerishable && unknown > 0)
                         Text(
-                          'Review ${UnitUtils.formatQuantity(unknown, i.unit)}',
+                          'Missing expiry ${UnitUtils.formatQuantity(unknown, i.unit)}',
                           style: TextStyle(
                               color: Colors.amber.shade800,
                               fontSize: 11,
@@ -1855,7 +1903,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         case 'out':
           return i.isOutOfStockInAnyBranch(branchIds);
         case 'expiring':
-          return i.isExpiringSoon || i.isExpired;
+          return i.isExpiringSoonForBranches(branchIds) ||
+              i.isExpiredForBranches(branchIds);
         default:
           return true;
       }
@@ -2154,7 +2203,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 i.getUnknownExpiryStockForBranches(branchIds) >
                                     0)
                               Text(
-                                'Needs expiry review: ${i.getUnknownExpiryStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                'Missing expiry info: ${UnitUtils.formatQuantity(i.getUnknownExpiryStockForBranches(branchIds), i.unit)}',
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: Colors.amber.shade800,
@@ -2164,9 +2213,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         ),
                       ],
                     ),
-                    if (i.isExpiringSoon || i.isExpired) ...[
+                    if (i.isExpiringSoonForBranches(branchIds) ||
+                        i.isExpiredForBranches(branchIds)) ...[
                       const SizedBox(height: 6),
-                      _expiryBadge(i),
+                      _expiryBadge(i, branchIds),
                       const SizedBox(height: 8),
                       // Extract affected dishes
                       Builder(builder: (context) {
@@ -2275,8 +2325,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     return _badge('OK', Colors.green.shade50, Colors.green.shade700);
   }
 
-  Widget _expiryBadge(IngredientModel i) {
-    if (i.isExpired) {
+  Widget _expiryBadge(IngredientModel i, List<String> branchIds) {
+    if (i.isExpiredForBranches(branchIds)) {
       return _badge('Expired', Colors.red.shade50, Colors.red);
     }
     return _badge('Expiring Soon', Colors.orange.shade50, Colors.orange);
@@ -2429,6 +2479,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                           : (userScope.userEmail.isNotEmpty
                                               ? userScope.userEmail
                                               : 'system'),
+                                  recordedByName:
+                                      userScope.displayName.isNotEmpty
+                                          ? userScope.displayName
+                                          : (userScope.userEmail.isNotEmpty
+                                              ? userScope.userEmail
+                                              : userScope.userIdentifier),
+                                  recordedByEmail: userScope.userEmail,
+                                  recordedByUid: userScope.userIdentifier,
                                   note: noteController.text.trim(),
                                 );
                                 if (context.mounted) {
@@ -2443,11 +2501,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 }
                               } catch (e) {
                                 if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('Adjustment failed: $e'),
-                                      backgroundColor: Colors.red,
-                                    ),
+                                  await showAppErrorDialog(
+                                    context,
+                                    Exception(InventoryService.displayError(e)),
+                                    title: 'Notice',
                                   );
                                 }
                               } finally {

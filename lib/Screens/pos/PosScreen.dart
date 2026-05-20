@@ -128,10 +128,9 @@ class _PosScreenState extends State<PosScreen> {
     super.didChangeDependencies();
     final branchFilter = Provider.of<BranchFilterService>(context);
     final userScope = Provider.of<UserScopeService>(context);
-    final featureDependency = context.select<AppFeatureService, String>(
-      (service) => service.featureSignature('pos', 'cash_register'),
-    );
-    final featureService = context.read<AppFeatureService>();
+    final featureService = Provider.of<AppFeatureService>(context);
+    final featureDependency =
+        featureService.featureSignature('pos', 'cash_register');
     final _ = featureDependency;
     final cashRegisterEnabled = FeatureAccessMatrix.requirementForPosSubFeature(
       'cash_register',

@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 
 import '../../constants.dart';
 import '../../main.dart';
+import 'app_feature_service.dart';
+import 'feature_access_matrix.dart';
 
 class AppNotificationItem {
   final String id;
@@ -168,7 +170,9 @@ class AppNotificationService extends ChangeNotifier {
       _subscriptions = [];
 
   UserScopeService? _scope;
+  AppFeatureService? _featureService;
   VoidCallback? _scopeListener;
+  VoidCallback? _featureListener;
   String _scopeKey = '';
   String _userKey = '';
   bool _notifyScheduled = false;
@@ -204,8 +208,12 @@ class AppNotificationService extends ChangeNotifier {
   int get unreadCount =>
       notifications.where((item) => !item.isReadBy(_userKey)).length;
 
-  void init(UserScopeService scope) {
+  void init(
+    UserScopeService scope, {
+    AppFeatureService? featureService,
+  }) {
     if (_scope == scope && _scopeListener != null) {
+      _attachFeatureService(featureService);
       _configureForScope(scope);
       return;
     }
@@ -213,9 +221,24 @@ class AppNotificationService extends ChangeNotifier {
       _scope!.removeListener(_scopeListener!);
     }
     _scope = scope;
+    _attachFeatureService(featureService);
     _scopeListener = () => _configureForScope(scope);
     scope.addListener(_scopeListener!);
     _configureForScope(scope);
+  }
+
+  void _attachFeatureService(AppFeatureService? featureService) {
+    if (_featureService == featureService && _featureListener != null) return;
+    if (_featureService != null && _featureListener != null) {
+      _featureService!.removeListener(_featureListener!);
+    }
+    _featureService = featureService;
+    if (featureService == null) {
+      _featureListener = null;
+      return;
+    }
+    _featureListener = () => _notifySafely();
+    featureService.addListener(_featureListener!);
   }
 
   Future<void> markRead(String notificationId) async {
@@ -383,6 +406,15 @@ class AppNotificationService extends ChangeNotifier {
 
   bool _isVisibleForScope(AppNotificationItem item, UserScopeService scope) {
     if (_isSystemRuntimeNotification(item)) return false;
+    final features = _featureService;
+    if (features == null || !features.isReadyForUi) return false;
+    if (!FeatureAccessMatrix.canShowNotification(
+      features,
+      routeKey: item.routeKey,
+      category: item.category,
+    )) {
+      return false;
+    }
     if (scope.isSuperAdmin) return true;
     final assignedBranches = scope.branchIds
         .map((id) => id.trim())
@@ -475,6 +507,9 @@ class AppNotificationService extends ChangeNotifier {
   void dispose() {
     if (_scope != null && _scopeListener != null) {
       _scope!.removeListener(_scopeListener!);
+    }
+    if (_featureService != null && _featureListener != null) {
+      _featureService!.removeListener(_featureListener!);
     }
     _cancelSubscriptions();
     super.dispose();
