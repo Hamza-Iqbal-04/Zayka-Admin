@@ -8,7 +8,7 @@ SCREEN_IDS.forEach(id => { screens[id] = document.getElementById(`${id}-screen`)
 
 function showScreen(screenId) {
     if (screenId === 'checkout' && window.AppState.cart.length === 0) {
-        showToast('Your cart is empty.', 'warning');
+        showToast(window.t('emptyCartWarning'), 'warning');
         screenId = 'cart';
     }
     SCREEN_IDS.forEach(id => {
@@ -98,8 +98,51 @@ async function _init() {
         branchIds = [branchId];
         window.AppState.params = { token, tableId, branchIds };
     } else if (!token || !tableId || !branchId) {
-        showError('Invalid QR Code. Please scan the code on your table again.');
+        showError(window.t('invalidQr'));
         return;
+    }
+
+    // ─── OPTIMISTIC UI LOAD ───
+    // Instantly load the menu from Firestore while the backend securely validates the session.
+    // This completely hides any Cloud Function "cold start" delay (which can take 15s).
+    let isOptimisticLoadComplete = false;
+    if (!isLocal && branchId) {
+        try {
+            const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
+                db.collection('Branch').doc(branchId).get(),
+                db.collection('menu_categories').get(),
+                db.collection('menu_items')
+                    .where('branchIds', 'array-contains', branchId)
+                    .where('isAvailable', '==', true)
+                    .get()
+            ]);
+            
+            if (branchDoc.exists) {
+                const bData = branchDoc.data();
+                window.AppState.branchInfo = {
+                    name: bData.BranchName || 'Restaurant',
+                    currency: bData.currency || 'QAR',
+                    tableName: tableId
+                };
+                
+                window.AppState.menu = {
+                    categories: categoriesSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+                    items: itemsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+                };
+
+                const name = window.AppState.branchInfo.name;
+                document.getElementById('restaurant-name').textContent = name;
+                document.getElementById('menu-restaurant-name').textContent = name;
+                document.getElementById('table-badge').textContent = tableId;
+
+                renderCategories();
+                renderMenu();
+                showScreen('landing');
+                isOptimisticLoadComplete = true;
+            }
+        } catch (err) {
+            console.warn("[QR] Optimistic UI load failed. Falling back to server.", err);
+        }
     }
 
     // 3. Validate QR + create/join session
@@ -122,13 +165,13 @@ async function _init() {
     } catch (err) {
         const code = err.code || '';
         if (code === 'functions/permission-denied') {
-            showError('This QR code has expired or been revoked. Please ask your server for a new one.');
+            showError(window.t('expiredQr'));
         } else if (code === 'functions/not-found') {
-            showError('This QR code is no longer active. Please ask your server for assistance.');
+            showError(window.t('deactivatedQr'));
         } else if (code === 'functions/failed-precondition') {
-            showError(err.message || 'The restaurant is currently closed.');
+            showError(err.message || window.t('restaurantClosed'));
         } else {
-            showError('Could not connect to the restaurant. Please check your connection and try again.');
+            showError(window.t('couldNotConnect'));
         }
         return; // stop — error screen is already shown
     }
@@ -155,7 +198,7 @@ async function _init() {
         startSessionListener(data.sessionId);
     }
 
-    // 7. Render menu
+    // 7. Render menu (in case server has updated items or optimistic load failed)
     renderCategories();
     renderMenu();
     updateCartUI();
@@ -260,6 +303,17 @@ document.getElementById('start-ordering-btn').addEventListener('click', async ()
     const btn = document.getElementById('start-ordering-btn');
     btn.disabled = true;
 
+    // If the user clicks very fast, the optimistic UI might be showing while the
+    // backend session is still being created (cold start). Wait for it silently.
+    if (!window.AppState.session || !window.AppState.session.id) {
+        const originalText = btn.innerHTML;
+        btn.innerHTML = '<span style="opacity:0.7">Connecting to table...</span>';
+        while (!window.AppState.session || !window.AppState.session.id) {
+            await new Promise(r => setTimeout(r, 200));
+        }
+        btn.innerHTML = originalText;
+    }
+
     const count = parseInt(document.getElementById('guest-count').textContent) || 1;
     try {
         await db.collection('qr_sessions').doc(window.AppState.session.id).update({
@@ -291,7 +345,7 @@ document.getElementById('cart-back-btn').addEventListener('click',  () => showSc
 document.getElementById('cart-browse-btn').addEventListener('click',() => showScreen('menu'));
 document.getElementById('checkout-continue-btn').addEventListener('click', () => {
     if (window.AppState.cart.length === 0) {
-        showToast('Your cart is empty.', 'warning');
+        showToast(window.t('emptyCartWarning'), 'warning');
         return;
     }
     showScreen('checkout');

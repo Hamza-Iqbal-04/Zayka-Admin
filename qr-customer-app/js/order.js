@@ -85,7 +85,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     }
 
     if (window.AppState.cart.length === 0) {
-        showToast('Your cart is empty!', 'warning');
+        showToast(window.t('emptyCartWarning'), 'warning');
         return;
     }
 
@@ -97,7 +97,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
 
     // Guard: check session is still valid
     if (!window.AppState.session?.id) {
-        showToast('Session expired. Please refresh the page.', 'error');
+        showToast(window.t('expiredQr'), 'error');
         return;
     }
 
@@ -210,9 +210,9 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
         if (overlay) {
             const titleEl = document.getElementById('order-placed-title');
             if (titleEl && result.data?.appended) {
-                titleEl.textContent = 'Order Updated!';
+                titleEl.textContent = window.currentLang === 'ar' ? 'تم تحديث الطلب!' : 'Order Updated!';
             } else if (titleEl) {
-                titleEl.textContent = 'Order Placed!';
+                titleEl.textContent = window.t('orderPlaced');
             }
 
             overlay.style.display = 'flex';
@@ -254,6 +254,6 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     } finally {
         _isSubmitting = false;
         btn.disabled = false;
-        btn.textContent = 'Place Order';
+        btn.textContent = window.t('submitOrder');
     }
 });

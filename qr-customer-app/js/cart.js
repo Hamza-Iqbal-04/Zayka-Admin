@@ -78,10 +78,13 @@ function renderCartScreen(currency, totalPrice) {
         const modTotal  = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
         const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
 
-        // P3: escape all user-controlled strings
-        const safeName  = escapeHtml(item.name || 'Item');
+        const itemName  = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
+        const safeName  = escapeHtml(itemName || 'Item');
         const safeNotes = escapeHtml(item.specialInstructions || '');
-        const safeMods  = (item.modifiers || []).map(m => `+ ${escapeHtml(m.name)}`).join(' · ');
+        const safeMods  = (item.modifiers || []).map(m => {
+            const mName = window.currentLang === 'ar' && m.name_ar ? m.name_ar : m.name;
+            return `+ ${escapeHtml(mName)}`;
+        }).join(' · ');
 
         const modsHtml  = safeMods ? `<div class="cart-item-mods">${safeMods}</div>` : '';
         const notesHtml = safeNotes ? `<div class="cart-item-notes">📝 ${safeNotes}</div>` : '';
@@ -139,9 +142,10 @@ function renderCheckoutSummary() {
     summaryLines.innerHTML = window.AppState.cart.map(item => {
         const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
         const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
+        const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
         return `
             <div class="checkout-summary-line">
-                <span>${item.quantity || 0}x ${escapeHtml(item.name || 'Item')}</span>
+                <span>${item.quantity || 0}x ${escapeHtml(itemName || 'Item')}</span>
                 <strong>${currency} ${itemTotal.toFixed(2)}</strong>
             </div>`;
     }).join('');
@@ -196,7 +200,7 @@ async function _doSyncCart() {
 
         // If the session was deleted or closed, inform the user
         if (err.code === 'not-found' || err.code === 'permission-denied') {
-            showToast('Session expired. Please refresh the page.', 'error');
+            showToast(window.t('expiredQr'), 'error');
         }
         // Otherwise non-fatal — cart is still in memory and will sync on next attempt
     }

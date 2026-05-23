@@ -22,9 +22,10 @@ function renderCategories() {
     });
     categoriesWithItems.sort((a, b) => (a.sortOrder || a.index || 0) - (b.sortOrder || b.index || 0));
 
-    let html = `<button class="tab-btn active" data-id="all">All</button>`;
+    let html = `<button class="tab-btn active" data-id="all">${window.currentLang === 'ar' ? 'الكل' : 'All'}</button>`;
     categoriesWithItems.forEach(cat => {
-        html += `<button class="tab-btn" data-id="${cat.id}">${escapeHtml(cat.name || 'Category')}</button>`;
+        const catName = window.currentLang === 'ar' && cat.name_ar ? cat.name_ar : cat.name;
+        html += `<button class="tab-btn" data-id="${cat.id}">${escapeHtml(catName || 'Category')}</button>`;
     });
     container.innerHTML = html;
     container.querySelectorAll('.tab-btn').forEach(btn => {
@@ -51,10 +52,11 @@ function renderMenu(searchQuery = '') {
     // Filter by search
     if (searchQuery) {
         const lowerQ = searchQuery.toLowerCase();
-        items = items.filter(item =>
-            (item.name && item.name.toLowerCase().includes(lowerQ)) ||
-            (item.description && item.description.toLowerCase().includes(lowerQ))
-        );
+        items = items.filter(item => {
+            const nameMatch = (item.name && item.name.toLowerCase().includes(lowerQ)) || (item.name_ar && item.name_ar.toLowerCase().includes(lowerQ));
+            const descMatch = (item.description && item.description.toLowerCase().includes(lowerQ)) || (item.description_ar && item.description_ar.toLowerCase().includes(lowerQ));
+            return nameMatch || descMatch;
+        });
     }
 
     if (items.length === 0) {
@@ -62,7 +64,7 @@ function renderMenu(searchQuery = '') {
             <div class="empty-search">
                 <div style="font-size:48px; margin-bottom:12px;">🍽️</div>
                 <div style="font-size:16px; font-weight:600; color:var(--text-muted);">
-                    ${searchQuery ? 'No items match your search' : 'No items in this category'}
+                    ${searchQuery ? (window.currentLang === 'ar' ? 'لا توجد عناصر تطابق بحثك' : 'No items match your search') : (window.currentLang === 'ar' ? 'لا توجد عناصر في هذا القسم' : 'No items in this category')}
                 </div>
             </div>`;
         return;
@@ -110,16 +112,18 @@ function buildMenuCard(item, currency) {
            </div>`
         : '';
 
-    /* Added item-bottom-row and card-add-btn directly to the card template */
+    const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
+    const itemDesc = window.currentLang === 'ar' && item.description_ar ? item.description_ar : item.description;
+
     return `
         <div class="menu-item-card${isOOS ? ' oos-card' : ''}" data-id="${item.id}" onclick="openItemModal('${item.id}')">
             <div class="item-info">
                 ${badges}
-                <div class="item-name">${escapeHtml(item.name)}</div>
-                ${item.description ? `<div class="item-desc">${escapeHtml(item.description)}</div>` : ''}
+                <div class="item-name">${escapeHtml(itemName)}</div>
+                ${itemDesc ? `<div class="item-desc">${escapeHtml(itemDesc)}</div>` : ''}
                 <div class="item-bottom-row">
-                    <div class="item-price-row">${isOOS ? '<span class="item-oos-text">Currently unavailable</span>' : priceHtml}</div>
-                    ${!isOOS ? `<div class="card-add-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> Add</div>` : ''}
+                    <div class="item-price-row">${isOOS ? `<span class="item-oos-text">${window.t('outOfStock')}</span>` : priceHtml}</div>
+                    ${!isOOS ? `<div class="card-add-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}</div>` : ''}
                 </div>
             </div>
             ${imageHtml}
@@ -149,8 +153,11 @@ function openItemModal(itemId) {
     const hasDiscount = discountedPrice && discountedPrice > 0 && discountedPrice < price;
     const displayPrice = hasDiscount ? discountedPrice : price;
 
-    document.getElementById('modal-item-name').textContent = item.name;
-    document.getElementById('modal-item-desc').textContent = item.description || '';
+    const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
+    const itemDesc = window.currentLang === 'ar' && item.description_ar ? item.description_ar : item.description;
+
+    document.getElementById('modal-item-name').textContent = itemName;
+    document.getElementById('modal-item-desc').textContent = itemDesc || '';
 
     // Price display
     const modalPriceEl = document.getElementById('modal-item-price');
@@ -182,12 +189,13 @@ function openItemModal(itemId) {
     const addons = item.addons || [];
 
     if (addons.length > 0) {
-        let modHtml = `<h4 class="modifiers-title">Add Extras</h4>`;
+        let modHtml = `<h4 class="modifiers-title">${window.currentLang === 'ar' ? 'إضافات' : 'Add Extras'}</h4>`;
         addons.forEach((addon, idx) => {
+            const addonName = window.currentLang === 'ar' && addon.name_ar ? addon.name_ar : addon.name;
             modHtml += `
                 <label class="modifier-row" for="mod-${idx}">
                     <div class="modifier-info">
-                        <div class="modifier-name">${escapeHtml(addon.name)}</div>
+                        <div class="modifier-name">${escapeHtml(addonName)}</div>
                         <div class="modifier-price">+${currency} ${(addon.price || 0).toFixed(2)}</div>
                     </div>
                     <input type="checkbox" id="mod-${idx}" value="${idx}" class="modifier-checkbox">
@@ -224,7 +232,7 @@ function updateModalPrice() {
 
     const qty = parseInt(document.getElementById('modal-qty').textContent) || 1;
     const total = (basePrice + modPrice) * qty;
-    document.getElementById('modal-add-btn').textContent = `Add to Order — ${currency} ${total.toFixed(2)}`;
+    document.getElementById('modal-add-btn').textContent = `${window.t('add')} — ${currency} ${total.toFixed(2)}`;
 }
 
 // ─── Modal Bindings ────────────────────────────────────────────────────────────
@@ -288,7 +296,8 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
 
     closeModal();
     syncCart();
-    showToast(`${currentModalItem.name} added to cart`, 'success', 2000);
+    const itemName = window.currentLang === 'ar' && currentModalItem.name_ar ? currentModalItem.name_ar : currentModalItem.name;
+    showToast(`${itemName} ${window.t('addedToCart')}`, 'success', 2000);
 });
 
 // ─── Utility ───────────────────────────────────────────────────────────────────

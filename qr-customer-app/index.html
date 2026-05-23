@@ -51,9 +51,9 @@
                     <path class="success-check" fill="none" d="M14.1 27.2l7.1 7.2 16.7-16.8"/>
                 </svg>
             </div>
-            <h2>Payment Received</h2>
-            <p>Thank you for dining with us.</p>
-            <p class="payment-sub">We hope to see you again soon.</p>
+            <h2 data-i18n="paymentReceived">Payment Received</h2>
+            <p data-i18n="thankYouDining">Thank you for dining with us.</p>
+            <p class="payment-sub" data-i18n="seeYouSoon">We hope to see you again soon.</p>
         </div>
     </div>
 
@@ -66,8 +66,8 @@
                     <path class="success-check" fill="none" d="M14.1 27.2l7.1 7.2 16.7-16.8"/>
                 </svg>
             </div>
-            <h2 id="order-placed-title">Order Placed!</h2>
-            <p>The kitchen is preparing your food.</p>
+            <h2 id="order-placed-title" data-i18n="orderPlaced">Order Placed!</h2>
+            <p data-i18n="kitchenPreparing">The kitchen is preparing your food.</p>
         </div>
     </div>
 
@@ -76,11 +76,11 @@
         <div class="confirm-overlay"></div>
         <div class="confirm-content">
             <div class="confirm-icon">🔔</div>
-            <h3 class="confirm-title">Call a Waiter?</h3>
-            <p class="confirm-message">A waiter will be notified and will come to your table shortly.</p>
+            <h3 class="confirm-title" data-i18n="callWaiterTitle">Call a Waiter?</h3>
+            <p class="confirm-message" data-i18n="callWaiterMsg">A waiter will be notified and will come to your table shortly.</p>
             <div class="confirm-actions">
-                <button class="confirm-no">Cancel</button>
-                <button class="confirm-yes">Confirm</button>
+                <button class="confirm-no" data-i18n="cancel">Cancel</button>
+                <button class="confirm-yes" data-i18n="confirm">Confirm</button>
             </div>
         </div>
     </div>
@@ -95,8 +95,8 @@
                     <path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"></path>
                 </svg>
             </div>
-            <h2 class="loading-title">Please wait</h2>
-            <p class="loading-text">Connecting to your table…</p>
+            <h2 class="loading-title" data-i18n="pleaseWait">Please wait</h2>
+            <p class="loading-text" data-i18n="connecting">Connecting to your table…</p>
             <div class="loading-bar-container">
                 <div class="loading-bar"></div>
             </div>
@@ -137,8 +137,13 @@
     <div id="landing-screen" class="screen" style="display:none; flex-direction:column;">
         <div class="landing-header" style="position:relative;">
             
+            <!-- Language Toggle -->
+            <button class="icon-btn" id="lang-toggle-btn-1" onclick="window.setLanguage(window.currentLang === 'en' ? 'ar' : 'en')" aria-label="Toggle Language" style="position: absolute; top: 24px; inset-inline-end: 72px; width: auto; padding: 0 12px; font-weight: 600; font-size: 14px;">
+                <span>عربي</span>
+            </button>
+
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 24px; right: 24px;">
+            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 24px; inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
@@ -154,9 +159,9 @@
             <div class="table-badge" id="table-badge">Table 1</div>
         </div>
         <div class="landing-body">
-            <p class="landing-subtitle">Scan, browse & order directly from your phone.</p>
+            <p class="landing-subtitle" data-i18n="welcomeTo">Scan, browse & order directly from your phone.</p>
             <div class="guest-selector">
-                <label>How many guests?</label>
+                <label data-i18n="selectGuests">How many guests?</label>
                 <div class="guest-counter">
                     <button class="counter-btn" id="guest-minus" aria-label="Decrease guests">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -167,9 +172,9 @@
                     </button>
                 </div>
             </div>
-            <button class="primary-btn" id="start-ordering-btn">
+            <button class="primary-btn" id="start-ordering-btn" data-i18n="startOrdering">
                 Start Ordering
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left:4px;"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-inline-start:4px;"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
             </button>
         </div>
     </div>
@@ -179,11 +184,16 @@
         <div class="menu-header">
             <div class="menu-header-top">
                 <div>
-                    <h2 class="menu-title" id="menu-restaurant-name">Menu</h2>
+                    <h2 class="menu-title" id="menu-restaurant-name" data-i18n="menu">Menu</h2>
                     <div class="menu-table-chip" id="menu-table-name"></div>
                 </div>
                 <div style="display:flex;gap:12px;align-items:center;">
                     
+                    <!-- Language Toggle -->
+                    <button class="icon-btn" id="lang-toggle-btn-2" onclick="window.setLanguage(window.currentLang === 'en' ? 'ar' : 'en')" aria-label="Toggle Language" style="width: auto; padding: 0 12px; font-weight: 600; font-size: 14px;">
+                        <span>عربي</span>
+                    </button>
+
                     <!-- Theme Toggle -->
                     <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme">
                         <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
@@ -259,37 +269,37 @@
         <div class="cart-header" style="position:relative;">
             
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; right: 24px;">
+            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
 
-            <button class="back-btn" id="cart-back-btn">
+            <button class="back-btn" id="cart-back-btn" data-i18n="menu">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
                 Menu
             </button>
-            <h2>Your Order</h2>
+            <h2 data-i18n="yourOrder">Your Order</h2>
         </div>
         <div class="cart-items" id="cart-items"></div>
         <div class="cart-empty" id="cart-empty" style="display:none;">
             <div class="empty-icon-wrap">
                 <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
             </div>
-            <p>Your cart is empty</p>
-            <button class="secondary-btn" id="cart-browse-btn" style="margin-top:24px;">Browse Menu</button>
+            <p data-i18n="emptyCartWarning">Your cart is empty</p>
+            <button class="secondary-btn" id="cart-browse-btn" style="margin-top:24px;" data-i18n="menu">Browse Menu</button>
         </div>
         <div class="cart-footer" id="cart-footer" style="display:none;">
             <div class="cart-notes">
-                <label>Order notes</label>
+                <label data-i18n="orderNotes">Order notes</label>
                 <textarea id="order-notes" placeholder="Any special requests for the kitchen…" maxlength="500" rows="2"></textarea>
             </div>
             <div class="cart-summary">
                 <div class="summary-row">
-                    <span>Subtotal</span>
+                    <span data-i18n="total">Subtotal</span>
                     <span id="cart-subtotal">QAR 0.00</span>
                 </div>
             </div>
-            <button class="primary-btn" id="checkout-continue-btn">Continue</button>
+            <button class="primary-btn" id="checkout-continue-btn" data-i18n="checkout">Continue</button>
         </div>
     </div>
 
@@ -298,7 +308,7 @@
         <div class="cart-header checkout-header" style="position:relative;">
             
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; right: 24px;">
+            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
@@ -371,32 +381,32 @@
         <div class="tracker-header" style="position:relative;">
             
             <!-- Theme Toggle -->
-            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 20px; right: 24px;">
+            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 20px; inset-inline-end: 24px;">
                 <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
                 <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </button>
 
-            <h2>Your Orders</h2>
-            <p class="tracker-subtitle">Real-time updates from the kitchen</p>
+            <h2 data-i18n="yourOrder">Your Orders</h2>
+            <p class="tracker-subtitle" data-i18n="realtimeUpdates">Real-time updates from the kitchen</p>
         </div>
 
         <!-- Progress Bar -->
         <div class="tracker-status" id="tracker-status">
             <div class="status-step active" data-status="pending">
                 <div class="step-dot"></div>
-                <div class="step-label">Order Placed</div>
+                <div class="step-label" data-i18n="statusPlaced">Order Placed</div>
             </div>
             <div class="status-step" data-status="preparing">
                 <div class="step-dot"></div>
-                <div class="step-label">Preparing</div>
+                <div class="step-label" data-i18n="statusPreparing">Preparing</div>
             </div>
             <div class="status-step" data-status="prepared">
                 <div class="step-dot"></div>
-                <div class="step-label">Ready</div>
+                <div class="step-label" data-i18n="statusReady">Ready</div>
             </div>
             <div class="status-step" data-status="served">
                 <div class="step-dot"></div>
-                <div class="step-label">Served</div>
+                <div class="step-label" data-i18n="statusServed">Served</div>
             </div>
         </div>
 
@@ -409,21 +419,21 @@
                 <rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect>
                 <line x1="1" y1="10" x2="23" y2="10"></line>
             </svg>
-            <span>Bill has been requested — a waiter will bring it shortly</span>
+            <span data-i18n="billRequested">Bill has been requested — a waiter will bring it shortly</span>
         </div>
 
         <!-- Actions -->
         <div class="tracker-actions">
-            <button class="outline-btn" id="order-more-btn" style="margin-bottom:16px;">
+            <button class="outline-btn" id="order-more-btn" style="margin-bottom:16px;" data-i18n="orderMore">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                 Order More Items
             </button>
             <div class="service-btns">
-                <button class="service-btn" id="call-waiter-btn">
+                <button class="service-btn" id="call-waiter-btn" data-i18n="callWaiter">
                     <svg class="service-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
                     <span>Call Waiter</span>
                 </button>
-                <button class="service-btn" id="request-bill-btn">
+                <button class="service-btn" id="request-bill-btn" data-i18n="requestBill">
                     <svg class="service-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>
                     <span>Request Bill</span>
                 </button>
@@ -439,6 +449,7 @@
 
     <!-- App Scripts (order matters) -->
     <script src="js/firebase.js"></script>
+    <script src="js/i18n.js"></script>
     <script src="js/session.js"></script>
     <script src="js/menu.js"></script>
     <script src="js/cart.js"></script>
