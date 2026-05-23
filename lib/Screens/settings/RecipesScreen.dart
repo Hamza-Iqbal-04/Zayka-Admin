@@ -10,10 +10,12 @@ import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/ingredients/recipe_validation_service.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -62,7 +64,13 @@ class _RecipesScreenState extends State<RecipesScreen> {
                   );
                 }
                 if (snapshot.hasError) {
-                  return _buildError(snapshot.error.toString());
+                  LargeScreenErrorState.logTechnical(
+                    'RecipesScreen.recipesStream',
+                    snapshot.error,
+                  );
+                  return _buildError(
+                    'Refresh Recipes. If the list still does not load, contact an admin.',
+                  );
                 }
                 final all = snapshot.data ?? [];
                 final filtered = _searchQuery.isEmpty
@@ -810,25 +818,10 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   }
 
   String? _validateRecipeLinesForSave() {
-    for (final line in _ingredientLines) {
-      if (line.ingredientId.trim().isEmpty && line.quantity <= 0) continue;
-      if (line.ingredientId.trim().isEmpty) {
-        return 'Please select an ingredient for every recipe row, or remove the empty row.';
-      }
-      if (line.quantity <= 0) {
-        return 'Please enter a quantity greater than 0 for ${line.ingredientName.isNotEmpty ? line.ingredientName : 'each ingredient'}.';
-      }
-      final ingredient = _ingredientForLine(line);
-      if (ingredient == null) {
-        return '${line.ingredientName.isNotEmpty ? line.ingredientName : 'One ingredient'} is no longer available in inventory. Please reselect it.';
-      }
-      final recipeUnit =
-          line.unit.trim().isNotEmpty ? line.unit.trim() : ingredient.unit;
-      if (!_canConvertRecipeUnit(recipeUnit, ingredient.unit)) {
-        return '${ingredient.name} is stocked in ${ingredient.unit}. $recipeUnit cannot be converted to ${ingredient.unit}. Choose a compatible recipe unit.';
-      }
-    }
-    return null;
+    return RecipeValidationService.validateForStockControl(
+      lines: _ingredientLines,
+      availableIngredients: _allIngredients,
+    );
   }
 
   List<RecipeIngredientLine> _normalizedRecipeLinesForSave() {

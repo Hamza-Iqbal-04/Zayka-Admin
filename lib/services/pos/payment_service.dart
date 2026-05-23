@@ -149,13 +149,23 @@ class PaymentService {
     required PosPayment payment,
     List<String> keepOpenOrderIds = const [],
     Map<String, dynamic>? provider,
+    String? operationId,
+    String? paymentMode,
   }) async {
     try {
+      final resolvedMode = paymentMode ?? payment.paymentMode;
       final callable = _functions.httpsCallable('posFinalizePayment');
       final response = await callable.call({
         'orderIds': orderIds,
         'keepOpenOrderIds': keepOpenOrderIds,
-        'payment': payment.toMap(),
+        'paymentMode': resolvedMode,
+        'paymentParts': payment.toPaymentPartMaps(),
+        'payment': {
+          ...payment.toMap(),
+          'paymentMode': resolvedMode,
+        },
+        if (operationId != null && operationId.trim().isNotEmpty)
+          'operationId': operationId.trim(),
         if (provider != null && provider.isNotEmpty) 'provider': provider,
       });
       return Map<String, dynamic>.from(response.data as Map);
@@ -172,6 +182,44 @@ class PaymentService {
 
   static String _friendlyFunctionMessage(FirebaseFunctionsException e) {
     final raw = (e.message ?? '').trim();
+    final details = e.details;
+    final reason = details is Map && details['reason'] != null
+        ? details['reason'].toString().trim().toLowerCase()
+        : '';
+    switch (reason) {
+      case 'feature_config_unavailable':
+        return 'Feature access is temporarily unavailable. Reconnect and try again.';
+      case 'feature_config_missing':
+        return 'Feature access is not configured yet. Open App Control and apply a tier.';
+      case 'feature_disabled':
+      case 'pos_disabled':
+        return 'POS payments are not enabled for this tier.';
+      case 'split_billing_disabled':
+        return 'Split billing is not enabled for this tier.';
+      case 'payment_total_mismatch':
+        return 'Collected payment does not match the current bill total. Refresh POS and try again.';
+      case 'payment_allocation_failed':
+        return 'The split payment could not be allocated across the active tickets. Refresh POS and try again.';
+      case 'invalid_payment_amount':
+        return 'Payment amount is invalid. Review the payment and try again.';
+      case 'order_already_paid':
+        return 'This order is already paid. Refresh POS before taking another payment.';
+      case 'stale_order':
+        return 'This order changed while payment was open. Refresh POS and try again.';
+      case 'register_closed':
+        return 'Open the POS register for this branch, then take payment again.';
+      case 'menu_item_unavailable':
+        return raw.isNotEmpty
+            ? raw
+            : 'A menu item on this order is no longer available. Refresh POS and try again.';
+      case 'stock_guard_blocked':
+      case 'stock_guard_unavailable':
+        return raw.isNotEmpty
+            ? raw
+            : 'One or more ingredients are no longer available for this order.';
+      case 'stock_reservation_failed':
+        return 'Stock could not be reserved safely. Refresh POS and try again.';
+    }
     if (e.code == 'internal' || raw.toLowerCase().contains('internal')) {
       return raw.isNotEmpty && !raw.toLowerCase().contains('firebase internal')
           ? raw

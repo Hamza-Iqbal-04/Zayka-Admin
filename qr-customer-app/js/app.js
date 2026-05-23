@@ -2,11 +2,15 @@
 // Robust: better screen routing, session expiry handling, visibility listener
 
 // ─── Screen Management ────────────────────────────────────────────────────────
-const SCREEN_IDS = ['loading','error','landing','menu','cart','tracker','closed'];
+const SCREEN_IDS = ['loading','error','landing','menu','cart','checkout','tracker','closed'];
 const screens = {};
 SCREEN_IDS.forEach(id => { screens[id] = document.getElementById(`${id}-screen`); });
 
 function showScreen(screenId) {
+    if (screenId === 'checkout' && window.AppState.cart.length === 0) {
+        showToast('Your cart is empty.', 'warning');
+        screenId = 'cart';
+    }
     SCREEN_IDS.forEach(id => {
         const el = screens[id];
         if (el) el.style.display = 'none';
@@ -16,6 +20,9 @@ function showScreen(screenId) {
         target.style.display = 'flex';
         // Use scrollTop instead of window.scrollTo to avoid iOS PWA jank (M2)
         target.scrollTop = 0;
+        if (screenId === 'checkout') {
+            renderCheckoutSummary();
+        }
     }
 }
 
@@ -282,6 +289,14 @@ document.getElementById('view-cart-btn').addEventListener('click',  () => showSc
 document.getElementById('fcb-view-cart').addEventListener('click',  () => showScreen('cart'));
 document.getElementById('cart-back-btn').addEventListener('click',  () => showScreen('menu'));
 document.getElementById('cart-browse-btn').addEventListener('click',() => showScreen('menu'));
+document.getElementById('checkout-continue-btn').addEventListener('click', () => {
+    if (window.AppState.cart.length === 0) {
+        showToast('Your cart is empty.', 'warning');
+        return;
+    }
+    showScreen('checkout');
+});
+document.getElementById('checkout-back-btn').addEventListener('click', () => showScreen('cart'));
 
 document.getElementById('order-more-btn').addEventListener('click', () => {
     // Don't clear cart — user may have items in it already

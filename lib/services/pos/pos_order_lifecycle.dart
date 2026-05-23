@@ -262,7 +262,12 @@ class PosOrderLifecycle {
 
   static bool isPosOrder(Map<String, dynamic> data) {
     final source = data['source']?.toString().toLowerCase();
-    return source == 'pos' || data['posOrder'] == true;
+    final orderSource = data['orderSource']?.toString().toLowerCase();
+    return source == 'pos' ||
+        source == 'qr_table' ||
+        orderSource == 'qr_table' ||
+        data['qrSessionId'] != null ||
+        data['posOrder'] == true;
   }
 
   static bool requiresChefDecision(Map<String, dynamic> data) {

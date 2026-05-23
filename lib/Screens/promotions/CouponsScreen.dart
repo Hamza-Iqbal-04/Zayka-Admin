@@ -6,8 +6,10 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../large/promotions_screen_large.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class CouponManagementScreen extends StatelessWidget {
   const CouponManagementScreen({super.key});
@@ -33,36 +35,24 @@ class CouponManagementScreen extends StatelessWidget {
       operation: 'CouponManagementScreen.coupons',
     );
 
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final colors = context.appColors;
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+    return QoreMobileScaffold(
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: colorScheme.surface,
-        centerTitle: true,
-        iconTheme: IconThemeData(color: colorScheme.primary),
-        title: Text(
-          'Manage Coupons',
-          style: GoogleFonts.outfit(
-            fontWeight: FontWeight.bold,
-            color: colorScheme.primary,
-            fontSize: 24,
-          ),
+        surfaceTintColor: Colors.transparent,
+        backgroundColor: colors.surface,
+        foregroundColor: colors.textPrimary,
+        title: const Text(
+          'Coupons',
+          style: TextStyle(fontWeight: FontWeight.w800),
         ),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: IconButton(
-              icon: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(Icons.add, color: colorScheme.primary),
-              ),
+            padding: const EdgeInsets.only(right: 10),
+            child: IconButton.filledTonal(
+              icon: const Icon(Icons.add_rounded),
+              tooltip: 'Add coupon',
               onPressed: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(
@@ -73,42 +63,30 @@ class CouponManagementScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: StreamBuilder(
+      child: StreamBuilder(
         stream: couponStream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
+            debugPrint('Coupons stream error: ${snapshot.error}');
             return _CouponNotice(
               message: 'Coupons could not be loaded right now.',
-              detail: snapshot.error.toString(),
+              detail:
+                  'Refresh Promotions. If coupons still do not load, contact an admin.',
             );
           }
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
+            return const QoreMobileAsyncState(
+              title: 'Loading coupons',
+              message: 'Preparing discount codes.',
+              isLoading: true,
+            );
           }
 
           if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.card_giftcard_outlined,
-                      size: 80, color: theme.hintColor),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No coupons found',
-                    style: TextStyle(
-                      fontSize: 18,
-                      color: theme.textTheme.bodyLarge?.color,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Add your first coupon',
-                    style: TextStyle(fontSize: 14, color: theme.hintColor),
-                  ),
-                ],
-              ),
+            return const QoreMobileAsyncState(
+              title: 'No coupons found',
+              message: 'Add your first coupon code.',
+              icon: Icons.card_giftcard_outlined,
             );
           }
 
@@ -141,7 +119,7 @@ class CouponManagementScreen extends StatelessWidget {
           }
 
           return ListView.builder(
-            padding: const EdgeInsets.all(20),
+            padding: qoreMobileScreenPadding,
             itemCount: docs.length,
             itemBuilder: (context, index) {
               final data = docs[index].data() as Map;
@@ -183,40 +161,10 @@ class _CouponNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 420),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: theme.dividerColor.withOpacity(0.4)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.info_outline_rounded, color: theme.colorScheme.primary),
-            const SizedBox(height: 12),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            if (detail != null && detail!.trim().isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                detail!,
-                textAlign: TextAlign.center,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-          ],
-        ),
-      ),
+    return QoreMobileAsyncState(
+      title: message,
+      message: detail == null ? null : 'Refresh coupons and try again.',
+      icon: Icons.info_outline_rounded,
     );
   }
 }

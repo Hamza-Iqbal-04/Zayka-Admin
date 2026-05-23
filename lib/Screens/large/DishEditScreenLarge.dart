@@ -17,6 +17,7 @@ import '../../services/ingredients/recipe_service.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/ingredients/recipe_validation_service.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/upload/image_upload_service.dart';
@@ -446,25 +447,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   String? _validateRecipeLinesForSave() {
-    for (final line in _ingredientLines) {
-      if (line.ingredientId.trim().isEmpty && line.quantity <= 0) continue;
-      if (line.ingredientId.trim().isEmpty) {
-        return 'Please select an ingredient for every recipe row, or remove the empty row.';
-      }
-      if (line.quantity <= 0) {
-        return 'Please enter a quantity greater than 0 for ${line.ingredientName.isNotEmpty ? line.ingredientName : 'each ingredient'}.';
-      }
-      final ingredient = _ingredientForLine(line);
-      if (ingredient == null) {
-        return '${line.ingredientName.isNotEmpty ? line.ingredientName : 'One ingredient'} is no longer available in inventory. Please reselect it.';
-      }
-      final recipeUnit =
-          line.unit.trim().isNotEmpty ? line.unit.trim() : ingredient.unit;
-      if (!_canConvertRecipeUnit(recipeUnit, ingredient.unit)) {
-        return '${ingredient.name} is stocked in ${ingredient.unit}. $recipeUnit cannot be converted to ${ingredient.unit}. Mass and volume units cannot be mixed unless the ingredient is created with the matching stock unit.';
-      }
-    }
-    return null;
+    return RecipeValidationService.validateForStockControl(
+      lines: _ingredientLines,
+      availableIngredients: _allIngredients,
+    );
   }
 
   List<RecipeIngredientLine> _normalizedRecipeLinesForSave() {

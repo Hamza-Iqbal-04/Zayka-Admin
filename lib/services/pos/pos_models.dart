@@ -141,13 +141,41 @@ class PosPayment {
 
   double get remainingFromTendered => _roundMoney(amount - change);
 
-  Map<String, dynamic> toMap() => {
-        'method': method,
-        if (label != null && label!.isNotEmpty) 'label': label,
+  String get paymentMode {
+    if (itemAssignments != null && itemAssignments!.isNotEmpty) {
+      return 'itemized_split';
+    }
+    if (isSplit || method.trim().toLowerCase() == 'split') {
+      return 'split_bill';
+    }
+    return 'full_bill';
+  }
+
+  List<Map<String, dynamic>> toPaymentPartMaps() {
+    final source = splits.isNotEmpty ? splits : <PosPayment>[this];
+    return source.map((payment) => payment._toPaymentPartMap()).toList();
+  }
+
+  Map<String, dynamic> _toPaymentPartMap() => {
+        'method': method.trim().toLowerCase().isEmpty
+            ? 'cash'
+            : method.trim().toLowerCase(),
+        if (label != null && label!.trim().isNotEmpty) 'label': label!.trim(),
         'amount': _roundMoney(amount),
         'change': _roundMoney(change),
         'appliedAmount': _roundMoney(appliedAmount),
         'timestamp': Timestamp.fromDate(timestamp),
+      };
+
+  Map<String, dynamic> toMap() => {
+        'method': method,
+        if (label != null && label!.isNotEmpty) 'label': label,
+        'paymentMode': paymentMode,
+        'amount': _roundMoney(amount),
+        'change': _roundMoney(change),
+        'appliedAmount': _roundMoney(appliedAmount),
+        'timestamp': Timestamp.fromDate(timestamp),
+        'paymentParts': toPaymentPartMaps(),
         if (splits.isNotEmpty)
           'payments': splits.map((payment) => payment.toMap()).toList(),
         if (itemAssignments != null && itemAssignments!.isNotEmpty)

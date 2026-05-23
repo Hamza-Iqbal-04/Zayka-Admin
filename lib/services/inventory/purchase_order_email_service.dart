@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart';
 
@@ -115,14 +116,15 @@ class PurchaseOrderEmailService {
 
   final FirebaseFirestore _db;
   final FirebaseStorage _storage;
+  final FirebaseFunctions _functions;
 
   PurchaseOrderEmailService({
     FirebaseFirestore? firestore,
     FirebaseStorage? storage,
+    FirebaseFunctions? functions,
   })  : _db = firestore ?? FirebaseFirestore.instance,
-        _storage = storage ?? FirebaseStorage.instance;
-
-  CollectionReference<Map<String, dynamic>> get _mail => _db.collection('mail');
+        _storage = storage ?? FirebaseStorage.instance,
+        _functions = functions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
 
   CollectionReference<Map<String, dynamic>> get _requests =>
       _db.collection('po_email_requests');
@@ -175,7 +177,6 @@ class PurchaseOrderEmailService {
     };
 
     final directSend = canSendDirectly(scope);
-    final now = FieldValue.serverTimestamp();
     final baseRequest = <String, dynamic>{
       'poId': order.id,
       'poNumber': order.poNumber,
@@ -194,79 +195,31 @@ class PurchaseOrderEmailService {
       'requestedByUid': scope.userIdentifier,
       'requestedByName': _actorName(scope),
       'requestedByEmail': scope.userEmail,
-      'createdAt': now,
-      'updatedAt': now,
     };
 
-    if (directSend) {
-      final mailRef = _mail.doc();
-      final batch = _db.batch();
-      batch.set(requestRef, {
-        ...baseRequest,
-        'status': statusSent,
-        'mailDocumentId': mailRef.id,
-        'sentAt': now,
-        'reviewedById': scope.userIdentifier,
-        'reviewedByName': _actorName(scope),
-        'reviewedByEmail': scope.userEmail,
-      });
-      batch.set(mailRef, mailPayload);
-      await batch.commit();
-      return PurchaseOrderEmailResult(
-        requestId: requestRef.id,
-        status: statusSent,
-        mailDocumentId: mailRef.id,
-      );
-    }
-
-    await requestRef.set({
-      ...baseRequest,
-      'status': statusPending,
-    });
+    final callable = _functions.httpsCallable('poSendOrRequestEmail');
+    final response = await callable.call(baseRequest);
+    final result = _functionMap(response.data);
     return PurchaseOrderEmailResult(
-      requestId: requestRef.id,
-      status: statusPending,
+      requestId: (result['requestId'] ?? requestRef.id).toString(),
+      status: (result['status'] ?? (directSend ? statusSent : statusPending))
+          .toString(),
+      mailDocumentId: result['mailDocumentId']?.toString(),
     );
+  }
+
+  Map<String, dynamic> _functionMap(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return const <String, dynamic>{};
   }
 
   Future<void> approveEmailRequest(
     String requestId,
     UserScopeService scope,
   ) async {
-    if (!canSendDirectly(scope)) {
-      throw Exception('Only an admin can approve purchase order emails.');
-    }
-    final requestRef = _requests.doc(requestId);
-    final mailRef = _mail.doc();
-    await _db.runTransaction((tx) async {
-      final snap = await tx.get(requestRef);
-      if (!snap.exists) throw Exception('Email request not found.');
-      final data = snap.data() ?? const <String, dynamic>{};
-      final status = (data['status'] ?? '').toString();
-      if (status == statusSent) return;
-      if (status != statusPending) {
-        throw Exception('Only pending email requests can be approved.');
-      }
-      _assertCanAccessBranchList(
-        (data['branchIds'] as List? ?? const []).map((id) => id.toString()),
-        scope,
-      );
-      final rawPayload = data['mailPayload'];
-      if (rawPayload is! Map) {
-        throw Exception('Email request is missing the mail payload.');
-      }
-      final payload = Map<String, dynamic>.from(rawPayload);
-      tx.set(mailRef, payload);
-      tx.update(requestRef, {
-        'status': statusSent,
-        'mailDocumentId': mailRef.id,
-        'reviewedById': scope.userIdentifier,
-        'reviewedByName': _actorName(scope),
-        'reviewedByEmail': scope.userEmail,
-        'sentAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-    });
+    final callable = _functions.httpsCallable('poApproveEmailRequest');
+    await callable.call({'requestId': requestId});
   }
 
   Future<void> rejectEmailRequest(
@@ -274,33 +227,8 @@ class PurchaseOrderEmailService {
     String reason,
     UserScopeService scope,
   ) async {
-    if (!canSendDirectly(scope)) {
-      throw Exception('Only an admin can reject purchase order emails.');
-    }
-    final requestRef = _requests.doc(requestId);
-    await _db.runTransaction((tx) async {
-      final snap = await tx.get(requestRef);
-      if (!snap.exists) throw Exception('Email request not found.');
-      final data = snap.data() ?? const <String, dynamic>{};
-      final status = (data['status'] ?? '').toString();
-      if (status == statusRejected) return;
-      if (status != statusPending) {
-        throw Exception('Only pending email requests can be rejected.');
-      }
-      _assertCanAccessBranchList(
-        (data['branchIds'] as List? ?? const []).map((id) => id.toString()),
-        scope,
-      );
-      tx.update(requestRef, {
-        'status': statusRejected,
-        'rejectionReason': reason.trim(),
-        'reviewedById': scope.userIdentifier,
-        'reviewedByName': _actorName(scope),
-        'reviewedByEmail': scope.userEmail,
-        'rejectedAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-    });
+    final callable = _functions.httpsCallable('poRejectEmailRequest');
+    await callable.call({'requestId': requestId, 'reason': reason.trim()});
   }
 
   Stream<List<PurchaseOrderEmailRequest>> streamEmailsForPo(String poId) {
@@ -423,6 +351,39 @@ class PurchaseOrderEmailService {
   }
 
   static String displayError(Object error) {
+    if (error is FirebaseFunctionsException) {
+      final message = (error.message ?? '').trim();
+      final details = error.details;
+      final reason = details is Map && details['reason'] != null
+          ? details['reason'].toString().trim().toLowerCase()
+          : '';
+      switch (reason) {
+        case 'feature_config_unavailable':
+          return 'Feature access is temporarily unavailable. Reconnect and try again.';
+        case 'feature_config_missing':
+          return 'Feature access is not configured yet. Open App Control and apply a tier.';
+        case 'purchase_orders_disabled':
+        case 'feature_disabled':
+          return 'Purchase Order email is not enabled for this tier.';
+      }
+      switch (error.code) {
+        case 'unauthenticated':
+          return 'Please sign in again before sending this purchase order email.';
+        case 'permission-denied':
+          return message.isEmpty
+              ? 'You do not have permission to send this purchase order email.'
+              : message;
+        case 'invalid-argument':
+        case 'failed-precondition':
+        case 'not-found':
+          return message.isEmpty
+              ? 'Purchase order email could not be processed right now.'
+              : message;
+        case 'unavailable':
+        case 'deadline-exceeded':
+          return 'Email request could not be saved right now. Check your connection and try again.';
+      }
+    }
     final raw = error.toString().replaceFirst('Exception: ', '').trim();
     final lower = raw.toLowerCase();
     if (lower.contains('permission-denied') || lower.contains('permission')) {

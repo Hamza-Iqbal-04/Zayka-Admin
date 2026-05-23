@@ -17,14 +17,19 @@ function clearContactValidation() {
     ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.remove('contact-invalid');
+        const msgEl = document.getElementById(`${id}-error`);
+        if (msgEl) msgEl.textContent = '';
     });
 }
 
 function invalidContactField(id, message) {
     const el = document.getElementById(id);
+    const msgEl = document.getElementById(`${id}-error`);
     if (el) {
         el.classList.add('contact-invalid');
-        el.focus({ preventScroll: false });
+        if (msgEl) msgEl.textContent = message;
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        el.focus({ preventScroll: true });
     }
     showToast(message, 'warning', 4500);
     return null;
@@ -63,7 +68,11 @@ function collectCustomerContact() {
 ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
-        el.addEventListener('input', () => el.classList.remove('contact-invalid'));
+        el.addEventListener('input', () => {
+            el.classList.remove('contact-invalid');
+            const msgEl = document.getElementById(`${id}-error`);
+            if (msgEl) msgEl.textContent = '';
+        });
     }
 });
 
@@ -145,8 +154,25 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
             showToast('🎉 Mock Order placed! (Dev Mode)', 'success', 3000);
             window.AppState.cart = [];
             updateCartUI();
-            showScreen('tracker');
-            renderTrackerOrders();
+            
+            const overlay = document.getElementById('order-placed-overlay');
+            if (overlay) {
+                overlay.style.display = 'flex';
+                overlay.classList.add('anim-in');
+                setTimeout(() => {
+                    overlay.classList.remove('anim-in');
+                    overlay.classList.add('anim-out');
+                    setTimeout(() => {
+                        overlay.style.display = 'none';
+                        overlay.classList.remove('anim-out');
+                        showScreen('tracker');
+                        renderTrackerOrders();
+                    }, 400);
+                }, 2500);
+            } else {
+                showScreen('tracker');
+                renderTrackerOrders();
+            }
             return;
         }
 
@@ -180,9 +206,31 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
             : successText;
         showToast(appendedMsg, 'success', 4000);
 
-        // Navigate to tracker — Session listener will pick up the new orderId automatically
-        showScreen('tracker');
-        renderTrackerOrders();
+        const overlay = document.getElementById('order-placed-overlay');
+        if (overlay) {
+            const titleEl = document.getElementById('order-placed-title');
+            if (titleEl && result.data?.appended) {
+                titleEl.textContent = 'Order Updated!';
+            } else if (titleEl) {
+                titleEl.textContent = 'Order Placed!';
+            }
+
+            overlay.style.display = 'flex';
+            overlay.classList.add('anim-in');
+            setTimeout(() => {
+                overlay.classList.remove('anim-in');
+                overlay.classList.add('anim-out');
+                setTimeout(() => {
+                    overlay.style.display = 'none';
+                    overlay.classList.remove('anim-out');
+                    showScreen('tracker');
+                    renderTrackerOrders();
+                }, 400);
+            }, 2500);
+        } else {
+            showScreen('tracker');
+            renderTrackerOrders();
+        }
 
     } catch (err) {
         console.error('Order submission failed:', err);

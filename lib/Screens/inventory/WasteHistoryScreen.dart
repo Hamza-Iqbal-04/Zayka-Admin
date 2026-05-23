@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../main.dart';
@@ -139,11 +140,13 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
                   );
                 }
                 if (snapshot.hasError) {
-                  return Center(
-                    child: Text(
-                      'Failed to load history: ${snapshot.error}',
-                      style: TextStyle(color: colors.danger),
-                    ),
+                  return LargeScreenErrorState(
+                    title: 'Waste history could not load',
+                    message:
+                        'Refresh this tab. If history still does not load, contact an admin.',
+                    source: 'WasteHistoryScreen.entries',
+                    error: snapshot.error,
+                    compact: true,
                   );
                 }
                 final rows = _applyFilters(snapshot.data ?? []);

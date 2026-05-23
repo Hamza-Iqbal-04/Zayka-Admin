@@ -7,9 +7,9 @@ import 'package:latlong2/latlong.dart';
 import '../../Widgets/AccessDeniedWidget.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart';
-import '../../Widgets/ProfessionalErrorWidget.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/SafeNetworkAvatar.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../main.dart';
 import '../management/BranchManagement.dart';
 import 'ManualAssignmentScreen.dart';
@@ -21,6 +21,7 @@ import '../../utils/rider_status_utils.dart';
 import '../large/RidersScreenLarge.dart';
 import '../../constants.dart'; // OrderNumberHelper
 import '../../services/aggregators/aggregator_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class RidersScreen extends StatefulWidget {
   const RidersScreen({super.key});
@@ -52,52 +53,6 @@ class _RidersScreenState extends State<RidersScreen> {
       );
     }
 
-    // --- 2. Build Branch-Scoped Query ---
-    Query<Map<String, dynamic>> baseQuery = FirebaseFirestore.instance
-        .collection('staff')
-        .where('staffType', isEqualTo: 'driver')
-        .orderBy('name');
-
-    // Get branch IDs properly from filter service
-    // Note: We need to access branchFilter here. Since it wasn't watched in original code, we should technically check if it's available or use userScope fallback.
-    // However, for consistency, we should use BranchFilterService if possible.
-    final branchFilter = context.watch<BranchFilterService>();
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
-
-    // Always filter by branches - SuperAdmin sees only their assigned branches
-    if (filterBranchIds.isNotEmpty) {
-      if (filterBranchIds.length == 1) {
-        baseQuery =
-            baseQuery.where('branchIds', arrayContains: filterBranchIds.first);
-      } else {
-        baseQuery =
-            baseQuery.where('branchIds', arrayContainsAny: filterBranchIds);
-      }
-    } else if (userScope.branchIds.isNotEmpty) {
-      // Fall back to user's assigned branches
-      if (userScope.branchIds.length == 1) {
-        baseQuery = baseQuery.where('branchIds',
-            arrayContains: userScope.branchIds.first);
-      } else {
-        baseQuery =
-            baseQuery.where('branchIds', arrayContainsAny: userScope.branchIds);
-      }
-    } else {
-      // User with no branches - force empty result
-      baseQuery = baseQuery.where(FieldPath.documentId,
-          isEqualTo: 'force_empty_result');
-    }
-
-    // Assign query to scope-level variable if needed, or just use in _buildEnhancedDriversList
-    // But wait, _buildEnhancedDriversList creates its OWN query. We should update THAT method.
-    // And also the build method does perform a query check?
-    // Looking at lines 36-47 in original file, it creates a 'query' local variable but it's not actually passed to _buildEnhancedDriversList?
-    // Re-reading: The 'query' variable in build() seems UNUSED because _buildEnhancedDriversList creates a NEW query at line 199.
-    // I should fix _buildEnhancedDriversList AND remove the redundant query in build() if it confusing.
-    // Actually, let's just make sure the 'query' in build is valid for whatever (maybe debugging?).
-    // But crucially, I must update _buildEnhancedDriversList.
-
     final canManageManual =
         userScope.can(Permissions.canManageManualAssignment);
     if (!canManageManual) {
@@ -109,57 +64,53 @@ class _RidersScreenState extends State<RidersScreen> {
       );
     }
 
+    final colors = context.appColors;
     return DefaultTabController(
       length: 2,
-      child: Scaffold(
-        backgroundColor: Colors.grey[50],
-        appBar: AppBar(
-          elevation: 0,
-          backgroundColor: Colors.white,
-          centerTitle: true,
-          title: const Text(
-            'Riders',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF8AB4F8),
-              fontSize: 24,
+      child: Builder(
+        builder: (context) {
+          final tabController = DefaultTabController.of(context);
+          return ColoredBox(
+            color: colors.pageBackground,
+            child: Column(
+              children: [
+                if (_tabIndex == 0)
+                  QoreMobileActionBar(
+                    actions: [
+                      FilledButton.icon(
+                        onPressed: () => _showDriverDialog(context, userScope),
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('Add Rider'),
+                      ),
+                    ],
+                  ),
+                QoreMobileTabBar(
+                  controller: tabController,
+                  isScrollable: false,
+                  onTap: (index) => setState(() => _tabIndex = index),
+                  tabs: [
+                    const Tab(
+                      icon: Icon(Icons.delivery_dining_outlined),
+                      text: 'Drivers',
+                    ),
+                    Tab(
+                      icon: _AssignRiderTabBadge(isActive: _tabIndex == 1),
+                      text: 'Assign',
+                    ),
+                  ],
+                ),
+                Expanded(
+                  child: TabBarView(
+                    children: [
+                      _driversBody(userScope),
+                      const ManualAssignmentScreen(),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ),
-          actions: [
-            if (_tabIndex == 0)
-              Container(
-                margin: const EdgeInsets.only(right: 16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF8AB4F8),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: IconButton(
-                  icon: const Icon(Icons.add, color: Colors.white),
-                  onPressed: () => _showDriverDialog(context, userScope),
-                  tooltip: 'Add New Driver',
-                ),
-              ),
-          ],
-          bottom: TabBar(
-            onTap: (index) => setState(() => _tabIndex = index),
-            tabs: [
-              const Tab(
-                icon: Icon(Icons.delivery_dining_outlined),
-                text: 'Drivers',
-              ),
-              Tab(
-                icon: _AssignRiderTabBadge(isActive: _tabIndex == 1),
-                text: 'Assign Rider',
-              ),
-            ],
-          ),
-        ),
-        body: TabBarView(
-          children: [
-            _driversBody(userScope),
-            const ManualAssignmentScreen(),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -170,165 +121,75 @@ class _RidersScreenState extends State<RidersScreen> {
     required String title,
     required bool withTabs,
   }) {
-    return Scaffold(
-      backgroundColor: Colors.grey[50],
-      appBar: AppBar(
-        elevation: 0,
-        backgroundColor: Colors.white,
-        centerTitle: true,
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
-            fontSize: 24,
+    final colors = context.appColors;
+    return ColoredBox(
+      color: colors.pageBackground,
+      child: Column(
+        children: [
+          QoreMobileActionBar(
+            actions: [
+              FilledButton.icon(
+                onPressed: () => _showDriverDialog(context, userScope),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add Rider'),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          Container(
-            margin: const EdgeInsets.only(right: 16),
-            decoration: BoxDecoration(
-              color: const Color(0xFF8AB4F8),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: IconButton(
-              icon: const Icon(Icons.add, color: Colors.white),
-              onPressed: () => _showDriverDialog(context, userScope),
-              tooltip: 'Add New Driver',
-            ),
-          ),
+          Expanded(child: _driversBody(userScope)),
         ],
       ),
-      body: _driversBody(userScope),
     );
   }
 
   Widget _driversBody(UserScopeService userScope) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1200),
-        child: Column(
-          children: [
-            Container(
-              margin: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF8AB4F8).withOpacity(0.1),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: TextField(
-                decoration: InputDecoration(
-                  hintText: 'Search drivers by name or email...',
-                  hintStyle: TextStyle(color: Colors.grey[400]),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
-                  filled: true,
-                  fillColor: Colors.white,
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    color: Colors.deepPurple.shade300,
-                    size: 24,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                ),
-                onChanged: (query) {
-                  setState(() {
-                    _searchQuery = query.toLowerCase();
-                  });
-                },
-              ),
-            ),
-            _buildEnhancedStatusFilter(),
-            Expanded(
-              child: _buildEnhancedDriversList(userScope),
-            ),
-          ],
+    return Column(
+      children: [
+        QoreMobileSearchField(
+          hintText: 'Search riders by name or email...',
+          onChanged: (query) {
+            setState(() => _searchQuery = query.toLowerCase());
+          },
         ),
-      ),
+        _buildEnhancedStatusFilter(),
+        Expanded(
+          child: _buildEnhancedDriversList(userScope),
+        ),
+      ],
     );
   }
 
   Widget _buildEnhancedStatusFilter() {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 20),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _buildEnhancedFilterChip(
-                'All', 'all', Icons.people_outline, Colors.blue),
-            _buildEnhancedFilterChip(
-                'Online', 'online', Icons.wifi_outlined, Colors.green),
-            _buildEnhancedFilterChip(
-                'Offline', 'offline', Icons.wifi_off_outlined, Colors.grey),
-            _buildEnhancedFilterChip('Available', 'available',
-                Icons.check_circle_outline, Colors.teal),
-            _buildEnhancedFilterChip(
-                'Busy', 'busy', Icons.cancel_outlined, Colors.orange),
-          ],
-        ),
-      ),
+    return QoreMobileActionBar(
+      actions: [
+        _buildEnhancedFilterChip(
+            'All', 'all', Icons.people_outline, Colors.blue),
+        _buildEnhancedFilterChip(
+            'Online', 'online', Icons.wifi_outlined, Colors.green),
+        _buildEnhancedFilterChip(
+            'Offline', 'offline', Icons.wifi_off_outlined, Colors.grey),
+        _buildEnhancedFilterChip(
+            'Available', 'available', Icons.check_circle_outline, Colors.teal),
+        _buildEnhancedFilterChip(
+            'Busy', 'busy', Icons.cancel_outlined, Colors.orange),
+      ],
     );
   }
 
   Widget _buildEnhancedFilterChip(
       String label, String value, IconData icon, Color color) {
     final isSelected = _filterStatus == value;
-    return Container(
-      margin: const EdgeInsets.only(right: 12, bottom: 16),
-      child: FilterChip(
-        showCheckmark: false,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: const VisualDensity(horizontal: -1, vertical: -2),
-        avatar: CircleAvatar(
-          radius: 12,
-          backgroundColor: isSelected
-              ? Colors.white.withOpacity(0.2)
-              : color.withOpacity(0.12),
-          child: Icon(
-            icon,
-            size: 14,
-            color: isSelected ? Colors.white : color,
-          ),
-        ),
-        labelPadding: const EdgeInsets.symmetric(horizontal: 8),
-        label: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? Colors.white : color,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-            fontSize: 12,
-          ),
-        ),
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: QoreMobileFilterChip(
+        label: label,
+        icon: icon,
+        color: color,
         selected: isSelected,
         onSelected: (selected) {
           setState(() {
             _filterStatus = selected ? value : 'all';
           });
         },
-        selectedColor: color,
-        backgroundColor: color.withOpacity(0.1),
-        elevation: isSelected ? 4 : 1,
-        shadowColor: color.withOpacity(0.3),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(25),
-          side: BorderSide(
-            color: isSelected ? color : color.withOpacity(0.3),
-            width: 1.5,
-          ),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       ),
     );
   }
@@ -376,33 +237,21 @@ class _RidersScreenState extends State<RidersScreen> {
         // --- 3. Professional Error Handling ---
         if (snapshot.hasError) {
           debugPrint("RidersScreen Error: ${snapshot.error}");
-          return ProfessionalErrorWidget(
-            title: 'Could not load drivers',
+          return QoreMobileAsyncState(
+            title: 'Could not load riders',
             message:
-                'Permission denied or a Firestore index is missing. Please check your console.',
-            icon: Icons.delivery_dining,
+                'Rider data is temporarily unavailable. Check branch access and retry.',
+            icon: Icons.delivery_dining_outlined,
             onRetry: () => setState(() {}),
           );
         }
 
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                CircularProgressIndicator(
-                  valueColor: AlwaysStoppedAnimation(const Color(0xFF8AB4F8)),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Loading drivers...',
-                  style: TextStyle(
-                    color: Colors.grey[600],
-                    fontSize: 16,
-                  ),
-                ),
-              ],
-            ),
+          return const QoreMobileAsyncState(
+            title: 'Loading riders',
+            message: 'Fetching branch-scoped rider records.',
+            icon: Icons.delivery_dining_outlined,
+            isLoading: true,
           );
         }
 
@@ -428,32 +277,9 @@ class _RidersScreenState extends State<RidersScreen> {
           return _buildEmptyState();
         }
 
-        // ✅ RESPONSIVE UPDATE
-        if (ResponsiveHelper.isTablet(context) ||
-            ResponsiveHelper.isDesktop(context)) {
-          return GridView.builder(
-            padding: const EdgeInsets.all(20),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: ResponsiveHelper.isDesktop(context) ? 3 : 2,
-              crossAxisSpacing: 16,
-              mainAxisSpacing: 16,
-              childAspectRatio: 1.2, // Adjust as needed
-            ),
-            itemCount: drivers.length,
-            itemBuilder: (context, index) {
-              final driver = drivers[index];
-              return EnhancedDriverCard(
-                driver: driver,
-                onTap: () => _showDriverDetails(context, driver, userScope),
-                onEdit: () =>
-                    _showDriverDialog(context, userScope, driverDoc: driver),
-              );
-            },
-          );
-        }
-
         return ListView.separated(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          padding:
+              const EdgeInsets.fromLTRB(16, 8, 16, qoreMobileNavHeight + 24),
           itemCount: drivers.length,
           separatorBuilder: (_, __) => const SizedBox(height: 16),
           itemBuilder: (context, index) {
@@ -485,10 +311,8 @@ class _RidersScreenState extends State<RidersScreen> {
 
   void _showDriverDetails(BuildContext context, DocumentSnapshot driver,
       UserScopeService userScope) {
-    showModalBottomSheet(
+    showQoreMobileBottomSheet(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
       builder: (context) => _DriverDetailsBottomSheet(
         driver: driver,
         onEdit: () {
@@ -501,36 +325,12 @@ class _RidersScreenState extends State<RidersScreen> {
   }
 
   Widget _buildEmptyState({bool isSearch = false}) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            isSearch ? Icons.search_off : Icons.person_off_outlined,
-            size: 64,
-            color: Colors.grey[400],
-          ),
-          const SizedBox(height: 16),
-          Text(
-            isSearch ? 'No Drivers Found' : 'No Drivers Created',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w500,
-              color: Colors.grey[600],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            isSearch
-                ? 'Try a different search term.'
-                : 'Add your first driver to get started.',
-            style: TextStyle(
-              color: Colors.grey[500],
-              fontSize: 14,
-            ),
-          ),
-        ],
-      ),
+    return QoreMobileAsyncState(
+      title: isSearch ? 'No riders found' : 'No riders yet',
+      message: isSearch
+          ? 'Try a different search term or status filter.'
+          : 'Add your first rider to start branch delivery assignment.',
+      icon: isSearch ? Icons.search_off_rounded : Icons.person_off_outlined,
     );
   }
 }
@@ -542,12 +342,17 @@ class _AssignRiderTabBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     Query query = FirebaseFirestore.instance
         .collection('Orders')
         .where('status', isEqualTo: 'needs_rider_assignment')
         .where('Order_type', isEqualTo: 'delivery');
-    if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
-      query = query.where('branchIds', arrayContainsAny: userScope.branchIds);
+    if (branchIds.isNotEmpty) {
+      query = branchIds.length == 1
+          ? query.where('branchIds', arrayContains: branchIds.first)
+          : query.where('branchIds',
+              arrayContainsAny: branchIds.take(10).toList());
     }
 
     return StreamBuilder<QuerySnapshot>(
@@ -706,6 +511,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
   Widget build(BuildContext context) {
     final data = widget.driver.data() as Map<String, dynamic>;
     final driverInfo = DriverInfo.fromFirestore(data);
+    final colors = context.appColors;
 
     return AnimatedBuilder(
       animation: _scaleAnimation,
@@ -713,22 +519,12 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
         return Transform.scale(
           scale: _scaleAnimation.value,
           child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            margin: const EdgeInsets.symmetric(vertical: 2),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: colors.surface,
               borderRadius: BorderRadius.circular(20),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.08),
-                  blurRadius: 20,
-                  offset: const Offset(0, 8),
-                  spreadRadius: 0,
-                ),
-              ],
-              border: Border.all(
-                color: Colors.grey.withOpacity(0.1),
-                width: 1,
-              ),
+              boxShadow: colors.panelShadow(blur: 14, y: 5),
+              border: Border.all(color: colors.border),
             ),
             child: Material(
               color: Colors.transparent,
@@ -776,10 +572,10 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
                   Expanded(
                     child: Text(
                       driverInfo.name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
-                        color: Colors.black87,
+                        color: context.appColors.textPrimary,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -1067,7 +863,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
   Widget _buildExpandedContent(DriverInfo driverInfo) {
     return Column(
       children: [
-        const Divider(height: 1),
+        Divider(height: 1, color: context.appColors.border),
         const SizedBox(height: 16),
         Row(
           children: [
@@ -1130,9 +926,9 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
           const SizedBox(height: 4),
           Text(
             value,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
-              color: Colors.black87,
+              color: context.appColors.textPrimary,
               fontWeight: FontWeight.w500,
             ),
             maxLines: 1,

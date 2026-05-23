@@ -4,6 +4,7 @@ import 'tabs/payroll_history_tab.dart';
 import 'tabs/payroll_settings_tab.dart';
 import '../../utils/responsive_helper.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
 
 class PayrollScreen extends StatefulWidget {
   const PayrollScreen({super.key});
@@ -78,7 +79,6 @@ class _PayrollScreenState extends State<PayrollScreen>
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final primaryColor = colors.primary;
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isCompact = screenWidth < 720;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
@@ -88,60 +88,31 @@ class _PayrollScreenState extends State<PayrollScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Header (Hidden on Desktop because MainScreen has its own AppBar) ──
           if (!ResponsiveHelper.isLargeWorkspace(context))
-            _buildHeader(context, primaryColor),
+            QoreMobileActionBar(
+              actions: [
+                OutlinedButton.icon(
+                  onPressed: () => _showPayrollHelp(context),
+                  icon: const Icon(Icons.help_outline_rounded),
+                  label: const Text('Payroll Guide'),
+                ),
+              ],
+            ),
 
-          // ── Tab Bar ──────────────────────────────────────────────────────
-          Container(
+          QoreMobileTabBar(
+            controller: _tabController,
+            isScrollable: true,
             margin: EdgeInsets.fromLTRB(
               horizontalPadding,
-              isCompact ? 16 : 32,
+              isCompact ? 8 : 24,
               horizontalPadding,
               16,
             ),
-            decoration: BoxDecoration(
-              color: colors.surfaceSubtle,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TabBar(
-                    controller: _tabController,
-                    isScrollable: isCompact,
-                    indicator: BoxDecoration(
-                      color: primaryColor,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    indicatorSize: TabBarIndicatorSize.tab,
-                    labelColor: Colors.white,
-                    unselectedLabelColor: colors.textMuted,
-                    labelStyle: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                        letterSpacing: 0),
-                    unselectedLabelStyle: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                        letterSpacing: 0),
-                    dividerColor: Colors.transparent,
-                    padding: const EdgeInsets.all(4),
-                    tabs: const [
-                      Tab(text: 'RUN PAYROLL'),
-                      Tab(text: 'HISTORY & PAYSLIPS'),
-                      Tab(text: 'RULES & SETTINGS'),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: Icon(Icons.help_outline, color: colors.textSecondary),
-                  tooltip: 'Payroll Guide',
-                  onPressed: () => _showPayrollHelp(context),
-                ),
-                const SizedBox(width: 8),
-              ],
-            ),
+            tabs: const [
+              Tab(text: 'Run'),
+              Tab(text: 'History'),
+              Tab(text: 'Rules'),
+            ],
           ),
 
           // ── Tab Views ────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -17,6 +18,7 @@ import '../../utils/currency_formatter.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/pos/pos_service.dart';
 import '../../theme/app_theme_tokens.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -131,23 +133,13 @@ class _ManualAssignmentScreenLargeState
         stream: ordersStream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.error_outline_rounded,
-                      size: 48, color: colors.danger.withValues(alpha: 0.55)),
-                  const SizedBox(height: 16),
-                  Text('Unable to load assignments',
-                      style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
-                  Text('${snapshot.error}',
-                      style: TextStyle(color: colors.textMuted, fontSize: 13)),
-                ],
-              ),
+            return LargeScreenErrorState(
+              title: 'Unable to load assignments',
+              message:
+                  'Refresh this screen. If assignments still do not load, contact an admin.',
+              source: 'ManualAssignmentScreenLarge.ordersStream',
+              error: snapshot.error,
+              icon: Icons.assignment_late_outlined,
             );
           }
 
@@ -1304,10 +1296,15 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
           final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
 
           if (snapshot.hasError) {
+            LargeScreenErrorState.logTechnical(
+              'ManualAssignmentScreenLarge.orderDetailStream',
+              snapshot.error,
+            );
             return _StateCard(
               icon: Icons.error_outline_rounded,
               title: 'Unable to open order details',
-              subtitle: '${snapshot.error}',
+              subtitle:
+                  'Refresh the assignment panel, then open this order again.',
               color: colors.danger,
               actionLabel: 'Close',
               onAction: widget.onClose,
@@ -1587,15 +1584,19 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
     setState(() => _isCancelling = true);
 
     try {
-      await FirebaseFirestore.instance
-          .collection('Orders')
-          .doc(widget.orderId)
-          .update({
-        'status': 'cancelled',
-        'cancellationReason': reason.trim(),
-        'cancelledAt': FieldValue.serverTimestamp(),
-        'cancelledBy': 'Admin Integration',
-      });
+      final data = widget.initialOrderDoc.data();
+      final branchIds = (data['branchIds'] as List?)
+              ?.map((value) => value.toString())
+              .where((value) => value.trim().isNotEmpty)
+              .toList() ??
+          widget.userScope.branchIds;
+      await PosService().cancelOrder(
+        orderId: widget.orderId,
+        userScope: widget.userScope,
+        branchIds: branchIds,
+        reason: reason.trim(),
+        source: 'manual_assignment',
+      );
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2006,10 +2007,15 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
             stream: query.snapshots(),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
+                LargeScreenErrorState.logTechnical(
+                  'ManualAssignmentScreenLarge.riderFeed',
+                  snapshot.error,
+                );
                 return _StateCard(
                   icon: Icons.error_outline_rounded,
                   title: 'Rider feed unavailable',
-                  subtitle: '${snapshot.error}',
+                  subtitle:
+                      'Refresh this panel. If riders still do not load, contact an admin.',
                   color: colors.danger,
                 );
               }

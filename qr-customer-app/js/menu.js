@@ -18,7 +18,7 @@ function renderCategories() {
     // Only show categories that have at least one available item
     const categoriesWithItems = categories.filter(cat => {
         if (cat.isActive === false) return false;
-        return items.some(item => item.categoryId === cat.id && !isCustomerItemUnavailable(item));
+        return items.some(item => item.categoryId === cat.id);
     });
     categoriesWithItems.sort((a, b) => (a.sortOrder || a.index || 0) - (b.sortOrder || b.index || 0));
 
@@ -40,7 +40,7 @@ function renderCategories() {
 // ─── Menu Grid ─────────────────────────────────────────────────────────────────
 function renderMenu(searchQuery = '') {
     const container = document.getElementById('menu-items');
-    let items = (window.AppState.menu.items || []).filter(item => !isCustomerItemUnavailable(item));
+    let items = window.AppState.menu.items || [];
     const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
 
     // Filter by category

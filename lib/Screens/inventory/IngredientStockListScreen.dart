@@ -9,6 +9,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
@@ -124,12 +125,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               );
             }
             if (snapshot.hasError) {
-              return Center(
-                child: Text(
-                  'Failed to load stock list: ${snapshot.error}',
-                  style: const TextStyle(color: Colors.red),
-                  textAlign: TextAlign.center,
-                ),
+              return LargeScreenErrorState(
+                title: 'Stock list could not load',
+                message:
+                    'Refresh Inventory. If the stock list still does not load, contact an admin.',
+                source: 'IngredientStockListScreen.dataStream',
+                error: snapshot.error,
               );
             }
 
@@ -2595,11 +2596,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     );
                   }
                   if (snapshot.hasError) {
-                    return Center(
-                      child: Text(
-                        'Failed to load history: ${snapshot.error}',
-                        style: const TextStyle(color: Colors.red),
-                      ),
+                    return LargeScreenErrorState(
+                      title: 'Movement history could not load',
+                      message:
+                          'Refresh this ingredient. If history still does not load, contact an admin.',
+                      source: 'IngredientStockListScreen.movementHistory',
+                      error: snapshot.error,
+                      compact: true,
                     );
                   }
                   final rows = snapshot.data ?? [];

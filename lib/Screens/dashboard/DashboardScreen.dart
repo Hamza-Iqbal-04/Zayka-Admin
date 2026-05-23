@@ -9,6 +9,7 @@ import '../../constants.dart';
 import '../../Widgets/OrderService.dart'; // ✅ Added for atomic updates
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/RiderAssignment.dart'; // ✅ Added for transaction-based assignment
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/BranchFilterService.dart'; // ✅ Branch filter
@@ -26,6 +27,8 @@ import '../../Widgets/ai/morning_briefing_card.dart'; // AI Briefing
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class DashboardScreen extends StatefulWidget {
   final AppTabNavigator onTabChange;
@@ -87,66 +90,56 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ).allowsOperational(featureService),
     );
 
-    final bgColor = Theme.of(context).scaffoldBackgroundColor;
-    final surfaceColor = Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFF303134)
-        : Colors.white;
-    final textColor = Theme.of(context).colorScheme.primary;
-    return Scaffold(
-      backgroundColor: bgColor,
-      appBar: AppBar(
-        elevation: 0,
-        backgroundColor: surfaceColor,
-        centerTitle: true,
-        iconTheme: IconThemeData(color: textColor),
-        title: Text(
-          'Dashboard',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: textColor,
-            fontSize: 24,
-          ),
-        ),
-        // Branch selector removed — now global in MainScreen app bar
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1200),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (showAiInsights) ...[
-                  const AnomalyAlertsBanner(),
-                  MorningBriefingCard(
-                    branchIds: context
-                        .read<BranchFilterService>()
-                        .getFilterBranchIds(
-                            context.read<UserScopeService>().branchIds),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                _buildEnhancedStatCardsGrid(context),
-                const SizedBox(height: 32),
-                BusinessPerformancePanel(
-                  branchIds: context
-                      .read<BranchFilterService>()
-                      .getFilterBranchIds(
-                          context.read<UserScopeService>().branchIds),
-                  isMobile: true,
-                  primaryColor: const Color(0xFF8AB4F8),
-                  surfaceColor: surfaceColor,
-                  textColor: textColor,
+    final colors = context.appColors;
+    final branchIds = context.read<BranchFilterService>().getFilterBranchIds(
+          context.read<UserScopeService>().branchIds,
+        );
+    return QoreMobileScaffold(
+      child: RefreshIndicator(
+        color: colors.primary,
+        onRefresh: () async {
+          _initBranchFilter();
+          if (mounted) setState(() {});
+        },
+        child: ListView(
+          padding: qoreMobileContentPadding,
+          children: [
+            QoreMobileHeader(
+              title: 'Dashboard',
+              subtitle: 'Live restaurant snapshot',
+              icon: Icons.dashboard_rounded,
+              actions: [
+                IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: () {
+                    _initBranchFilter();
+                    setState(() {});
+                  },
+                  icon: const Icon(Icons.refresh_rounded),
                 ),
-                const SizedBox(height: 32),
-                _buildSectionHeader('Recent Orders (Current Shift)',
-                    Icons.receipt_long_outlined),
-                const SizedBox(height: 16),
-                _buildEnhancedRecentOrdersSection(context),
               ],
             ),
-          ),
+            if (showAiInsights) ...[
+              const AnomalyAlertsBanner(),
+              MorningBriefingCard(branchIds: branchIds),
+              const SizedBox(height: 14),
+            ],
+            _buildEnhancedStatCardsGrid(context),
+            const SizedBox(height: 18),
+            BusinessPerformancePanel(
+              branchIds: branchIds,
+              isMobile: true,
+              primaryColor: colors.primary,
+              surfaceColor: colors.surface,
+              textColor: colors.textPrimary,
+            ),
+            const QoreMobileSectionTitle(
+              title: 'Recent Orders',
+              subtitle: 'Current shift activity',
+              icon: Icons.receipt_long_outlined,
+            ),
+            _buildEnhancedRecentOrdersSection(context),
+          ],
         ),
       ),
     );
@@ -183,112 +176,74 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildEnhancedStatCardsGrid(BuildContext context) {
-    // Determine crossAxisCount based on screen width
-    int crossAxisCount = ResponsiveHelper.isDesktop(context)
-        ? 4
-        : ResponsiveHelper.isTablet(context)
-            ? 4
-            : 2;
-
-    // Adjust Aspect Ratio based on screen size to prevent stretching
-    // Lower aspect ratio = taller cards (more vertical space)
-    double childAspectRatio = ResponsiveHelper.isDesktop(context)
-        ? 1.5
-        : ResponsiveHelper.isTablet(context)
-            ? 1.3
-            : 1.1; // ✅ Reduced from 1.3 to 1.1 to prevent overflow on mobile
-
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Theme.of(context).colorScheme.onSurface.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(20),
-      child: GridView.count(
-        crossAxisCount: crossAxisCount,
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        crossAxisSpacing: 16,
-        mainAxisSpacing: 16,
-        childAspectRatio: childAspectRatio,
-        children: [
-          // 1. Today's Orders
-          _buildStatCardWrapper(
-            stream: _getTodayOrdersStream(context),
-            builder: (context, snapshot) {
-              final count = snapshot.hasData ? snapshot.data!.docs.length : 0;
-              return _EnhancedStatCard(
-                title: "Today's Orders",
-                value: count.toString(),
-                icon: Icons.shopping_bag_outlined,
-                color: Colors.blueAccent,
-                onTap: () => _navigateToOrders(context),
-              );
-            },
-          ),
-          // 2. Active Riders
-          _buildStatCardWrapper(
-            stream: _getActiveRidersStream(context),
-            builder: (context, snapshot) {
-              final count = snapshot.hasData ? snapshot.data!.docs.length : 0;
-              return _EnhancedStatCard(
-                title: 'Active Riders',
-                value: count.toString(),
-                icon: Icons.delivery_dining_outlined,
-                color: Colors.green,
-                onTap: () => _navigateToRiders(context),
-              );
-            },
-          ),
-          // 3. Revenue
-          _buildStatCardWrapper(
-            stream: _getTodayOrdersStream(context),
-            builder: (context, snapshot) {
-              double totalRevenue = 0;
-              if (snapshot.hasData) {
-                totalRevenue =
-                    OrderService.calculateRevenue(snapshot.data!.docs);
-              }
-              return _EnhancedStatCard(
-                title: 'Revenue',
-                value: CurrencyFormatter.format(totalRevenue),
-                icon: Icons.attach_money_outlined,
-                color: Colors.orangeAccent,
-                onTap: () => _navigateToOrders(context),
-              );
-            },
-          ),
-          // 4. Active Registers
-          StreamBuilder<int>(
-            stream: _getOpenRegistersStream(context),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const _EnhancedLoadingStatCard();
-              }
-              if (snapshot.hasError) {
-                return const _EnhancedErrorStatCard(errorMessage: 'Error');
-              }
-              final count = snapshot.data ?? 0;
-              return _EnhancedStatCard(
-                title: 'Active Registers',
-                value: count.toString(),
-                icon: Icons.point_of_sale_outlined,
-                color: Colors.deepPurpleAccent,
-                onTap: () {}, // Optional navigation to registers tab
-              );
-            },
-          ),
-        ],
-      ),
+    return QoreMobileStatGrid(
+      children: [
+        // 1. Today's Orders
+        _buildStatCardWrapper(
+          stream: _getTodayOrdersStream(context),
+          builder: (context, snapshot) {
+            final count = snapshot.hasData ? snapshot.data!.docs.length : 0;
+            return _EnhancedStatCard(
+              title: "Today's Orders",
+              value: count.toString(),
+              icon: Icons.shopping_bag_outlined,
+              color: Colors.blueAccent,
+              onTap: () => _navigateToOrders(context),
+            );
+          },
+        ),
+        // 2. Active Riders
+        _buildStatCardWrapper(
+          stream: _getActiveRidersStream(context),
+          builder: (context, snapshot) {
+            final count = snapshot.hasData ? snapshot.data!.docs.length : 0;
+            return _EnhancedStatCard(
+              title: 'Active Riders',
+              value: count.toString(),
+              icon: Icons.delivery_dining_outlined,
+              color: Colors.green,
+              onTap: () => _navigateToRiders(context),
+            );
+          },
+        ),
+        // 3. Revenue
+        _buildStatCardWrapper(
+          stream: _getTodayOrdersStream(context),
+          builder: (context, snapshot) {
+            double totalRevenue = 0;
+            if (snapshot.hasData) {
+              totalRevenue = OrderService.calculateRevenue(snapshot.data!.docs);
+            }
+            return _EnhancedStatCard(
+              title: 'Revenue',
+              value: CurrencyFormatter.format(totalRevenue),
+              icon: Icons.attach_money_outlined,
+              color: Colors.orangeAccent,
+              onTap: () => _navigateToOrders(context),
+            );
+          },
+        ),
+        // 4. Active Registers
+        StreamBuilder<int>(
+          stream: _getOpenRegistersStream(context),
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const _EnhancedLoadingStatCard();
+            }
+            if (snapshot.hasError) {
+              return const _EnhancedErrorStatCard(errorMessage: 'Error');
+            }
+            final count = snapshot.data ?? 0;
+            return _EnhancedStatCard(
+              title: 'Active Registers',
+              value: count.toString(),
+              icon: Icons.point_of_sale_outlined,
+              color: Colors.deepPurpleAccent,
+              onTap: () {}, // Optional navigation to registers tab
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -419,8 +374,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   );
                 }
                 if (snapshot.hasError) {
+                  LargeScreenErrorState.logTechnical(
+                    'DashboardScreen.recentOrders',
+                    snapshot.error,
+                  );
                   return _buildErrorState(
-                      'Error loading orders: ${snapshot.error}');
+                      'Recent orders could not refresh. Pull to refresh or reload the dashboard.');
                 }
                 if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
                   return _buildEmptyState();
@@ -1602,7 +1561,14 @@ class _RiderSelectionDialog extends StatelessWidget {
             }
 
             if (snapshot.hasError) {
-              return Center(child: Text('Error: ${snapshot.error}'));
+              return LargeScreenErrorState(
+                title: 'Drivers could not load',
+                message:
+                    'Refresh this dialog, then try assigning the order again.',
+                source: 'DashboardScreen.driverDialog',
+                error: snapshot.error,
+                compact: true,
+              );
             }
 
             if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {

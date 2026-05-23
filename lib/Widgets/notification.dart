@@ -10,13 +10,14 @@ import 'package:vibration/vibration.dart';
 
 import '../main.dart'; // Imports UserScopeService
 import '../services/core/app_feature_service.dart';
+import '../services/core/critical_modal_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../services/aggregators/aggregator_service.dart';
+import '../services/orders/order_mutation_service.dart';
 import '../utils/order_address_formatter.dart';
 import '../utils/responsive_helper.dart';
-import 'Permissions.dart';
+import '../Widgets/Permissions.dart';
 import 'PrintingService.dart';
-import 'RiderAssignment.dart';
 
 class OrderItem {
   final String name;
@@ -77,9 +78,11 @@ class OrderNotificationService with ChangeNotifier {
   // ✅ NEW: Track scope service and branch changes
   UserScopeService? _scopeService;
   AppFeatureService? _featureService;
+  CriticalModalService? _criticalModalService;
   List<String> _lastKnownBranchIds = [];
   VoidCallback? _scopeListener;
   VoidCallback? _featureListener;
+  VoidCallback? _criticalUnlockCancel;
   bool? _lastOrderAlertsEnabled;
 
   bool get playSound => _playSound;
@@ -117,9 +120,13 @@ class OrderNotificationService with ChangeNotifier {
     UserScopeService scopeService,
     GlobalKey<NavigatorState> key, {
     AppFeatureService? featureService,
+    CriticalModalService? criticalModalService,
   }) {
     _navigatorKey = key;
     _scopeService = scopeService;
+    _criticalUnlockCancel?.call();
+    _criticalUnlockCancel = null;
+    _criticalModalService = criticalModalService;
     final previousFeatureService = _featureService;
     _featureService = featureService;
 
@@ -218,6 +225,9 @@ class OrderNotificationService with ChangeNotifier {
     _featureListener = null;
     _scopeService = null;
     _featureService = null;
+    _criticalModalService = null;
+    _criticalUnlockCancel?.call();
+    _criticalUnlockCancel = null;
     _lastKnownBranchIds = [];
     _lastOrderAlertsEnabled = null;
     _orderQueue.clear();
@@ -247,6 +257,19 @@ class OrderNotificationService with ChangeNotifier {
   bool _isAlertPendingStatus(String? status) {
     final normalized = (status ?? '').toLowerCase().trim().replaceAll('-', '_');
     return _alertStatuses.contains(normalized);
+  }
+
+  bool _isQrTableOrder(Map<String, dynamic> data) {
+    String normalize(dynamic value) => (value ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    return normalize(data['orderSource']) == 'qr_table' ||
+        normalize(data['Order_source']) == 'qr_table' ||
+        normalize(data['source']) == 'qr_table' ||
+        data['qrSessionId'] != null;
   }
 
   void _startBackupListener(UserScopeService scopeService) {
@@ -400,6 +423,7 @@ class OrderNotificationService with ChangeNotifier {
       _orderQueue.clear();
       return;
     }
+    if (_deferOrderQueueForCriticalModal(scopeService)) return;
     _isProcessingQueue = true;
 
     final String nextOrderId = _orderQueue.removeFirst();
@@ -430,7 +454,8 @@ class OrderNotificationService with ChangeNotifier {
           data,
           configs: configs,
         );
-        final bool showPopup = isAggregator
+        final bool isQrOrder = _isQrTableOrder(data);
+        final bool showPopup = isQrOrder || isAggregator
             ? true
             : ((data['showPopupAlert'] as bool?) ?? (source != 'pos'));
 
@@ -458,34 +483,33 @@ class OrderNotificationService with ChangeNotifier {
     _showRobustOrderDialog(nextOrderId, scopeService);
   }
 
+  bool _deferOrderQueueForCriticalModal(UserScopeService scopeService) {
+    final critical = _criticalModalService;
+    if (critical == null || !critical.blocksOperationalPopups) return false;
+    _criticalUnlockCancel ??= critical.runAfterUnblocked(() {
+      _criticalUnlockCancel = null;
+      final latestScope = _scopeService ?? scopeService;
+      _processOrderQueue(latestScope);
+    });
+    debugPrint('⏸️ New-order popup queued until critical POS flow finishes.');
+    return true;
+  }
+
   void _startPosAutoAcceptTimer(String orderId) {
     debugPrint("⏳ Starting 15s auto-accept timer for POS order $orderId");
     Timer(const Duration(seconds: 15), () async {
       try {
-        final docRef =
-            FirebaseFirestore.instance.collection('Orders').doc(orderId);
-        await FirebaseFirestore.instance.runTransaction((transaction) async {
-          final snapshot = await transaction.get(docRef);
-          if (!snapshot.exists) return;
-
-          final status = snapshot.get('status');
-          if (_isAlertPendingStatus(status)) {
-            transaction.update(docRef, {
-              'status': 'preparing',
-              'orderStatus': 'preparing',
-              'isAutoAccepted': true,
-              'acceptedBy': 'Auto-Accept (POS)',
-              'acceptedAt': FieldValue.serverTimestamp(),
-              'timestamps.preparing': FieldValue.serverTimestamp(),
-            });
-            debugPrint("✅ Auto-accepted POS order $orderId after 15s");
-          } else {
-            debugPrint(
-                "ℹ️ POS order $orderId was already handled (Status: $status)");
-          }
-        }).timeout(const Duration(seconds: 10), onTimeout: () {
+        final result = await OrderMutationService()
+            .acceptPopup(orderId: orderId, autoAccepted: true)
+            .timeout(const Duration(seconds: 10), onTimeout: () {
           debugPrint("⏳ Auto-accept transaction timed out for $orderId");
+          return <String, dynamic>{'timedOut': true};
         });
+        if (result['alreadyHandled'] == true) {
+          debugPrint("ℹ️ POS order $orderId was already handled");
+        } else {
+          debugPrint("✅ Auto-accepted POS order $orderId after 15s");
+        }
       } catch (e) {
         debugPrint("❌ Failed to auto-accept POS order $orderId: $e");
       }
@@ -516,6 +540,13 @@ class OrderNotificationService with ChangeNotifier {
 
   void _showRobustOrderDialog(String orderId, UserScopeService scopeService,
       {int retryCount = 0}) {
+    if (_deferOrderQueueForCriticalModal(scopeService)) {
+      if (!_orderQueue.contains(orderId)) {
+        _orderQueue.addFirst(orderId);
+      }
+      return;
+    }
+
     final context = _navigatorKey?.currentContext;
 
     // ✅ Context null-safety: retry once after 800ms if context isn't ready
@@ -563,45 +594,9 @@ class OrderNotificationService with ChangeNotifier {
             },
             onAccept: () async {
               try {
-                // ✅ Support both email and phone users
-                String acceptedBy = scopeService.userIdentifier.isNotEmpty
-                    ? scopeService.userIdentifier
-                    : 'Admin';
-                final docRef = FirebaseFirestore.instance
-                    .collection('Orders')
-                    .doc(orderId);
-
-                await FirebaseFirestore.instance
-                    .runTransaction((transaction) async {
-                  final snapshot = await transaction.get(docRef);
-                  if (!snapshot.exists) {
-                    throw Exception("Order no longer exists!");
-                  }
-                  final data = snapshot.data() ?? {};
-                  final status = data['status']?.toString() ?? '';
-                  if (!_isAlertPendingStatus(status)) {
-                    throw Exception("Order already handled (status: $status).");
-                  }
-                  transaction.update(docRef, {
-                    'status': 'preparing',
-                    'orderStatus': 'preparing',
-                    'preparingAt': FieldValue.serverTimestamp(),
-                    'acceptedBy': acceptedBy,
-                    'acceptedAt': FieldValue.serverTimestamp(),
-                    'isAutoAccepted': false,
-                    'kitchenDecisionStatus': 'accepted',
-                    'kitchenDecisionAt': FieldValue.serverTimestamp(),
-                    'kitchenDecisionBy': acceptedBy,
-                    'showPopupAlert': false,
-                    'popupAlertAcknowledged': true,
-                    'lastUpdated': FieldValue.serverTimestamp(),
-                    'timestamps.preparing': FieldValue.serverTimestamp(),
-                  });
-                  // ✅ Hard 20s timeout — no more infinite spinner
-                }).timeout(const Duration(seconds: 20), onTimeout: () {
-                  throw Exception(
-                      "Accept timed out. Please check your connection and try again.");
-                });
+                await OrderMutationService()
+                    .acceptPopup(orderId: orderId)
+                    .timeout(const Duration(seconds: 20));
 
                 // Auto-print is deliberately detached from the accept path. A
                 // printer/plugin/browser issue must never block or blank the app.
@@ -622,20 +617,10 @@ class OrderNotificationService with ChangeNotifier {
             },
             onReject: (reason) async {
               try {
-                await RiderAssignmentService.cancelAutoAssignment(orderId);
-                // ✅ Support both email and phone users
-                String rejectedBy = scopeService.userIdentifier.isNotEmpty
-                    ? scopeService.userIdentifier
-                    : 'Admin';
-                await FirebaseFirestore.instance
-                    .collection('Orders')
-                    .doc(orderId)
-                    .update({
-                  'status': 'cancelled',
-                  'cancellationReason': reason,
-                  'rejectedBy': rejectedBy,
-                  'rejectedAt': FieldValue.serverTimestamp(),
-                });
+                await OrderMutationService().rejectPopup(
+                  orderId: orderId,
+                  reason: reason,
+                );
               } catch (e) {
                 debugPrint("❌ Failed to reject order: $e");
                 if (context.mounted) {
@@ -652,39 +637,13 @@ class OrderNotificationService with ChangeNotifier {
               try {
                 debugPrint(
                     "⏳ Timer expired. Attempting to Auto-Accept order $orderId...");
-                final docRef = FirebaseFirestore.instance
-                    .collection('Orders')
-                    .doc(orderId);
-                await FirebaseFirestore.instance.runTransaction((tx) async {
-                  final snap = await tx.get(docRef);
-                  if (!snap.exists) return;
-                  final data = snap.data() ?? {};
-                  final st = data['status']?.toString() ?? '';
-                  if (!_isAlertPendingStatus(st)) {
-                    debugPrint(
-                        "⚠️ Auto-accept skipped — order $orderId already has status: $st");
-                    return;
-                  }
-                  tx.update(docRef, {
-                    'status': 'preparing',
-                    'orderStatus': 'preparing',
-                    'preparingAt': FieldValue.serverTimestamp(),
-                    'autoAccepted': true,
-                    'isAutoAccepted': true,
-                    'acceptedBy': 'Auto-Accept System',
-                    'acceptedAt': FieldValue.serverTimestamp(),
-                    'kitchenDecisionStatus': 'auto_accepted',
-                    'kitchenDecisionAt': FieldValue.serverTimestamp(),
-                    'kitchenDecisionBy': 'Auto-Accept System',
-                    'showPopupAlert': false,
-                    'popupAlertAcknowledged': true,
-                    'lastUpdated': FieldValue.serverTimestamp(),
-                    'timestamps.preparing': FieldValue.serverTimestamp(),
-                  });
-                  debugPrint("✅ Auto-accepted order $orderId");
-                }).timeout(const Duration(seconds: 15), onTimeout: () {
+                await OrderMutationService()
+                    .acceptPopup(orderId: orderId, autoAccepted: true)
+                    .timeout(const Duration(seconds: 15), onTimeout: () {
                   debugPrint("⏳ Auto-accept timed out for $orderId");
+                  return <String, dynamic>{'timedOut': true};
                 });
+                debugPrint("✅ Auto-accepted order $orderId");
               } catch (e) {
                 debugPrint("❌ Auto-accept failed: $e");
               }
@@ -745,6 +704,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
   bool _isAudioPlaying = false;
   bool _isProcessing = false;
   bool _isClosing = false;
+  Route<dynamic>? _dialogRoute;
   int _streamErrorCount = 0; // ✅ NEW: max retries on stream error
 
   Map<String, dynamic>? _orderData;
@@ -864,6 +824,12 @@ class NewOrderDialogState extends State<NewOrderDialog>
             "Order details are taking too long to load. Check your connection.");
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dialogRoute ??= ModalRoute.of(context);
   }
 
   void _startListeningToOrder() {
@@ -999,8 +965,12 @@ class NewOrderDialogState extends State<NewOrderDialog>
         if (!mounted) return;
         try {
           final navigator = Navigator.maybeOf(context);
-          if (navigator != null && navigator.canPop()) {
+          final route = _dialogRoute;
+          if (navigator == null || route == null) return;
+          if (route.isCurrent && navigator.canPop()) {
             navigator.pop();
+          } else if (route.isActive) {
+            navigator.removeRoute(route);
           }
         } catch (e) {
           debugPrint('⚠️ Failed to close new-order dialog safely: $e');

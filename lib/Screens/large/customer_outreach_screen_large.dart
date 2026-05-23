@@ -32,6 +32,8 @@ class _CustomerOutreachScreenLargeState
     extends State<CustomerOutreachScreenLarge> {
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _campaignNameController = TextEditingController();
+  final TextEditingController _emailSubjectController =
+      TextEditingController(text: 'A special offer from Zayka');
   final TextEditingController _mediaUrlController = TextEditingController();
   final TextEditingController _messageController = TextEditingController(
     text:
@@ -75,6 +77,7 @@ class _CustomerOutreachScreenLargeState
   void dispose() {
     _searchController.dispose();
     _campaignNameController.dispose();
+    _emailSubjectController.dispose();
     _mediaUrlController.dispose();
     _messageController.dispose();
     super.dispose();
@@ -465,7 +468,12 @@ class _CustomerOutreachScreenLargeState
         future: future,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return _errorState(snapshot.error.toString(), colors);
+            debugPrint(
+                'Customer outreach audience load failed: ${snapshot.error}');
+            return _errorState(
+              'Refresh Customer Outreach. If audience data still does not load, contact an admin.',
+              colors,
+            );
           }
           if (!snapshot.hasData) {
             return Center(
@@ -987,6 +995,15 @@ class _CustomerOutreachScreenLargeState
               _channelChip(colors, 'email', 'Email', Icons.email_outlined),
             ],
           ),
+          if (_selectedChannels.contains('email')) ...[
+            const SizedBox(height: 14),
+            _textField(
+              colors,
+              controller: _emailSubjectController,
+              label: 'Email subject',
+              hint: 'A special offer from Zayka',
+            ),
+          ],
           const SizedBox(height: 14),
           DropdownButtonFormField<String>(
             value: safeOfferId,
@@ -1346,7 +1363,7 @@ class _CustomerOutreachScreenLargeState
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Campaigns are sent by the Firebase worker. Configure WhatsApp, SMS, or email provider environment variables before launch; otherwise recipients are marked skipped_provider_not_configured. Offer images are embedded in email, sent through WhatsApp media templates, and linked in SMS.',
+              'Campaigns are sent by the Firebase worker. Email uses the configured Firebase Trigger Email mail queue; WhatsApp and SMS still require their provider environment variables. Offer images are embedded in email, sent through WhatsApp media templates, and linked in SMS.',
               style: TextStyle(
                 color: colors.textSecondary,
                 fontSize: 12,
@@ -1519,10 +1536,12 @@ class _CustomerOutreachScreenLargeState
               future: _loadCampaignDetail(campaignId, campaign),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
+                  debugPrint(
+                      'Customer outreach campaign detail failed: ${snapshot.error}');
                   return Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                      'Unable to load campaign detail: ${snapshot.error}',
+                      'Unable to load campaign detail. Refresh this campaign and try again.',
                       style: TextStyle(color: colors.danger),
                     ),
                   );
@@ -2152,6 +2171,11 @@ class _CustomerOutreachScreenLargeState
       _snack('Message template is required.', isError: true);
       return;
     }
+    if (_selectedChannels.contains('email') &&
+        _emailSubjectController.text.trim().isEmpty) {
+      _snack('Email subject is required for email campaigns.', isError: true);
+      return;
+    }
     if (_selectedChannels.isEmpty) {
       _snack('Select at least one delivery channel.', isError: true);
       return;
@@ -2202,6 +2226,8 @@ class _CustomerOutreachScreenLargeState
         'recipientScope': effectiveScope,
         'recipientCount': recipients.length,
         'messageTemplate': template,
+        if (_selectedChannels.contains('email'))
+          'emailSubject': _emailSubjectController.text.trim(),
         'offer': selectedOffer?.toMap(),
         if (media != null) ...{
           'media': media,

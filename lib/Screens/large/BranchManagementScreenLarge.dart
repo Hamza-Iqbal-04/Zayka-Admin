@@ -7,7 +7,9 @@ import '../../utils/responsive_helper.dart';
 import '../management/BranchManagement.dart'; // For BranchDialog
 import '../../services/branch/branch_metrics_service.dart';
 import '../../main.dart'; // UserScopeService
+import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../analytics/AnalyticsScreen.dart';
 import 'analytics_screen_large.dart';
@@ -37,6 +39,7 @@ class _BranchManagementScreenLargeState
   String _sortBy = 'brand';
   bool _isGridView = true; // ✅ Toggle for Grid vs List View
   final BranchMetricsService _metricsService = BranchMetricsService();
+  final Set<String> _statusUpdatingBranchIds = <String>{};
 
   @override
   Widget build(BuildContext context) {
@@ -103,8 +106,7 @@ class _BranchManagementScreenLargeState
           final branches = snapshot.data?.docs ?? [];
           final totalBranches = branches.length;
           final activeBranches = branches
-              .where((doc) =>
-                  _branchDocData(doc.data())['isOpen'] == true)
+              .where((doc) => _branchDocData(doc.data())['isOpen'] == true)
               .length;
 
           return GridView.count(
@@ -624,7 +626,9 @@ class _BranchManagementScreenLargeState
               alignment: Alignment.centerLeft,
               child: Switch(
                 value: isOpen,
-                onChanged: (val) => _toggleBranchStatus(doc.id, val),
+                onChanged: _statusUpdatingBranchIds.contains(doc.id)
+                    ? null
+                    : (val) => _toggleBranchStatus(doc.id, val),
                 activeColor: Colors.green,
                 inactiveThumbColor: Colors.red,
               ),
@@ -882,7 +886,9 @@ class _BranchManagementScreenLargeState
                 ),
                 Switch(
                   value: isOpen,
-                  onChanged: (val) => _toggleBranchStatus(doc.id, val),
+                  onChanged: _statusUpdatingBranchIds.contains(doc.id)
+                      ? null
+                      : (val) => _toggleBranchStatus(doc.id, val),
                   activeColor: Colors.green,
                   inactiveThumbColor: Colors.red,
                 ),
@@ -1487,18 +1493,33 @@ class _BranchManagementScreenLargeState
     }
   }
 
-  void _toggleBranchStatus(String id, bool val) {
-    FirebaseFirestore.instance
-        .collection('Branch')
-        .doc(id)
-        .update({'isOpen': val});
+  Future<void> _toggleBranchStatus(String id, bool val) async {
+    if (_statusUpdatingBranchIds.contains(id)) return;
+    setState(() => _statusUpdatingBranchIds.add(id));
+    try {
+      await RestaurantStatusService.setBranchOpenStatus(
+        branchId: id,
+        isOpen: val,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      await showAppErrorDialog(
+        context,
+        Exception(RestaurantStatusService.displayError(error)),
+        title: 'Status Not Changed',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _statusUpdatingBranchIds.remove(id));
+      }
+    }
   }
 
   void _editBranch(QueryDocumentSnapshot doc) {
     showDialog(
       context: context,
-      builder: (_) => BranchDialog(
-          docId: doc.id, initialData: _branchDocData(doc.data())),
+      builder: (_) =>
+          BranchDialog(docId: doc.id, initialData: _branchDocData(doc.data())),
     );
   }
 

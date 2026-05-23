@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
 import 'WasteEntryScreenLarge.dart';
@@ -128,11 +129,12 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           );
         }
         if (snapshot.hasError) {
-          return Center(
-            child: Text(
-              'Failed to load waste data: ${snapshot.error}',
-              style: TextStyle(color: _WColors.danger(context)),
-            ),
+          return LargeScreenErrorState(
+            title: 'Waste data could not load',
+            message:
+                'Refresh Waste. If the list still does not load, contact an admin.',
+            source: 'WasteDashboardScreen.wasteEntries',
+            error: snapshot.error,
           );
         }
 

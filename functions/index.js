@@ -9,10 +9,23 @@ const { OAuth2Client } = require("google-auth-library");
 const { logger } = require("firebase-functions");
 const admin = require("firebase-admin");
 const { DateTime } = require("luxon"); // <--- Timezone handling
+const ExcelJS = require("exceljs");
+const PDFDocument = require("pdfkit");
 const {
     validateTimezone,
     evaluateBranchSchedule,
+    getNextScheduleTransition,
 } = require("./scheduleUtils");
+const {
+    SERVER_FEATURE_GATES,
+    SERVER_FUNCTION_FEATURE_REQUIREMENTS,
+    normalizeServerFeatureMap,
+    serverFeatureAllowsAny,
+    serverFeatureAllowsAll,
+    serverFeatureAllowsKey,
+    serverFeatureLabel,
+    serverFunctionRequirement,
+} = require("./featureGate");
 const {
     RAFEEQ_CLIENT_ID,
     RAFEEQ_CLIENT_SECRET,
@@ -46,6 +59,10 @@ const ASSIGNMENT_TIMEOUT_SECONDS = parseInt(process.env.ASSIGNMENT_TIMEOUT_SECON
 const TASK_HANDLER_URL = process.env.TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processAssignmentTask`;
 const KITCHEN_RESPONSE_TIMEOUT_SECONDS = parseInt(process.env.KITCHEN_RESPONSE_TIMEOUT_SECONDS, 10) || 30;
 const KITCHEN_TASK_HANDLER_URL = process.env.KITCHEN_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processKitchenResponseTask`;
+const BRANCH_STATUS_TASK_HANDLER_URL = process.env.BRANCH_STATUS_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processBranchStatusTransitionTask`;
+const REPORT_EXPORT_TASK_HANDLER_URL = process.env.REPORT_EXPORT_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processReportExportJob`;
+const ORDER_INVENTORY_DEDUCTION_TASK_HANDLER_URL = process.env.ORDER_INVENTORY_DEDUCTION_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processOrderInventoryDeductionTask`;
+const TABLE_CLEAN_SECONDARY_CLEANUP_TASK_HANDLER_URL = process.env.TABLE_CLEAN_SECONDARY_CLEANUP_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processTableCleanSecondaryCleanupTask`;
 const SERVICE_ACCOUNT_EMAIL = process.env.SERVICE_ACCOUNT_EMAIL || `${GCP_PROJECT_ID}@appspot.gserviceaccount.com`;
 const MARKETING_CAMPAIGN_BATCH_SIZE = parseInt(process.env.MARKETING_CAMPAIGN_BATCH_SIZE, 10) || 450;
 const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION || "v19.0";
@@ -56,10 +73,12 @@ const TWILIO_ENABLE_MMS = (process.env.TWILIO_ENABLE_MMS || "false").toLowerCase
 const SENDGRID_FROM_NAME = process.env.SENDGRID_FROM_NAME || "Zayka";
 const MYFATOORAH_API_KEY_SECRET = defineSecret("MYFATOORAH_API_KEY");
 const MYFATOORAH_BASE_URL_SECRET = defineSecret("MYFATOORAH_BASE_URL");
+const POS_FORCE_CLEAR_PIN_PEPPER_SECRET = defineSecret("POS_FORCE_CLEAR_PIN_PEPPER");
 const MYFATOORAH_SECRET_OPTIONS = [
     MYFATOORAH_API_KEY_SECRET,
     MYFATOORAH_BASE_URL_SECRET,
 ];
+const POS_FORCE_CLEAR_PIN_SECRET_OPTIONS = [POS_FORCE_CLEAR_PIN_PEPPER_SECRET];
 const taskAuthClient = new OAuth2Client();
 
 async function loadCallableStaffData(auth) {
@@ -530,6 +549,113 @@ function normalizeIdList(value) {
     return single ? [single] : [];
 }
 
+async function loadServerFeatureConfig() {
+    let snap;
+    try {
+        snap = await db.collection('config').doc('app_features').get();
+    } catch (error) {
+        logger.error('[FeatureGate] Could not read config/app_features', {
+            message: error?.message || String(error),
+        });
+        throw new HttpsError('unavailable', 'Feature configuration is temporarily unavailable. Please retry.', {
+            reason: 'feature_config_unavailable',
+        });
+    }
+    if (!snap.exists) {
+        throw new HttpsError('failed-precondition', 'Feature configuration is missing. Please open App Control and apply a tier before using this feature.', {
+            reason: 'feature_config_missing',
+        });
+    }
+    return normalizeServerFeatureMap(snap.data() || {});
+}
+
+async function requireServerFeatureAny(keys, {
+    label = 'This feature',
+    reason = 'feature_disabled',
+} = {}) {
+    const features = await loadServerFeatureConfig();
+    if (!serverFeatureAllowsAny(features, keys)) {
+        throw new HttpsError('permission-denied', `${label} is not enabled for this tier.`, {
+            reason,
+            featureKeys: serverFeatureLabel(keys),
+        });
+    }
+    return features;
+}
+
+async function requireServerFeatureAll(keys, {
+    label = 'This feature',
+    reason = 'feature_disabled',
+} = {}) {
+    const features = await loadServerFeatureConfig();
+    if (!serverFeatureAllowsAll(features, keys)) {
+        throw new HttpsError('permission-denied', `${label} is not enabled for this tier.`, {
+            reason,
+            featureKeys: serverFeatureLabel(keys),
+        });
+    }
+    return features;
+}
+
+async function requireServerFunctionFeature(functionName, overrides = {}) {
+    const requirement = serverFunctionRequirement(functionName);
+    if (!requirement) return loadServerFeatureConfig();
+    const options = {
+        label: requirement.label || 'This feature',
+        reason: requirement.reason || 'feature_disabled',
+        ...overrides,
+    };
+    return requirement.mode === 'all'
+        ? requireServerFeatureAll(requirement.keys, options)
+        : requireServerFeatureAny(requirement.keys, options);
+}
+
+async function serverFeatureAllowsForTrigger(keys, label = 'feature') {
+    try {
+        const features = await loadServerFeatureConfig();
+        return serverFeatureAllowsAny(features, keys);
+    } catch (error) {
+        logger.warn('[FeatureGate] Skipping trigger because feature config is unavailable', {
+            label,
+            reason: error?.details?.reason || error?.code || 'feature_config_unavailable',
+            message: error?.message || String(error),
+        });
+        return false;
+    }
+}
+
+async function serverFeatureAllowsAllForTrigger(keys, label = 'feature') {
+    try {
+        const features = await loadServerFeatureConfig();
+        return serverFeatureAllowsAll(features, keys);
+    } catch (error) {
+        logger.warn('[FeatureGate] Skipping trigger because feature config is unavailable', {
+            label,
+            reason: error?.details?.reason || error?.code || 'feature_config_unavailable',
+            message: error?.message || String(error),
+        });
+        return false;
+    }
+}
+
+async function serverFunctionAllowsForTrigger(functionName) {
+    const requirement = serverFunctionRequirement(functionName);
+    if (!requirement) return true;
+    try {
+        const features = await loadServerFeatureConfig();
+        return requirement.mode === 'all'
+            ? serverFeatureAllowsAll(features, requirement.keys)
+            : serverFeatureAllowsAny(features, requirement.keys);
+    } catch (error) {
+        logger.warn('[FeatureGate] Skipping trigger because feature config is unavailable', {
+            functionName,
+            reason: error?.details?.reason || error?.code || 'feature_config_unavailable',
+            message: error?.message || String(error),
+        });
+        return false;
+    }
+}
+
 function safeStockNumber(value) {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         return safeStockNumber(
@@ -744,6 +870,12 @@ function isMenuManuallyOutOfStock(data, branchId) {
 
 function recipeIngredientLines(recipeData) {
     return Array.isArray(recipeData?.ingredients) ? recipeData.ingredients : [];
+}
+
+function recipeIngredientIds(recipeData) {
+    return [...new Set(recipeIngredientLines(recipeData)
+        .map((line) => firstNonEmpty(line?.ingredientId).trim())
+        .filter(Boolean))].sort();
 }
 
 function evaluateMenuAvailabilityForBranch({
@@ -969,6 +1101,7 @@ function persistedAvailabilityStatus(menuData, branchId) {
             isIngredientOutOfStock: branchStatus.isIngredientOutOfStock === true,
             reason: branchStatus.reason || '',
             severity: branchStatus.severity || 'ok',
+            possibleServings: branchStatus.possibleServings ?? null,
         };
     }
     if (normalizeIdList(menuData?.computedAvailableBranchIds).includes(branchId)) {
@@ -1638,20 +1771,51 @@ async function menuItemIdsForRecipeIds(recipeIds) {
 }
 
 async function menuItemIdsUsingIngredient(ingredientId) {
-    const recipesSnap = await db.collection('recipes').get();
+    const indexedSnap = await db.collection('recipes')
+        .where('ingredientIds', 'array-contains', ingredientId)
+        .get();
     const recipeIds = [];
     const menuIds = new Set();
-    recipesSnap.docs.forEach((doc) => {
+    indexedSnap.docs.forEach((doc) => {
         const data = doc.data() || {};
         if (data.isActive === false) return;
-        const usesIngredient = recipeIngredientLines(data).some((line) => {
-            return (line.ingredientId || '').toString().trim() === ingredientId;
-        });
-        if (!usesIngredient) return;
         recipeIds.push(doc.id);
         const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
         if (linkedMenuItemId) menuIds.add(linkedMenuItemId);
     });
+
+    // Temporary compatibility fallback for recipes saved before ingredientIds
+    // existed. Each touched recipe is backfilled by the recipe trigger below.
+    const legacySnap = await db.collection('recipes').get();
+    const backfillBatch = db.batch();
+    let backfillWrites = 0;
+    legacySnap.docs.forEach((doc) => {
+        const data = doc.data() || {};
+        if (Array.isArray(data.ingredientIds)) return;
+        const ids = recipeIngredientIds(data);
+        if (!ids.length) return;
+        if (ids.includes(ingredientId) && data.isActive !== false) {
+            recipeIds.push(doc.id);
+            const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
+            if (linkedMenuItemId) menuIds.add(linkedMenuItemId);
+        }
+        if (backfillWrites < 450) {
+            backfillBatch.update(doc.ref, {
+                ingredientIds: ids,
+                ingredientIdsBackfilledAt: FieldValue.serverTimestamp(),
+            });
+            backfillWrites += 1;
+        }
+    });
+    if (backfillWrites > 0) {
+        await backfillBatch.commit().catch((error) => {
+            logger.warn('[MenuAvailability] recipe ingredientIds backfill skipped', {
+                ingredientId,
+                message: error?.message || String(error),
+            });
+        });
+    }
+
     const byRecipe = await menuItemIdsForRecipeIds(recipeIds);
     byRecipe.forEach((id) => menuIds.add(id));
     return [...menuIds];
@@ -1699,6 +1863,9 @@ exports.syncMenuItemComputedAvailability = onDocumentWritten(
     { document: 'menu_items/{menuItemId}', region: GCP_LOCATION, timeoutSeconds: 300, memory: '512MiB' },
     async (event) => {
         if (!event.data?.after?.exists) return null;
+        if (!(await serverFeatureAllowsAllForTrigger(SERVER_FEATURE_GATES.recipeStockControlAll, 'recipe_stock_control'))) {
+            return null;
+        }
         if (event.data.before.exists && onlyComputedAvailabilityChanged(event.data.before.data(), event.data.after.data())) {
             return null;
         }
@@ -1715,9 +1882,21 @@ exports.syncMenuItemComputedAvailability = onDocumentWritten(
 exports.syncRecipeComputedAvailability = onDocumentWritten(
     { document: 'recipes/{recipeId}', region: GCP_LOCATION, timeoutSeconds: 300, memory: '512MiB' },
     async (event) => {
+        if (!(await serverFeatureAllowsAllForTrigger(SERVER_FEATURE_GATES.recipeStockControlAll, 'recipe_stock_control'))) {
+            return null;
+        }
         const menuIds = new Set();
         const beforeData = event.data?.before?.exists ? event.data.before.data() : null;
         const afterData = event.data?.after?.exists ? event.data.after.data() : null;
+        if (event.data?.after?.exists && afterData) {
+            const normalizedIngredientIds = recipeIngredientIds(afterData);
+            if (stableJson(normalizeIdList(afterData.ingredientIds).sort()) !== stableJson(normalizedIngredientIds)) {
+                await event.data.after.ref.set({
+                    ingredientIds: normalizedIngredientIds,
+                    ingredientIdsUpdatedAt: FieldValue.serverTimestamp(),
+                }, { merge: true });
+            }
+        }
 
         const beforeLinked = (beforeData?.linkedMenuItemId || '').toString().trim();
         const afterLinked = (afterData?.linkedMenuItemId || '').toString().trim();
@@ -1739,6 +1918,9 @@ exports.syncRecipeComputedAvailability = onDocumentWritten(
 exports.syncIngredientComputedAvailability = onDocumentWritten(
     { document: 'ingredients/{ingredientId}', region: GCP_LOCATION, timeoutSeconds: 540, memory: '1GiB' },
     async (event) => {
+        const recipeStockEnabled = await serverFeatureAllowsAllForTrigger(SERVER_FEATURE_GATES.recipeStockControlAll, 'recipe_stock_control');
+        const stockManagementEnabled = await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.stockManagement, 'stock_management');
+        if (!recipeStockEnabled && !stockManagementEnabled) return null;
         const beforeData = event.data?.before?.exists ? event.data.before.data() : null;
         const afterData = event.data?.after?.exists ? event.data.after.data() : null;
         if (!beforeData && !afterData) return null;
@@ -1748,15 +1930,17 @@ exports.syncIngredientComputedAvailability = onDocumentWritten(
         }
 
         const [menuIds, lowStockResult] = await Promise.all([
-            menuItemIdsUsingIngredient(event.params.ingredientId),
-            syncIngredientLowStockNotifications(
+            recipeStockEnabled ? menuItemIdsUsingIngredient(event.params.ingredientId) : Promise.resolve([]),
+            stockManagementEnabled ? syncIngredientLowStockNotifications(
                 event.params.ingredientId,
                 beforeData,
                 afterData,
                 { source: 'ingredient_write' }
-            ),
+            ) : Promise.resolve({ scanned: 0, alerted: 0, handled: 0, skipped: true }),
         ]);
-        const result = await recomputeMenuItems(menuIds);
+        const result = recipeStockEnabled
+            ? await recomputeMenuItems(menuIds)
+            : { skipped: true, reason: 'recipe_stock_control_disabled' };
         logger.log('[MenuAvailability] ingredient sync complete', {
             ingredientId: event.params.ingredientId,
             lowStock: lowStockResult,
@@ -1770,6 +1954,9 @@ exports.syncBranchReservationMenuAvailability = onDocumentWritten(
     { document: 'Branch/{branchId}', region: GCP_LOCATION, timeoutSeconds: 540, memory: '1GiB' },
     async (event) => {
         if (!event.data?.after?.exists) return null;
+        const recipeStockEnabled = await serverFeatureAllowsAllForTrigger(SERVER_FEATURE_GATES.recipeStockControlAll, 'recipe_stock_control');
+        const stockManagementEnabled = await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.stockManagement, 'stock_management');
+        if (!recipeStockEnabled && !stockManagementEnabled) return null;
         const beforeData = event.data.before.exists ? event.data.before.data() : null;
         const afterData = event.data.after.data() || {};
         if (beforeData &&
@@ -1778,10 +1965,14 @@ exports.syncBranchReservationMenuAvailability = onDocumentWritten(
         }
 
         const [menuIds, lowStockResult] = await Promise.all([
-            menuItemIdsForBranch(event.params.branchId),
-            syncLowStockForReservationChange(event.params.branchId, beforeData, afterData, { source: 'branch_reservation_write' }),
+            recipeStockEnabled ? menuItemIdsForBranch(event.params.branchId) : Promise.resolve([]),
+            stockManagementEnabled
+                ? syncLowStockForReservationChange(event.params.branchId, beforeData, afterData, { source: 'branch_reservation_write' })
+                : Promise.resolve({ scanned: 0, alerted: 0, handled: 0, skipped: true }),
         ]);
-        const result = await recomputeMenuItems(menuIds);
+        const result = recipeStockEnabled
+            ? await recomputeMenuItems(menuIds)
+            : { skipped: true, reason: 'recipe_stock_control_disabled' };
         logger.log('[MenuAvailability] branch reservation sync complete', {
             branchId: event.params.branchId,
             lowStock: lowStockResult,
@@ -1800,6 +1991,10 @@ exports.rebuildMenuAvailability = onCall(
 
         const staff = await loadCallableStaffData(request.auth);
         const staffData = staff?.data || {};
+        await requireServerFeatureAll(SERVER_FEATURE_GATES.recipeStockControlAll, {
+            label: 'Recipe-Based Stock Control',
+            reason: 'recipe_stock_control_disabled',
+        });
         const role = normalizeStaffRole(staffData.role);
         const canRebuildAll = ['super_admin', 'superadmin'].includes(role);
         const canRebuildAssigned = canRebuildAll || ['branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role);
@@ -1923,6 +2118,7 @@ exports.rafeeqIntegrationHealthCheck = onCall(
     },
     async (request) => {
         try {
+            await requireServerFunctionFeature('rafeeqIntegrationHealthCheck');
             await assertCanManageRafeeqIntegration(request);
 
             const aggregatorSnap = await db.collection("aggregators").doc("rafeeq").get();
@@ -2527,6 +2723,7 @@ exports.rafeeqCreateDelivery = onCall(
         const orderRef = db.collection("Orders").doc(orderId);
 
         try {
+            await requireServerFunctionFeature('rafeeqCreateDelivery');
             const snap = await orderRef.get();
             if (!snap.exists) throw new HttpsError("not-found", "Order not found");
             await assertCanManageOrderDelivery(request, snap.data() || {});
@@ -2557,6 +2754,7 @@ exports.rafeeqSyncDeliveryStatus = onCall(
         const orderRef = db.collection("Orders").doc(orderId);
 
         try {
+            await requireServerFunctionFeature('rafeeqSyncDeliveryStatus');
             const snap = await orderRef.get();
             if (!snap.exists) throw new HttpsError("not-found", "Order not found");
             const orderData = snap.data() || {};
@@ -2589,6 +2787,7 @@ exports.rafeeqCancelDelivery = onCall(
         const orderRef = db.collection("Orders").doc(orderId);
 
         try {
+            await requireServerFunctionFeature('rafeeqCancelDelivery');
             const snap = await orderRef.get();
             if (!snap.exists) throw new HttpsError("not-found", "Order not found");
             const orderData = snap.data() || {};
@@ -2772,6 +2971,7 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
         if (beforeStatus === afterStatus || afterStatus !== STATUS.PREPARED) return null;
         if (!isRafeeqOrder(afterData)) return null;
         if (cleanRafeeqString(afterData.externalDelivery?.externalOrderId || afterData.rafeeqOrderId)) return null;
+        if (!(await serverFunctionAllowsForTrigger('rafeeqAutoDispatchOnPrepared'))) return null;
 
         try {
             const aggregatorConfig = await loadRafeeqAggregatorConfig();
@@ -2806,8 +3006,10 @@ function normalizeStaffRole(role) {
     return (role || '')
         .toString()
         .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
         .toLowerCase()
-        .replace(/[\s-]+/g, '_');
+        .replace(/[\s-]+/g, '_')
+        .replace(/_+/g, '_');
 }
 
 function hasTruthyPermission(permissions, keys) {
@@ -2975,6 +3177,9 @@ exports.notifyAdminsOnNewOrder = onDocumentCreated(
         const data = event.data?.data();
         const orderId = event.params.orderId;
         if (!data || !orderShouldNotifyAdmins(data)) return null;
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.orderNotifications, 'order_notifications'))) {
+            return null;
+        }
 
         const branchIds = orderBranchIds(data);
         const staffDocs = await collectOrderNotificationRecipients(branchIds);
@@ -3126,9 +3331,18 @@ async function validateTaskAuth(req, res, handlerName) {
         return false;
     }
 
-    const expectedAudience = handlerName === 'processKitchenResponseTask'
-        ? KITCHEN_TASK_HANDLER_URL
-        : TASK_HANDLER_URL;
+    let expectedAudience = TASK_HANDLER_URL;
+    if (handlerName === 'processKitchenResponseTask') {
+        expectedAudience = KITCHEN_TASK_HANDLER_URL;
+    } else if (handlerName === 'processBranchStatusTransitionTask') {
+        expectedAudience = BRANCH_STATUS_TASK_HANDLER_URL;
+    } else if (handlerName === 'processReportExportJob') {
+        expectedAudience = REPORT_EXPORT_TASK_HANDLER_URL;
+    } else if (handlerName === 'processOrderInventoryDeductionTask') {
+        expectedAudience = ORDER_INVENTORY_DEDUCTION_TASK_HANDLER_URL;
+    } else if (handlerName === 'processTableCleanSecondaryCleanupTask') {
+        expectedAudience = TABLE_CLEAN_SECONDARY_CLEANUP_TASK_HANDLER_URL;
+    }
 
     try {
         const ticket = await taskAuthClient.verifyIdToken({
@@ -3244,19 +3458,319 @@ function posPaymentOrderBranchIds(data) {
     return normalizeIdList(data?.branchId);
 }
 
+function posCallableError(code, message, reason, extra = {}) {
+    return new HttpsError(code, message, {
+        reason,
+        ...extra,
+    });
+}
+
+const POS_SEATING_HOLD_MS = 15 * 60 * 1000;
+const POS_TABLE_CLEANUP_HINT_LIMIT = 120;
+const POS_TABLE_CLEANUP_FALLBACK_LIMIT = 25;
+const POS_TABLE_CLEANUP_TOTAL_READ_LIMIT = 180;
+
+function posSeatingHoldExpiresAtMillis(tableData) {
+    return timestampToMillis(tableData?.seatingHoldExpiresAt);
+}
+
+function posHasActiveSeatingHold(tableData, nowMs = Date.now()) {
+    return firstNonEmpty(tableData?.occupiedSource).trim().toLowerCase() === 'seating_hold' &&
+        firstNonEmpty(tableData?.seatingHoldId).trim() &&
+        posSeatingHoldExpiresAtMillis(tableData) > nowMs;
+}
+
+function posSeatingHoldMatches(tableData, seatingHoldId, uid) {
+    const cleanHold = firstNonEmpty(seatingHoldId).trim();
+    if (!cleanHold || !posHasActiveSeatingHold(tableData)) return false;
+    if (firstNonEmpty(tableData?.seatingHoldId).trim() !== cleanHold) return false;
+    const holdUid = firstNonEmpty(tableData?.seatingHoldByUid).trim();
+    return !holdUid || !uid || holdUid === uid;
+}
+
+function posClearSeatingHoldUpdate(tableRootKey, tableId) {
+    return {
+        [`${tableRootKey}.${tableId}.seatingHoldId`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.seatingHoldBy`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.seatingHoldByUid`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.seatingHoldAt`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.seatingHoldExpiresAt`]: FieldValue.delete(),
+    };
+}
+
+function posAuditSafeText(value, fallback = '', max = 240) {
+    const text = firstNonEmpty(value, fallback).trim();
+    return text.length > max ? text.substring(0, max) : text;
+}
+
+function posAuditActorFields(staff, auth) {
+    const data = staff?.data || {};
+    return {
+        staffId: staff?.id || '',
+        staffUid: auth?.uid || '',
+        staffName: posAuditSafeText(data.name || data.displayName || data.fullName || data.email || auth?.token?.email || staff?.id || 'staff', 'staff', 120),
+        staffEmail: posAuditSafeText(data.email || auth?.token?.email || '', '', 160),
+        role: posAuditSafeText(data.role || data.staffType || '', '', 80),
+    };
+}
+
+function posAuditCompactSummary(data = {}) {
+    if (!data || typeof data !== 'object') return {};
+    return {
+        status: firstNonEmpty(data.status, data.orderStatus),
+        orderStatus: firstNonEmpty(data.orderStatus),
+        paymentStatus: firstNonEmpty(data.paymentStatus),
+        isPaid: data.isPaid === true,
+        tableId: firstNonEmpty(data.tableId),
+        itemCount: Math.max(0, Math.floor(safeStockNumber(data.itemCount || (Array.isArray(data.items) ? data.items.length : 0)))),
+        totalAmount: posPaymentMoney(data.totalAmount || data.grandTotal || data.total),
+    };
+}
+
+function posAuditEventPayload({
+    action,
+    branchId = '',
+    branchIds = [],
+    orderId = '',
+    orderIds = [],
+    tableId = '',
+    tableName = '',
+    operationId = '',
+    status = 'completed',
+    staff = null,
+    auth = null,
+    source = 'server',
+    before = null,
+    after = null,
+    metadata = {},
+    includeCreatedAt = true,
+}) {
+    const cleanBranchIds = normalizeIdList(branchIds.length ? branchIds : branchId);
+    const cleanOrderIds = normalizeIdList(orderIds.length ? orderIds : orderId);
+    const safeMetadata = {};
+    for (const [key, value] of Object.entries(metadata || {})) {
+        if (value === undefined || value === null) continue;
+        if (typeof value === 'number' || typeof value === 'boolean') {
+            safeMetadata[key] = value;
+        } else if (Array.isArray(value)) {
+            safeMetadata[key] = value.slice(0, 20).map((entry) => posAuditSafeText(entry, '', 120));
+        } else {
+            safeMetadata[key] = posAuditSafeText(value, '', 180);
+        }
+    }
+    const payload = {
+        action: posAuditSafeText(action, 'pos_action', 120),
+        source: posAuditSafeText(source, 'server', 80),
+        branchIds: cleanBranchIds,
+        branchId: cleanBranchIds[0] || '',
+        orderIds: cleanOrderIds,
+        orderId: cleanOrderIds[0] || '',
+        tableId: posAuditSafeText(tableId, '', 120),
+        tableName: posAuditSafeText(tableName, '', 160),
+        operationId: posAuditSafeText(operationId, '', 180),
+        status: posAuditSafeText(status, 'completed', 80),
+        ...posAuditActorFields(staff, auth),
+        before: before ? posAuditCompactSummary(before) : {},
+        after: after ? posAuditCompactSummary(after) : {},
+        metadata: safeMetadata,
+    };
+    if (includeCreatedAt) payload.createdAt = FieldValue.serverTimestamp();
+    return payload;
+}
+
+function posAuditEvent(transaction, args) {
+    const payload = posAuditEventPayload(args);
+    transaction.set(db.collection('pos_audit_events').doc(), payload);
+}
+
+function posAuditOperationPayload(args) {
+    return posAuditEventPayload({ ...args, includeCreatedAt: false });
+}
+
+exports.onPosOrderOperationAuditCreate = onDocumentCreated(
+    { document: 'pos_order_operations/{operationId}', region: GCP_LOCATION, timeoutSeconds: 30, memory: '256MiB' },
+    async (event) => {
+        const snap = event.data;
+        if (!snap?.exists) return;
+        const data = snap.data() || {};
+        const auditEvent = data.auditEvent && typeof data.auditEvent === 'object'
+            ? data.auditEvent
+            : null;
+        if (!auditEvent || firstNonEmpty(data.auditEventStatus) === 'written') return;
+        const operationId = firstNonEmpty(auditEvent.operationId, data.operationId, event.params.operationId);
+        const auditDocId = posOrderOperationDocId(`order_operation_${operationId || event.params.operationId}`);
+        try {
+            const auditRef = auditDocId
+                ? db.collection('pos_audit_events').doc(auditDocId)
+                : db.collection('pos_audit_events').doc();
+            await auditRef.set({
+                ...auditEvent,
+                operationId,
+                source: firstNonEmpty(auditEvent.source, 'server_operation_trigger'),
+                createdAt: FieldValue.serverTimestamp(),
+                operationCompletedAt: data.completedAt || null,
+            }, { merge: true });
+            await snap.ref.update({
+                auditEventStatus: 'written',
+                auditEventWrittenAt: FieldValue.serverTimestamp(),
+            });
+        } catch (error) {
+            logger.warn('[POSAudit] Could not write async order audit event', {
+                operationId,
+                message: error?.message || String(error),
+            });
+            await snap.ref.update({
+                auditEventStatus: 'failed',
+                auditEventError: (error?.message || String(error)).substring(0, 300),
+                auditEventFailedAt: FieldValue.serverTimestamp(),
+            }).catch(() => null);
+        }
+    }
+);
+
+function posRegisterTodayString() {
+    return DateTime.now().setZone('Asia/Qatar').toFormat('yyyy-MM-dd');
+}
+
+function posRegisterOperationDocId(raw) {
+    return firstNonEmpty(raw)
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .substring(0, 180);
+}
+
+function posRegisterCanUseRegister(staff) {
+    if (!staff || staff.data?.isActive === false) return false;
+    return posSubmitCanUsePos(staff.data || {});
+}
+
+function posRegisterCanRepair(staff) {
+    const role = normalizeStaffRole(staff?.data?.role || staff?.data?.staffType);
+    return [
+        'dev_admin',
+        'devadmin',
+        'super_admin',
+        'superadmin',
+        'admin',
+        'branch_admin',
+        'branchadmin',
+        'branch_manager',
+        'branchmanager',
+        'manager',
+    ].includes(role);
+}
+
+function posRegisterSessionResponse(id, data = {}) {
+    return {
+        id,
+        branchIds: normalizeIdList(data.branchIds),
+        openedBy: firstNonEmpty(data.openedBy),
+        openingBalance: posPaymentMoney(data.openingBalance),
+        openedAtMillis: timestampToMillis(data.openedAt) || Date.now(),
+        closedAtMillis: timestampToMillis(data.closedAt) || null,
+        closingBalance: data.closingBalance === undefined || data.closingBalance === null ? null : posPaymentMoney(data.closingBalance),
+        expectedBalance: data.expectedBalance === undefined || data.expectedBalance === null ? null : posPaymentMoney(data.expectedBalance),
+        closedBy: firstNonEmpty(data.closedBy),
+        notes: firstNonEmpty(data.notes),
+        totalOrders: Math.max(0, Math.floor(safeStockNumber(data.totalOrders))),
+        totalCancelled: Math.max(0, Math.floor(safeStockNumber(data.totalCancelled))),
+        totalCashSales: posPaymentMoney(data.totalCashSales),
+        totalCardSales: posPaymentMoney(data.totalCardSales),
+        totalOnlineSales: posPaymentMoney(data.totalOnlineSales),
+        totalRefunds: posPaymentMoney(data.totalRefunds),
+        sessionDurationMinutes: Math.max(0, Math.floor(safeStockNumber(data.sessionDurationMinutes))),
+        isForceClosed: data.isForceClosed === true,
+        overriddenBy: firstNonEmpty(data.overriddenBy),
+        activeOrdersAtClose: Math.max(0, Math.floor(safeStockNumber(data.activeOrdersAtClose))),
+    };
+}
+
+function posRegisterAddPaymentMethod(metrics, method, amount) {
+    const clean = firstNonEmpty(method, 'cash').trim().toLowerCase();
+    const value = posPaymentMoney(amount);
+    if (value <= 0) return;
+    if (clean === 'card' || clean.includes('card')) metrics.totalCardSales += value;
+    else if (clean === 'online' || clean.includes('online') || clean.includes('wallet') || clean.includes('myfatoorah')) metrics.totalOnlineSales += value;
+    else metrics.totalCashSales += value;
+}
+
+async function posRegisterComputeMetrics({ branchId, openedAt, sessionId = '' }) {
+    const docsById = new Map();
+    if (sessionId) {
+        const snap = await db.collection('Orders')
+            .where('registerSessionId', '==', sessionId)
+            .limit(2000)
+            .get();
+        snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+    }
+    const since = openedAt && typeof openedAt.toMillis === 'function' ? openedAt : Timestamp.fromMillis(Date.now() - 24 * 60 * 60 * 1000);
+    const fallbackSnap = await db.collection('Orders')
+        .where('branchIds', 'array-contains', branchId)
+        .where('timestamp', '>=', since)
+        .limit(2000)
+        .get();
+    fallbackSnap.docs.forEach((doc) => {
+        const data = doc.data() || {};
+        const orderSessionId = firstNonEmpty(data.registerSessionId);
+        if (sessionId && orderSessionId && orderSessionId !== sessionId) return;
+        docsById.set(doc.id, doc);
+    });
+    const metrics = {
+        totalOrders: 0,
+        totalCancelled: 0,
+        totalCashSales: 0,
+        totalCardSales: 0,
+        totalOnlineSales: 0,
+        totalRefunds: 0,
+        activeOrdersAtClose: 0,
+    };
+    for (const doc of docsById.values()) {
+        const data = doc.data() || {};
+        metrics.totalOrders += 1;
+        const stage = posPaymentStageFromOrder(data);
+        const status = firstNonEmpty(data.status).trim().toLowerCase();
+        if (stage === 'cancelled' || status === 'failed') {
+            metrics.totalCancelled += 1;
+            continue;
+        }
+        if (posKdsIsActiveTableOccupying(data) || ['pending', 'preparing', 'prepared', 'served'].includes(stage)) {
+            metrics.activeOrdersAtClose += 1;
+        }
+        const payments = Array.isArray(data.payments) ? data.payments : [];
+        if (payments.length) {
+            for (const payment of payments) {
+                const nested = Array.isArray(payment?.payments) ? payment.payments : null;
+                if (nested?.length) {
+                    nested.forEach((part) => posRegisterAddPaymentMethod(metrics, part?.method, part?.appliedAmount || part?.amount));
+                } else {
+                    posRegisterAddPaymentMethod(metrics, payment?.method, payment?.appliedAmount || payment?.amount);
+                }
+            }
+        } else if (posPaymentIsCaptured(data)) {
+            posRegisterAddPaymentMethod(metrics, data.paymentMethod, data.paymentAppliedAmount || data.paidAmount || data.totalAmount);
+        }
+    }
+    metrics.totalCashSales = posPaymentMoney(metrics.totalCashSales);
+    metrics.totalCardSales = posPaymentMoney(metrics.totalCardSales);
+    metrics.totalOnlineSales = posPaymentMoney(metrics.totalOnlineSales);
+    metrics.totalRefunds = posPaymentMoney(metrics.totalRefunds);
+    metrics.totalSales = posPaymentMoney(metrics.totalCashSales + metrics.totalCardSales + metrics.totalOnlineSales);
+    return metrics;
+}
+
 function posPaymentAssertStaffCanAccess(staff, branchIds) {
     const staffData = staff?.data || {};
     if (!staff || staffData.isActive === false) {
-        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        throw posCallableError('permission-denied', 'Active staff profile is required.', 'staff_inactive');
     }
     if (!branchIds.length) {
-        throw new HttpsError('failed-precondition', 'Order is missing branch scope.');
+        throw posCallableError('failed-precondition', 'Order is missing branch scope.', 'missing_branch');
     }
     const role = normalizeStaffRole(staffData.role);
-    if (['dev_admin', 'super_admin', 'superadmin'].includes(role)) return;
+    if (['dev_admin', 'devadmin', 'super_admin', 'superadmin', 'admin'].includes(role)) return;
     const assigned = normalizeIdList(staffData.branchIds);
     if (!branchIds.every((branchId) => assigned.includes(branchId))) {
-        throw new HttpsError('permission-denied', 'You can only finalize payments for assigned branches.');
+        throw posCallableError('permission-denied', 'You can only work with assigned branches.', 'branch_denied', { branchIds });
     }
 }
 
@@ -3272,6 +3786,118 @@ function posPaymentDocPrice(data) {
     return 0;
 }
 
+function posPaymentRawMoney(value, field, index) {
+    if (value === undefined || value === null || value === '') return 0;
+    const n = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(n) || n < 0) {
+        throw posCallableError(
+            'invalid-argument',
+            'Payment amount is invalid. Review the payment and try again.',
+            'invalid_payment_amount',
+            { field, index },
+        );
+    }
+    return posPaymentMoney(n);
+}
+
+function posPaymentCleanMode(value) {
+    const mode = firstNonEmpty(value)
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
+    if (mode === 'itemized' || mode === 'payment_by_item') return 'itemized_split';
+    if (mode === 'split' || mode === 'guest_split') return 'split_bill';
+    if (mode === 'full' || mode === 'fullbill') return 'full_bill';
+    if (['full_bill', 'split_bill', 'itemized_split'].includes(mode)) return mode;
+    return '';
+}
+
+function posPaymentCollectSourceParts(source, inherited = {}) {
+    if (!source || typeof source !== 'object') return [];
+    const explicitParts = Array.isArray(source.paymentParts) && source.paymentParts.length
+        ? source.paymentParts
+        : null;
+    const nestedPayments = Array.isArray(source.payments) && source.payments.length
+        ? source.payments
+        : null;
+    const children = explicitParts || nestedPayments;
+    if (children) {
+        return children.flatMap((child) => posPaymentCollectSourceParts(child, {
+            method: firstNonEmpty(child?.method, inherited.method, source.method),
+            label: firstNonEmpty(child?.label, inherited.label, source.label),
+        }));
+    }
+    return [{
+        ...source,
+        method: firstNonEmpty(source.method, inherited.method),
+        label: firstNonEmpty(source.label, inherited.label),
+    }];
+}
+
+function posPaymentSourceParts(payment, explicitParts = null) {
+    const source = payment && typeof payment === 'object' ? payment : {};
+    const rawParts = Array.isArray(explicitParts) && explicitParts.length
+        ? explicitParts
+        : posPaymentCollectSourceParts(source);
+    const normalized = rawParts.map((part, index) => {
+        const method = firstNonEmpty(part?.method, source.method, 'cash')
+            .toLowerCase()
+            .replace(/[\s-]+/g, '_');
+        const amount = posPaymentRawMoney(part?.amount, 'amount', index);
+        const change = posPaymentRawMoney(part?.change, 'change', index);
+        if (change - amount > 0.02) {
+            throw posCallableError(
+                'invalid-argument',
+                'Payment change cannot exceed the tendered amount.',
+                'invalid_payment_amount',
+                { field: 'change', index },
+            );
+        }
+        const inferredApplied = Math.max(0, amount - change);
+        const appliedAmount = part?.appliedAmount === undefined || part?.appliedAmount === null
+            ? posPaymentMoney(inferredApplied)
+            : posPaymentRawMoney(part.appliedAmount, 'appliedAmount', index);
+        if (appliedAmount - amount > 0.02) {
+            throw posCallableError(
+                'invalid-argument',
+                'Payment applied amount cannot exceed the tendered amount.',
+                'invalid_payment_amount',
+                { field: 'appliedAmount', index },
+            );
+        }
+        return {
+            method: method || 'cash',
+            label: firstNonEmpty(part?.label, source.label),
+            amount,
+            change,
+            appliedAmount,
+        };
+    }).filter((part) => part.appliedAmount > 0 || part.amount > 0);
+    if (!normalized.length) {
+        throw posCallableError(
+            'invalid-argument',
+            'Payment details are incomplete. Please review and try again.',
+            'invalid_payment_amount',
+        );
+    }
+    return normalized;
+}
+
+function posPaymentModeFromSource(payment, explicitMode, parts) {
+    const source = payment && typeof payment === 'object' ? payment : {};
+    const requested = posPaymentCleanMode(explicitMode || source.paymentMode || source.mode);
+    if (requested) return requested;
+    const method = firstNonEmpty(source.method).toLowerCase().replace(/[\s-]+/g, '_');
+    if (source.itemAssignments && typeof source.itemAssignments === 'object' && Object.keys(source.itemAssignments).length) {
+        return 'itemized_split';
+    }
+    if (method === 'split' || parts.length > 1) return 'split_bill';
+    return 'full_bill';
+}
+
+function posPaymentIsSplitMode(mode, parts) {
+    return mode === 'split_bill' || mode === 'itemized_split' || parts.length > 1;
+}
+
 async function posPaymentTrustedLinePrice(transaction, item, strictMenuPrice = false) {
     const id = posPaymentItemId(item);
     if (id && !id.includes('/') && id.length <= 180) {
@@ -3282,9 +3908,10 @@ async function posPaymentTrustedLinePrice(transaction, item, strictMenuPrice = f
         }
     }
     if (strictMenuPrice) {
-        throw new HttpsError(
+        throw posCallableError(
             'failed-precondition',
             'A menu item on this order is no longer available. Refresh POS and add the item again.',
+            'menu_item_unavailable',
         );
     }
     return posPaymentMoney(item?.price);
@@ -3323,47 +3950,29 @@ async function posPaymentTrustedOrderTotal(transaction, data) {
     return posPaymentMoney(Math.max(0, subtotal - discount));
 }
 
-function posPaymentSourceParts(payment) {
-    const source = payment && typeof payment === 'object' ? payment : {};
-    const parts = Array.isArray(source.payments) && source.payments.length ? source.payments : [source];
-    return parts.map((part) => {
-        const method = firstNonEmpty(part?.method, source.method, 'cash').toLowerCase();
-        const amount = posPaymentMoney(part?.amount);
-        const change = posPaymentMoney(part?.change);
-        const appliedAmount = posPaymentMoney(part?.appliedAmount || Math.max(0, amount - change));
-        return {
-            method,
-            label: firstNonEmpty(part?.label, source.label),
-            amount,
-            change,
-            appliedAmount,
-        };
-    }).filter((part) => part.appliedAmount > 0 || part.amount > 0);
-}
-
-function posPaymentAllocate(payment, dueAmounts) {
+function posPaymentAllocate(payment, dueAmounts, explicitParts = null) {
     const dues = dueAmounts.map((amount) => posPaymentMoney(amount));
     const totalDue = posPaymentMoney(dues.reduce((sum, amount) => sum + amount, 0));
-    const parts = posPaymentSourceParts(payment);
+    const parts = posPaymentSourceParts(payment, explicitParts);
     const clientApplied = posPaymentMoney(parts.reduce((sum, part) => sum + part.appliedAmount, 0));
     if (Math.abs(clientApplied - totalDue) > 0.02) {
-        throw new HttpsError('failed-precondition', 'Collected amount does not match the server-calculated bill total.');
+        throw posCallableError(
+            'failed-precondition',
+            'Collected payment does not match the current bill total. Refresh POS and try again.',
+            'payment_total_mismatch',
+            { expectedAmount: totalDue, collectedAmount: clientApplied },
+        );
     }
     if (dues.length === 1) {
-        const source = payment && typeof payment === 'object' ? payment : {};
-        return [[{
-            method: firstNonEmpty(source.method, parts[0]?.method, 'cash').toLowerCase(),
-            label: firstNonEmpty(source.label),
-            amount: posPaymentMoney(source.amount || parts.reduce((sum, part) => sum + part.amount, 0)),
-            change: posPaymentMoney(source.change),
-            appliedAmount: totalDue,
-        }]];
+        return [parts.map((part) => ({ ...part }))];
     }
     const allocations = dues.map(() => []);
     const remaining = [...dues];
     let orderIndex = 0;
+    let lastTouchedOrderIndex = -1;
     for (const part of parts) {
         let available = part.appliedAmount;
+        let lastOrderForPart = -1;
         while (available > 0.001 && orderIndex < remaining.length) {
             if (remaining[orderIndex] <= 0.001) {
                 orderIndex += 1;
@@ -3379,23 +3988,60 @@ function posPaymentAllocate(payment, dueAmounts) {
             });
             remaining[orderIndex] = posPaymentMoney(remaining[orderIndex] - slice);
             available = posPaymentMoney(available - slice);
+            lastOrderForPart = orderIndex;
+            lastTouchedOrderIndex = orderIndex;
+            if (remaining[orderIndex] <= 0.001) orderIndex += 1;
         }
+        if (part.change > 0.001) {
+            const targetIndex = lastOrderForPart >= 0
+                ? lastOrderForPart
+                : (lastTouchedOrderIndex >= 0 ? lastTouchedOrderIndex : dues.length - 1);
+            const target = allocations[targetIndex];
+            if (target && target.length && lastOrderForPart === targetIndex) {
+                const existing = target.pop();
+                target.push({
+                    ...existing,
+                    amount: posPaymentMoney(existing.amount + part.change),
+                    change: posPaymentMoney((existing.change || 0) + part.change),
+                });
+            } else if (target) {
+                target.push({
+                    method: part.method,
+                    label: part.label,
+                    amount: part.change,
+                    change: part.change,
+                    appliedAmount: 0,
+                });
+            }
+        }
+    }
+    if (remaining.some((amount) => amount > 0.01)) {
+        throw posCallableError(
+            'failed-precondition',
+            'The split payment could not be allocated across the active tickets. Refresh POS and try again.',
+            'payment_allocation_failed',
+        );
     }
     return allocations;
 }
 
-function posPaymentWriteFields(paymentParts, sourcePayment = {}, recordedAt = Timestamp.now()) {
+function posPaymentWriteFields(paymentParts, sourcePayment = {}, recordedAt = Timestamp.now(), paymentMode = '') {
     const methods = [...new Set(paymentParts.map((part) => part.method).filter(Boolean))];
     const appliedAmount = posPaymentMoney(paymentParts.reduce((sum, part) => sum + posPaymentMoney(part.appliedAmount), 0));
     const amount = posPaymentMoney(paymentParts.reduce((sum, part) => sum + posPaymentMoney(part.amount), 0));
     const change = posPaymentMoney(paymentParts.reduce((sum, part) => sum + posPaymentMoney(part.change), 0));
-    const isSplit = (sourcePayment?.method || '').toString().toLowerCase() === 'split' || methods.length > 1 || paymentParts.length > 1;
+    const mode = paymentMode || posPaymentModeFromSource(sourcePayment, null, paymentParts);
+    const isSplit = mode === 'split_bill' || mode === 'itemized_split' || (sourcePayment?.method || '').toString().toLowerCase() === 'split' || methods.length > 1 || paymentParts.length > 1;
     return {
         paymentMethod: isSplit ? 'split' : (methods[0] || 'cash'),
+        paymentMode: mode || (isSplit ? 'split_bill' : 'full_bill'),
         paymentMethods: methods.length ? methods : ['cash'],
         paymentAmount: amount,
         paymentAppliedAmount: appliedAmount,
         paymentChange: change,
+        ...(sourcePayment?.itemAssignments && typeof sourcePayment.itemAssignments === 'object' ? {
+            paymentItemAssignments: sourcePayment.itemAssignments,
+        } : {}),
         payments: paymentParts.map((part) => ({
             method: part.method || 'cash',
             ...(part.label ? { label: part.label } : {}),
@@ -3410,7 +4056,7 @@ function posPaymentWriteFields(paymentParts, sourcePayment = {}, recordedAt = Ti
 function posSubmitCanUsePos(staffData) {
     if (!staffData || staffData.isActive === false) return false;
     const role = normalizeStaffRole(staffData.role);
-    if (['dev_admin', 'super_admin', 'superadmin', 'admin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role)) {
+    if (['dev_admin', 'devadmin', 'super_admin', 'superadmin', 'admin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager'].includes(role)) {
         return true;
     }
     return hasTruthyPermission(staffData, [
@@ -3436,7 +4082,7 @@ function posSubmitCleanText(value, fallback = '', max = 500) {
 function posSubmitQuantity(value) {
     const quantity = Math.floor(safeStockNumber(value));
     if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 999) {
-        throw new HttpsError('invalid-argument', 'Each POS item needs a valid quantity.');
+        throw posCallableError('invalid-argument', 'Each POS item needs a valid quantity.', 'invalid_item_quantity');
     }
     return quantity;
 }
@@ -3484,40 +4130,73 @@ function posSubmitTrustedAddons(rawAddons, menuData) {
         .filter((addon) => addon.name && addon.price >= 0);
 }
 
-async function posSubmitTrustedItems(transaction, rawItems, branchId) {
-    if (!Array.isArray(rawItems) || rawItems.length === 0) {
-        throw new HttpsError('invalid-argument', 'Add at least one item before submitting.');
+async function posSubmitMenuSnapshot(transaction, menuItemId, menuSnapCache) {
+    if (menuSnapCache && menuSnapCache.has(menuItemId)) {
+        return menuSnapCache.get(menuItemId);
     }
-    if (rawItems.length > 100) {
-        throw new HttpsError('invalid-argument', 'This order has too many line items. Split it into smaller orders.');
-    }
+    const snap = await transaction.get(db.collection('menu_items').doc(menuItemId));
+    if (menuSnapCache) menuSnapCache.set(menuItemId, snap);
+    return snap;
+}
 
-    const trustedItems = [];
+async function posSubmitPrimeMenuSnapshots(transaction, rawItems, menuSnapCache) {
+    const menuItemIds = [];
     for (const item of rawItems) {
         if (!item || typeof item !== 'object') {
-            throw new HttpsError('invalid-argument', 'POS item data is invalid. Refresh POS and try again.');
+            throw posCallableError('invalid-argument', 'POS item data is invalid. Refresh POS and try again.', 'invalid_item_payload');
         }
         const menuItemId = posPaymentItemId(item);
         if (!menuItemId || menuItemId.includes('/') || menuItemId.length > 180) {
-            throw new HttpsError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.');
+            throw posCallableError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.', 'menu_item_unavailable');
         }
-        const menuSnap = await transaction.get(db.collection('menu_items').doc(menuItemId));
+        if (!menuSnapCache.has(menuItemId)) menuItemIds.push(menuItemId);
+    }
+    const uniqueIds = [...new Set(menuItemIds)];
+    if (!uniqueIds.length) return;
+    const refs = uniqueIds.map((id) => db.collection('menu_items').doc(id));
+    const snaps = typeof transaction.getAll === 'function'
+        ? await transaction.getAll(...refs)
+        : await Promise.all(refs.map((ref) => transaction.get(ref)));
+    snaps.forEach((snap, index) => {
+        menuSnapCache.set(uniqueIds[index], snap);
+    });
+}
+
+async function posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCache = new Map()) {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        throw posCallableError('invalid-argument', 'Add at least one item before submitting.', 'empty_cart');
+    }
+    if (rawItems.length > 100) {
+        throw posCallableError('invalid-argument', 'This order has too many line items. Split it into smaller orders.', 'too_many_items');
+    }
+
+    const trustedItems = [];
+    await posSubmitPrimeMenuSnapshots(transaction, rawItems, menuSnapCache);
+    for (const item of rawItems) {
+        if (!item || typeof item !== 'object') {
+            throw posCallableError('invalid-argument', 'POS item data is invalid. Refresh POS and try again.', 'invalid_item_payload');
+        }
+        const menuItemId = posPaymentItemId(item);
+        if (!menuItemId || menuItemId.includes('/') || menuItemId.length > 180) {
+            throw posCallableError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.', 'menu_item_unavailable');
+        }
+        const menuSnap = await posSubmitMenuSnapshot(transaction, menuItemId, menuSnapCache);
         if (!menuSnap.exists) {
-            throw new HttpsError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.');
+            throw posCallableError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.', 'menu_item_unavailable', { menuItemId });
         }
         const menuData = menuSnap.data() || {};
         const availability = persistedAvailabilityStatus(menuData, branchId);
         const menuName = posSubmitCleanText(menuData.name || menuData.itemName || item.name, 'Menu item', 160);
         if (menuData.isActive === false || menuData.isAvailable === false || menuData.isDeleted === true || availability.isSellable === false) {
-            throw new HttpsError('failed-precondition', `${menuName} is not available right now. Refresh POS and choose another item.`);
+            throw posCallableError('failed-precondition', `${menuName} is not available right now. Refresh POS and choose another item.`, 'menu_item_unavailable', { menuItemId });
         }
         const assignedBranches = normalizeIdList(menuData.branchIds);
         if (assignedBranches.length && !assignedBranches.includes(branchId) && menuData.isGlobal !== true) {
-            throw new HttpsError('failed-precondition', `${menuName} is not available for this branch.`);
+            throw posCallableError('failed-precondition', `${menuName} is not available for this branch.`, 'menu_item_unavailable', { menuItemId, branchId });
         }
         const price = posPaymentDocPrice(menuData);
         if (price <= 0) {
-            throw new HttpsError('failed-precondition', `${menuName} has no valid selling price. Update the menu item before selling it.`);
+            throw posCallableError('failed-precondition', `${menuName} has no valid selling price. Update the menu item before selling it.`, 'menu_item_unavailable', { menuItemId });
         }
         const quantity = posSubmitQuantity(item.quantity || 1);
         const discountPercent = Math.max(0, Math.min(100, posPaymentMoney(item.discountPercent)));
@@ -3555,6 +4234,30 @@ function posSubmitTotals(items, orderDiscountPercent = 0) {
     return { subtotal, discount, totalAmount, itemCount, discountPercent };
 }
 
+function posOrderItemLineTotal(item) {
+    if (!item || typeof item !== 'object') return 0;
+    const existingTotal = posPaymentMoney(item.total);
+    if (existingTotal > 0) return existingTotal;
+    const quantity = Math.max(posPaymentMoney(item.quantity || 1), 0);
+    const price = Math.max(posPaymentMoney(item.price), 0);
+    const addonTotal = Array.isArray(item.addons)
+        ? item.addons.reduce((sum, addon) => sum + posPaymentMoney(addon?.price), 0)
+        : 0;
+    const discountPercent = Math.max(0, Math.min(100, posPaymentMoney(item.discountPercent)));
+    const base = price * quantity;
+    return posPaymentMoney(Math.max(0, base - (base * discountPercent / 100) + (addonTotal * quantity)));
+}
+
+function posOrderNormalizeItemsForTotals(items) {
+    return (Array.isArray(items) ? items : [])
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => ({
+            ...item,
+            quantity: Math.max(1, Math.floor(safeStockNumber(item.quantity || 1))),
+            total: posOrderItemLineTotal(item),
+        }));
+}
+
 function posSubmitIsAppendableOrder(data) {
     if (!data || posPaymentIsCaptured(data)) return false;
     const stage = posPaymentStageFromOrder(data);
@@ -3570,83 +4273,1388 @@ function posSubmitKitchenDecisionForStage(stage) {
 }
 
 async function posSubmitAssertEnabled(orderType) {
-    if (await isAppFeatureExplicitlyDisabled('pos')) {
-        throw new HttpsError('permission-denied', 'POS is not enabled for this tier.');
+    return requireServerFunctionFeature('posSubmitOrder');
+}
+
+function posOrderOperationDocId(raw) {
+    const cleaned = firstNonEmpty(raw)
+        .trim()
+        .replace(/[\/#?\[\]]+/g, '_')
+        .replace(/\s+/g, '_')
+        .substring(0, 420);
+    return cleaned || '';
+}
+
+function posOrderOperationResultFromData(data) {
+    const orderIds = normalizeIdList(data?.orderIds);
+    const orderId = firstNonEmpty(data?.orderId, orderIds[0]).trim();
+    if (!orderId) return null;
+    return {
+        orderId,
+        orderIds: orderIds.length ? orderIds : [orderId],
+        keepOpenOrderIds: normalizeIdList(data?.keepOpenOrderIds),
+        alreadyHandled: true,
+        created: data?.created === true,
+        appended: data?.appended === true,
+        totalAmount: posPaymentMoney(data?.totalAmount),
+        message: firstNonEmpty(data?.message, 'Order was already submitted.'),
+        deductionTasks: [],
+    };
+}
+
+function posInventoryBatchKey(raw) {
+    const cleaned = firstNonEmpty(raw, 'main')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '');
+    return cleaned || 'main';
+}
+
+function posInventoryOperationId(batchKey) {
+    return `order_deduction_${posInventoryBatchKey(batchKey)}`;
+}
+
+function posInventoryItemLineId(item, index = 0) {
+    return firstNonEmpty(
+        item?.lineId,
+        item?.itemLineId,
+        item?.orderLineId,
+        item?.cartLineId,
+        `legacy_${index}_${posPaymentItemId(item) || 'item'}`,
+    );
+}
+
+function posInventoryLineIds(items) {
+    return (Array.isArray(items) ? items : [])
+        .map((item, index) => posInventoryItemLineId(item, index))
+        .filter(Boolean);
+}
+
+async function posInventoryQueueOperationInTransaction(transaction, {
+    orderRef,
+    orderId,
+    branchId,
+    batchKey = 'main',
+    items,
+    lineIds,
+    recordedBy,
+    recordedByUid,
+    source = 'pos_submit',
+    stockGuard,
+}) {
+    const normalizedBatchKey = posInventoryBatchKey(batchKey);
+    const cleanLineIds = normalizeIdList(lineIds && lineIds.length ? lineIds : posInventoryLineIds(items));
+    if (!orderRef || !orderId || !branchId || cleanLineIds.length === 0) return null;
+    const opRef = orderRef.collection('inventoryOperations').doc(posInventoryOperationId(normalizedBatchKey));
+    const opSnap = await transaction.get(opRef);
+    const existing = opSnap.exists ? opSnap.data() || {} : {};
+    if (existing.applied === true || existing.status === 'applied' || existing.status === 'skipped') {
+        return null;
     }
-    if (orderType === 'dine_in' && await isAppFeatureExplicitlyDisabled('pos', 'floor_management')) {
-        throw new HttpsError('permission-denied', 'Dine-in floor management is not enabled for this tier.');
+    transaction.set(opRef, {
+        orderId,
+        branchId,
+        branchIds: [branchId],
+        movementType: 'order_deduction',
+        batchKey: normalizedBatchKey,
+        lineIds: cleanLineIds,
+        itemCount: cleanLineIds.length,
+        status: 'queued',
+        applied: false,
+        retryable: true,
+        source,
+        recordedBy: firstNonEmpty(recordedBy, 'server'),
+        recordedByUid: firstNonEmpty(recordedByUid),
+        inventoryDeductionVersion: 'server_task_v1',
+        stockGuardMode: firstNonEmpty(stockGuard?.stockGuardMode, POS_STOCK_GUARD_MODE),
+        reservationStatus: firstNonEmpty(stockGuard?.reservationStatus, 'not_required'),
+        ...(stockGuard?.reservedIngredientQuantities ? { reservedIngredientQuantities: stockGuard.reservedIngredientQuantities } : {}),
+        ...(stockGuard?.reservationDetails ? { reservationDetails: stockGuard.reservationDetails } : {}),
+        ...(stockGuard?.reservationAppliedAt ? { reservationAppliedAt: stockGuard.reservationAppliedAt } : {}),
+        ...(stockGuard?.skippedReason ? { reservationSkippedReason: stockGuard.skippedReason } : {}),
+        ...(Array.isArray(stockGuard?.warnings) && stockGuard.warnings.length ? { stockGuardWarnings: stockGuard.warnings.slice(0, 20) } : {}),
+        createdAt: existing.createdAt || FieldValue.serverTimestamp(),
+        queuedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { orderId, batchKey: normalizedBatchKey };
+}
+
+async function createOrderInventoryDeductionTask(orderId, batchKey, delayInSeconds = 0) {
+    if (!orderId || !batchKey) return false;
+    try {
+        const client = new CloudTasksClient();
+        const queuePath = client.queuePath(GCP_PROJECT_ID, GCP_LOCATION, QUEUE_NAME);
+        const task = {
+            httpRequest: {
+                httpMethod: 'POST',
+                url: ORDER_INVENTORY_DEDUCTION_TASK_HANDLER_URL,
+                headers: { 'Content-Type': 'application/json' },
+                body: Buffer.from(JSON.stringify({ orderId, batchKey })).toString('base64'),
+                oidcToken: {
+                    serviceAccountEmail: SERVICE_ACCOUNT_EMAIL,
+                    audience: ORDER_INVENTORY_DEDUCTION_TASK_HANDLER_URL,
+                },
+            },
+            scheduleTime: { seconds: Math.floor(Date.now() / 1000) + Math.max(0, delayInSeconds) },
+        };
+        await client.createTask({ parent: queuePath, task });
+        logger.log(`[InventoryDeduction] Queued task for ${orderId}/${batchKey}`);
+        return true;
+    } catch (error) {
+        logger.error(`[InventoryDeduction] Failed to queue task for ${orderId}/${batchKey}`, {
+            message: error?.message || String(error),
+        });
+        return false;
     }
 }
 
-exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+async function posInventoryScheduleTasks(tasks) {
+    const cleanTasks = Array.isArray(tasks) ? tasks.filter((task) => task?.orderId && task?.batchKey) : [];
+    if (!cleanTasks.length) return { scheduled: 0, failed: 0 };
+    const results = await Promise.all(cleanTasks.map((task) =>
+        createOrderInventoryDeductionTask(task.orderId, task.batchKey)));
+    return {
+        scheduled: results.filter(Boolean).length,
+        failed: results.filter((ok) => !ok).length,
+    };
+}
+
+async function posInventoryResolveRecipe(transaction, menuItemId, menuData, recipeSnapCache, linkedRecipeCache) {
+    const recipeId = firstNonEmpty(menuData?.recipeId);
+    if (recipeId) {
+        if (!recipeSnapCache.has(recipeId)) {
+            recipeSnapCache.set(recipeId, await transaction.get(db.collection('recipes').doc(recipeId)));
+        }
+        const snap = recipeSnapCache.get(recipeId);
+        if (snap.exists && (snap.data() || {}).isActive !== false) {
+            return { id: snap.id, data: snap.data() || {} };
+        }
+    }
+    if (!linkedRecipeCache.has(menuItemId)) {
+        linkedRecipeCache.set(menuItemId, await transaction.get(
+            db.collection('recipes').where('linkedMenuItemId', '==', menuItemId).limit(5),
+        ));
+    }
+    const linkedSnap = linkedRecipeCache.get(menuItemId);
+    const match = linkedSnap.docs.find((doc) => (doc.data() || {}).isActive !== false);
+    return match ? { id: match.id, data: match.data() || {} } : null;
+}
+
+const POS_STOCK_GUARD_MODE = 'hybrid_v1';
+const POS_STOCK_GUARD_STALE_MS = 2 * 60 * 60 * 1000;
+const POS_STOCK_GUARD_STALE_LOW_MS = 15 * 60 * 1000;
+const POS_STOCK_GUARD_STALE_LOW_SERVINGS = 50;
+const POS_STOCK_GUARD_SAFETY_SERVINGS = 5;
+
+function posStockGuardComputedAgeMs(menuData) {
+    const updatedMs = timestampMillis(menuData?.computedAvailabilityUpdatedAt || menuData?.outOfStockSyncUpdatedAt);
+    return updatedMs ? Date.now() - updatedMs : Number.POSITIVE_INFINITY;
+}
+
+function posStockGuardIsRisky(menuData, branchId, requestedQuantity) {
+    const availability = persistedAvailabilityStatus(menuData, branchId);
+    const severity = firstNonEmpty(availability.severity, 'unknown').toLowerCase();
+    const possibleServings = availability.possibleServings === null || availability.possibleServings === undefined
+        ? null
+        : Math.floor(safeStockNumber(availability.possibleServings));
+    const ageMs = posStockGuardComputedAgeMs(menuData);
+    if (availability.hasComputed && availability.isSellable === false) {
+        return { availability, blocked: true, risky: true, reason: 'computed_unavailable' };
+    }
+    if (!availability.hasComputed) {
+        return { availability, blocked: false, risky: true, reason: 'missing_computed_availability' };
+    }
+    if (ageMs > POS_STOCK_GUARD_STALE_MS) {
+        return { availability, blocked: false, risky: true, reason: 'stale_computed_availability' };
+    }
+    if (severity === 'unknown' || severity === 'unavailable' || severity === 'out' || severity === 'out_of_stock') {
+        return { availability, blocked: false, risky: true, reason: 'uncertain_computed_availability' };
+    }
+    if (severity === 'low') {
+        return { availability, blocked: false, risky: true, reason: 'low_stock' };
+    }
+    if (possibleServings === null || !Number.isFinite(possibleServings)) {
+        return { availability, blocked: false, risky: true, reason: 'unknown_servings' };
+    }
+    if (ageMs > POS_STOCK_GUARD_STALE_LOW_MS && possibleServings <= POS_STOCK_GUARD_STALE_LOW_SERVINGS) {
+        return { availability, blocked: false, risky: true, reason: 'stale_limited_servings' };
+    }
+    const requested = Math.max(1, Math.floor(safeStockNumber(requestedQuantity)));
+    const strictServingLimit = Math.max(10, (requested * 2) + POS_STOCK_GUARD_SAFETY_SERVINGS);
+    if (possibleServings <= strictServingLimit) {
+        return { availability, blocked: false, risky: true, reason: 'near_serving_limit' };
+    }
+    return { availability, blocked: false, risky: false, reason: 'safe_cached_availability' };
+}
+
+function posStockGuardAddRequirement(requirements, ingredientId, payload) {
+    const key = firstNonEmpty(ingredientId).trim();
+    if (!key || safeStockNumber(payload.quantity) <= 0) return;
+    const existing = requirements.get(key) || {
+        ingredientId: key,
+        ingredientName: payload.ingredientName || key,
+        unit: payload.unit || '',
+        quantity: 0,
+        lineIds: new Set(),
+        menuItemIds: new Set(),
+        reasons: new Set(),
+    };
+    existing.quantity = posPaymentMoney(existing.quantity + safeStockNumber(payload.quantity));
+    normalizeIdList(payload.lineIds).forEach((id) => existing.lineIds.add(id));
+    normalizeIdList(payload.menuItemIds).forEach((id) => existing.menuItemIds.add(id));
+    if (payload.reason) existing.reasons.add(payload.reason);
+    requirements.set(key, existing);
+}
+
+function posStockGuardReservationDetails(requirements) {
+    return [...requirements.values()].map((entry) => ({
+        ingredientId: entry.ingredientId,
+        ingredientName: entry.ingredientName,
+        quantity: posPaymentMoney(entry.quantity),
+        unit: entry.unit,
+        lineIds: [...entry.lineIds],
+        menuItemIds: [...entry.menuItemIds],
+        reasons: [...entry.reasons],
+    }));
+}
+
+async function posStockGuardPrepareReservation(transaction, {
+    branchId,
+    branchData,
+    items,
+    menuSnapCache = new Map(),
+    recordedBy = 'server',
+    source = 'pos_submit',
+    recipeStockEnabled = false,
+}) {
+    if (!recipeStockEnabled) {
+        return {
+            stockGuardMode: 'simple_menu_tier',
+            reservationStatus: 'skipped',
+            skippedReason: 'recipe_stock_control_disabled',
+            warnings: [],
+        };
+    }
+
+    const requestedByItem = new Map();
+    (Array.isArray(items) ? items : []).forEach((item, index) => {
+        const menuItemId = posPaymentItemId(item);
+        const lineId = posInventoryItemLineId(item, index);
+        const quantity = Math.max(1, Math.floor(safeStockNumber(item?.quantity || 1)));
+        if (!menuItemId || !lineId) return;
+        const row = requestedByItem.get(menuItemId) || { quantity: 0, lineIds: [] };
+        row.quantity += quantity;
+        row.lineIds.push(lineId);
+        requestedByItem.set(menuItemId, row);
+    });
+    if (!requestedByItem.size) {
+        return { stockGuardMode: POS_STOCK_GUARD_MODE, reservationStatus: 'not_required', warnings: [] };
+    }
+
+    const recipeSnapCache = new Map();
+    const linkedRecipeCache = new Map();
+    const ingredientSnapCache = new Map();
+    const riskyMenuIds = new Map();
+    const warnings = [];
+
+    for (const [menuItemId, requested] of requestedByItem.entries()) {
+        let menuSnap = menuSnapCache.get(menuItemId);
+        if (!menuSnap) menuSnap = await posSubmitMenuSnapshot(transaction, menuItemId, menuSnapCache);
+        if (!menuSnap?.exists) {
+            throw posCallableError('failed-precondition', 'A menu item on this order is no longer available. Refresh POS and add it again.', 'menu_item_unavailable', { menuItemId });
+        }
+        const menuData = menuSnap.data() || {};
+        const menuName = firstNonEmpty(menuData.name, menuData.itemName, menuItemId);
+        const risk = posStockGuardIsRisky(menuData, branchId, requested.quantity);
+        if (risk.blocked) {
+            throw posCallableError(
+                'failed-precondition',
+                `${menuName} is not available right now. ${risk.availability.reason || 'Stock is unavailable.'}`,
+                'stock_guard_blocked',
+                { menuItemId, reason: risk.reason },
+            );
+        }
+        if (risk.risky) riskyMenuIds.set(menuItemId, { menuData, requested, reason: risk.reason });
+    }
+
+    if (!riskyMenuIds.size) {
+        return { stockGuardMode: POS_STOCK_GUARD_MODE, reservationStatus: 'not_required', checkedAt: Timestamp.now(), warnings };
+    }
+
+    const requirements = new Map();
+    for (const [menuItemId, risky] of riskyMenuIds.entries()) {
+        const recipe = await posInventoryResolveRecipe(transaction, menuItemId, risky.menuData, recipeSnapCache, linkedRecipeCache);
+        const lines = recipeIngredientLines(recipe?.data);
+        if (!recipe || !lines.length) {
+            warnings.push({ menuItemId, lineIds: risky.requested.lineIds, reason: 'recipe_missing' });
+            continue;
+        }
+        for (const line of lines) {
+            const ingredientId = firstNonEmpty(line?.ingredientId).trim();
+            const recipeQty = safeStockNumber(line?.quantity);
+            if (!ingredientId || recipeQty <= 0) continue;
+            if (!ingredientSnapCache.has(ingredientId)) {
+                ingredientSnapCache.set(ingredientId, await transaction.get(db.collection('ingredients').doc(ingredientId)));
+            }
+            const ingSnap = ingredientSnapCache.get(ingredientId);
+            if (!ingSnap?.exists) {
+                throw posCallableError('failed-precondition', `${firstNonEmpty(line?.ingredientName, 'An ingredient')} is not available for this dish.`, 'stock_guard_unavailable', { menuItemId, ingredientId, reason: 'ingredient_missing' });
+            }
+            const ingData = { id: ingredientId, ...(ingSnap.data() || {}) };
+            const ingredientName = firstNonEmpty(line?.ingredientName, ingData.name, ingredientId);
+            if (!isIngredientUsableForBranch(ingData, branchId)) {
+                throw posCallableError('failed-precondition', `${ingredientName} is not active or assigned to this branch.`, 'stock_guard_unavailable', { menuItemId, ingredientId, reason: 'ingredient_not_assigned' });
+            }
+            const ingredientUnit = firstNonEmpty(ingData.unit, 'pieces');
+            const lineUnit = firstNonEmpty(line?.unit, ingredientUnit);
+            const converted = convertStockUnit(recipeQty * risky.requested.quantity, lineUnit, ingredientUnit);
+            if (converted === null) {
+                throw posCallableError('failed-precondition', `Cannot confirm stock for ${ingredientName}. Update the recipe unit and try again.`, 'stock_guard_unavailable', { menuItemId, ingredientId, reason: 'unit_conversion_failed' });
+            }
+            posStockGuardAddRequirement(requirements, ingredientId, {
+                quantity: converted,
+                unit: ingredientUnit,
+                ingredientName,
+                lineIds: risky.requested.lineIds,
+                menuItemIds: [menuItemId],
+                reason: risky.reason,
+            });
+        }
+    }
+
+    if (!requirements.size) {
+        return { stockGuardMode: POS_STOCK_GUARD_MODE, reservationStatus: 'not_required', checkedAt: Timestamp.now(), warnings };
+    }
+
+    const reservedIngredientQuantities = {};
+    const reservationDetails = posStockGuardReservationDetails(requirements);
+    const reservationWrites = [];
+    for (const requirement of requirements.values()) {
+        const ingSnap = ingredientSnapCache.get(requirement.ingredientId);
+        const ingData = { id: requirement.ingredientId, ...(ingSnap?.data() || {}) };
+        const currentReserved = branchStockValue(ingData, 'branchReservedStocks', branchId);
+        const available = Math.max(0, branchUsableStock(ingData, branchId) - branchStockReserved(ingData, branchId, branchData));
+        const required = posPaymentMoney(requirement.quantity);
+        if (available + 0.0001 < required) {
+            throw posCallableError(
+                'failed-precondition',
+                `${requirement.ingredientName} has ${available.toFixed(2)} ${requirement.unit || ''} available, but this order needs ${required.toFixed(2)} ${requirement.unit || ''}.`,
+                'stock_guard_blocked',
+                { ingredientId: requirement.ingredientId, available: posPaymentMoney(available), required, reason: 'insufficient_stock' },
+            );
+        }
+        reservedIngredientQuantities[requirement.ingredientId] = required;
+        reservationWrites.push(() => {
+            transaction.update(db.collection('ingredients').doc(requirement.ingredientId), {
+                [`branchReservedStocks.${branchId}`]: posPaymentMoney(currentReserved + required),
+                updatedAt: FieldValue.serverTimestamp(),
+                lastStockGuardReservationAt: FieldValue.serverTimestamp(),
+                lastStockGuardReservationBy: recordedBy,
+            });
+        });
+    }
+
+    return {
+        stockGuardMode: POS_STOCK_GUARD_MODE,
+        reservationStatus: 'reserved',
+        reservedIngredientQuantities,
+        reservationDetails,
+        reservationAppliedAt: Timestamp.now(),
+        warnings,
+        source,
+        applyReservation: () => reservationWrites.forEach((write) => write()),
+    };
+}
+
+function posInventoryReservationQuantities(opData) {
+    const raw = opData?.reservedIngredientQuantities;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result = {};
+    Object.keys(raw).forEach((ingredientId) => {
+        const id = firstNonEmpty(ingredientId).trim();
+        const quantity = posPaymentMoney(raw[ingredientId]);
+        if (id && quantity > 0) result[id] = quantity;
+    });
+    return result;
+}
+
+function posInventoryReservationIsActive(opData) {
+    return firstNonEmpty(opData?.reservationStatus).toLowerCase() === 'reserved' &&
+        Object.keys(posInventoryReservationQuantities(opData)).length > 0;
+}
+
+async function posInventoryReadReservationReleasePlan(transaction, orderRef, branchId, reason = 'reservation_released') {
+    if (!orderRef || !branchId) return { count: 0, apply: () => {} };
+    const opsSnap = await transaction.get(orderRef.collection('inventoryOperations').where('reservationStatus', '==', 'reserved'));
+    const plans = [];
+    for (const opDoc of opsSnap.docs) {
+        const quantities = posInventoryReservationQuantities(opDoc.data() || {});
+        const ingredientPlans = [];
+        for (const [ingredientId, quantity] of Object.entries(quantities)) {
+            const ingRef = db.collection('ingredients').doc(ingredientId);
+            const ingSnap = await transaction.get(ingRef);
+            const current = ingSnap.exists ? branchStockValue({ id: ingredientId, ...(ingSnap.data() || {}) }, 'branchReservedStocks', branchId) : 0;
+            ingredientPlans.push({ ref: ingRef, nextReserved: posPaymentMoney(Math.max(0, current - quantity)) });
+        }
+        plans.push({ opRef: opDoc.ref, ingredientPlans });
+    }
+    return {
+        count: plans.length,
+        apply: () => {
+            plans.forEach((plan) => {
+                plan.ingredientPlans.forEach((item) => {
+                    transaction.set(item.ref, {
+                        branchReservedStocks: { [branchId]: item.nextReserved },
+                        updatedAt: FieldValue.serverTimestamp(),
+                    }, { merge: true });
+                });
+                transaction.set(plan.opRef, {
+                    reservationStatus: 'released',
+                    reservationReleasedAt: FieldValue.serverTimestamp(),
+                    reservationReleaseReason: reason,
+                    status: 'skipped',
+                    skippedReason: reason,
+                    retryable: false,
+                    updatedAt: FieldValue.serverTimestamp(),
+                }, { merge: true });
+            });
+        },
+    };
+}
+
+function posInventoryApplyReservationReleaseFromCache(transaction, { opRef, opData, branchId, ingredientSnapCache, reason = 'deduction_applied' }) {
+    if (!posInventoryReservationIsActive(opData) || !branchId) return { released: 0 };
+    const quantities = posInventoryReservationQuantities(opData);
+    let released = 0;
+    Object.entries(quantities).forEach(([ingredientId, quantity]) => {
+        const ingSnap = ingredientSnapCache.get(ingredientId);
+        const current = ingSnap?.exists ? branchStockValue({ id: ingredientId, ...(ingSnap.data() || {}) }, 'branchReservedStocks', branchId) : 0;
+        transaction.set(db.collection('ingredients').doc(ingredientId), {
+            branchReservedStocks: { [branchId]: posPaymentMoney(Math.max(0, current - quantity)) },
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        released += 1;
+    });
+    transaction.set(opRef, {
+        reservationStatus: 'released',
+        reservationReleasedAt: FieldValue.serverTimestamp(),
+        reservationReleaseReason: reason,
+    }, { merge: true });
+    return { released };
+}
+
+async function processOrderInventoryDeduction({ orderId, batchKey = 'main', source = 'task' }) {
+    const normalizedBatchKey = posInventoryBatchKey(batchKey);
+    const orderRef = db.collection('Orders').doc(orderId);
+    const opRef = orderRef.collection('inventoryOperations').doc(posInventoryOperationId(normalizedBatchKey));
+    const features = await loadServerFeatureConfig();
+    const recipeStockEnabled = serverFeatureAllowsAll(features, SERVER_FEATURE_GATES.recipeStockControlAll);
+
+    return await db.runTransaction(async (transaction) => {
+        const opSnap = await transaction.get(opRef);
+        if (!opSnap.exists) {
+            return { orderId, batchKey: normalizedBatchKey, status: 'missing_operation', alreadyHandled: true };
+        }
+        const opData = opSnap.data() || {};
+        if (opData.applied === true || opData.status === 'applied' || opData.status === 'skipped') {
+            return {
+                orderId,
+                batchKey: normalizedBatchKey,
+                status: opData.status || 'applied',
+                alreadyHandled: true,
+            };
+        }
+
+        const orderSnap = await transaction.get(orderRef);
+        if (!orderSnap.exists) {
+            transaction.set(opRef, {
+                status: 'failed',
+                retryable: false,
+                errorMessage: 'Order no longer exists.',
+                updatedAt: FieldValue.serverTimestamp(),
+                failedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+            return { orderId, batchKey: normalizedBatchKey, status: 'failed', retryable: false };
+        }
+
+        const orderData = orderSnap.data() || {};
+        const branchId = firstNonEmpty(opData.branchId, normalizeIdList(opData.branchIds)[0], posPaymentOrderBranchIds(orderData)[0]);
+        const lineIds = normalizeIdList(opData.lineIds);
+        const reservationQuantities = posInventoryReservationQuantities(opData);
+        const ingredientSnapCache = new Map();
+        const readReservationIngredientSnaps = async () => {
+            for (const ingredientId of Object.keys(reservationQuantities)) {
+                if (!ingredientSnapCache.has(ingredientId)) {
+                    ingredientSnapCache.set(ingredientId, await transaction.get(db.collection('ingredients').doc(ingredientId)));
+                }
+            }
+        };
+        if (!branchId || lineIds.length === 0) {
+            if (branchId) await readReservationIngredientSnaps();
+            if (branchId) {
+                posInventoryApplyReservationReleaseFromCache(transaction, {
+                    opRef,
+                    opData,
+                    branchId,
+                    ingredientSnapCache,
+                    reason: 'invalid_deduction_operation',
+                });
+            }
+            transaction.set(opRef, {
+                status: 'failed',
+                retryable: false,
+                errorMessage: 'Deduction operation is missing branch or line ids.',
+                updatedAt: FieldValue.serverTimestamp(),
+                failedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+            return { orderId, batchKey: normalizedBatchKey, status: 'failed', retryable: false };
+        }
+
+        if (!recipeStockEnabled) {
+            await readReservationIngredientSnaps();
+            posInventoryApplyReservationReleaseFromCache(transaction, {
+                opRef,
+                opData,
+                branchId,
+                ingredientSnapCache,
+                reason: 'recipe_stock_control_disabled',
+            });
+            transaction.set(opRef, {
+                status: 'skipped',
+                skippedReason: 'recipe_stock_control_disabled',
+                retryable: false,
+                updatedAt: FieldValue.serverTimestamp(),
+                skippedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+            transaction.set(orderRef, {
+                inventoryDeductionStatus: 'skipped',
+                inventoryDeductionVersion: 'server_task_v1',
+                inventoryDeductionWarnings: FieldValue.arrayUnion({
+                    batchKey: normalizedBatchKey,
+                    reason: 'recipe_stock_control_disabled',
+                    at: Timestamp.now(),
+                }),
+                lastUpdated: FieldValue.serverTimestamp(),
+                _cloudFunctionUpdate: true,
+            }, { merge: true });
+            return { orderId, batchKey: normalizedBatchKey, status: 'skipped', reason: 'recipe_stock_control_disabled' };
+        }
+
+        const lineIdSet = new Set(lineIds);
+        const selectedItems = posKdsRawItems(orderData)
+            .map((item, index) => ({ item, index, lineId: posInventoryItemLineId(item, index) }))
+            .filter((row) => lineIdSet.has(row.lineId));
+        if (!selectedItems.length) {
+            await readReservationIngredientSnaps();
+            posInventoryApplyReservationReleaseFromCache(transaction, {
+                opRef,
+                opData,
+                branchId,
+                ingredientSnapCache,
+                reason: 'no_matching_order_lines',
+            });
+            transaction.set(opRef, {
+                status: 'skipped',
+                skippedReason: 'no_matching_order_lines',
+                retryable: false,
+                updatedAt: FieldValue.serverTimestamp(),
+                skippedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+            return { orderId, batchKey: normalizedBatchKey, status: 'skipped', reason: 'no_matching_order_lines' };
+        }
+
+        const menuSnapCache = new Map();
+        const recipeSnapCache = new Map();
+        const linkedRecipeCache = new Map();
+        const recipeByLine = new Map();
+        const menuByLine = new Map();
+        const ingredientIds = new Set();
+        const warnings = [];
+
+        for (const row of selectedItems) {
+            const menuItemId = posPaymentItemId(row.item);
+            if (!menuItemId) {
+                warnings.push({ lineId: row.lineId, reason: 'missing_menu_item' });
+                continue;
+            }
+            if (!menuSnapCache.has(menuItemId)) {
+                menuSnapCache.set(menuItemId, await transaction.get(db.collection('menu_items').doc(menuItemId)));
+            }
+            const menuSnap = menuSnapCache.get(menuItemId);
+            if (!menuSnap.exists) {
+                warnings.push({ lineId: row.lineId, menuItemId, reason: 'menu_item_missing' });
+                continue;
+            }
+            const menuData = menuSnap.data() || {};
+            menuByLine.set(row.lineId, { id: menuItemId, data: menuData });
+            const recipe = await posInventoryResolveRecipe(transaction, menuItemId, menuData, recipeSnapCache, linkedRecipeCache);
+            if (!recipe || !recipeIngredientLines(recipe.data).length) {
+                warnings.push({ lineId: row.lineId, menuItemId, reason: 'recipe_missing' });
+                continue;
+            }
+            recipeByLine.set(row.lineId, recipe);
+            recipeIngredientLines(recipe.data).forEach((line) => {
+                const ingredientId = firstNonEmpty(line?.ingredientId);
+                if (ingredientId) ingredientIds.add(ingredientId);
+            });
+        }
+
+        for (const ingredientId of ingredientIds) {
+            ingredientSnapCache.set(ingredientId, await transaction.get(db.collection('ingredients').doc(ingredientId)));
+        }
+        await readReservationIngredientSnaps();
+
+        const runningBalances = {};
+        const runningBatches = {};
+        const operationBatchAllocations = {};
+        const pendingWrites = [];
+        let movementCount = 0;
+
+        for (const row of selectedItems) {
+            const menu = menuByLine.get(row.lineId);
+            const recipe = recipeByLine.get(row.lineId);
+            if (!menu || !recipe) continue;
+            const quantity = Math.max(1, Math.floor(safeStockNumber(row.item.quantity || 1)));
+            const menuItemName = firstNonEmpty(menu.data.name, menu.data.itemName, row.item.name, menu.id);
+
+            for (const line of recipeIngredientLines(recipe.data)) {
+                const ingredientId = firstNonEmpty(line?.ingredientId);
+                if (!ingredientId) continue;
+                const recipeQty = safeStockNumber(line?.quantity);
+                if (recipeQty <= 0) continue;
+                const ingSnap = ingredientSnapCache.get(ingredientId);
+                if (!ingSnap?.exists) {
+                    warnings.push({ lineId: row.lineId, menuItemId: menu.id, ingredientId, reason: 'ingredient_missing' });
+                    continue;
+                }
+                const ingRef = db.collection('ingredients').doc(ingredientId);
+                const ingData = { id: ingredientId, ...(ingSnap.data() || {}) };
+                if (!isIngredientUsableForBranch(ingData, branchId)) {
+                    warnings.push({ lineId: row.lineId, menuItemId: menu.id, ingredientId, reason: 'ingredient_not_assigned' });
+                    continue;
+                }
+                const ingredientUnit = firstNonEmpty(ingData.unit, 'pieces');
+                const lineUnit = firstNonEmpty(line?.unit, ingredientUnit);
+                const converted = convertStockUnit(recipeQty * quantity, lineUnit, ingredientUnit);
+                if (converted === null) {
+                    warnings.push({ lineId: row.lineId, menuItemId: menu.id, ingredientId, reason: 'unit_conversion_failed', fromUnit: lineUnit, toUnit: ingredientUnit });
+                    continue;
+                }
+                if (converted <= 0) continue;
+
+                const before = Object.prototype.hasOwnProperty.call(runningBalances, ingredientId)
+                    ? runningBalances[ingredientId]
+                    : branchStockOnHand(ingData, branchId);
+                let effectiveQty = converted;
+                let updatedBatches = null;
+                let batchAllocations = [];
+                let warning = '';
+                if (ingData.isPerishable === true) {
+                    const sourceData = runningBatches[ingredientId]
+                        ? { ...ingData, branchExpiryBatches: { ...(ingData.branchExpiryBatches || {}), [branchId]: runningBatches[ingredientId] } }
+                        : ingData;
+                    const mutation = ckConsumePerishableFifo(sourceData, branchId, converted);
+                    effectiveQty = mutation.appliedQuantity;
+                    updatedBatches = mutation.batches;
+                    runningBatches[ingredientId] = mutation.batches;
+                    batchAllocations = mutation.allocations;
+                    if (mutation.clamped || effectiveQty + 0.0001 < converted) {
+                        warning = 'Perishable deduction limited to usable unexpired batches.';
+                        warnings.push({
+                            lineId: row.lineId,
+                            menuItemId: menu.id,
+                            ingredientId,
+                            reason: 'perishable_stock_limited',
+                            requestedQuantity: posPaymentMoney(converted),
+                            appliedQuantity: posPaymentMoney(effectiveQty),
+                        });
+                    }
+                    if (batchAllocations.length) {
+                        operationBatchAllocations[ingredientId] = [
+                            ...(operationBatchAllocations[ingredientId] || []),
+                            ...batchAllocations,
+                        ];
+                    }
+                }
+                if (effectiveQty <= 0) continue;
+
+                const after = posPaymentMoney(Math.max(0, before - effectiveQty));
+                const clamped = before - effectiveQty < -0.0001 || warning;
+                runningBalances[ingredientId] = after;
+                movementCount += 1;
+                pendingWrites.push(() => {
+                    const updateData = {
+                        [`branchStocks.${branchId}`]: after,
+                        updatedAt: FieldValue.serverTimestamp(),
+                    };
+                    if (updatedBatches) {
+                        updateData[`branchExpiryBatches.${branchId}`] = updatedBatches;
+                    }
+                    transaction.update(ingRef, updateData);
+                    transaction.set(db.collection('stock_movements').doc(), {
+                        branchIds: [branchId],
+                        ingredientId,
+                        ingredientName: firstNonEmpty(ingData.name, ingredientId),
+                        movementType: 'order_deduction',
+                        operationId: `${orderId}_${normalizedBatchKey}_${row.lineId}_${ingredientId}`,
+                        sourceType: 'order_inventory',
+                        sourceScreen: 'pos_order',
+                        quantity: -effectiveQty,
+                        unit: ingredientUnit,
+                        balanceBefore: before,
+                        balanceAfter: after,
+                        referenceId: orderId,
+                        batchKey: normalizedBatchKey,
+                        itemIndex: row.index,
+                        lineId: row.lineId,
+                        menuItemId: menu.id,
+                        recipeId: recipe.id,
+                        reason: normalizedBatchKey === 'main' ? 'Order submitted' : 'Items appended to order',
+                        ...(converted !== effectiveQty ? { requestedQuantity: posPaymentMoney(converted) } : {}),
+                        ...(batchAllocations.length ? { batchAllocations } : {}),
+                        ...(clamped ? { warning: warning || 'Stock clamped to 0 (insufficient stock)' } : {}),
+                        recordedBy: firstNonEmpty(opData.recordedBy, orderData.createdBy, 'server'),
+                        recordedByUid: firstNonEmpty(opData.recordedByUid, orderData.createdByUid),
+                        createdAt: FieldValue.serverTimestamp(),
+                    });
+                    transaction.set(db.collection('ingredient_usage_history').doc(), {
+                        ingredientId,
+                        ingredientName: firstNonEmpty(ingData.name, ingredientId),
+                        menuItemId: menu.id,
+                        menuItemName,
+                        quantity: effectiveQty,
+                        unit: ingredientUnit,
+                        orderId,
+                        branchIds: [branchId],
+                        movementType: 'order_deduction',
+                        recipeId: recipe.id,
+                        lineId: row.lineId,
+                        batchKey: normalizedBatchKey,
+                        recordedBy: firstNonEmpty(opData.recordedBy, orderData.createdBy, 'server'),
+                        recordedByUid: firstNonEmpty(opData.recordedByUid, orderData.createdByUid),
+                        usedAt: FieldValue.serverTimestamp(),
+                    });
+                });
+            }
+        }
+
+        pendingWrites.forEach((write) => write());
+        const reservationRelease = posInventoryApplyReservationReleaseFromCache(transaction, {
+            opRef,
+            opData,
+            branchId,
+            ingredientSnapCache,
+            reason: warnings.length ? 'deduction_applied_with_warnings' : 'deduction_applied',
+        });
+        transaction.set(opRef, {
+            status: 'applied',
+            applied: true,
+            retryable: false,
+            movementCount,
+            warnings,
+            batchAllocationsByIngredient: operationBatchAllocations,
+            inventoryDeductionVersion: 'server_task_v1',
+            reservedIngredientReleaseCount: reservationRelease.released,
+            processedBy: source,
+            appliedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        const orderUpdate = {
+            inventoryDeductionStatus: warnings.length ? 'applied_with_warnings' : 'applied',
+            inventoryDeductionVersion: 'server_task_v1',
+            inventoryDeductedAt: FieldValue.serverTimestamp(),
+            lastUpdated: FieldValue.serverTimestamp(),
+            _cloudFunctionUpdate: true,
+        };
+        if (normalizedBatchKey === 'main') orderUpdate.inventoryDeducted = true;
+        if (warnings.length) orderUpdate.inventoryDeductionWarnings = FieldValue.arrayUnion(...warnings.slice(0, 20));
+        transaction.set(orderRef, orderUpdate, { merge: true });
+
+        return {
+            orderId,
+            batchKey: normalizedBatchKey,
+            status: warnings.length ? 'applied_with_warnings' : 'applied',
+            movementCount,
+            warnings: warnings.length,
+        };
+    });
+}
+
+async function posInventoryCreateCatchupOperation(orderId, recordedBy, recordedByUid) {
+    const orderRef = db.collection('Orders').doc(orderId);
+    const orderSnap = await orderRef.get();
+    if (!orderSnap.exists) return null;
+    const orderData = orderSnap.data() || {};
+    if (orderData.inventoryDeducted === true) return null;
+    const opRef = orderRef.collection('inventoryOperations').doc(posInventoryOperationId('main'));
+    const opSnap = await opRef.get();
+    const opData = opSnap.exists ? opSnap.data() || {} : {};
+    if (opData.applied === true || opData.status === 'applied' || opData.status === 'queued' || opData.status === 'running' || opData.status === 'skipped') {
+        return null;
+    }
+    const branchId = posPaymentOrderBranchIds(orderData)[0];
+    const lineIds = posInventoryLineIds(posKdsRawItems(orderData));
+    if (!branchId || !lineIds.length) return null;
+    await opRef.set({
+        orderId,
+        branchId,
+        branchIds: [branchId],
+        movementType: 'order_deduction',
+        batchKey: 'main',
+        lineIds,
+        itemCount: lineIds.length,
+        status: 'queued',
+        applied: false,
+        retryable: true,
+        source: 'pos_finalize_catchup',
+        recordedBy: firstNonEmpty(recordedBy, 'server'),
+        recordedByUid: firstNonEmpty(recordedByUid),
+        inventoryDeductionVersion: 'server_task_v1',
+        createdAt: FieldValue.serverTimestamp(),
+        queuedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { orderId, batchKey: 'main' };
+}
+
+async function posInventoryQueueCatchup(orderIds, staff, auth) {
+    const tasks = [];
+    for (const orderId of normalizeIdList(orderIds)) {
+        try {
+            const task = await posInventoryCreateCatchupOperation(
+                orderId,
+                posKdsActor(staff, auth),
+                auth?.uid,
+            );
+            if (task) tasks.push(task);
+        } catch (error) {
+            logger.warn('[InventoryDeduction] Could not create catch-up operation', {
+                orderId,
+                message: error?.message || String(error),
+            });
+        }
+    }
+    return { queued: tasks.length, scheduled: 0, deferred: true };
+}
+
+exports.processOrderInventoryDeductionTask = onRequest({ region: GCP_LOCATION, timeoutSeconds: 120, memory: '512MiB' }, async (req, res) => {
+    if (!(await validateTaskAuth(req, res, 'processOrderInventoryDeductionTask'))) {
+        return;
+    }
+    const orderId = firstNonEmpty(req.body?.orderId).trim();
+    const batchKey = posInventoryBatchKey(req.body?.batchKey);
+    if (!orderId) {
+        res.status(400).json({ error: 'orderId is required' });
+        return;
+    }
     try {
-        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const result = await processOrderInventoryDeduction({ orderId, batchKey, source: 'cloud_task' });
+        res.status(200).json(result);
+    } catch (error) {
+        logger.error('[InventoryDeduction] Task failed before status could be finalized', {
+            orderId,
+            batchKey,
+            message: error?.message || String(error),
+            stack: error?.stack,
+        });
+        try {
+            await db.collection('Orders')
+                .doc(orderId)
+                .collection('inventoryOperations')
+                .doc(posInventoryOperationId(batchKey))
+                .set({
+                    status: 'failed',
+                    retryable: true,
+                    errorMessage: 'Inventory deduction task failed before completion.',
+                    updatedAt: FieldValue.serverTimestamp(),
+                    failedAt: FieldValue.serverTimestamp(),
+                }, { merge: true });
+        } catch (_) {}
+        res.status(500).json({ error: 'inventory_deduction_failed' });
+    }
+});
+
+exports.onOrderInventoryOperationQueued = onDocumentWritten(
+    { document: 'Orders/{orderId}/inventoryOperations/{operationId}', region: GCP_LOCATION },
+    async (event) => {
+        const orderId = firstNonEmpty(event.params?.orderId).trim();
+        const before = event.data?.before?.exists ? event.data.before.data() || {} : {};
+        const data = event.data?.after?.exists ? event.data.after.data() || {} : {};
+        const status = firstNonEmpty(data.status).trim().toLowerCase();
+        const previousStatus = firstNonEmpty(before.status).trim().toLowerCase();
+        const batchKey = posInventoryBatchKey(data.batchKey || event.params?.operationId || 'main');
+        if (!orderId || status !== 'queued' || previousStatus === 'queued') return null;
+        const scheduled = await createOrderInventoryDeductionTask(orderId, batchKey);
+        if (!scheduled) {
+            logger.warn('[InventoryDeduction] Trigger could not schedule queued operation; repair sweep will retry', {
+                orderId,
+                batchKey,
+            });
+        }
+        return null;
+    },
+);
+
+exports.orderInventoryDeductionRepairSweep = onSchedule(
+    { schedule: 'every 15 minutes', region: GCP_LOCATION, timeoutSeconds: 120, memory: '512MiB' },
+    async () => {
+        let scheduled = 0;
+        try {
+            const [queuedSnap, failedSnap] = await Promise.all([
+                db.collectionGroup('inventoryOperations')
+                    .where('status', '==', 'queued')
+                    .limit(50)
+                    .get(),
+                db.collectionGroup('inventoryOperations')
+                    .where('status', '==', 'failed')
+                    .limit(50)
+                    .get(),
+            ]);
+            const docsByPath = new Map();
+            [...queuedSnap.docs, ...failedSnap.docs].forEach((doc) => docsByPath.set(doc.ref.path, doc));
+            for (const doc of docsByPath.values()) {
+                const data = doc.data() || {};
+                if (data.status === 'failed' && data.retryable === false) continue;
+                const orderId = firstNonEmpty(data.orderId, doc.ref.parent.parent?.id);
+                const batchKey = posInventoryBatchKey(data.batchKey);
+                if (!orderId || !batchKey) continue;
+                if (await createOrderInventoryDeductionTask(orderId, batchKey)) scheduled += 1;
+            }
+            logger.log('[InventoryDeduction] Repair sweep complete', { scanned: docsByPath.size, scheduled });
+        } catch (error) {
+            logger.error('[InventoryDeduction] Repair sweep failed', {
+                message: error?.message || String(error),
+                stack: error?.stack,
+            });
+        }
+    },
+);
+
+exports.orderInventoryReservationCleanupSweep = onSchedule(
+    { schedule: 'every 30 minutes', region: GCP_LOCATION, timeoutSeconds: 120, memory: '512MiB' },
+    async () => {
+        let released = 0;
+        try {
+            const snap = await db.collectionGroup('inventoryOperations')
+                .where('reservationStatus', '==', 'reserved')
+                .limit(50)
+                .get();
+            for (const opDoc of snap.docs) {
+                const opRef = opDoc.ref;
+                const orderRef = opRef.parent.parent;
+                if (!orderRef) continue;
+                try {
+                    const didRelease = await db.runTransaction(async (transaction) => {
+                        const freshOpSnap = await transaction.get(opRef);
+                        if (!freshOpSnap.exists) return false;
+                        const opData = freshOpSnap.data() || {};
+                        if (!posInventoryReservationIsActive(opData)) return false;
+                        const orderSnap = await transaction.get(orderRef);
+                        const orderData = orderSnap.exists ? orderSnap.data() || {} : null;
+                        const stage = orderData ? posPaymentStageFromOrder(orderData) : 'missing';
+                        const shouldRelease =
+                            !orderData ||
+                            orderData.forceCleared === true ||
+                            orderData.tableForceCleared === true ||
+                            stage === 'cancelled';
+                        if (!shouldRelease) return false;
+                        const branchId = firstNonEmpty(opData.branchId, normalizeIdList(opData.branchIds)[0], orderData ? posPaymentOrderBranchIds(orderData)[0] : '');
+                        if (!branchId) return false;
+                        const plan = await posInventoryReadReservationReleasePlan(
+                            transaction,
+                            orderRef,
+                            branchId,
+                            'reservation_cleanup_sweep',
+                        );
+                        plan.apply();
+                        return plan.count > 0;
+                    });
+                    if (didRelease) released += 1;
+                } catch (error) {
+                    logger.warn('[InventoryDeduction] Reservation cleanup skipped one operation', {
+                        path: opRef.path,
+                        message: error?.message || String(error),
+                    });
+                }
+            }
+            logger.log('[InventoryDeduction] Reservation cleanup sweep complete', {
+                scanned: snap.size,
+                released,
+            });
+        } catch (error) {
+            logger.error('[InventoryDeduction] Reservation cleanup sweep failed', {
+                message: error?.message || String(error),
+                stack: error?.stack,
+            });
+        }
+    },
+);
+
+function posInventoryOperationAgeMs(data, ...fields) {
+    for (const field of fields) {
+        const ms = timestampMillis(data?.[field]);
+        if (ms) return Date.now() - ms;
+    }
+    return Number.POSITIVE_INFINITY;
+}
+
+function posInventoryOrderIsTerminalForReservation(orderData) {
+    if (!orderData) return true;
+    if (orderData.forceCleared === true || orderData.tableForceCleared === true) return true;
+    const stage = posPaymentStageFromOrder(orderData);
+    if (stage === 'cancelled' || stage === 'completed') return true;
+    const paymentStatus = firstNonEmpty(orderData.paymentStatus).toLowerCase();
+    return (paymentStatus === 'paid' || orderData.isPaid === true) &&
+        (stage === 'served' || stage === 'completed');
+}
+
+exports.posInventoryOperationHealthSweep = onSchedule(
+    { schedule: 'every 20 minutes', region: GCP_LOCATION, timeoutSeconds: 120, memory: '512MiB' },
+    async () => {
+        const recipeStockEnabled = await serverFeatureAllowsAllForTrigger(SERVER_FEATURE_GATES.recipeStockControlAll, 'recipe_stock_control');
+        const stockManagementEnabled = await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.stockManagement, 'stock_management');
+        if (!recipeStockEnabled && !stockManagementEnabled) return null;
+
+        const result = {
+            scanned: 0,
+            requeued: 0,
+            releasedReservations: 0,
+            skippedActiveReservations: 0,
+            errors: [],
+        };
+
+        try {
+            const [queuedSnap, failedSnap, reservedSnap] = await Promise.all([
+                db.collectionGroup('inventoryOperations')
+                    .where('status', '==', 'queued')
+                    .limit(75)
+                    .get(),
+                db.collectionGroup('inventoryOperations')
+                    .where('status', '==', 'failed')
+                    .limit(75)
+                    .get(),
+                db.collectionGroup('inventoryOperations')
+                    .where('reservationStatus', '==', 'reserved')
+                    .limit(75)
+                    .get(),
+            ]);
+
+            const staleOps = new Map();
+            [...queuedSnap.docs, ...failedSnap.docs].forEach((doc) => staleOps.set(doc.ref.path, doc));
+            for (const doc of staleOps.values()) {
+                result.scanned += 1;
+                const data = doc.data() || {};
+                if (data.status === 'failed' && data.retryable === false) continue;
+                const ageMs = posInventoryOperationAgeMs(data, 'updatedAt', 'queuedAt', 'createdAt');
+                if (ageMs < 5 * 60 * 1000) continue;
+                const orderId = firstNonEmpty(data.orderId, doc.ref.parent.parent?.id);
+                const batchKey = posInventoryBatchKey(data.batchKey);
+                if (!orderId || !batchKey) continue;
+                if (await createOrderInventoryDeductionTask(orderId, batchKey)) result.requeued += 1;
+            }
+
+            for (const opDoc of reservedSnap.docs) {
+                result.scanned += 1;
+                const opRef = opDoc.ref;
+                const orderRef = opRef.parent.parent;
+                if (!orderRef) continue;
+                const opData = opDoc.data() || {};
+                const reservationAgeMs = posInventoryOperationAgeMs(opData, 'reservationAppliedAt', 'updatedAt', 'createdAt');
+                if (reservationAgeMs < 60 * 60 * 1000) continue;
+                try {
+                    const released = await db.runTransaction(async (transaction) => {
+                        const freshOpSnap = await transaction.get(opRef);
+                        if (!freshOpSnap.exists) return false;
+                        const freshOp = freshOpSnap.data() || {};
+                        if (!posInventoryReservationIsActive(freshOp)) return false;
+                        const orderSnap = await transaction.get(orderRef);
+                        const orderData = orderSnap.exists ? orderSnap.data() || {} : null;
+                        const opStatus = firstNonEmpty(freshOp.status).toLowerCase();
+                        const safeTerminalRelease = posInventoryOrderIsTerminalForReservation(orderData) &&
+                            (opStatus === 'applied' || opStatus === 'skipped' || (opStatus === 'failed' && freshOp.retryable === false));
+                        const forceRelease = !orderData || orderData?.forceCleared === true || orderData?.tableForceCleared === true || posPaymentStageFromOrder(orderData) === 'cancelled';
+                        if (!safeTerminalRelease && !forceRelease) return false;
+                        const branchId = firstNonEmpty(
+                            freshOp.branchId,
+                            normalizeIdList(freshOp.branchIds)[0],
+                            orderData ? posPaymentOrderBranchIds(orderData)[0] : '',
+                        );
+                        if (!branchId) return false;
+                        const plan = await posInventoryReadReservationReleasePlan(
+                            transaction,
+                            orderRef,
+                            branchId,
+                            'inventory_operation_health_sweep',
+                        );
+                        plan.apply();
+                        return plan.count > 0;
+                    });
+                    if (released) result.releasedReservations += 1;
+                    else result.skippedActiveReservations += 1;
+                } catch (error) {
+                    result.errors.push({ path: opRef.path, message: error?.message || String(error) });
+                }
+            }
+
+            logger.log('[InventoryDeduction] Health sweep complete', result);
+        } catch (error) {
+            result.errors.push({ message: error?.message || String(error) });
+            logger.error('[InventoryDeduction] Health sweep failed', {
+                message: error?.message || String(error),
+                stack: error?.stack,
+            });
+        }
+        return result;
+    },
+);
+
+exports.posReconcileOrderInventory = onCall({ region: GCP_LOCATION, timeoutSeconds: 120 }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    await requireServerFunctionFeature('posReconcileOrderInventory');
+    const orderId = firstNonEmpty(request.data?.orderId).trim();
+    const batchKey = posInventoryBatchKey(request.data?.batchKey);
+    if (!orderId) throw new HttpsError('invalid-argument', 'Order id is required.');
+
+    const orderRef = db.collection('Orders').doc(orderId);
+    const orderSnap = await orderRef.get();
+    if (!orderSnap.exists) throw new HttpsError('not-found', 'Order was not found.');
+    const orderData = orderSnap.data() || {};
+    const branchIds = posPaymentOrderBranchIds(orderData);
+    posPaymentAssertStaffCanAccess(staff, branchIds);
+    const branchId = firstNonEmpty(request.data?.branchId, branchIds[0]);
+    const lineIds = normalizeIdList(request.data?.lineIds);
+    const effectiveLineIds = lineIds.length ? lineIds : posInventoryLineIds(posKdsRawItems(orderData));
+    if (!branchId || !effectiveLineIds.length) {
+        throw new HttpsError('failed-precondition', 'This order has no inventory lines to reconcile.');
+    }
+    const opRef = orderRef.collection('inventoryOperations').doc(posInventoryOperationId(batchKey));
+    const opSnap = await opRef.get();
+    const opData = opSnap.exists ? opSnap.data() || {} : {};
+    if (opData.applied !== true && opData.status !== 'applied' && opData.status !== 'skipped') {
+        await opRef.set({
+            orderId,
+            branchId,
+            branchIds: [branchId],
+            movementType: 'order_deduction',
+            batchKey,
+            lineIds: effectiveLineIds,
+            itemCount: effectiveLineIds.length,
+            status: 'queued',
+            applied: false,
+            retryable: true,
+            source: 'manual_reconcile',
+            recordedBy: posKdsActor(staff, request.auth),
+            recordedByUid: request.auth.uid,
+            inventoryDeductionVersion: 'server_task_v1',
+            createdAt: FieldValue.serverTimestamp(),
+            queuedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+    }
+    return processOrderInventoryDeduction({ orderId, batchKey, source: 'manual_reconcile' });
+});
+
+exports.posInventoryDiagnostics = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    await requireServerFunctionFeature('posInventoryDiagnostics');
+    const requestedBranchId = firstNonEmpty(request.data?.branchId).trim();
+    const staffBranches = normalizeIdList(staff.data?.branchIds);
+    if (requestedBranchId) posPaymentAssertStaffCanAccess(staff, [requestedBranchId]);
+    const allowedBranches = requestedBranchId ? [requestedBranchId] : staffBranches;
+    const allowedSet = new Set(allowedBranches);
+    const requestedStatuses = normalizeIdList(request.data?.statuses);
+    const requestedStatus = firstNonEmpty(request.data?.status).trim().toLowerCase();
+    const statuses = requestedStatuses.length
+        ? requestedStatuses.slice(0, 8)
+        : (requestedStatus ? [requestedStatus] : ['queued', 'running', 'failed', 'applied', 'skipped']);
+    const limit = Math.max(1, Math.min(150, Math.floor(safeStockNumber(request.data?.limit || 75))));
+    const rows = new Map();
+    for (const status of statuses) {
+        const snap = await db.collectionGroup('inventoryOperations')
+            .where('status', '==', status)
+            .limit(limit)
+            .get();
+        snap.docs.forEach((doc) => rows.set(doc.ref.path, doc));
+    }
+    const reservedSnap = await db.collectionGroup('inventoryOperations')
+        .where('reservationStatus', '==', 'reserved')
+        .limit(limit)
+        .get();
+    reservedSnap.docs.forEach((doc) => rows.set(doc.ref.path, doc));
+
+    const items = [];
+    const summary = {
+        queued: 0,
+        running: 0,
+        failed: 0,
+        applied: 0,
+        skipped: 0,
+        reserved: 0,
+        applied_with_warnings: 0,
+        staleReservations: 0,
+        repairable: 0,
+        warnings: 0,
+    };
+    const staleQueuedMs = 5 * 60 * 1000;
+    const staleReservationMs = 60 * 60 * 1000;
+
+    for (const doc of rows.values()) {
+        const data = doc.data() || {};
+        const branchIds = normalizeIdList(data.branchIds).length
+            ? normalizeIdList(data.branchIds)
+            : normalizeIdList(data.branchId);
+        if (allowedSet.size && !branchIds.some((id) => allowedSet.has(id))) continue;
+        const status = firstNonEmpty(data.status).toLowerCase() || 'unknown';
+        const reservationStatus = firstNonEmpty(data.reservationStatus).toLowerCase();
+        const warnings = [
+            ...(Array.isArray(data.warnings) ? data.warnings : []),
+            ...(Array.isArray(data.inventoryDeductionWarnings) ? data.inventoryDeductionWarnings : []),
+            ...(Array.isArray(data.stockGuardWarnings) ? data.stockGuardWarnings : []),
+        ].map((entry) => firstNonEmpty(entry).trim()).filter(Boolean);
+        const updatedAgeMs = posInventoryOperationAgeMs(data, 'updatedAt', 'queuedAt', 'createdAt');
+        const reservationAgeMs = posInventoryOperationAgeMs(data, 'reservationAppliedAt', 'updatedAt', 'createdAt');
+        const isQueuedStale = (status === 'queued' || status === 'failed') &&
+            data.retryable !== false &&
+            updatedAgeMs >= staleQueuedMs;
+        const isReservationStale = reservationStatus === 'reserved' &&
+            reservationAgeMs >= staleReservationMs;
+        const repairable = isQueuedStale || (status === 'failed' && data.retryable !== false);
+
+        if (Object.prototype.hasOwnProperty.call(summary, status)) summary[status] += 1;
+        if (reservationStatus === 'reserved') summary.reserved += 1;
+        if ((status === 'applied' || status === 'skipped') && warnings.length) {
+            summary.applied_with_warnings += 1;
+        }
+        if (warnings.length || firstNonEmpty(data.errorMessage)) summary.warnings += 1;
+        if (isReservationStale) summary.staleReservations += 1;
+        if (repairable) summary.repairable += 1;
+
+        items.push({
+            path: doc.ref.path,
+            orderId: firstNonEmpty(data.orderId, doc.ref.parent.parent?.id),
+            branchIds,
+            batchKey: firstNonEmpty(data.batchKey),
+            status,
+            reservationStatus,
+            retryable: data.retryable !== false,
+            movementCount: safeStockNumber(data.movementCount),
+            warnings: warnings.slice(0, 8),
+            errorMessage: firstNonEmpty(data.errorMessage),
+            stale: isQueuedStale || isReservationStale,
+            repairable,
+            lineIds: normalizeIdList(data.lineIds),
+            updatedAt: data.updatedAt || data.appliedAt || data.queuedAt || null,
+            queuedAt: data.queuedAt || null,
+            appliedAt: data.appliedAt || null,
+            reservationAppliedAt: data.reservationAppliedAt || null,
+        });
+        if (items.length >= limit) break;
+    }
+    return {
+        items,
+        count: items.length,
+        summary,
+        staleReservationThresholdMinutes: Math.round(staleReservationMs / 60000),
+        staleQueuedThresholdMinutes: Math.round(staleQueuedMs / 60000),
+    };
+});
+
+exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60, minInstances: 1 }, async (request) => {
+    let staffForLog = null;
+    let branchIdForLog = firstNonEmpty(request.data?.branchId, normalizeIdList(request.data?.branchIds)[0]).trim();
+    let orderTypeForLog = posSubmitOrderType(request.data?.orderType);
+    const operationIdForLog = posSubmitCleanText(request.data?.operationId, '', 160);
+    const submitStartedAt = Date.now();
+    const phaseMs = {};
+    try {
+        if (!request.auth) throw posCallableError('unauthenticated', 'Authentication required.', 'auth_required');
         const staff = await loadCallableStaffData(request.auth);
+        staffForLog = staff;
         if (!staff || !posSubmitCanUsePos(staff.data || {})) {
-            throw new HttpsError('permission-denied', 'POS order permission is required.');
+            throw posCallableError('permission-denied', 'POS order permission is required.', 'pos_permission_denied');
         }
 
         const branchId = firstNonEmpty(request.data?.branchId, normalizeIdList(request.data?.branchIds)[0]).trim();
         const orderType = posSubmitOrderType(request.data?.orderType);
+        branchIdForLog = branchId;
+        orderTypeForLog = orderType;
         const tableId = posSubmitCleanText(request.data?.tableId, '', 120);
         const tableName = posSubmitCleanText(request.data?.tableName || request.data?.tableNumber, '', 120);
         const operationId = posSubmitCleanText(request.data?.operationId, '', 160);
         const registerSessionId = posSubmitCleanText(request.data?.registerSessionId, '', 180);
+        const seatingHoldId = posSubmitCleanText(request.data?.seatingHoldId, '', 180);
         const initialStatus = posPaymentNormalizeStage(request.data?.initialStatus) === 'preparing' ? 'preparing' : 'pending';
         const rawItems = Array.isArray(request.data?.items) ? request.data.items : [];
         const existingOrderIds = normalizeIdList(request.data?.existingOrderIds);
-        if (!branchId) throw new HttpsError('invalid-argument', 'Select one branch before submitting POS orders.');
-        if (orderType === 'dine_in' && !tableId) throw new HttpsError('invalid-argument', 'Select a table before submitting a dine-in order.');
+        if (!branchId) throw posCallableError('invalid-argument', 'Select one branch before submitting POS orders.', 'missing_branch');
+        if (orderType === 'dine_in' && !tableId) throw posCallableError('invalid-argument', 'Select a table before submitting a dine-in order.', 'missing_table');
         posPaymentAssertStaffCanAccess(staff, [branchId]);
-        await posSubmitAssertEnabled(orderType);
+        const featureConfig = await posSubmitAssertEnabled(orderType);
         const cashRegisterRequired = !(await isAppFeatureExplicitlyDisabled('pos', 'cash_register'));
+        const recipeStockEnabled = serverFeatureAllowsAll(featureConfig, SERVER_FEATURE_GATES.recipeStockControlAll);
+        phaseMs.authAndFeature = Date.now() - submitStartedAt;
 
         const actor = posKdsActor(staff, request.auth);
+        const transactionStartedAt = Date.now();
         const result = await db.runTransaction(async (transaction) => {
             if (cashRegisterRequired) {
+                const registerStartedAt = Date.now();
                 if (!registerSessionId) {
-                    throw new HttpsError('failed-precondition', 'Open the POS register before submitting orders.');
+                    throw posCallableError('failed-precondition', 'Open the POS register before submitting orders.', 'register_required');
                 }
                 const registerSnap = await transaction.get(db.collection('pos_registers').doc(registerSessionId));
                 if (!registerSnap.exists) {
-                    throw new HttpsError('failed-precondition', 'The POS register session could not be found. Reopen the register and try again.');
+                    throw posCallableError('failed-precondition', 'The POS register session could not be found. Reopen the register and try again.', 'register_missing');
                 }
                 const registerData = registerSnap.data() || {};
                 const registerBranchIds = normalizeIdList(registerData.branchIds);
                 if (!registerBranchIds.includes(branchId) || registerData.closedAt) {
-                    throw new HttpsError('failed-precondition', 'The POS register is not open for this branch. Reopen the register and try again.');
+                    throw posCallableError('failed-precondition', 'The POS register is not open for this branch. Reopen the register and try again.', 'register_closed');
                 }
+                phaseMs.register = Date.now() - registerStartedAt;
             }
 
+            let operationRef = null;
             if (operationId) {
-                const existingOpSnap = await transaction.get(
-                    db.collection('Orders').where('orderOperationId', '==', operationId).limit(1),
-                );
-                if (!existingOpSnap.empty) {
-                    const doc = existingOpSnap.docs[0];
-                    return {
-                        orderId: doc.id,
-                        orderIds: [doc.id],
-                        keepOpenOrderIds: posKdsIsActiveTableOccupying(doc.data() || {}) ? [doc.id] : [],
-                        alreadyHandled: true,
-                        created: false,
-                        appended: false,
-                        message: 'Order was already submitted.',
-                    };
+                const operationStartedAt = Date.now();
+                const operationDocId = posOrderOperationDocId(operationId);
+                operationRef = operationDocId ? db.collection('pos_order_operations').doc(operationDocId) : null;
+                const existingOpSnap = operationRef ? await transaction.get(operationRef) : null;
+                phaseMs.operationLookup = Date.now() - operationStartedAt;
+                if (existingOpSnap?.exists) {
+                    const existingResult = posOrderOperationResultFromData(existingOpSnap.data() || {});
+                    if (existingResult) return existingResult;
                 }
             }
 
-            const trustedItems = await posSubmitTrustedItems(transaction, rawItems, branchId);
+            const menuStartedAt = Date.now();
+            const menuSnapCache = new Map();
+            const trustedItems = await posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCache);
+            phaseMs.menuValidation = Date.now() - menuStartedAt;
             const branchRef = db.collection('Branch').doc(branchId);
-            const branchSnap = orderType === 'dine_in' ? await transaction.get(branchRef) : null;
-            if (orderType === 'dine_in' && !branchSnap?.exists) {
-                throw new HttpsError('not-found', 'Branch table data could not be loaded. Refresh POS and try again.');
+            const tableStartedAt = Date.now();
+            const branchSnap = (orderType === 'dine_in' || recipeStockEnabled) ? await transaction.get(branchRef) : null;
+            if ((orderType === 'dine_in' || recipeStockEnabled) && !branchSnap?.exists) {
+                throw posCallableError('not-found', 'Branch table data could not be loaded. Refresh POS and try again.', 'branch_missing');
             }
             const branchData = branchSnap?.data() || {};
             const tableRootKey = posPaymentTableRootKey(branchData);
             const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object' ? branchData[tableRootKey] : {};
             const tableData = tableId && tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : {};
             const currentOrderId = firstNonEmpty(tableData.currentOrderId);
+            const activeOrderIds = normalizeIdList(tableData.activeOrderIds);
 
             const candidates = new Map();
             const collectOrder = async (orderId) => {
@@ -3658,6 +5666,41 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
             for (const id of existingOrderIds) await collectOrder(id);
             if (orderType === 'dine_in') await collectOrder(currentOrderId);
             if (orderType === 'dine_in') {
+                for (const id of activeOrderIds) await collectOrder(id);
+            }
+
+            const findAppendSnap = () => {
+                for (const snap of candidates.values()) {
+                    const data = snap.data() || {};
+                    const orderBranches = posPaymentOrderBranchIds(data);
+                    if (!orderBranches.includes(branchId)) continue;
+                    if (orderType === 'dine_in' && !posKdsMatchesTable(data, tableId, tableName)) continue;
+                    if (posSubmitIsAppendableOrder(data)) return snap;
+                }
+                return null;
+            };
+
+            let appendSnap = findAppendSnap();
+            const tableStatus = firstNonEmpty(tableData.status).trim().toLowerCase();
+            const hasTableHints = Boolean(currentOrderId || activeOrderIds.length || existingOrderIds.length);
+            let hasActiveHintedOrder = false;
+            if (orderType === 'dine_in') {
+                for (const snap of candidates.values()) {
+                    const data = snap.data() || {};
+                    const orderBranches = posPaymentOrderBranchIds(data);
+                    if (!orderBranches.includes(branchId)) continue;
+                    if (!posKdsMatchesTable(data, tableId, tableName)) continue;
+                    if (posKdsIsActiveTableOccupying(data)) {
+                        hasActiveHintedOrder = true;
+                        break;
+                    }
+                }
+            }
+            const needsBroadTableLookup = orderType === 'dine_in' &&
+                !appendSnap &&
+                (!hasTableHints || candidates.size === 0 || !hasActiveHintedOrder) &&
+                ['occupied', 'dirty', 'needs_cleaning'].includes(tableStatus);
+            if (needsBroadTableLookup) {
                 const tableOrderSnap = await transaction.get(
                     db.collection('Orders')
                         .where('branchIds', 'array-contains', branchId)
@@ -3665,19 +5708,33 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
                         .limit(50),
                 );
                 tableOrderSnap.docs.forEach((doc) => candidates.set(doc.id, doc));
+                appendSnap = findAppendSnap();
+                phaseMs.broadTableLookup = Date.now() - tableStartedAt;
             }
-
-            let appendSnap = null;
-            for (const snap of candidates.values()) {
-                const data = snap.data() || {};
-                const orderBranches = posPaymentOrderBranchIds(data);
-                if (!orderBranches.includes(branchId)) continue;
-                if (orderType === 'dine_in' && !posKdsMatchesTable(data, tableId, tableName)) continue;
-                if (posSubmitIsAppendableOrder(data)) {
-                    appendSnap = snap;
-                    break;
+            if (orderType === 'dine_in' && !appendSnap && posHasActiveSeatingHold(tableData)) {
+                if (!posSeatingHoldMatches(tableData, seatingHoldId, request.auth.uid)) {
+                    throw posCallableError(
+                        'failed-precondition',
+                        'This table was just selected by another staff member. Refresh the floor plan and choose another table.',
+                        'table_seating_hold_conflict',
+                        { tableId },
+                    );
                 }
             }
+            phaseMs.tableLookup = Date.now() - tableStartedAt;
+
+            const stockGuardStartedAt = Date.now();
+            const stockGuard = await posStockGuardPrepareReservation(transaction, {
+                branchId,
+                branchData,
+                items: trustedItems,
+                menuSnapCache,
+                recordedBy: actor,
+                recordedByUid: request.auth.uid,
+                source: 'pos_submit',
+                recipeStockEnabled,
+            });
+            phaseMs.stockGuard = Date.now() - stockGuardStartedAt;
 
             const now = FieldValue.serverTimestamp();
             const qatarNow = Timestamp.now();
@@ -3708,6 +5765,18 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
                 const addOnItems = trustedItems.map((item) => ({ ...item, isAddOn: true, addOnRound, isNew: true }));
                 const mergedItems = [...previousItems, ...addOnItems];
                 const totals = posSubmitTotals(mergedItems, data.discountPercent ?? orderDiscountPercent);
+                const deductionTask = await posInventoryQueueOperationInTransaction(transaction, {
+                    orderRef: appendSnap.ref,
+                    orderId: appendSnap.id,
+                    branchId,
+                    batchKey: `addon_${addOnRound}`,
+                    items: addOnItems,
+                    recordedBy: actor,
+                    recordedByUid: request.auth.uid,
+                    source: 'pos_submit_append',
+                    stockGuard,
+                });
+                if (deductionTask) stockGuard?.applyReservation?.();
                 const update = {
                     items: mergedItems,
                     subtotal: totals.subtotal,
@@ -3733,9 +5802,46 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
                 if (orderType === 'dine_in' && branchSnap?.exists) {
                     transaction.update(branchRef, {
                         [`${tableRootKey}.${tableId}.status`]: 'occupied',
+                        [`${tableRootKey}.${tableId}.occupiedSource`]: 'pos_order',
                         [`${tableRootKey}.${tableId}.currentOrderId`]: appendSnap.id,
+                        [`${tableRootKey}.${tableId}.activeOrderIds`]: FieldValue.arrayUnion(appendSnap.id),
+                        [`${tableRootKey}.${tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                        [`${tableRootKey}.${tableId}.lastTableReconcileReason`]: 'pos_submit_append',
+                        [`${tableRootKey}.${tableId}.lastTableReconciledBy`]: actor,
+                        [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
                         ...(!tableData.occupiedAt ? { [`${tableRootKey}.${tableId}.occupiedAt`]: now } : {}),
+                        ...posClearSeatingHoldUpdate(tableRootKey, tableId),
                     });
+                }
+                if (operationRef) {
+                    transaction.set(operationRef, {
+                        operationId,
+                        branchId,
+                        orderId: appendSnap.id,
+                        orderIds: [appendSnap.id],
+                        keepOpenOrderIds: orderType === 'dine_in' ? [appendSnap.id] : [],
+                        created: false,
+                        appended: true,
+                        totalAmount: totals.totalAmount,
+                        message: 'Items added to order.',
+                        status: 'completed',
+                        completedAt: now,
+                        updatedAt: now,
+                        auditEventStatus: 'queued',
+                        auditEvent: posAuditOperationPayload({
+                            action: 'order_addon_submit',
+                            branchId,
+                            orderId: appendSnap.id,
+                            tableId,
+                            tableName,
+                            operationId,
+                            staff,
+                            auth: request.auth,
+                            before: data,
+                            after: { ...data, ...update, totalAmount: totals.totalAmount, itemCount: totals.itemCount },
+                            metadata: { addOnRound, itemCount: addOnItems.length, inventoryQueued: deductionTask ? 1 : 0 },
+                        }),
+                    }, { merge: true });
                 }
                 return {
                     orderId: appendSnap.id,
@@ -3746,6 +5852,8 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
                     appended: true,
                     totalAmount: totals.totalAmount,
                     message: 'Items added to order.',
+                    deductionTasks: deductionTask ? [deductionTask] : [],
+                    debugPhaseMs: phaseMs,
                 };
             }
 
@@ -3755,6 +5863,18 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
             const orderRef = db.collection('Orders').doc();
             const totals = posSubmitTotals(trustedItems, orderDiscountPercent);
             const pendingAt = now;
+            const deductionTask = await posInventoryQueueOperationInTransaction(transaction, {
+                orderRef,
+                orderId: orderRef.id,
+                branchId,
+                batchKey: 'main',
+                items: trustedItems,
+                recordedBy: actor,
+                recordedByUid: request.auth.uid,
+                source: 'pos_submit_create',
+                stockGuard,
+            });
+            if (deductionTask) stockGuard?.applyReservation?.();
             const orderData = {
                 branchIds: [branchId],
                 source: 'pos',
@@ -3799,10 +5919,46 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
             if (orderType === 'dine_in' && branchSnap?.exists) {
                 transaction.update(branchRef, {
                     [`${tableRootKey}.${tableId}.status`]: 'occupied',
+                    [`${tableRootKey}.${tableId}.occupiedSource`]: 'pos_order',
                     [`${tableRootKey}.${tableId}.currentOrderId`]: orderRef.id,
+                    [`${tableRootKey}.${tableId}.activeOrderIds`]: FieldValue.arrayUnion(orderRef.id),
+                    [`${tableRootKey}.${tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                    [`${tableRootKey}.${tableId}.lastTableReconcileReason`]: 'pos_submit_create',
+                    [`${tableRootKey}.${tableId}.lastTableReconciledBy`]: actor,
+                    [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
                     ...(!tableData.occupiedAt ? { [`${tableRootKey}.${tableId}.occupiedAt`]: now } : {}),
+                    ...posClearSeatingHoldUpdate(tableRootKey, tableId),
                 });
             }
+            if (operationRef) {
+                transaction.set(operationRef, {
+                    operationId,
+                    branchId,
+                    orderId: orderRef.id,
+                    orderIds: [orderRef.id],
+                    keepOpenOrderIds: orderType === 'dine_in' ? [orderRef.id] : [],
+                    created: true,
+                    appended: false,
+                    totalAmount: totals.totalAmount,
+                        message: 'Order submitted.',
+                        status: 'completed',
+                        completedAt: now,
+                        updatedAt: now,
+                        auditEventStatus: 'queued',
+                        auditEvent: posAuditOperationPayload({
+                            action: 'order_submit',
+                            branchId,
+                            orderId: orderRef.id,
+                            tableId,
+                            tableName,
+                            operationId,
+                            staff,
+                            auth: request.auth,
+                            after: orderData,
+                            metadata: { orderType, itemCount: trustedItems.length, inventoryQueued: deductionTask ? 1 : 0 },
+                        }),
+                    }, { merge: true });
+                }
             return {
                 orderId: orderRef.id,
                 orderIds: [orderRef.id],
@@ -3813,8 +5969,17 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
                 orderNumber,
                 totalAmount: totals.totalAmount,
                 message: 'Order submitted.',
+                deductionTasks: deductionTask ? [deductionTask] : [],
+                debugPhaseMs: phaseMs,
             };
         });
+        const inventoryQueue = {
+            queued: Array.isArray(result.deductionTasks) ? result.deductionTasks.length : 0,
+            scheduled: 0,
+            deferred: true,
+        };
+        phaseMs.transaction = Date.now() - transactionStartedAt;
+        phaseMs.total = Date.now() - submitStartedAt;
         logger.log('posSubmitOrder completed', {
             orderId: result.orderId,
             branchId,
@@ -3822,10 +5987,23 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, as
             created: result.created === true,
             appended: result.appended === true,
             alreadyHandled: result.alreadyHandled === true,
+            inventoryQueue,
+            phaseMs,
         });
-        return result;
+        return { ...result, inventoryQueue };
     } catch (error) {
-        if (error instanceof HttpsError) throw error;
+        if (error instanceof HttpsError) {
+            logger.warn('posSubmitOrder rejected', {
+                code: error.code,
+                reason: error.details?.reason || 'unknown',
+                uid: request.auth?.uid || null,
+                staffId: staffForLog?.id || null,
+                branchId: branchIdForLog || null,
+                orderType: orderTypeForLog || null,
+                operationId: operationIdForLog || null,
+            });
+            throw error;
+        }
         logger.error('posSubmitOrder failed', {
             message: error?.message || String(error),
             stack: error?.stack,
@@ -3888,6 +6066,10 @@ exports.myFatoorahInitiatePayment = onCall({ region: GCP_LOCATION, secrets: MYFA
     if (!staff || staff.data?.isActive === false) {
         throw new HttpsError('permission-denied', 'Active staff profile is required.');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.pos, {
+        label: 'POS payments',
+        reason: 'pos_disabled',
+    });
     const invoiceAmount = posPaymentMoney(request.data?.invoiceAmount);
     if (invoiceAmount <= 0) {
         throw new HttpsError('invalid-argument', 'A valid invoice amount is required.');
@@ -3905,6 +6087,10 @@ exports.myFatoorahExecutePayment = onCall({ region: GCP_LOCATION, secrets: MYFAT
     if (!staff || staff.data?.isActive === false) {
         throw new HttpsError('permission-denied', 'Active staff profile is required.');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.pos, {
+        label: 'POS payments',
+        reason: 'pos_disabled',
+    });
     const orderIds = normalizeIdList(request.data?.orderIds || request.data?.customerReference);
     if (!orderIds.length) {
         throw new HttpsError('invalid-argument', 'Order id is required before executing payment.');
@@ -3959,6 +6145,10 @@ exports.myFatoorahGetPaymentStatus = onCall({ region: GCP_LOCATION, secrets: MYF
     if (!staff || staff.data?.isActive === false) {
         throw new HttpsError('permission-denied', 'Active staff profile is required.');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.pos, {
+        label: 'POS payments',
+        reason: 'pos_disabled',
+    });
     const paymentId = firstNonEmpty(request.data?.paymentId);
     if (!paymentId) throw new HttpsError('invalid-argument', 'Payment id is required.');
     const keyType = firstNonEmpty(request.data?.keyType, 'PaymentId');
@@ -3977,6 +6167,7 @@ exports.myFatoorahGetPaymentStatus = onCall({ region: GCP_LOCATION, secrets: MYF
 exports.posFinalizePayment = onCall({
     region: GCP_LOCATION,
     timeoutSeconds: 60,
+    minInstances: 1,
     secrets: MYFATOORAH_SECRET_OPTIONS,
 }, async (request) => {
     try {
@@ -3985,11 +6176,38 @@ exports.posFinalizePayment = onCall({
         if (!staff || staff.data?.isActive === false) {
             throw new HttpsError('permission-denied', 'Active staff profile is required.');
         }
+        const features = await requireServerFeatureAny(SERVER_FEATURE_GATES.pos, {
+            label: 'POS payments',
+            reason: 'pos_disabled',
+        });
         const orderIds = normalizeIdList(request.data?.orderIds);
         if (!orderIds.length || orderIds.length > 20) {
             throw new HttpsError('invalid-argument', 'One to twenty order ids are required.');
         }
         const payment = request.data?.payment && typeof request.data.payment === 'object' ? request.data.payment : {};
+        const explicitPaymentParts = Array.isArray(request.data?.paymentParts) ? request.data.paymentParts : null;
+        const normalizedPaymentParts = posPaymentSourceParts(payment, explicitPaymentParts);
+        const paymentMode = posPaymentModeFromSource(payment, request.data?.paymentMode, normalizedPaymentParts);
+        if (paymentMode === 'itemized_split' &&
+            !(payment.itemAssignments && typeof payment.itemAssignments === 'object' && Object.keys(payment.itemAssignments).length)) {
+            throw posCallableError(
+                'invalid-argument',
+                'Itemized payment details are incomplete. Reopen itemized split and try again.',
+                'invalid_payment_amount',
+            );
+        }
+        if (posPaymentIsSplitMode(paymentMode, normalizedPaymentParts) &&
+            !serverFeatureAllowsAny(features, SERVER_FEATURE_GATES.posSplitBilling)) {
+            throw posCallableError(
+                'permission-denied',
+                'Split billing is not enabled for this tier.',
+                'split_billing_disabled',
+                { featureKeys: serverFeatureLabel(SERVER_FEATURE_GATES.posSplitBilling) },
+            );
+        }
+        const operationId = firstNonEmpty(request.data?.operationId, payment.operationId)
+            .trim()
+            .substring(0, 180);
         const keepOpenOrderIds = new Set(normalizeIdList(request.data?.keepOpenOrderIds));
         const providerStatus = await posPaymentVerifyProviderIfNeeded(payment, request.data?.provider || {});
         const paymentRecordedAt = Timestamp.now();
@@ -4010,66 +6228,109 @@ exports.posFinalizePayment = onCall({
                 }
                 const stage = posPaymentStageFromOrder(data);
                 if (stage === 'cancelled') {
-                    throw new HttpsError('failed-precondition', `Order ${orderId} is already closed.`);
+                    throw posCallableError('failed-precondition', `Order ${orderId} is already closed.`, 'stale_order', { orderId });
                 }
                 const trustedTotal = await posPaymentTrustedOrderTotal(transaction, data);
                 const due = posPaymentMoney(Math.max(0, trustedTotal - posPaymentPaidAmount(data)));
-                if (due <= 0) throw new HttpsError('failed-precondition', `Order ${orderId} has no outstanding balance.`);
+                if (due <= 0) throw posCallableError('failed-precondition', `Order ${orderId} has no outstanding balance.`, 'order_already_paid', { orderId });
                 rows.push({ ref, id: orderId, data, branchIds, alreadyPaid: false, due });
                 dueAmounts.push(due);
             }
             posPaymentAssertStaffCanAccess(staff, [...allBranchIds]);
-            const tableRepairs = [];
+            const tableReconSpecs = new Map();
+            const addTableReconSpec = (row, afterData) => {
+                const orderType = posPaymentOrderType(afterData || row.data);
+                if (orderType !== 'dine_in') return;
+                const branchId = row.branchIds[0] || '';
+                const tableId = posPaymentTableId(afterData || row.data);
+                if (!branchId || !tableId) return;
+                const tableName = posKdsTableName(afterData || row.data);
+                const key = `${branchId}::${tableId}`;
+                const existing = tableReconSpecs.get(key) || {
+                    branchId,
+                    tableId,
+                    tableName,
+                    currentOrderId: row.id,
+                    afterDataById: Object.create(null),
+                };
+                if (!existing.tableName && tableName) existing.tableName = tableName;
+                existing.afterDataById[row.id] = afterData || row.data;
+                tableReconSpecs.set(key, existing);
+            };
             for (const row of rows) {
                 const willFinalize = !row.alreadyPaid &&
                     !keepOpenOrderIds.has(row.id) &&
                     posPaymentShouldFinalize(row.data);
-                if (!posPaymentWillOccupyTableAfterPayment(row.data, willFinalize)) continue;
-                const branchId = row.branchIds[0] || '';
-                const tableId = posPaymentTableId(row.data);
-                if (!branchId || !tableId) continue;
-                tableRepairs.push({ branchId, tableId, orderId: row.id });
-            }
-            const branchSnaps = new Map();
-            for (const branchId of [...new Set(tableRepairs.map((repair) => repair.branchId))]) {
-                branchSnaps.set(branchId, await transaction.get(db.collection('Branch').doc(branchId)));
-            }
-            const writeTableRepairs = () => {
-                const repairedTableIds = [];
-                for (const repair of tableRepairs) {
-                    const branchSnap = branchSnaps.get(repair.branchId);
-                    if (!branchSnap?.exists) continue;
-                    const branchData = branchSnap.data() || {};
-                    const tableRootKey = posPaymentTableRootKey(branchData);
-                    const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object'
-                        ? branchData[tableRootKey]
-                        : {};
-                    const tableData = tables[repair.tableId] && typeof tables[repair.tableId] === 'object'
-                        ? tables[repair.tableId]
-                        : {};
-                    const update = {
-                        [`${tableRootKey}.${repair.tableId}.status`]: 'occupied',
-                        [`${tableRootKey}.${repair.tableId}.currentOrderId`]: repair.orderId,
-                    };
-                    if (!tableData.occupiedAt) {
-                        update[`${tableRootKey}.${repair.tableId}.occupiedAt`] = FieldValue.serverTimestamp();
-                    }
-                    transaction.update(branchSnap.ref, update);
-                    repairedTableIds.push(repair.tableId);
+                if (row.alreadyPaid) {
+                    addTableReconSpec(row, row.data);
+                    continue;
                 }
-                return repairedTableIds;
+                const afterData = {
+                    ...row.data,
+                    isPaid: true,
+                    paymentStatus: 'paid',
+                };
+                if (willFinalize) {
+                    afterData.status = posPaymentTerminalStatus(posPaymentOrderType(row.data));
+                    afterData.orderStatus = 'completed';
+                }
+                addTableReconSpec(row, afterData);
+            }
+            const tableReconCleanups = [];
+            for (const spec of tableReconSpecs.values()) {
+                tableReconCleanups.push(await posKdsReadTableCleanup(
+                    transaction,
+                    spec.branchId,
+                    spec.tableId,
+                    spec.tableName,
+                    spec.currentOrderId,
+                    null,
+                    spec.afterDataById,
+                ));
+            }
+            const writeTableReconciliations = () => {
+                const repairedTableIds = [];
+                const tableReconciliations = [];
+                for (const cleanup of tableReconCleanups) {
+                    const reconciliation = posKdsApplyTableReconciliation(
+                        transaction,
+                        cleanup,
+                        posKdsActor(staff, request.auth),
+                        'payment_finalized',
+                    );
+                    if (reconciliation.tableMarkedDirty || reconciliation.tableStillOccupied) {
+                        repairedTableIds.push(cleanup.tableId);
+                        tableReconciliations.push({
+                            tableId: cleanup.tableId,
+                            ...reconciliation,
+                        });
+                    }
+                }
+                return { repairedTableIds, tableReconciliations };
             };
             if (!dueAmounts.length) {
-                const repairedTableIds = writeTableRepairs();
+                const { repairedTableIds, tableReconciliations } = writeTableReconciliations();
+                posAuditEvent(transaction, {
+                    action: 'payment_finalize_already_paid',
+                    branchIds: [...allBranchIds],
+                    orderIds,
+                    operationId,
+                    staff,
+                    auth: request.auth,
+                    status: 'already_handled',
+                    metadata: { repairedTableIds, paymentMode },
+                });
                 return {
                     finalizedOrderIds: [],
                     alreadyPaidOrderIds: rows.filter((row) => row.alreadyPaid).map((row) => row.id),
                     tableIds: [],
                     repairedTableIds,
+                    tableReconciliations,
                     alreadyHandled: true,
+                    operationId: operationId || null,
                 };
             }
-            const allocations = posPaymentAllocate(payment, dueAmounts);
+            const allocations = posPaymentAllocate(payment, dueAmounts, normalizedPaymentParts);
             let allocationIndex = 0;
             const finalizedOrderIds = [];
             const tableIds = new Set();
@@ -4079,7 +6340,7 @@ exports.posFinalizePayment = onCall({
                 const orderType = posPaymentOrderType(row.data);
                 const shouldFinalize = !keepOpenOrderIds.has(row.id) && posPaymentShouldFinalize(row.data);
                 const update = {
-                    ...posPaymentWriteFields(parts, payment, paymentRecordedAt),
+                    ...posPaymentWriteFields(parts, payment, paymentRecordedAt, paymentMode),
                     isPaid: true,
                     paidAt: FieldValue.serverTimestamp(),
                     lastUpdated: FieldValue.serverTimestamp(),
@@ -4088,6 +6349,10 @@ exports.posFinalizePayment = onCall({
                     paymentFinalizedBy: staff.id,
                     paymentFinalizedByUid: request.auth.uid,
                     paymentFinalizedAt: FieldValue.serverTimestamp(),
+                    ...(operationId ? {
+                        lastPaymentOperationId: operationId,
+                        paymentOperationIds: FieldValue.arrayUnion(operationId),
+                    } : {}),
                     _cloudFunctionUpdate: true,
                     ...(providerStatus ? {
                         paymentProvider: 'myfatoorah',
@@ -4111,16 +6376,33 @@ exports.posFinalizePayment = onCall({
                 transaction.update(row.ref, update);
                 finalizedOrderIds.push(row.id);
             }
-            const repairedTableIds = writeTableRepairs();
+            const { repairedTableIds, tableReconciliations } = writeTableReconciliations();
+            posAuditEvent(transaction, {
+                action: posPaymentIsSplitMode(paymentMode, normalizedPaymentParts) ? 'payment_finalize_split' : 'payment_finalize',
+                branchIds: [...allBranchIds],
+                orderIds,
+                operationId,
+                staff,
+                auth: request.auth,
+                metadata: {
+                    paymentMode,
+                    finalizedCount: finalizedOrderIds.length,
+                    alreadyPaidCount: rows.filter((row) => row.alreadyPaid).length,
+                    repairedTableIds,
+                },
+            });
             return {
                 finalizedOrderIds,
                 alreadyPaidOrderIds: rows.filter((row) => row.alreadyPaid).map((row) => row.id),
                 tableIds: [...tableIds],
                 repairedTableIds,
+                tableReconciliations,
                 alreadyHandled: finalizedOrderIds.length === 0,
+                operationId: operationId || null,
             };
         });
-        return result;
+        const inventoryQueue = await posInventoryQueueCatchup(orderIds, staff, request.auth);
+        return { ...result, inventoryQueue };
     } catch (error) {
         if (error instanceof HttpsError) throw error;
         logger.error('posFinalizePayment failed', {
@@ -4141,7 +6423,7 @@ function posKdsActor(staff, auth) {
 
 function posKdsCanApproveCancellation(staff) {
     const role = normalizeStaffRole(staff?.data?.role);
-    return ['dev_admin', 'super_admin', 'superadmin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager', 'admin'].includes(role);
+    return ['dev_admin', 'devadmin', 'super_admin', 'superadmin', 'branch_admin', 'branchadmin', 'branch_manager', 'branchmanager', 'manager', 'admin'].includes(role);
 }
 
 function posKdsRawItems(data) {
@@ -4162,6 +6444,406 @@ function posKdsStatusHistory(status, actor, reason, source = 'kds') {
         ...(reason ? { reason } : {}),
     };
 }
+
+function orderLifecycleTimestampField(status) {
+    const normalized = normalizeStatus(firstNonEmpty(status).trim());
+    switch (normalized) {
+        case STATUS.PREPARING:
+            return 'timestamps.preparing';
+        case STATUS.PREPARED:
+            return 'timestamps.prepared';
+        case STATUS.SERVED:
+            return 'timestamps.served';
+        case STATUS.PICKED_UP:
+            return 'timestamps.pickedUp';
+        case STATUS.RIDER_ASSIGNED:
+            return 'timestamps.riderAssigned';
+        case STATUS.DELIVERED:
+            return 'timestamps.delivered';
+        case STATUS.COLLECTED:
+            return 'timestamps.collected';
+        case STATUS.PAID:
+            return 'timestamps.paid';
+        case STATUS.CANCELLED:
+            return 'timestamps.cancelled';
+        case 'refunded':
+            return 'timestamps.refunded';
+        default:
+            return normalized ? `timestamps.${normalized}` : '';
+    }
+}
+
+function orderLifecycleStatusPayload({
+    data,
+    newStatus,
+    actor,
+    reason = '',
+    source = 'orders',
+    isAutoAccepted = false,
+    acknowledgePopup = false,
+}) {
+    const normalized = normalizeStatus(firstNonEmpty(newStatus).trim());
+    const update = {
+        status: normalized,
+        orderStatus: normalized,
+        lastUpdated: FieldValue.serverTimestamp(),
+        statusHistory: FieldValue.arrayUnion(posKdsStatusHistory(normalized, actor, reason, source)),
+        _cloudFunctionUpdate: true,
+    };
+    const timestampField = orderLifecycleTimestampField(normalized);
+    if (timestampField) update[timestampField] = FieldValue.serverTimestamp();
+
+    if (reason) {
+        if (normalized === STATUS.CANCELLED) update.cancellationReason = reason;
+        if (normalized === 'refunded') update.refundReason = reason;
+    }
+    if (normalized === STATUS.PREPARING) {
+        update.preparingAt = FieldValue.serverTimestamp();
+        update.acceptedAt = FieldValue.serverTimestamp();
+        update.acceptedBy = actor;
+        update.isAutoAccepted = isAutoAccepted === true;
+        if (isAutoAccepted) update.autoAcceptedAt = FieldValue.serverTimestamp();
+        update.kitchenDecisionStatus = isAutoAccepted ? 'auto_accepted' : 'accepted';
+        update.kitchenDecisionAt = FieldValue.serverTimestamp();
+        update.kitchenDecisionBy = actor;
+    }
+    if (normalized === STATUS.PREPARED) update.preparedAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.SERVED) update.servedAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.PICKED_UP) update.pickedUpAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.RIDER_ASSIGNED) update.riderAssignedAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.DELIVERED) update.deliveredAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.COLLECTED) update.collectedAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.PAID) update.paidAt = FieldValue.serverTimestamp();
+    if (normalized === STATUS.CANCELLED) {
+        update.cancelledAt = FieldValue.serverTimestamp();
+        update.cancelledBy = actor;
+        update.riderId = FieldValue.delete();
+        update.autoAssignStarted = FieldValue.delete();
+    }
+    if (normalized === 'refunded') {
+        update.refundedAt = FieldValue.serverTimestamp();
+    }
+    if (acknowledgePopup) {
+        update.showPopupAlert = false;
+        update.popupAlertAcknowledged = true;
+    }
+    if (data && data.riderId && [STATUS.CANCELLED, STATUS.DELIVERED].includes(normalized)) {
+        update.autoAssignStarted = FieldValue.delete();
+    }
+    return update;
+}
+
+exports.orderLifecycleAction = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('orderLifecycleAction');
+        const action = firstNonEmpty(request.data?.action).trim();
+        const orderId = firstNonEmpty(request.data?.orderId).trim();
+        const newStatus = firstNonEmpty(request.data?.newStatus, request.data?.status).trim();
+        const reason = firstNonEmpty(request.data?.reason).trim();
+        const approved = request.data?.approved === true;
+        const actor = posKdsActor(staff, request.auth);
+        if (!orderId || !action) {
+            throw new HttpsError('invalid-argument', 'Order and action are required.', { reason: 'invalid_order_action' });
+        }
+
+        return await db.runTransaction(async (transaction) => {
+            const orderRef = db.collection('Orders').doc(orderId);
+            const snap = await transaction.get(orderRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Order was not found.', { reason: 'order_not_found' });
+            const data = snap.data() || {};
+            const branchIds = posPaymentOrderBranchIds(data);
+            posPaymentAssertStaffCanAccess(staff, branchIds);
+            const orderType = normalizeOrderType(data.Order_type || data.orderType || data.type);
+            const currentStatus = normalizeStatus(firstNonEmpty(data.status, data.orderStatus).trim());
+            const branchId = branchIds[0] || '';
+            const tableId = posPaymentTableId(data);
+            const tableName = posKdsTableName(data);
+            let update = {};
+            let cleanup = null;
+            let message = 'Order updated';
+            let alreadyHandled = false;
+
+            if (action === 'acknowledge_cancelled') {
+                if (data.isAcknowledged === true) {
+                    alreadyHandled = true;
+                    message = 'Order alert already acknowledged';
+                } else {
+                    update = {
+                        isAcknowledged: true,
+                        acknowledgedAt: FieldValue.serverTimestamp(),
+                        acknowledgedBy: actor,
+                        lastUpdated: FieldValue.serverTimestamp(),
+                        _cloudFunctionUpdate: true,
+                    };
+                    message = 'Order alert acknowledged';
+                }
+            } else if (action === 'handle_refund') {
+                const refundStatus = approved ? 'accepted' : 'rejected';
+                update = {
+                    'refundRequest.status': refundStatus,
+                    'refundRequest.adminActionAt': FieldValue.serverTimestamp(),
+                    'refundRequest.adminActionBy': actor,
+                    'refundRequest.imageUrl': null,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                };
+                if (approved) {
+                    update.status = 'refunded';
+                    update.orderStatus = 'refunded';
+                    update.refundedAt = FieldValue.serverTimestamp();
+                    update['timestamps.refunded'] = FieldValue.serverTimestamp();
+                    update.statusHistory = FieldValue.arrayUnion(posKdsStatusHistory('refunded', actor, reason, 'refund'));
+                }
+                message = `Refund request ${refundStatus}`;
+            } else if (action === 'process_exchange') {
+                if (isTerminalStatus(currentStatus) && currentStatus !== STATUS.DELIVERED && currentStatus !== STATUS.PAID) {
+                    throw new HttpsError('failed-precondition', 'Closed orders cannot be exchanged.', { reason: 'order_not_editable' });
+                }
+                update = {
+                    ...orderLifecycleStatusPayload({
+                        data,
+                        newStatus: STATUS.PREPARING,
+                        actor,
+                        reason: reason ? `Exchange: ${reason}` : 'Exchange requested',
+                        source: 'exchange',
+                    }),
+                    isExchange: true,
+                    exchangeDetails: {
+                        reason,
+                        timestamp: FieldValue.serverTimestamp(),
+                        adminId: actor,
+                    },
+                };
+                message = 'Exchange started';
+            } else if (action === 'update_status' || action === 'accept_popup' || action === 'auto_accept_popup' || action === 'reject_popup') {
+                const target = action === 'reject_popup'
+                    ? STATUS.CANCELLED
+                    : action === 'accept_popup' || action === 'auto_accept_popup'
+                        ? STATUS.PREPARING
+                        : normalizeStatus(newStatus);
+                if (!target) throw new HttpsError('invalid-argument', 'New status is required.', { reason: 'missing_status' });
+                const isAcceptAction = action === 'accept_popup' || action === 'auto_accept_popup';
+                const pendingStatuses = new Set([STATUS.PENDING, 'pending_payment', 'kitchen_pending']);
+                if (isAcceptAction && !pendingStatuses.has(currentStatus)) {
+                    alreadyHandled = true;
+                    message = `Order already handled (${currentStatus || 'unknown'})`;
+                } else if (isTerminalStatus(currentStatus) && target !== 'refunded' && !(target === STATUS.PREPARING && data.isExchange === true)) {
+                    throw new HttpsError('failed-precondition', 'This order is already closed.', { reason: 'order_already_closed' });
+                } else {
+                    update = orderLifecycleStatusPayload({
+                        data,
+                        newStatus: target,
+                        actor: action === 'auto_accept_popup' ? 'Auto-Accept System' : actor,
+                        reason,
+                        source: action,
+                        isAutoAccepted: action === 'auto_accept_popup',
+                        acknowledgePopup: action === 'accept_popup' || action === 'auto_accept_popup',
+                    });
+                    if (target === STATUS.CANCELLED) {
+                        update.rejectedBy = actor;
+                        update.rejectedAt = FieldValue.serverTimestamp();
+                        update.cancellationReason = reason || 'Order rejected';
+                        const assignmentRef = db.collection('rider_assignments').doc(orderId);
+                        transaction.delete(assignmentRef);
+                    }
+                    const shouldReconcileTable = [STATUS.CANCELLED, STATUS.SERVED, STATUS.COLLECTED, STATUS.PAID, STATUS.DELIVERED, 'refunded'].includes(target);
+                    if (shouldReconcileTable && orderType === ORDER_TYPE.DINE_IN && branchId && tableId) {
+                        const afterData = { ...data, ...update, status: target, orderStatus: update.orderStatus || target };
+                        cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, orderId, afterData);
+                    }
+                    message = `Order -> ${target}`;
+                }
+            } else {
+                throw new HttpsError('invalid-argument', 'Unsupported order action.', { reason: 'unsupported_order_action' });
+            }
+
+            if (Object.keys(update).length > 0) {
+                transaction.update(orderRef, update);
+                const riderId = firstNonEmpty(data.riderId).trim();
+                const finalStatus = normalizeStatus(firstNonEmpty(update.status, newStatus).trim());
+                if (riderId && [STATUS.CANCELLED, STATUS.DELIVERED].includes(finalStatus)) {
+                    const riderUpdate = {
+                        assignedOrderId: '',
+                        isAvailable: true,
+                    };
+                    if (finalStatus === STATUS.DELIVERED) riderUpdate.status = 'online';
+                    transaction.update(db.collection('staff').doc(riderId), riderUpdate);
+                }
+            }
+            const tableReconcile = cleanup
+                ? posKdsApplyTableReconciliation(transaction, cleanup, actor, 'order_lifecycle_action')
+                : { tableMarkedDirty: false, tableStillOccupied: false, activeOrderIds: [], currentOrderId: null };
+            return {
+                orderId,
+                action,
+                status: update.status || currentStatus,
+                alreadyHandled,
+                tableMarkedDirty: tableReconcile.tableMarkedDirty,
+                tableStillOccupied: tableReconcile.tableStillOccupied,
+                activeOrderIds: tableReconcile.activeOrderIds,
+                message,
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('orderLifecycleAction failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Order action could not be completed. Please refresh and retry.', { reason: 'order_action_failed' });
+    }
+});
+
+exports.riderAssignmentAction = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('riderAssignmentAction');
+        const action = firstNonEmpty(request.data?.action).trim();
+        const orderId = firstNonEmpty(request.data?.orderId).trim();
+        const riderId = firstNonEmpty(request.data?.riderId).trim();
+        const forceAssign = request.data?.forceAssign === true;
+        const actor = posKdsActor(staff, request.auth);
+        if (!orderId || !action) throw new HttpsError('invalid-argument', 'Order and action are required.', { reason: 'invalid_assignment_action' });
+
+        const orderPreSnap = await db.collection('Orders').doc(orderId).get();
+        const orderPreData = orderPreSnap.exists ? orderPreSnap.data() || {} : {};
+        const isAggregatorRider = orderPreSnap.exists ? await aggregatorUsesAggregatorRider(orderPreData) : false;
+
+        return await db.runTransaction(async (transaction) => {
+            const orderRef = db.collection('Orders').doc(orderId);
+            const orderSnap = await transaction.get(orderRef);
+            if (!orderSnap.exists) throw new HttpsError('not-found', 'Order was not found.', { reason: 'order_not_found' });
+            const data = orderSnap.data() || {};
+            posPaymentAssertStaffCanAccess(staff, posPaymentOrderBranchIds(data));
+            const status = normalizeStatus(firstNonEmpty(data.status, data.orderStatus).trim());
+            const currentRiderId = firstNonEmpty(data.riderId).trim();
+            const assignmentRef = db.collection('rider_assignments').doc(orderId);
+            const assignmentSnap = await transaction.get(assignmentRef);
+
+            if (isTerminalStatus(status)) {
+                throw new HttpsError('failed-precondition', 'Closed orders cannot be assigned.', { reason: 'order_already_closed' });
+            }
+            if (isAggregatorRider) {
+                transaction.update(orderRef, {
+                    autoAssignStarted: FieldValue.delete(),
+                    riderId: FieldValue.delete(),
+                    assignmentNotes: 'Aggregator rider order - handled by third party',
+                    lastAssignmentUpdate: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                });
+                if (assignmentSnap.exists) transaction.delete(assignmentRef);
+                return { orderId, action, skipped: true, reason: 'external_aggregator_rider', message: 'Aggregator rider order is handled by the third party.' };
+            }
+
+            if (action === 'start_auto' || action === 'restart_auto') {
+                if (currentRiderId) return { orderId, action, alreadyHandled: true, message: 'Order already has a rider.' };
+                if (assignmentSnap.exists && action === 'restart_auto') transaction.delete(assignmentRef);
+                transaction.update(orderRef, {
+                    autoAssignStarted: FieldValue.serverTimestamp(),
+                    lastAssignmentUpdate: FieldValue.serverTimestamp(),
+                    assignmentNotes: FieldValue.delete(),
+                    _cloudFunctionUpdate: true,
+                });
+                return { orderId, action, message: 'Auto-assignment started.' };
+            }
+
+            if (action === 'cancel_auto') {
+                if (assignmentSnap.exists) {
+                    const pendingRiderId = firstNonEmpty(assignmentSnap.data()?.riderId).trim();
+                    if (pendingRiderId && pendingRiderId !== 'RETRY_SEARCH') {
+                        transaction.update(db.collection('staff').doc(pendingRiderId), {
+                            isAvailable: true,
+                            currentOfferOrderId: FieldValue.delete(),
+                        });
+                    }
+                    transaction.delete(assignmentRef);
+                }
+                transaction.update(orderRef, {
+                    autoAssignStarted: FieldValue.delete(),
+                    lastAssignmentUpdate: FieldValue.serverTimestamp(),
+                    assignmentNotes: 'Auto-assignment cancelled by admin',
+                    ...(status !== STATUS.CANCELLED ? { status: STATUS.NEEDS_ASSIGNMENT } : {}),
+                    _cloudFunctionUpdate: true,
+                });
+                return { orderId, action, message: 'Auto-assignment cancelled.' };
+            }
+
+            if (action === 'manual_assign') {
+                if (!riderId) throw new HttpsError('invalid-argument', 'Rider is required.', { reason: 'missing_rider' });
+                const riderRef = db.collection('staff').doc(riderId);
+                const riderSnap = await transaction.get(riderRef);
+                if (!riderSnap.exists) throw new HttpsError('not-found', 'Rider was not found.', { reason: 'rider_not_found' });
+                const riderData = riderSnap.data() || {};
+                const riderStatus = firstNonEmpty(riderData.status).toLowerCase();
+                const riderAssignedOrderId = firstNonEmpty(riderData.assignedOrderId).trim();
+                const riderCanReceive = riderData.isActive !== false &&
+                    riderStatus === 'online' &&
+                    riderData.isAvailable === true &&
+                    !riderAssignedOrderId;
+                let previousOrderSnap = null;
+                if (forceAssign && riderAssignedOrderId && riderAssignedOrderId !== orderId) {
+                    previousOrderSnap = await transaction.get(db.collection('Orders').doc(riderAssignedOrderId));
+                }
+                if (!forceAssign && !riderCanReceive && riderAssignedOrderId !== orderId) {
+                    throw new HttpsError('failed-precondition', 'This rider is not available.', { reason: 'rider_unavailable' });
+                }
+                if (previousOrderSnap?.exists) {
+                    const prevStatus = normalizeStatus(firstNonEmpty(previousOrderSnap.data()?.status).trim());
+                    if (!isTerminalStatus(prevStatus)) {
+                        transaction.update(previousOrderSnap.ref, {
+                            riderId: FieldValue.delete(),
+                            status: STATUS.NEEDS_ASSIGNMENT,
+                            assignmentNotes: 'Rider reassigned to another order by admin',
+                            lastAssignmentUpdate: FieldValue.serverTimestamp(),
+                            _cloudFunctionUpdate: true,
+                        });
+                    }
+                }
+                const statusToSet = [STATUS.PENDING, STATUS.PREPARING, STATUS.NEEDS_ASSIGNMENT].includes(status)
+                    ? STATUS.RIDER_ASSIGNED
+                    : status;
+                transaction.update(orderRef, {
+                    riderId,
+                    status: statusToSet,
+                    orderStatus: statusToSet,
+                    'timestamps.riderAssigned': FieldValue.serverTimestamp(),
+                    riderAssignedAt: FieldValue.serverTimestamp(),
+                    assignedBy: actor,
+                    assignedByName: actor,
+                    manualAssignmentResolvedAt: FieldValue.serverTimestamp(),
+                    manualAssignmentResolvedBy: actor,
+                    manualAssignmentResolvedByName: actor,
+                    manualAssignmentResolvedAction: 'assigned',
+                    assignmentNotes: forceAssign
+                        ? 'Force-assigned by admin (rider was busy)'
+                        : 'Manually assigned by admin',
+                    autoAssignStarted: FieldValue.delete(),
+                    lastAssignmentUpdate: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                });
+                transaction.update(riderRef, {
+                    assignedOrderId: orderId,
+                    isAvailable: false,
+                    lastAssignedAt: FieldValue.serverTimestamp(),
+                });
+                if (assignmentSnap.exists) transaction.delete(assignmentRef);
+                return { orderId, action, riderId, message: 'Rider assigned successfully.' };
+            }
+
+            throw new HttpsError('invalid-argument', 'Unsupported rider assignment action.', { reason: 'unsupported_assignment_action' });
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('riderAssignmentAction failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Rider assignment could not be completed. Please refresh and retry.', { reason: 'rider_assignment_failed' });
+    }
+});
 
 function posKdsTableName(data) {
     return firstNonEmpty(data?.tableName, data?.tableNumber, data?.table);
@@ -4203,82 +6885,244 @@ function posKdsTerminalPayload(data, status, actor) {
     return update;
 }
 
-async function posKdsReadTableCleanup(transaction, branchId, tableId, tableName, currentOrderId, currentOrderDataAfter) {
+async function posKdsReadTableCleanup(
+    transaction,
+    branchId,
+    tableId,
+    tableName,
+    currentOrderId,
+    currentOrderDataAfter,
+    currentOrderDataAfterById = null,
+) {
     const branchRef = db.collection('Branch').doc(branchId);
+    const branchSnap = await transaction.get(branchRef);
     const reads = {
-        branchSnap: await transaction.get(branchRef),
+        branchSnap,
         orderSnaps: [],
         sessionSnaps: [],
         requestSnaps: [],
     };
     const found = new Map();
     const orders = db.collection('Orders');
-    const collectByField = async (field, value) => {
-        const clean = firstNonEmpty(value).trim();
-        if (!clean) return;
-        const snap = await transaction.get(
-            orders
-                .where('branchIds', 'array-contains', branchId)
-                .where(field, '==', clean)
-                .limit(100),
-        );
-        snap.docs.forEach((doc) => found.set(doc.id, doc));
-    };
-    await collectByField('tableId', tableId);
-    await collectByField('tableId', tableName);
-    await collectByField('tableName', tableName);
-    await collectByField('tableName', tableId);
-    await collectByField('tableNumber', tableName);
-    await collectByField('tableNumber', tableId);
+    const branchData = branchSnap.exists ? branchSnap.data() || {} : {};
+    const tableRootKey = posPaymentTableRootKey(branchData);
+    const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object'
+        ? branchData[tableRootKey]
+        : {};
+    const tableData = tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : {};
+    const cleanId = firstNonEmpty(tableId).trim();
+    const cleanName = firstNonEmpty(tableName).trim();
     const cleanOrderId = firstNonEmpty(currentOrderId).trim();
-    if (cleanOrderId) {
-        const current = await transaction.get(orders.doc(cleanOrderId));
-        if (current.exists) found.set(current.id, current);
+
+    const hintedOrderIds = [
+        ...normalizeIdList(tableData.activeOrderIds),
+        firstNonEmpty(tableData.currentOrderId),
+        cleanOrderId,
+    ].map((id) => id.trim()).filter(Boolean);
+    const uniqueHintedOrderIds = [...new Set(hintedOrderIds)];
+    if (uniqueHintedOrderIds.length > POS_TABLE_CLEANUP_HINT_LIMIT) {
+        throw posCallableError(
+            'resource-exhausted',
+            'This table has too many linked tickets to reconcile safely. Refresh the floor plan or force clear with a manager.',
+            'table_cleanup_read_cap',
+            { tableId, count: uniqueHintedOrderIds.length },
+        );
     }
-    reads.orderSnaps = [...found.values()];
-    reads.sessionSnaps = (await transaction.get(
+
+    for (const orderId of uniqueHintedOrderIds) {
+        const snap = await transaction.get(orders.doc(orderId));
+        if (snap.exists) found.set(snap.id, snap);
+    }
+
+    const hintedActiveRows = [...found.values()].filter((snap) => {
+        const data = snap.data() || {};
+        return posKdsMatchesTable(data, cleanId, cleanName) && posKdsIsActiveTableOccupying(data);
+    });
+    const tableStatus = firstNonEmpty(tableData.status, tableData.tableStatus).trim().toLowerCase();
+    const tableLooksInUse = tableStatus === 'occupied' ||
+        tableStatus === 'dirty' ||
+        tableStatus === 'needs_cleaning' ||
+        Boolean(firstNonEmpty(tableData.currentOrderId)) ||
+        normalizeIdList(tableData.activeOrderIds).length > 0;
+    const needsFallbackLookup = hintedActiveRows.length === 0 && tableLooksInUse;
+
+    if (needsFallbackLookup) {
+        const queryPairs = new Set();
+        const addPair = (field, value) => {
+            if (value) queryPairs.add(`${field}:${value}`);
+        };
+        addPair('tableId', cleanId);
+        addPair('tableId', cleanName);
+        addPair('tableName', cleanName);
+        addPair('tableName', cleanId);
+        addPair('tableNumber', cleanName);
+        addPair('tableNumber', cleanId);
+
+        for (const pair of queryPairs) {
+            if (found.size >= POS_TABLE_CLEANUP_TOTAL_READ_LIMIT) {
+                throw posCallableError(
+                    'resource-exhausted',
+                    'This table has too many linked tickets to reconcile safely. Refresh the floor plan or force clear with a manager.',
+                    'table_cleanup_read_cap',
+                    { tableId, count: found.size },
+                );
+            }
+            const [field, value] = [
+                pair.substring(0, pair.indexOf(':')),
+                pair.substring(pair.indexOf(':') + 1),
+            ];
+            const remaining = Math.max(1, POS_TABLE_CLEANUP_TOTAL_READ_LIMIT - found.size);
+            const snap = await transaction.get(
+                orders
+                    .where('branchIds', 'array-contains', branchId)
+                    .where(field, '==', value)
+                    .limit(Math.min(POS_TABLE_CLEANUP_FALLBACK_LIMIT, remaining)),
+            );
+            snap.docs.forEach((doc) => found.set(doc.id, doc));
+        }
+    }
+
+    const secondaryLimit = Math.max(10, Math.min(50, POS_TABLE_CLEANUP_TOTAL_READ_LIMIT - found.size));
+    const sessionResult = await transaction.get(
         db.collection('qr_sessions')
             .where('branchIds', 'array-contains', branchId)
             .where('tableId', '==', tableId)
             .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
-            .limit(100),
-    )).docs;
-    reads.requestSnaps = (await transaction.get(
+            .limit(secondaryLimit),
+    );
+    const requestResult = await transaction.get(
         db.collection('qr_service_requests')
             .where('branchIds', 'array-contains', branchId)
             .where('tableId', '==', tableId)
             .where('status', 'in', ['pending', 'acknowledged'])
-            .limit(100),
-    )).docs;
+            .limit(secondaryLimit),
+    );
+
+    reads.orderSnaps = [...found.values()];
+    reads.sessionSnaps = sessionResult.docs;
+    reads.requestSnaps = requestResult.docs;
     reads.branchRef = branchRef;
     reads.tableId = tableId;
     reads.tableName = tableName;
     reads.currentOrderId = cleanOrderId;
     reads.currentOrderDataAfter = currentOrderDataAfter || null;
+    reads.currentOrderDataAfterById = currentOrderDataAfterById || null;
     return reads;
 }
 
-function posKdsApplyDirtyIfTableEmpty(transaction, cleanup, actor, reason = 'order_completed') {
-    if (!cleanup || !cleanup.branchSnap?.exists || !cleanup.tableId) return false;
-    const hasActiveOrder = cleanup.orderSnaps.some((snap) => {
-        const data = snap.id === cleanup.currentOrderId && cleanup.currentOrderDataAfter
-            ? cleanup.currentOrderDataAfter
-            : (snap.data() || {});
+function posKdsAfterDataForCleanup(cleanup, snap) {
+    if (cleanup?.currentOrderDataAfterById &&
+        Object.prototype.hasOwnProperty.call(cleanup.currentOrderDataAfterById, snap.id)) {
+        return cleanup.currentOrderDataAfterById[snap.id] || {};
+    }
+    if (snap.id === cleanup.currentOrderId && cleanup.currentOrderDataAfter) {
+        return cleanup.currentOrderDataAfter;
+    }
+    return snap.data() || {};
+}
+
+function posKdsOrderTimestampMillis(data) {
+    const candidates = [
+        data?.createdAt,
+        data?.timestamp,
+        data?.lastUpdated,
+        data?.paidAt,
+        data?.servedAt,
+    ];
+    for (const value of candidates) {
+        if (!value) continue;
+        if (typeof value.toMillis === 'function') return value.toMillis();
+        if (value instanceof Date) return value.getTime();
+        const numeric = Number(value);
+        if (Number.isFinite(numeric) && numeric > 0) return numeric;
+    }
+    return 0;
+}
+
+function posKdsPickTableCurrentOrder(activeRows, existingCurrentOrderId) {
+    if (!activeRows.length) return null;
+    const cleanCurrent = firstNonEmpty(existingCurrentOrderId).trim();
+    const currentActive = cleanCurrent
+        ? activeRows.find((row) => row.id === cleanCurrent)
+        : null;
+    if (currentActive && !posPaymentIsCaptured(currentActive.data)) return currentActive;
+    const unpaid = activeRows
+        .filter((row) => !posPaymentIsCaptured(row.data))
+        .sort((a, b) => posKdsOrderTimestampMillis(b.data) - posKdsOrderTimestampMillis(a.data));
+    if (unpaid.length) return unpaid[0];
+    if (currentActive) return currentActive;
+    return [...activeRows].sort((a, b) => posKdsOrderTimestampMillis(b.data) - posKdsOrderTimestampMillis(a.data))[0];
+}
+
+function posKdsApplyTableReconciliation(transaction, cleanup, actor, reason = 'order_completed') {
+    const result = {
+        tableMarkedDirty: false,
+        tableStillOccupied: false,
+        activeOrderIds: [],
+        currentOrderId: null,
+    };
+    if (!cleanup || !cleanup.branchSnap?.exists || !cleanup.tableId) return result;
+    const activeRows = [];
+    cleanup.orderSnaps.forEach((snap) => {
+        const data = posKdsAfterDataForCleanup(cleanup, snap);
         if (!posKdsMatchesTable(data, cleanup.tableId, cleanup.tableName)) return false;
-        return posKdsIsActiveTableOccupying(data);
+        if (!posKdsIsActiveTableOccupying(data)) return false;
+        activeRows.push({ id: snap.id, data });
+        return true;
     });
-    if (hasActiveOrder) return false;
     const branchData = cleanup.branchSnap.data() || {};
     const tableRootKey = posPaymentTableRootKey(branchData);
+    const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object'
+        ? branchData[tableRootKey]
+        : {};
+    const tableData = tables[cleanup.tableId] && typeof tables[cleanup.tableId] === 'object'
+        ? tables[cleanup.tableId]
+        : {};
+    const activeOrderIds = [...new Set(activeRows.map((row) => row.id).filter(Boolean))];
+    if (activeOrderIds.length) {
+        const current = posKdsPickTableCurrentOrder(activeRows, tableData.currentOrderId || cleanup.currentOrderId);
+        const update = {
+            [`${tableRootKey}.${cleanup.tableId}.status`]: 'occupied',
+            [`${tableRootKey}.${cleanup.tableId}.occupiedSource`]: 'pos_order',
+            [`${tableRootKey}.${cleanup.tableId}.currentOrderId`]: current?.id || activeOrderIds[0],
+            [`${tableRootKey}.${cleanup.tableId}.activeOrderIds`]: activeOrderIds,
+            [`${tableRootKey}.${cleanup.tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+            [`${tableRootKey}.${cleanup.tableId}.lastTableReconcileReason`]: reason,
+            [`${tableRootKey}.${cleanup.tableId}.lastTableReconciledBy`]: actor,
+            [`${tableRootKey}.${cleanup.tableId}.dirtyAt`]: FieldValue.delete(),
+            ...posClearSeatingHoldUpdate(tableRootKey, cleanup.tableId),
+        };
+        if (!tableData.occupiedAt) {
+            update[`${tableRootKey}.${cleanup.tableId}.occupiedAt`] = FieldValue.serverTimestamp();
+        }
+        transaction.update(cleanup.branchRef, update);
+        result.tableStillOccupied = true;
+        result.activeOrderIds = activeOrderIds;
+        result.currentOrderId = current?.id || activeOrderIds[0];
+        return result;
+    }
+    const tableStatus = firstNonEmpty(tableData.status, tableData.tableStatus).toLowerCase();
+    const existingActiveOrderIds = Array.isArray(tableData.activeOrderIds) ? tableData.activeOrderIds : [];
+    const tableLooksInUse = tableStatus === 'occupied' ||
+        tableStatus === 'dirty' ||
+        Boolean(firstNonEmpty(tableData.currentOrderId)) ||
+        existingActiveOrderIds.length > 0;
+    if (!tableLooksInUse) return result;
     transaction.update(cleanup.branchRef, {
         [`${tableRootKey}.${cleanup.tableId}.status`]: 'dirty',
         [`${tableRootKey}.${cleanup.tableId}.dirtyAt`]: FieldValue.serverTimestamp(),
         [`${tableRootKey}.${cleanup.tableId}.currentOrderId`]: FieldValue.delete(),
+        [`${tableRootKey}.${cleanup.tableId}.activeOrderIds`]: [],
         [`${tableRootKey}.${cleanup.tableId}.occupiedAt`]: FieldValue.delete(),
+        [`${tableRootKey}.${cleanup.tableId}.occupiedSource`]: FieldValue.delete(),
+        ...posClearSeatingHoldUpdate(tableRootKey, cleanup.tableId),
         [`${tableRootKey}.${cleanup.tableId}.qrSessionActive`]: false,
         [`${tableRootKey}.${cleanup.tableId}.qrSessionId`]: FieldValue.delete(),
         [`${tableRootKey}.${cleanup.tableId}.lastCleanupReason`]: reason,
         [`${tableRootKey}.${cleanup.tableId}.lastCleanupBy`]: actor,
+        [`${tableRootKey}.${cleanup.tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+        [`${tableRootKey}.${cleanup.tableId}.lastTableReconcileReason`]: reason,
+        [`${tableRootKey}.${cleanup.tableId}.lastTableReconciledBy`]: actor,
     });
     cleanup.sessionSnaps.forEach((doc) => transaction.update(doc.ref, {
         status: 'closed',
@@ -4291,7 +7135,231 @@ function posKdsApplyDirtyIfTableEmpty(transaction, cleanup, actor, reason = 'ord
         resolvedBy: actor,
         resolution: reason,
     }));
-    return true;
+    result.tableMarkedDirty = true;
+    return result;
+}
+
+function posMarkTableCleanUpdate(tableRootKey, tableId, actor, reason = 'mark_clean') {
+    return {
+        [`${tableRootKey}.${tableId}.status`]: 'available',
+        [`${tableRootKey}.${tableId}.currentOrderId`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.activeOrderIds`]: [],
+        [`${tableRootKey}.${tableId}.qrSessionActive`]: false,
+        [`${tableRootKey}.${tableId}.qrSessionId`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.occupiedSource`]: FieldValue.delete(),
+        ...posClearSeatingHoldUpdate(tableRootKey, tableId),
+        [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.occupiedAt`]: FieldValue.delete(),
+        [`${tableRootKey}.${tableId}.cleanedAt`]: FieldValue.serverTimestamp(),
+        [`${tableRootKey}.${tableId}.cleanedBy`]: actor,
+        [`${tableRootKey}.${tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+        [`${tableRootKey}.${tableId}.lastTableReconcileReason`]: reason,
+        [`${tableRootKey}.${tableId}.lastTableReconciledBy`]: actor,
+    };
+}
+
+function posForceClearCanManagePin(staff) {
+    const role = normalizeStaffRole(staff?.data?.role || staff?.data?.staffType);
+    return [
+        'dev_admin',
+        'devadmin',
+        'super_admin',
+        'superadmin',
+        'admin',
+        'branch_admin',
+        'branchadmin',
+        'branch_manager',
+        'branchmanager',
+        'manager',
+    ].includes(role);
+}
+
+function posForceClearCleanPin(pin) {
+    return firstNonEmpty(pin).replace(/\s+/g, '');
+}
+
+function posForceClearValidatePinFormat(pin) {
+    return /^\d{4,8}$/.test(posForceClearCleanPin(pin));
+}
+
+function posForceClearPinPepper() {
+    const fromEnv = firstNonEmpty(process.env.POS_FORCE_CLEAR_PIN_PEPPER).trim();
+    if (fromEnv) return fromEnv;
+    try {
+        const fromSecret = firstNonEmpty(POS_FORCE_CLEAR_PIN_PEPPER_SECRET.value()).trim();
+        if (fromSecret) return fromSecret;
+    } catch (error) {
+        logger.warn('POS force-clear PIN pepper unavailable', { message: error?.message || String(error) });
+    }
+    throw posCallableError(
+        'failed-precondition',
+        'Force Clear PIN is not configured. Set it in Table/POS settings first.',
+        'force_clear_pin_secret_missing'
+    );
+}
+
+function posForceClearHashPin(pin, salt) {
+    return crypto
+        .createHash('sha256')
+        .update(`${salt}:${posForceClearPinPepper()}:${posForceClearCleanPin(pin)}`)
+        .digest('hex');
+}
+
+function posForceClearPinConfig(branchData) {
+    const config = branchData?.posForceClearPin;
+    return config && typeof config === 'object' && !Array.isArray(config) ? config : null;
+}
+
+function posForceClearPinAttemptDocId(branchId, uid) {
+    return `${firstNonEmpty(branchId).replace(/[^a-zA-Z0-9_-]/g, '_')}__${firstNonEmpty(uid).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+}
+
+async function posForceClearAssertPin({ branchId, managerPin, staff, auth }) {
+    const pin = posForceClearCleanPin(managerPin);
+    if (!posForceClearCanManagePin(staff)) {
+        throw posCallableError(
+            'permission-denied',
+            'Only managers and admins can force clear tables.',
+            'force_clear_manager_required'
+        );
+    }
+    if (!posForceClearValidatePinFormat(pin)) {
+        throw posCallableError(
+            'invalid-argument',
+            'Enter the 4-8 digit Force Clear PIN.',
+            'force_clear_pin_invalid_format'
+        );
+    }
+
+    const uid = firstNonEmpty(auth?.uid, staff?.id, auth?.token?.email, 'unknown');
+    const branchRef = db.collection('Branch').doc(branchId);
+    const attemptRef = db.collection('pos_force_clear_pin_attempts').doc(posForceClearPinAttemptDocId(branchId, uid));
+    const [branchSnap, attemptSnap] = await Promise.all([branchRef.get(), attemptRef.get()]);
+    if (!branchSnap.exists) throw posCallableError('not-found', 'Branch was not found.', 'branch_missing');
+
+    const attempt = attemptSnap.exists ? attemptSnap.data() || {} : {};
+    const lockedUntil = timestampToMillis(attempt.lockedUntil);
+    const nowMs = Date.now();
+    if (lockedUntil && lockedUntil > nowMs) {
+        throw posCallableError(
+            'resource-exhausted',
+            'Too many wrong PIN attempts. Wait a few minutes and try again.',
+            'force_clear_pin_locked',
+            { retryAfterMs: lockedUntil - nowMs }
+        );
+    }
+
+    const pinConfig = posForceClearPinConfig(branchSnap.data() || {});
+    if (!pinConfig || !firstNonEmpty(pinConfig.hash) || !firstNonEmpty(pinConfig.salt)) {
+        throw posCallableError(
+            'failed-precondition',
+            'Force Clear PIN is not configured. Set it in Table/POS settings first.',
+            'force_clear_pin_not_configured'
+        );
+    }
+
+    const expected = firstNonEmpty(pinConfig.hash);
+    const actual = posForceClearHashPin(pin, firstNonEmpty(pinConfig.salt));
+    const matches = expected.length === actual.length &&
+        crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
+    if (!matches) {
+        const failureCount = Math.max(0, Math.floor(safeStockNumber(attempt.failureCount))) + 1;
+        const update = {
+            branchId,
+            uid,
+            failureCount,
+            lastFailedAt: FieldValue.serverTimestamp(),
+            lastFailedBy: posKdsActor(staff, auth),
+        };
+        if (failureCount >= 5) {
+            update.lockedUntil = Timestamp.fromMillis(nowMs + 5 * 60 * 1000);
+        }
+        await attemptRef.set(update, { merge: true });
+        throw posCallableError(
+            'permission-denied',
+            failureCount >= 5
+                ? 'Too many wrong PIN attempts. Wait a few minutes and try again.'
+                : 'Force Clear PIN is incorrect.',
+            failureCount >= 5 ? 'force_clear_pin_locked' : 'force_clear_pin_incorrect'
+        );
+    }
+
+    await attemptRef.set({
+        branchId,
+        uid,
+        failureCount: 0,
+        lockedUntil: FieldValue.delete(),
+        lastSuccessAt: FieldValue.serverTimestamp(),
+        lastSuccessBy: posKdsActor(staff, auth),
+    }, { merge: true });
+}
+
+async function createTableCleanSecondaryCleanupTask({ branchId, tableId, actor, delayInSeconds = 0 }) {
+    if (!branchId || !tableId) return false;
+    try {
+        const client = new CloudTasksClient();
+        const queuePath = client.queuePath(GCP_PROJECT_ID, GCP_LOCATION, QUEUE_NAME);
+        const task = {
+            httpRequest: {
+                httpMethod: 'POST',
+                url: TABLE_CLEAN_SECONDARY_CLEANUP_TASK_HANDLER_URL,
+                headers: { 'Content-Type': 'application/json' },
+                body: Buffer.from(JSON.stringify({ branchId, tableId, actor })).toString('base64'),
+                oidcToken: {
+                    serviceAccountEmail: SERVICE_ACCOUNT_EMAIL,
+                    audience: TABLE_CLEAN_SECONDARY_CLEANUP_TASK_HANDLER_URL,
+                },
+            },
+            scheduleTime: { seconds: Math.floor(Date.now() / 1000) + Math.max(0, delayInSeconds) },
+        };
+        await client.createTask({ parent: queuePath, task });
+        return true;
+    } catch (error) {
+        logger.warn('[TableClean] Could not enqueue secondary cleanup task', {
+            branchId,
+            tableId,
+            message: error?.message || String(error),
+        });
+        return false;
+    }
+}
+
+async function processTableCleanSecondaryCleanup({ branchId, tableId, actor }) {
+    const batch = db.batch();
+    const [sessionsSnap, requestsSnap] = await Promise.all([
+        db.collection('qr_sessions')
+            .where('branchIds', 'array-contains', branchId)
+            .where('tableId', '==', tableId)
+            .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
+            .limit(100)
+            .get(),
+        db.collection('qr_service_requests')
+            .where('branchIds', 'array-contains', branchId)
+            .where('tableId', '==', tableId)
+            .where('status', 'in', ['pending', 'acknowledged'])
+            .limit(100)
+            .get(),
+    ]);
+    let writes = 0;
+    sessionsSnap.docs.forEach((doc) => {
+        batch.update(doc.ref, {
+            status: 'closed',
+            closedAt: FieldValue.serverTimestamp(),
+            closedBy: actor || 'server',
+        });
+        writes += 1;
+    });
+    requestsSnap.docs.forEach((doc) => {
+        batch.update(doc.ref, {
+            status: 'resolved',
+            resolvedAt: FieldValue.serverTimestamp(),
+            resolvedBy: actor || 'server',
+            resolution: 'table_marked_clean',
+        });
+        writes += 1;
+    });
+    if (writes > 0) await batch.commit();
+    return { sessionsClosed: sessionsSnap.size, requestsResolved: requestsSnap.size };
 }
 
 function posKdsBuildCancelledPayload(data, actor, reason, source = 'kds') {
@@ -4316,13 +7384,14 @@ function posKdsBuildCancelledPayload(data, actor, reason, source = 'kds') {
     };
 }
 
-exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60, minInstances: 1 }, async (request) => {
     try {
         if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
         const staff = await loadCallableStaffData(request.auth);
         if (!staff || staff.data?.isActive === false) {
             throw new HttpsError('permission-denied', 'Active staff profile is required.');
         }
+        await requireServerFunctionFeature('posKdsTransitionOrder');
         const orderId = firstNonEmpty(request.data?.orderId).trim();
         const action = firstNonEmpty(request.data?.action, request.data?.newStatus).trim();
         const reason = firstNonEmpty(request.data?.reason).trim();
@@ -4347,6 +7416,7 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
             const tableName = posKdsTableName(data);
             let update = {};
             let cleanup = null;
+            let reservationReleasePlan = null;
             let alreadyHandled = false;
             let message = `Order -> ${action.toUpperCase()}`;
 
@@ -4469,6 +7539,10 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
                         completedItems: allItemIndexes,
                         completedItemLineIds: rawItems.map(posKdsItemLineId).filter(Boolean),
                         statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('prepared', actor)),
+                        offlineUpdated: false,
+                        offlineSyncStatus: 'synced',
+                        offlineSyncedAt: FieldValue.serverTimestamp(),
+                        offlineSyncedBy: actor,
                         _cloudFunctionUpdate: true,
                     };
                 }
@@ -4490,7 +7564,7 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
                         const afterData = { ...data, status: 'paid', orderStatus: 'completed' };
                         cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, orderId, afterData);
                     }
-                    message = 'Order served and table marked dirty';
+                    message = 'Order served';
                 } else {
                     update = {
                         status: 'served',
@@ -4501,6 +7575,10 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
                         completedItems: allItemIndexes,
                         completedItemLineIds: rawItems.map(posKdsItemLineId).filter(Boolean),
                         statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('served', actor)),
+                        offlineUpdated: false,
+                        offlineSyncStatus: 'synced',
+                        offlineSyncedAt: FieldValue.serverTimestamp(),
+                        offlineSyncedBy: actor,
                         _cloudFunctionUpdate: true,
                     };
                 }
@@ -4524,14 +7602,55 @@ exports.posKdsTransitionOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 6
                 throw new HttpsError('invalid-argument', 'Unsupported KDS action.');
             }
 
+            if (update.status === 'cancelled' && !captured && !alreadyHandled) {
+                reservationReleasePlan = await posInventoryReadReservationReleasePlan(
+                    transaction,
+                    orderRef,
+                    branchId,
+                    'order_cancelled_before_deduction',
+                );
+            }
+
             if (Object.keys(update).length > 0) transaction.update(orderRef, update);
-            const tableMarkedDirty = cleanup ? posKdsApplyDirtyIfTableEmpty(transaction, cleanup, actor, 'kds_order_closed') : false;
+            if (reservationReleasePlan) reservationReleasePlan.apply();
+            const tableReconcile = cleanup
+                ? posKdsApplyTableReconciliation(transaction, cleanup, actor, 'kds_order_closed')
+                : {
+                    tableMarkedDirty: false,
+                    tableStillOccupied: false,
+                    activeOrderIds: [],
+                    currentOrderId: null,
+                };
+            if (cleanup && action === 'served' && tableReconcile.tableStillOccupied) {
+                message = 'Order served; table still has active tickets';
+            } else if (cleanup && action === 'served' && tableReconcile.tableMarkedDirty) {
+                message = 'Order served; table is ready to clean';
+            }
+            posAuditEvent(transaction, {
+                action: action === 'served' ? 'kds_order_served' : `kds_${action}`,
+                branchIds,
+                orderId,
+                tableId,
+                tableName,
+                staff,
+                auth: request.auth,
+                before: data,
+                after: { ...data, ...update },
+                metadata: {
+                    alreadyHandled,
+                    tableMarkedDirty: tableReconcile.tableMarkedDirty,
+                    tableStillOccupied: tableReconcile.tableStillOccupied,
+                },
+            });
             return {
                 orderId,
                 status: update.status || currentStatus,
                 orderStatus: update.orderStatus || currentStage,
                 alreadyHandled,
-                tableMarkedDirty,
+                tableMarkedDirty: tableReconcile.tableMarkedDirty,
+                tableStillOccupied: tableReconcile.tableStillOccupied,
+                activeOrderIds: tableReconcile.activeOrderIds,
+                currentTableOrderId: tableReconcile.currentOrderId,
                 message,
             };
         });
@@ -4549,6 +7668,7 @@ exports.posUpdateKdsItemStatus = onCall({ region: GCP_LOCATION, timeoutSeconds: 
         if (!staff || staff.data?.isActive === false) {
             throw new HttpsError('permission-denied', 'Active staff profile is required.');
         }
+        await requireServerFunctionFeature('posUpdateKdsItemStatus');
         const orderId = firstNonEmpty(request.data?.orderId).trim();
         const rawIndex = Number(request.data?.itemIndex);
         const itemIndex = Number.isInteger(rawIndex) ? rawIndex : -1;
@@ -4582,6 +7702,15 @@ exports.posUpdateKdsItemStatus = onCall({ region: GCP_LOCATION, timeoutSeconds: 
                     : FieldValue.arrayRemove(itemIndex);
             }
             transaction.update(ref, update);
+            posAuditEvent(transaction, {
+                action: completed ? 'kds_item_bump' : 'kds_item_recall',
+                branchIds: posPaymentOrderBranchIds(data),
+                orderId,
+                staff,
+                auth: request.auth,
+                before: data,
+                metadata: { itemIndex, lineId: matchedLineId || lineId },
+            });
             return { orderId, itemIndex, lineId: matchedLineId || null, completed };
         });
     } catch (error) {
@@ -4591,22 +7720,1146 @@ exports.posUpdateKdsItemStatus = onCall({ region: GCP_LOCATION, timeoutSeconds: 
     }
 });
 
-exports.posForceClearTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+exports.posRemoveOrderItem = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
     try {
         if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
         const staff = await loadCallableStaffData(request.auth);
         if (!staff || staff.data?.isActive === false) {
             throw new HttpsError('permission-denied', 'Active staff profile is required.');
         }
+        await requireServerFunctionFeature('posRemoveOrderItem');
+        const orderId = firstNonEmpty(request.data?.orderId).trim();
+        const itemIndex = Number(request.data?.itemIndex);
+        const operationId = firstNonEmpty(request.data?.operationId).trim().substring(0, 180);
+        if (!orderId || !Number.isInteger(itemIndex) || itemIndex < 0) {
+            throw posCallableError('invalid-argument', 'Order and item are required.', 'invalid_item_payload');
+        }
+        const actor = posKdsActor(staff, request.auth);
+        return await db.runTransaction(async (transaction) => {
+            const orderRef = db.collection('Orders').doc(orderId);
+            const snap = await transaction.get(orderRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Order was not found.');
+            const data = snap.data() || {};
+            posPaymentAssertStaffCanAccess(staff, posPaymentOrderBranchIds(data));
+            const priorOperationIds = normalizeIdList(data.posItemRemovalOperationIds);
+            if (operationId && priorOperationIds.includes(operationId)) {
+                return {
+                    orderId,
+                    alreadyHandled: true,
+                    status: firstNonEmpty(data.status),
+                    orderStatus: posPaymentStageFromOrder(data),
+                    message: 'This item was already removed.',
+                };
+            }
+            const stage = posPaymentStageFromOrder(data);
+            if (['completed', 'cancelled'].includes(stage)) {
+                throw posCallableError('failed-precondition', 'Closed orders cannot be edited.', 'order_not_editable');
+            }
+            if (stage === 'prepared' || stage === 'served') {
+                throw posCallableError('failed-precondition', `Cannot remove items from an order that is already ${stage}.`, 'order_not_editable');
+            }
+            const items = posOrderNormalizeItemsForTotals(posKdsRawItems(data));
+            if (itemIndex >= items.length) {
+                throw posCallableError('failed-precondition', 'This item is no longer on the order. Refresh POS and try again.', 'item_already_removed');
+            }
+            const captured = posPaymentIsCaptured(data);
+            if (captured && items.length <= 1) {
+                throw posCallableError(
+                    'failed-precondition',
+                    'Paid orders cannot have their final item removed from POS. Use the refund or cancellation review flow.',
+                    'remove_final_paid_item',
+                );
+            }
+            const removedItem = {
+                ...items[itemIndex],
+                isCancelled: true,
+                cancelledAt: Timestamp.now(),
+                cancelledBy: actor,
+            };
+            const nextItems = items.filter((_, index) => index !== itemIndex);
+            const cancelledItems = Array.isArray(data.cancelledItems)
+                ? data.cancelledItems.filter((item) => item && typeof item === 'object')
+                : [];
+            cancelledItems.push(removedItem);
+            const branchIds = posPaymentOrderBranchIds(data);
+            const orderType = posPaymentOrderType(data);
+            const branchId = branchIds[0] || '';
+            const tableId = posPaymentTableId(data);
+            const tableName = posKdsTableName(data);
+            let cleanup = null;
+            let reservationReleasePlan = null;
+            let update;
+            if (!nextItems.length) {
+                update = {
+                    items: [],
+                    cancelledItems,
+                    subtotal: 0,
+                    totalAmount: 0,
+                    discount: 0,
+                    itemCount: 0,
+                    status: 'cancelled',
+                    orderStatus: 'cancelled',
+                    paymentStatus: 'unpaid',
+                    cancelledAt: FieldValue.serverTimestamp(),
+                    cancelledBy: actor,
+                    cancellationReason: 'Final item removed from POS',
+                    cancellationSource: 'pos_item_removal',
+                    'timestamps.cancelled': FieldValue.serverTimestamp(),
+                    statusHistory: FieldValue.arrayUnion(posKdsStatusHistory('cancelled', actor, 'Final item removed from POS', 'pos_item_removal')),
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                };
+                if (orderType === 'dine_in' && branchId && tableId) {
+                    cleanup = await posKdsReadTableCleanup(
+                        transaction,
+                        branchId,
+                        tableId,
+                        tableName,
+                        orderId,
+                        { ...data, status: 'cancelled', orderStatus: 'cancelled' },
+                    );
+                }
+                if (!captured) {
+                    reservationReleasePlan = await posInventoryReadReservationReleasePlan(
+                        transaction,
+                        orderRef,
+                        branchId,
+                        'final_item_removed_before_deduction',
+                    );
+                }
+            } else {
+                const totals = posSubmitTotals(nextItems, data.discountPercent);
+                update = {
+                    items: nextItems,
+                    cancelledItems,
+                    subtotal: totals.subtotal,
+                    totalAmount: totals.totalAmount,
+                    discount: totals.discount,
+                    itemCount: totals.itemCount,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                };
+                if (captured) {
+                    const oldTotal = posPaymentMoney(data.totalAmount || data.grandTotal || data.total);
+                    const removedValue = posPaymentMoney(Math.max(0, oldTotal - totals.totalAmount));
+                    const previousRefundReviewAmount = posPaymentMoney(data.refundReviewAmount);
+                    update.requiresRefundReview = true;
+                    update.refundReviewAmount = posPaymentMoney(previousRefundReviewAmount + removedValue);
+                    update.refundReviewReason = 'Paid order item removed from POS';
+                }
+            }
+            if (data.inventoryDeducted === true && data.inventoryRestored !== true) {
+                update.inventoryRestorePending = true;
+                update.inventoryRestorePendingReason = 'item_removed';
+                update.inventoryRestorePendingItems = FieldValue.arrayUnion({
+                    ...removedItem,
+                    restoreRequestedAt: Timestamp.now(),
+                    restoreRequestedBy: actor,
+                    restoreOperationId: operationId || `pos_remove_${orderId}_${itemIndex}`,
+                });
+            }
+            if (operationId) {
+                update.posItemRemovalOperationIds = FieldValue.arrayUnion(operationId);
+            }
+            transaction.update(orderRef, update);
+            if (reservationReleasePlan) reservationReleasePlan.apply();
+            const tableReconcile = cleanup
+                ? posKdsApplyTableReconciliation(transaction, cleanup, actor, 'pos_item_removed')
+                : { tableMarkedDirty: false, tableStillOccupied: false, activeOrderIds: [], currentOrderId: null };
+            return {
+                orderId,
+                alreadyHandled: false,
+                itemIndex,
+                itemCount: nextItems.length,
+                status: update.status || firstNonEmpty(data.status),
+                orderStatus: update.orderStatus || stage,
+                requiresRefundReview: update.requiresRefundReview === true,
+                inventoryRestorePending: update.inventoryRestorePending === true,
+                tableMarkedDirty: tableReconcile.tableMarkedDirty,
+                tableStillOccupied: tableReconcile.tableStillOccupied,
+                activeOrderIds: tableReconcile.activeOrderIds,
+                currentTableOrderId: tableReconcile.currentOrderId,
+                message: nextItems.length ? 'Item removed from order.' : 'Order cancelled because the final item was removed.',
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posRemoveOrderItem failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Item could not be removed. Refresh POS and try again.');
+    }
+});
+
+exports.posOpenRegisterSession = onCall({ region: GCP_LOCATION, timeoutSeconds: 30, minInstances: 1 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!posRegisterCanUseRegister(staff)) {
+            throw posCallableError('permission-denied', 'POS register permission is required.', 'pos_permission_denied');
+        }
+        await requireServerFunctionFeature('posOpenRegisterSession');
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const openedBy = posAuditSafeText(request.data?.openedBy || posKdsActor(staff, request.auth), '', 160);
+        const openingBalance = posPaymentMoney(request.data?.openingBalance);
+        const notes = posAuditSafeText(request.data?.notes, '', 500);
+        const operationId = posRegisterOperationDocId(request.data?.operationId || `${branchId}_${request.auth.uid}_${Date.now()}`);
+        if (!branchId) throw posCallableError('invalid-argument', 'Select a branch before opening the register.', 'missing_branch');
+        if (openingBalance < 0) throw posCallableError('invalid-argument', 'Opening balance cannot be negative.', 'invalid_opening_balance');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+        const result = await db.runTransaction(async (transaction) => {
+            const opRef = db.collection('pos_register_operations').doc(operationId);
+            const opSnap = await transaction.get(opRef);
+            if (opSnap.exists && opSnap.data()?.result) {
+                return { ...opSnap.data().result, alreadyHandled: true };
+            }
+
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            if (!branchSnap.exists) throw posCallableError('not-found', 'Branch was not found.', 'branch_missing');
+            const branchData = branchSnap.data() || {};
+            const activeSessionId = firstNonEmpty(branchData.posRegisterActiveSessionId).trim();
+            if (activeSessionId) {
+                const activeSnap = await transaction.get(db.collection('pos_registers').doc(activeSessionId));
+                if (activeSnap.exists && !activeSnap.data()?.closedAt) {
+                    throw posCallableError(
+                        'failed-precondition',
+                        `A register is already open for this branch${firstNonEmpty(activeSnap.data()?.openedBy) ? ` by ${firstNonEmpty(activeSnap.data()?.openedBy)}` : ''}.`,
+                        'register_already_open',
+                        { sessionId: activeSnap.id },
+                    );
+                }
+            }
+
+            const today = posRegisterTodayString();
+            const deterministicRef = db.collection('pos_registers').doc(`${branchId}_${today}`);
+            const deterministicSnap = await transaction.get(deterministicRef);
+            let sessionRef = deterministicRef;
+            if (deterministicSnap.exists) {
+                const data = deterministicSnap.data() || {};
+                if (!data.closedAt) {
+                    throw posCallableError(
+                        'failed-precondition',
+                        `A register is already open for this branch${firstNonEmpty(data.openedBy) ? ` by ${firstNonEmpty(data.openedBy)}` : ''}.`,
+                        'register_already_open',
+                        { sessionId: deterministicSnap.id },
+                    );
+                }
+                sessionRef = db.collection('pos_registers').doc();
+            }
+
+            const sessionData = {
+                branchIds: [branchId],
+                openedBy: openedBy || actor,
+                openingBalance,
+                openedAt: FieldValue.serverTimestamp(),
+                closedAt: null,
+                closingBalance: null,
+                expectedBalance: null,
+                expectedCashBalance: null,
+                closedBy: null,
+                notes,
+                date: today,
+                totalOrders: 0,
+                totalCancelled: 0,
+                totalCashSales: 0,
+                totalCardSales: 0,
+                totalOnlineSales: 0,
+                totalRefunds: 0,
+                sessionDurationMinutes: 0,
+                isForceClosed: false,
+                overriddenBy: null,
+                activeOrdersAtClose: 0,
+                openedByUid: request.auth.uid,
+                operationId,
+                _cloudFunctionUpdate: true,
+            };
+            transaction.set(sessionRef, sessionData);
+            transaction.update(branchRef, {
+                posRegisterActiveSessionId: sessionRef.id,
+                posRegisterActiveSessionOpenedAt: FieldValue.serverTimestamp(),
+                posRegisterActiveSessionOpenedBy: actor,
+            });
+            const response = posRegisterSessionResponse(sessionRef.id, {
+                ...sessionData,
+                openedAt: Timestamp.now(),
+            });
+            transaction.set(opRef, {
+                operationId,
+                branchId,
+                action: 'open_register',
+                status: 'completed',
+                result: response,
+                completedAt: FieldValue.serverTimestamp(),
+                completedBy: actor,
+            }, { merge: true });
+            posAuditEvent(transaction, {
+                action: 'register_open',
+                branchId,
+                operationId,
+                staff,
+                auth: request.auth,
+                metadata: { sessionId: sessionRef.id, openingBalance },
+            });
+            return response;
+        });
+        return { session: result };
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posOpenRegisterSession failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Register could not be opened. Reconnect and try again.', { reason: 'register_open_failed' });
+    }
+});
+
+exports.posCloseRegisterSession = onCall({ region: GCP_LOCATION, timeoutSeconds: 60, minInstances: 1 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!posRegisterCanUseRegister(staff)) {
+            throw posCallableError('permission-denied', 'POS register permission is required.', 'pos_permission_denied');
+        }
+        await requireServerFunctionFeature('posCloseRegisterSession');
+        const sessionId = firstNonEmpty(request.data?.sessionId).trim();
+        const closingBalance = posPaymentMoney(request.data?.closingBalance);
+        const closedBy = posAuditSafeText(request.data?.closedBy || posKdsActor(staff, request.auth), '', 160);
+        const notes = posAuditSafeText(request.data?.notes, '', 500);
+        const isForceClosed = request.data?.isForceClosed === true;
+        const overriddenBy = posAuditSafeText(request.data?.overriddenBy, '', 160);
+        const clientDuration = Math.max(0, Math.floor(safeStockNumber(request.data?.sessionDurationMinutes)));
+        const operationId = posRegisterOperationDocId(request.data?.operationId || `${sessionId}_${request.auth.uid}_${Date.now()}`);
+        if (!sessionId) throw posCallableError('invalid-argument', 'Register session is required.', 'missing_register_session');
+        if (closingBalance < 0) throw posCallableError('invalid-argument', 'Closing balance cannot be negative.', 'invalid_closing_balance');
+
+        const sessionSnap = await db.collection('pos_registers').doc(sessionId).get();
+        if (!sessionSnap.exists) throw posCallableError('not-found', 'Register session was not found.', 'register_missing');
+        const sessionData = sessionSnap.data() || {};
+        const branchIds = normalizeIdList(sessionData.branchIds);
+        if (!branchIds.length) throw posCallableError('failed-precondition', 'Register session is missing branch information.', 'missing_branch');
+        posPaymentAssertStaffCanAccess(staff, branchIds);
+        const metrics = await posRegisterComputeMetrics({
+            branchId: branchIds[0],
+            openedAt: sessionData.openedAt,
+            sessionId,
+        });
+        const actor = posKdsActor(staff, request.auth);
+        const result = await db.runTransaction(async (transaction) => {
+            const opRef = db.collection('pos_register_operations').doc(operationId);
+            const opSnap = await transaction.get(opRef);
+            if (opSnap.exists && opSnap.data()?.result) {
+                return { ...opSnap.data().result, alreadyHandled: true };
+            }
+            const sessionRef = db.collection('pos_registers').doc(sessionId);
+            const freshSnap = await transaction.get(sessionRef);
+            if (!freshSnap.exists) throw posCallableError('not-found', 'Register session was not found.', 'register_missing');
+            const fresh = freshSnap.data() || {};
+            if (fresh.closedAt) {
+                throw posCallableError(
+                    'failed-precondition',
+                    `This register was already closed${firstNonEmpty(fresh.closedBy) ? ` by ${firstNonEmpty(fresh.closedBy)}` : ''}.`,
+                    'register_already_closed',
+                    { sessionId },
+                );
+            }
+            const branchRef = db.collection('Branch').doc(branchIds[0]);
+            const branchSnap = await transaction.get(branchRef);
+            const openingBalance = posPaymentMoney(fresh.openingBalance);
+            const expectedBalance = posPaymentMoney(openingBalance + metrics.totalSales);
+            const expectedCashBalance = posPaymentMoney(openingBalance + metrics.totalCashSales);
+            const openedMs = timestampToMillis(fresh.openedAt);
+            const durationMinutes = clientDuration > 0
+                ? clientDuration
+                : Math.max(0, Math.floor((Date.now() - (openedMs || Date.now())) / 60000));
+            const update = {
+                closedAt: FieldValue.serverTimestamp(),
+                closingBalance,
+                expectedBalance,
+                expectedCashBalance,
+                closedBy: closedBy || actor,
+                closedByUid: request.auth.uid,
+                notes,
+                isForceClosed,
+                activeOrdersAtClose: metrics.activeOrdersAtClose,
+                sessionDurationMinutes: durationMinutes,
+                totalOrders: metrics.totalOrders,
+                totalCancelled: metrics.totalCancelled,
+                totalCashSales: metrics.totalCashSales,
+                totalCardSales: metrics.totalCardSales,
+                totalOnlineSales: metrics.totalOnlineSales,
+                totalRefunds: metrics.totalRefunds,
+                _cloudFunctionUpdate: true,
+            };
+                if (overriddenBy) update.overriddenBy = overriddenBy;
+            transaction.update(sessionRef, update);
+            if (branchSnap.exists && firstNonEmpty(branchSnap.data()?.posRegisterActiveSessionId) === sessionId) {
+                transaction.update(branchRef, {
+                    posRegisterActiveSessionId: FieldValue.delete(),
+                    posRegisterActiveSessionOpenedAt: FieldValue.delete(),
+                    posRegisterActiveSessionOpenedBy: FieldValue.delete(),
+                    posRegisterLastClosedSessionId: sessionId,
+                    posRegisterLastClosedAt: FieldValue.serverTimestamp(),
+                    posRegisterLastClosedBy: actor,
+                });
+            }
+            const response = {
+                sessionId,
+                expectedBalance,
+                expectedCashBalance,
+                metrics,
+                alreadyHandled: false,
+            };
+            transaction.set(opRef, {
+                operationId,
+                branchId: branchIds[0],
+                sessionId,
+                action: 'close_register',
+                status: 'completed',
+                result: response,
+                completedAt: FieldValue.serverTimestamp(),
+                completedBy: actor,
+            }, { merge: true });
+            posAuditEvent(transaction, {
+                action: isForceClosed ? 'register_force_close' : 'register_close',
+                branchIds,
+                operationId,
+                staff,
+                auth: request.auth,
+                status: 'completed',
+                metadata: { sessionId, closingBalance, expectedCashBalance, activeOrdersAtClose: metrics.activeOrdersAtClose },
+            });
+            return response;
+        });
+        return result;
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posCloseRegisterSession failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Register could not be closed. Reconnect and try again.', { reason: 'register_close_failed' });
+    }
+});
+
+exports.posRepairRegisterSession = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!posRegisterCanUseRegister(staff)) {
+            throw posCallableError('permission-denied', 'POS register permission is required.', 'pos_permission_denied');
+        }
+        await requireServerFunctionFeature('posRepairRegisterSession');
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const sessionId = firstNonEmpty(request.data?.sessionId).trim();
+        const action = firstNonEmpty(request.data?.action, 'force_close_stale').trim();
+        const operationId = posRegisterOperationDocId(request.data?.operationId || `${action}_${branchId}_${sessionId}_${Date.now()}`);
+        if (!branchId || !sessionId) throw posCallableError('invalid-argument', 'Branch and register session are required.', 'missing_register_session');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+        const result = await db.runTransaction(async (transaction) => {
+            const opRef = db.collection('pos_register_operations').doc(operationId);
+            const opSnap = await transaction.get(opRef);
+            if (opSnap.exists && opSnap.data()?.result) return { ...opSnap.data().result, alreadyHandled: true };
+            const sessionRef = db.collection('pos_registers').doc(sessionId);
+            const sessionSnap = await transaction.get(sessionRef);
+            if (!sessionSnap.exists) throw posCallableError('not-found', 'Register session was not found.', 'register_missing');
+            const data = sessionSnap.data() || {};
+            const branchIds = normalizeIdList(data.branchIds);
+            if (!branchIds.includes(branchId)) throw posCallableError('permission-denied', 'Register session does not belong to this branch.', 'branch_denied');
+            if (data.closedAt) {
+                const response = { sessionId, repaired: false, alreadyClosed: true, message: 'Register session is already closed.' };
+                transaction.set(opRef, { operationId, branchId, sessionId, action, status: 'completed', result: response, completedAt: FieldValue.serverTimestamp(), completedBy: actor }, { merge: true });
+                return response;
+            }
+            if (action !== 'force_close_stale' && action !== 'refresh_state') {
+                throw posCallableError('invalid-argument', 'Unsupported register repair action.', 'unsupported_register_repair');
+            }
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            const today = posRegisterTodayString();
+            const sessionDate = firstNonEmpty(data.date);
+            if (action === 'force_close_stale' && sessionDate === today && !posRegisterCanRepair(staff)) {
+                throw posCallableError('permission-denied', 'Manager approval is required to repair today’s register.', 'register_manager_required');
+            }
+            transaction.update(sessionRef, {
+                closedAt: FieldValue.serverTimestamp(),
+                closedBy: action === 'force_close_stale' ? 'system_auto_close' : actor,
+                closedByUid: request.auth.uid,
+                isForceClosed: true,
+                notes: action === 'force_close_stale'
+                    ? 'Auto-closed: register was left open from a previous day.'
+                    : 'Register state repaired by staff.',
+                closingBalance: posPaymentMoney(data.openingBalance),
+                expectedBalance: posPaymentMoney(data.openingBalance),
+                expectedCashBalance: posPaymentMoney(data.openingBalance),
+                _cloudFunctionUpdate: true,
+            });
+            if (branchSnap.exists && firstNonEmpty(branchSnap.data()?.posRegisterActiveSessionId) === sessionId) {
+                transaction.update(branchRef, {
+                    posRegisterActiveSessionId: FieldValue.delete(),
+                    posRegisterActiveSessionOpenedAt: FieldValue.delete(),
+                    posRegisterActiveSessionOpenedBy: FieldValue.delete(),
+                    posRegisterLastClosedSessionId: sessionId,
+                    posRegisterLastClosedAt: FieldValue.serverTimestamp(),
+                    posRegisterLastClosedBy: actor,
+                });
+            }
+            const response = { sessionId, repaired: true, message: 'Register session repaired.' };
+            transaction.set(opRef, { operationId, branchId, sessionId, action, status: 'completed', result: response, completedAt: FieldValue.serverTimestamp(), completedBy: actor }, { merge: true });
+            posAuditEvent(transaction, {
+                action: 'register_repair',
+                branchId,
+                operationId,
+                staff,
+                auth: request.auth,
+                metadata: { sessionId, repairAction: action },
+            });
+            return response;
+        });
+        return result;
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posRepairRegisterSession failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Register could not be repaired. Reconnect and try again.', { reason: 'register_repair_failed' });
+    }
+});
+
+function posOperationalItem(type, severity, message, extra = {}) {
+    return {
+        type,
+        severity,
+        message,
+        branchId: firstNonEmpty(extra.branchId),
+        tableId: firstNonEmpty(extra.tableId),
+        tableName: firstNonEmpty(extra.tableName),
+        orderId: firstNonEmpty(extra.orderId),
+        sessionId: firstNonEmpty(extra.sessionId),
+        repairAction: firstNonEmpty(extra.repairAction),
+        repairable: extra.repairable === true,
+        ageMinutes: Math.max(0, Math.floor(safeStockNumber(extra.ageMinutes))),
+        metadata: extra.metadata || {},
+    };
+}
+
+async function posOperationalCollectForBranch(branchId, limit = 75) {
+    const items = [];
+    const summary = {
+        staleTables: 0,
+        expiredSeatingHolds: 0,
+        paidUnservedOrders: 0,
+        unpaidServedOrders: 0,
+        staleRegisters: 0,
+        failedInventoryOps: 0,
+        failedAuditEvents: 0,
+        warnings: 0,
+    };
+    const branchSnap = await db.collection('Branch').doc(branchId).get();
+    const nowMs = Date.now();
+    if (branchSnap.exists) {
+        const branchData = branchSnap.data() || {};
+        const tableRootKey = posPaymentTableRootKey(branchData);
+        const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object' ? branchData[tableRootKey] : {};
+        for (const [tableId, tableData] of Object.entries(tables)) {
+            if (!tableData || typeof tableData !== 'object') continue;
+            if (items.length >= limit) break;
+            const tableName = firstNonEmpty(tableData.name, tableData.tableName, tableId);
+            const holdExpiresMs = posSeatingHoldExpiresAtMillis(tableData);
+            if (firstNonEmpty(tableData.occupiedSource).trim().toLowerCase() === 'seating_hold' &&
+                holdExpiresMs > 0 && holdExpiresMs <= nowMs) {
+                summary.expiredSeatingHolds += 1;
+                items.push(posOperationalItem(
+                    'expired_seating_hold',
+                    'warning',
+                    `${tableName} has an expired seating hold.`,
+                    {
+                        branchId,
+                        tableId,
+                        tableName,
+                        repairAction: 'release_expired_seating_hold',
+                        repairable: true,
+                        ageMinutes: Math.floor((nowMs - holdExpiresMs) / 60000),
+                    },
+                ));
+                continue;
+            }
+            const status = firstNonEmpty(tableData.status, tableData.tableStatus).trim().toLowerCase();
+            if (!['occupied', 'busy', 'in_use'].includes(status)) continue;
+            const hintedIds = [...new Set([
+                ...normalizeIdList(tableData.activeOrderIds),
+                firstNonEmpty(tableData.currentOrderId),
+            ].map((id) => id.trim()).filter(Boolean))].slice(0, 25);
+            if (!hintedIds.length) {
+                summary.staleTables += 1;
+                items.push(posOperationalItem(
+                    'stale_occupied_table',
+                    'warning',
+                    `${tableName} is occupied but has no active ticket reference.`,
+                    { branchId, tableId, tableName, repairAction: 'reconcile_table', repairable: true },
+                ));
+                continue;
+            }
+            const snaps = await Promise.all(hintedIds.map((orderId) => db.collection('Orders').doc(orderId).get()));
+            const hasActive = snaps.some((snap) => snap.exists && posKdsMatchesTable(snap.data() || {}, tableId, tableName) && posKdsIsActiveTableOccupying(snap.data() || {}));
+            if (!hasActive) {
+                summary.staleTables += 1;
+                items.push(posOperationalItem(
+                    'stale_occupied_table',
+                    'warning',
+                    `${tableName} is occupied but no linked tickets are active.`,
+                    { branchId, tableId, tableName, repairAction: 'reconcile_table', repairable: true },
+                ));
+            }
+        }
+    }
+
+    const paidUnservedSnap = await db.collection('Orders')
+        .where('branchIds', 'array-contains', branchId)
+        .where('paymentStatus', '==', 'paid')
+        .where('status', 'in', ['pending', 'preparing', 'prepared'])
+        .limit(20)
+        .get()
+        .catch((error) => {
+            summary.warnings += 1;
+            logger.warn('[POSDiagnostics] paid-unserved query skipped', { branchId, message: error?.message || String(error) });
+            return { docs: [] };
+        });
+    paidUnservedSnap.docs.forEach((doc) => {
+        if (items.length >= limit) return;
+        const data = doc.data() || {};
+        summary.paidUnservedOrders += 1;
+        items.push(posOperationalItem(
+            'paid_not_served_order',
+            'info',
+            `Paid order ${firstNonEmpty(data.orderNumber, doc.id)} is still waiting for kitchen completion.`,
+            { branchId, orderId: doc.id, tableId: firstNonEmpty(data.tableId), tableName: posKdsTableName(data), repairable: false },
+        ));
+    });
+
+    const unpaidServedSnap = await db.collection('Orders')
+        .where('branchIds', 'array-contains', branchId)
+        .where('status', '==', 'served')
+        .where('paymentStatus', '==', 'unpaid')
+        .limit(20)
+        .get()
+        .catch((error) => {
+            summary.warnings += 1;
+            logger.warn('[POSDiagnostics] unpaid-served query skipped', { branchId, message: error?.message || String(error) });
+            return { docs: [] };
+        });
+    unpaidServedSnap.docs.forEach((doc) => {
+        if (items.length >= limit) return;
+        const data = doc.data() || {};
+        summary.unpaidServedOrders += 1;
+        items.push(posOperationalItem(
+            'served_unpaid_order',
+            'warning',
+            `Served order ${firstNonEmpty(data.orderNumber, doc.id)} still needs payment.`,
+            { branchId, orderId: doc.id, tableId: firstNonEmpty(data.tableId), tableName: posKdsTableName(data), repairable: false },
+        ));
+    });
+
+    const registerSnap = await db.collection('pos_registers')
+        .where('branchIds', 'array-contains', branchId)
+        .where('closedAt', '==', null)
+        .limit(10)
+        .get()
+        .catch((error) => {
+            summary.warnings += 1;
+            logger.warn('[POSDiagnostics] register query skipped', { branchId, message: error?.message || String(error) });
+            return { docs: [] };
+        });
+    const today = posRegisterTodayString();
+    registerSnap.docs.forEach((doc) => {
+        if (items.length >= limit) return;
+        const data = doc.data() || {};
+        const openedMs = timestampToMillis(data.openedAt);
+        const staleByDate = firstNonEmpty(data.date) && firstNonEmpty(data.date) !== today;
+        const staleByAge = openedMs && nowMs - openedMs > 20 * 60 * 60 * 1000;
+        if (!staleByDate && !staleByAge) return;
+        summary.staleRegisters += 1;
+        items.push(posOperationalItem(
+            'stale_register_session',
+            'warning',
+            `Register ${doc.id} appears stale and may need repair.`,
+            {
+                branchId,
+                sessionId: doc.id,
+                repairAction: 'force_close_stale_register',
+                repairable: true,
+                ageMinutes: openedMs ? Math.floor((nowMs - openedMs) / 60000) : 0,
+            },
+        ));
+    });
+
+    const inventorySnap = await db.collectionGroup('inventoryOperations')
+        .where('branchId', '==', branchId)
+        .where('status', 'in', ['failed', 'queued'])
+        .limit(20)
+        .get()
+        .catch((error) => {
+            summary.warnings += 1;
+            logger.warn('[POSDiagnostics] inventory operation query skipped', { branchId, message: error?.message || String(error) });
+            return { docs: [] };
+        });
+    inventorySnap.docs.forEach((doc) => {
+        if (items.length >= limit) return;
+        const data = doc.data() || {};
+        if (firstNonEmpty(data.status) !== 'failed') return;
+        summary.failedInventoryOps += 1;
+        items.push(posOperationalItem(
+            'failed_inventory_operation',
+            'warning',
+            `Inventory deduction failed for ${firstNonEmpty(data.orderId, doc.ref.parent.parent?.id)}.`,
+            {
+                branchId,
+                orderId: firstNonEmpty(data.orderId, doc.ref.parent.parent?.id),
+                repairAction: 'requeue_inventory_deduction',
+                repairable: true,
+                metadata: { path: doc.ref.path, batchKey: firstNonEmpty(data.batchKey) },
+            },
+        ));
+    });
+
+    const auditFailureSnap = await db.collection('pos_order_operations')
+        .where('branchId', '==', branchId)
+        .where('auditEventStatus', '==', 'failed')
+        .limit(20)
+        .get()
+        .catch((error) => {
+            summary.warnings += 1;
+            logger.warn('[POSDiagnostics] audit failure query skipped', { branchId, message: error?.message || String(error) });
+            return { docs: [] };
+        });
+    auditFailureSnap.docs.forEach((doc) => {
+        if (items.length >= limit) return;
+        const data = doc.data() || {};
+        summary.failedAuditEvents += 1;
+        items.push(posOperationalItem(
+            'failed_pos_audit_event',
+            'info',
+            `Audit history write is pending for order ${firstNonEmpty(data.orderId, doc.id)}.`,
+            {
+                branchId,
+                operationId: firstNonEmpty(data.operationId, doc.id),
+                orderId: firstNonEmpty(data.orderId),
+                repairable: false,
+            },
+        ));
+    });
+
+    return { summary, items };
+}
+
+exports.posOperationalDiagnostics = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) throw posCallableError('permission-denied', 'Active staff profile is required.', 'staff_inactive');
+        await requireServerFunctionFeature('posOperationalDiagnostics');
+        const requestedBranch = firstNonEmpty(request.data?.branchId).trim();
+        const limit = Math.max(10, Math.min(150, Math.floor(safeStockNumber(request.data?.limit) || 75)));
+        const branchIds = requestedBranch ? [requestedBranch] : normalizeIdList(staff.data?.branchIds).slice(0, 10);
+        if (!branchIds.length) throw posCallableError('invalid-argument', 'Select a branch before running POS diagnostics.', 'missing_branch');
+        posPaymentAssertStaffCanAccess(staff, branchIds);
+        const combined = {
+            summary: {
+                staleTables: 0,
+                expiredSeatingHolds: 0,
+                paidUnservedOrders: 0,
+                unpaidServedOrders: 0,
+                staleRegisters: 0,
+                failedInventoryOps: 0,
+                failedAuditEvents: 0,
+                warnings: 0,
+            },
+            items: [],
+        };
+        for (const branchId of branchIds) {
+            const result = await posOperationalCollectForBranch(branchId, Math.max(10, limit - combined.items.length));
+            Object.keys(combined.summary).forEach((key) => {
+                combined.summary[key] += result.summary[key] || 0;
+            });
+            combined.items.push(...result.items);
+            if (combined.items.length >= limit) break;
+        }
+        return { ...combined, branchIds, generatedAt: Date.now() };
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posOperationalDiagnostics failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'POS diagnostics could not be loaded. Retry in a moment.', { reason: 'pos_diagnostics_failed' });
+    }
+});
+
+exports.posRepairOperationalState = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) throw posCallableError('permission-denied', 'Active staff profile is required.', 'staff_inactive');
+        await requireServerFunctionFeature('posRepairOperationalState');
+        const action = firstNonEmpty(request.data?.action).trim();
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const tableId = firstNonEmpty(request.data?.tableId).trim();
+        const tableName = firstNonEmpty(request.data?.tableName).trim();
+        const sessionId = firstNonEmpty(request.data?.sessionId).trim();
+        const orderId = firstNonEmpty(request.data?.orderId).trim();
+        if (!branchId || !action) throw posCallableError('invalid-argument', 'Branch and repair action are required.', 'missing_repair_details');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+
+        if (action === 'release_expired_seating_hold') {
+            if (!tableId) throw posCallableError('invalid-argument', 'Table is required.', 'missing_table');
+            return await db.runTransaction(async (transaction) => {
+                const branchRef = db.collection('Branch').doc(branchId);
+                const branchSnap = await transaction.get(branchRef);
+                if (!branchSnap.exists) throw posCallableError('not-found', 'Branch was not found.', 'branch_missing');
+                const branchData = branchSnap.data() || {};
+                const tableRootKey = posPaymentTableRootKey(branchData);
+                const tableData = branchData[tableRootKey]?.[tableId] || {};
+                if (!posHasActiveSeatingHold(tableData) && firstNonEmpty(tableData.occupiedSource).trim().toLowerCase() === 'seating_hold') {
+                    transaction.update(branchRef, {
+                        [`${tableRootKey}.${tableId}.status`]: 'available',
+                        [`${tableRootKey}.${tableId}.occupiedSource`]: FieldValue.delete(),
+                        [`${tableRootKey}.${tableId}.guestCount`]: FieldValue.delete(),
+                        ...posClearSeatingHoldUpdate(tableRootKey, tableId),
+                        [`${tableRootKey}.${tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                        [`${tableRootKey}.${tableId}.lastTableReconcileReason`]: 'release_expired_seating_hold',
+                        [`${tableRootKey}.${tableId}.lastTableReconciledBy`]: actor,
+                    });
+                    posAuditEvent(transaction, { action: 'repair_release_expired_seating_hold', branchId, tableId, tableName, staff, auth: request.auth });
+                    return { repaired: true, message: 'Expired seating hold released.' };
+                }
+                return { repaired: false, message: 'No expired seating hold found.' };
+            });
+        }
+
+        if (action === 'reconcile_table') {
+            if (!tableId) throw posCallableError('invalid-argument', 'Table is required.', 'missing_table');
+            return await db.runTransaction(async (transaction) => {
+                const cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, '', null);
+                const result = posKdsApplyTableReconciliation(transaction, cleanup, actor, 'pos_operational_repair');
+                posAuditEvent(transaction, { action: 'repair_reconcile_table', branchId, tableId, tableName, staff, auth: request.auth, metadata: result });
+                return { repaired: true, ...result, message: 'Table state rechecked.' };
+            });
+        }
+
+        if (action === 'force_close_stale_register') {
+            if (!sessionId) throw posCallableError('invalid-argument', 'Register session is required.', 'missing_register_session');
+            if (!posRegisterCanRepair(staff)) {
+                throw posCallableError('permission-denied', 'Manager approval is required for register repairs.', 'register_manager_required');
+            }
+            return await db.runTransaction(async (transaction) => {
+                const sessionRef = db.collection('pos_registers').doc(sessionId);
+                const sessionSnap = await transaction.get(sessionRef);
+                if (!sessionSnap.exists) throw posCallableError('not-found', 'Register session was not found.', 'register_missing');
+                const data = sessionSnap.data() || {};
+                if (data.closedAt) return { repaired: false, alreadyClosed: true, message: 'Register session is already closed.' };
+                const branchIds = normalizeIdList(data.branchIds);
+                if (!branchIds.includes(branchId)) throw posCallableError('permission-denied', 'Register session does not belong to this branch.', 'branch_denied');
+                const branchRef = db.collection('Branch').doc(branchId);
+                const branchSnap = await transaction.get(branchRef);
+                transaction.update(sessionRef, {
+                    closedAt: FieldValue.serverTimestamp(),
+                    closedBy: actor,
+                    closedByUid: request.auth.uid,
+                    isForceClosed: true,
+                    notes: 'Stale register repaired from POS diagnostics.',
+                    closingBalance: posPaymentMoney(data.openingBalance),
+                    expectedBalance: posPaymentMoney(data.openingBalance),
+                    expectedCashBalance: posPaymentMoney(data.openingBalance),
+                    _cloudFunctionUpdate: true,
+                });
+                if (branchSnap.exists && firstNonEmpty(branchSnap.data()?.posRegisterActiveSessionId) === sessionId) {
+                    transaction.update(branchRef, {
+                        posRegisterActiveSessionId: FieldValue.delete(),
+                        posRegisterActiveSessionOpenedAt: FieldValue.delete(),
+                        posRegisterActiveSessionOpenedBy: FieldValue.delete(),
+                        posRegisterLastClosedSessionId: sessionId,
+                        posRegisterLastClosedAt: FieldValue.serverTimestamp(),
+                        posRegisterLastClosedBy: actor,
+                    });
+                }
+                posAuditEvent(transaction, { action: 'repair_force_close_stale_register', branchId, staff, auth: request.auth, metadata: { sessionId } });
+                return { repaired: true, message: 'Stale register session repaired.' };
+            });
+        }
+
+        if (action === 'requeue_inventory_deduction') {
+            if (!orderId) throw posCallableError('invalid-argument', 'Order is required.', 'missing_order');
+            await posInventoryQueueCatchup([orderId], staff, request.auth);
+            return { repaired: true, message: 'Inventory deduction was requeued for this order.' };
+        }
+
+        throw posCallableError('invalid-argument', 'Unsupported POS repair action.', 'unsupported_pos_repair');
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posRepairOperationalState failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'POS repair could not be completed. Retry in a moment.', { reason: 'pos_repair_failed' });
+    }
+});
+
+exports.posReconcileTableState = onCall({ region: GCP_LOCATION, timeoutSeconds: 30 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('posReconcileTableState');
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const tableId = firstNonEmpty(request.data?.tableId).trim();
+        const tableName = firstNonEmpty(request.data?.tableName).trim();
+        const reason = firstNonEmpty(request.data?.reason, 'pos_table_reconcile').trim();
+        if (!branchId || !tableId) throw new HttpsError('invalid-argument', 'Branch and table are required.');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+        return await db.runTransaction(async (transaction) => {
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            if (!branchSnap.exists) throw new HttpsError('not-found', 'Branch was not found.');
+            const branchData = branchSnap.data() || {};
+            const tableRootKey = posPaymentTableRootKey(branchData);
+            const tableData = branchData[tableRootKey]?.[tableId] || {};
+            const cleanup = await posKdsReadTableCleanup(
+                transaction,
+                branchId,
+                tableId,
+                tableName,
+                firstNonEmpty(tableData.currentOrderId),
+                null,
+            );
+            const result = posKdsApplyTableReconciliation(transaction, cleanup, actor, reason);
+            return {
+                tableId,
+                ...result,
+                message: result.tableStillOccupied
+                    ? 'Table still has active tickets.'
+                    : result.tableMarkedDirty
+                        ? 'Table is ready to clean.'
+                        : 'Table is already clear.',
+            };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posReconcileTableState failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Table could not be refreshed. Refresh POS and try again.');
+    }
+});
+
+exports.processTableCleanSecondaryCleanupTask = onRequest({ region: GCP_LOCATION, timeoutSeconds: 60, memory: '256MiB' }, async (req, res) => {
+    if (!(await validateTaskAuth(req, res, 'processTableCleanSecondaryCleanupTask'))) {
+        return;
+    }
+    const branchId = firstNonEmpty(req.body?.branchId).trim();
+    const tableId = firstNonEmpty(req.body?.tableId).trim();
+    const actor = firstNonEmpty(req.body?.actor, 'server').trim();
+    if (!branchId || !tableId) {
+        res.status(400).json({ error: 'branchId and tableId are required' });
+        return;
+    }
+    try {
+        const result = await processTableCleanSecondaryCleanup({ branchId, tableId, actor });
+        res.status(200).json({ ok: true, ...result });
+    } catch (error) {
+        logger.error('[TableClean] Secondary cleanup failed', {
+            branchId,
+            tableId,
+            message: error?.message || String(error),
+            stack: error?.stack,
+        });
+        res.status(500).json({ error: 'secondary_cleanup_failed' });
+    }
+});
+
+exports.posMarkTableClean = onCall({ region: GCP_LOCATION, timeoutSeconds: 30, minInstances: 1 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('posMarkTableClean');
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const tableId = firstNonEmpty(request.data?.tableId).trim();
+        const tableName = firstNonEmpty(request.data?.tableName).trim();
+        if (!branchId || !tableId) throw new HttpsError('invalid-argument', 'Branch and table are required.');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+        const result = await db.runTransaction(async (transaction) => {
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            if (!branchSnap.exists) throw new HttpsError('not-found', 'Branch was not found.');
+            const branchData = branchSnap.data() || {};
+            const tableRootKey = posPaymentTableRootKey(branchData);
+            const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object'
+                ? branchData[tableRootKey]
+                : {};
+            const tableData = tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : null;
+            if (!tableData) {
+                throw new HttpsError('not-found', 'Table was not found. Refresh POS and try again.');
+            }
+
+            const hintedOrderIds = [
+                ...normalizeIdList(tableData.activeOrderIds),
+                firstNonEmpty(tableData.currentOrderId),
+            ].map((id) => id.trim()).filter(Boolean);
+            const uniqueHintedOrderIds = [...new Set(hintedOrderIds)];
+            let activeRows = [];
+            if (uniqueHintedOrderIds.length) {
+                const orderSnaps = await Promise.all(uniqueHintedOrderIds.map((orderId) =>
+                    transaction.get(db.collection('Orders').doc(orderId))));
+                activeRows = orderSnaps
+                    .filter((snap) => snap.exists)
+                    .filter((snap) => {
+                        const data = snap.data() || {};
+                        return posKdsMatchesTable(data, tableId, tableName) && posKdsIsActiveTableOccupying(data);
+                    })
+                    .map((snap) => ({ id: snap.id, data: snap.data() || {} }));
+            }
+            if (activeRows.length) {
+                const activeOrderIds = activeRows.map((row) => row.id);
+                const current = posKdsPickTableCurrentOrder(activeRows, tableData.currentOrderId);
+                transaction.update(branchRef, {
+                    [`${tableRootKey}.${tableId}.status`]: 'occupied',
+                    [`${tableRootKey}.${tableId}.occupiedSource`]: 'pos_order',
+                    [`${tableRootKey}.${tableId}.currentOrderId`]: current?.id || activeOrderIds[0],
+                    [`${tableRootKey}.${tableId}.activeOrderIds`]: activeOrderIds,
+                    [`${tableRootKey}.${tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                    [`${tableRootKey}.${tableId}.lastTableReconcileReason`]: 'mark_clean_blocked_active_orders',
+                    [`${tableRootKey}.${tableId}.lastTableReconciledBy`]: actor,
+                    [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
+                    ...posClearSeatingHoldUpdate(tableRootKey, tableId),
+                });
+                throw posCallableError('failed-precondition', 'This table still has active tickets. Serve or close them before marking it clean.', 'table_has_active_orders');
+            }
+            const tableStatus = firstNonEmpty(tableData.status, tableData.tableStatus).toLowerCase();
+            const needsFallbackScan = uniqueHintedOrderIds.length === 0 &&
+                ['occupied', 'busy', 'in_use'].includes(tableStatus);
+            if (needsFallbackScan) {
+                const cleanup = await posKdsReadTableCleanup(
+                    transaction,
+                    branchId,
+                    tableId,
+                    tableName,
+                    firstNonEmpty(tableData.currentOrderId),
+                    null,
+                );
+                const fallbackActiveRows = cleanup.orderSnaps.filter((snap) => {
+                    const data = snap.data() || {};
+                    return posKdsMatchesTable(data, tableId, tableName) && posKdsIsActiveTableOccupying(data);
+                });
+                if (fallbackActiveRows.length) {
+                    posKdsApplyTableReconciliation(transaction, cleanup, actor, 'mark_clean_blocked_active_orders');
+                    throw posCallableError('failed-precondition', 'This table still has active tickets. Serve or close them before marking it clean.', 'table_has_active_orders');
+                }
+            }
+
+            transaction.update(branchRef, posMarkTableCleanUpdate(tableRootKey, tableId, actor, 'mark_clean'));
+            posAuditEvent(transaction, {
+                action: 'table_mark_clean',
+                branchId,
+                tableId,
+                tableName,
+                staff,
+                auth: request.auth,
+                metadata: { hintedOrderIds: uniqueHintedOrderIds.length },
+            });
+            return {
+                tableId,
+                status: 'available',
+                activeOrderIds: [],
+                message: 'Table marked clean.',
+            };
+        });
+        const secondaryCleanupQueued = await createTableCleanSecondaryCleanupTask({ branchId, tableId, actor });
+        return { ...result, secondaryCleanupQueued };
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posMarkTableClean failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Table could not be marked clean. Refresh POS and try again.');
+    }
+});
+
+exports.posSetForceClearPin = onCall({
+    region: GCP_LOCATION,
+    timeoutSeconds: 30,
+    secrets: POS_FORCE_CLEAR_PIN_SECRET_OPTIONS,
+}, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('posSetForceClearPin');
+        if (!posForceClearCanManagePin(staff)) {
+            throw posCallableError(
+                'permission-denied',
+                'Only managers and admins can set the Force Clear PIN.',
+                'force_clear_manager_required'
+            );
+        }
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const pin = posForceClearCleanPin(request.data?.pin);
+        if (!branchId) throw posCallableError('invalid-argument', 'Branch is required.', 'missing_branch');
+        if (!posForceClearValidatePinFormat(pin)) {
+            throw posCallableError(
+                'invalid-argument',
+                'Force Clear PIN must be 4-8 digits.',
+                'force_clear_pin_invalid_format'
+            );
+        }
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+        const salt = crypto.randomBytes(16).toString('hex');
+        const hash = posForceClearHashPin(pin, salt);
+        await db.collection('Branch').doc(branchId).set({
+            posForceClearPin: {
+                hash,
+                salt,
+                updatedAt: FieldValue.serverTimestamp(),
+                updatedBy: actor,
+                updatedByUid: request.auth.uid,
+                version: 'sha256_v1',
+            },
+        }, { merge: true });
+        return { ok: true, updated: true };
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posSetForceClearPin failed', { message: error?.message || String(error), stack: error?.stack });
+        throw new HttpsError('internal', 'Force Clear PIN could not be saved. Please retry.');
+    }
+});
+
+exports.posForceClearTable = onCall({
+    region: GCP_LOCATION,
+    timeoutSeconds: 60,
+    secrets: POS_FORCE_CLEAR_PIN_SECRET_OPTIONS,
+}, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('posForceClearTable');
         const branchId = firstNonEmpty(request.data?.branchId).trim();
         const tableId = firstNonEmpty(request.data?.tableId).trim();
         const tableName = firstNonEmpty(request.data?.tableName).trim();
         const reason = firstNonEmpty(request.data?.reason, 'Table forcefully cleared').trim();
+        const managerPin = request.data?.managerPin;
+        const operationId = firstNonEmpty(request.data?.operationId).trim();
         if (!branchId || !tableId) throw new HttpsError('invalid-argument', 'Branch and table are required.');
         const actor = posKdsActor(staff, request.auth);
         posPaymentAssertStaffCanAccess(staff, [branchId]);
+        await posForceClearAssertPin({ branchId, managerPin, staff, auth: request.auth });
         const inventoryRestoreTargets = {};
         return await db.runTransaction(async (transaction) => {
+            const operationRef = operationId
+                ? db.collection('pos_force_clear_operations').doc(posOrderOperationDocId(`${branchId}_${tableId}_${operationId}`))
+                : null;
+            if (operationRef) {
+                const operationSnap = await transaction.get(operationRef);
+                if (operationSnap.exists) {
+                    const data = operationSnap.data() || {};
+                    if (data.status === 'completed' && data.result && typeof data.result === 'object') {
+                        return { ...data.result, alreadyHandled: true };
+                    }
+                }
+            }
             const branchRef = db.collection('Branch').doc(branchId);
             const branchSnap = await transaction.get(branchRef);
             if (!branchSnap.exists) throw new HttpsError('not-found', 'Branch was not found.');
@@ -4616,6 +8869,24 @@ exports.posForceClearTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }
             const tableData = tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : {};
             const currentOrderId = firstNonEmpty(tableData.currentOrderId);
             const cleanup = await posKdsReadTableCleanup(transaction, branchId, tableId, tableName, currentOrderId, null);
+            const reservationReleasePlans = [];
+            for (const doc of cleanup.orderSnaps) {
+                const data = doc.data() || {};
+                const isCurrent = currentOrderId && currentOrderId === doc.id;
+                if (data.forceCleared === true || data.tableForceCleared === true) continue;
+                if (posPaymentOrderType(data) !== 'dine_in') continue;
+                if (!isCurrent && !posKdsMatchesTable(data, tableId, tableName)) continue;
+                const stage = posPaymentStageFromOrder(data);
+                if (!isCurrent && (stage === 'completed' || stage === 'cancelled')) continue;
+                if (!posPaymentIsCaptured(data)) {
+                    reservationReleasePlans.push(await posInventoryReadReservationReleasePlan(
+                        transaction,
+                        doc.ref,
+                        branchId,
+                        'table_force_clear_before_deduction',
+                    ));
+                }
+            }
             let paidOrdersCompleted = 0;
             let unpaidOrdersCancelled = 0;
             const statusHistory = posKdsStatusHistory('table_force_cleared', actor, reason, 'pos_floor_plan');
@@ -4668,15 +8939,19 @@ exports.posForceClearTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }
                 }
                 transaction.update(doc.ref, update);
             }
+            reservationReleasePlans.forEach((plan) => plan.apply());
             transaction.update(branchRef, {
                 [`${tableRootKey}.${tableId}.status`]: 'available',
                 [`${tableRootKey}.${tableId}.currentOrderId`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.activeOrderIds`]: [],
                 [`${tableRootKey}.${tableId}.qrSessionActive`]: false,
                 [`${tableRootKey}.${tableId}.qrSessionId`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.occupiedSource`]: FieldValue.delete(),
                 [`${tableRootKey}.${tableId}.occupiedAt`]: FieldValue.delete(),
                 [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
                 [`${tableRootKey}.${tableId}.forceClearedAt`]: FieldValue.serverTimestamp(),
                 [`${tableRootKey}.${tableId}.forceClearedBy`]: actor,
+                ...posClearSeatingHoldUpdate(tableRootKey, tableId),
             });
             cleanup.sessionSnaps.forEach((doc) => transaction.update(doc.ref, {
                 status: 'closed',
@@ -4690,7 +8965,7 @@ exports.posForceClearTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }
                 resolvedBy: actor,
                 resolution: 'table_force_cleared',
             }));
-            return {
+            const result = {
                 ordersClosed: paidOrdersCompleted + unpaidOrdersCancelled,
                 paidOrdersCompleted,
                 unpaidOrdersCancelled,
@@ -4699,11 +8974,475 @@ exports.posForceClearTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }
                 inventoryRestoreTargets,
                 alreadyHandled: paidOrdersCompleted + unpaidOrdersCancelled === 0,
             };
+            if (operationRef) {
+                transaction.set(operationRef, {
+                    status: 'completed',
+                    branchId,
+                    tableId,
+                    tableName,
+                    result,
+                    completedAt: FieldValue.serverTimestamp(),
+                    completedBy: actor,
+                }, { merge: true });
+            }
+            posAuditEvent(transaction, {
+                action: 'table_force_clear',
+                branchId,
+                tableId,
+                tableName,
+                operationId,
+                staff,
+                auth: request.auth,
+                metadata: {
+                    ordersClosed: result.ordersClosed,
+                    paidOrdersCompleted,
+                    unpaidOrdersCancelled,
+                    qrSessionsClosed: result.qrSessionsClosed,
+                    serviceRequestsResolved: result.serviceRequestsResolved,
+                },
+            });
+            return result;
         });
     } catch (error) {
         if (error instanceof HttpsError) throw error;
         logger.error('posForceClearTable failed', { message: error?.message || String(error), stack: error?.stack });
         throw new HttpsError('internal', 'Table could not be force-cleared. Please refresh POS and retry.');
+    }
+});
+
+// ── Table Seating ───────────────────────────────────────────────────────────
+// Creates a short server-owned seating hold before POS switches into a table.
+// The later posSubmitOrder call converts the matching hold into an active order.
+exports.posSeatTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 30, minInstances: 1 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw posCallableError('permission-denied', 'Active staff profile is required.', 'staff_inactive');
+        }
+        await requireServerFunctionFeature('posSeatTable');
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const tableId = firstNonEmpty(request.data?.tableId).trim();
+        const tableName = firstNonEmpty(request.data?.tableName).trim();
+        const operationId = firstNonEmpty(request.data?.operationId).trim().substring(0, 180);
+        const allowReservedOverride = request.data?.allowReservedOverride === true;
+        const guestCount = Math.max(1, Math.min(999, Math.floor(safeStockNumber(request.data?.guestCount) || 1)));
+        if (!branchId) throw posCallableError('invalid-argument', 'Branch is required.', 'missing_branch');
+        if (!tableId) throw posCallableError('invalid-argument', 'Table is required.', 'missing_table');
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+        const uid = firstNonEmpty(request.auth.uid, staff.id);
+        const cleanOperationId = posOrderOperationDocId(operationId || `${branchId}_${tableId}_${uid}`);
+        const result = await db.runTransaction(async (transaction) => {
+            const operationRef = db.collection('pos_seating_operations').doc(cleanOperationId);
+            const operationSnap = await transaction.get(operationRef);
+            if (operationSnap.exists) {
+                const operationData = operationSnap.data() || {};
+                if (operationData.status === 'completed' && operationData.result && typeof operationData.result === 'object') {
+                    return { ...operationData.result, alreadyHandled: true };
+                }
+            }
+
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            if (!branchSnap.exists) throw posCallableError('not-found', 'Branch was not found.', 'branch_missing');
+            const branchData = branchSnap.data() || {};
+            const tableRootKey = posPaymentTableRootKey(branchData);
+            const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object' ? branchData[tableRootKey] : {};
+            const tableData = tables[tableId] && typeof tables[tableId] === 'object' ? tables[tableId] : null;
+            if (!tableData) throw posCallableError('not-found', 'Table was not found. Refresh the floor plan and try again.', 'table_missing');
+
+            const hintedOrderIds = [
+                ...normalizeIdList(tableData.activeOrderIds),
+                firstNonEmpty(tableData.currentOrderId),
+            ].map((id) => id.trim()).filter(Boolean);
+            if (hintedOrderIds.length > POS_TABLE_CLEANUP_HINT_LIMIT) {
+                throw posCallableError(
+                    'resource-exhausted',
+                    'This table has too many linked tickets to seat safely. Refresh the floor plan or force clear with a manager.',
+                    'table_cleanup_read_cap',
+                    { tableId, count: hintedOrderIds.length },
+                );
+            }
+            const uniqueHintedIds = [...new Set(hintedOrderIds)];
+            const orderSnaps = await Promise.all(uniqueHintedIds.map((orderId) =>
+                transaction.get(db.collection('Orders').doc(orderId))));
+            const activeRows = orderSnaps.filter((snap) => {
+                if (!snap.exists) return false;
+                const data = snap.data() || {};
+                return posKdsMatchesTable(data, tableId, tableName) && posKdsIsActiveTableOccupying(data);
+            });
+            if (activeRows.length) {
+                throw posCallableError(
+                    'failed-precondition',
+                    'This table already has active tickets. Open the table instead of seating a new one.',
+                    'table_already_occupied',
+                    { tableId, activeOrderIds: activeRows.map((snap) => snap.id) },
+                );
+            }
+
+            const nowMs = Date.now();
+            const tableStatus = firstNonEmpty(tableData.status, tableData.tableStatus, 'available').trim().toLowerCase();
+            const occupiedSource = firstNonEmpty(tableData.occupiedSource).trim().toLowerCase();
+            if (posHasActiveSeatingHold(tableData, nowMs)) {
+                if (firstNonEmpty(tableData.seatingHoldByUid).trim() === uid) {
+                    const result = {
+                        tableId,
+                        tableName: tableName || firstNonEmpty(tableData.name, `Table ${tableId}`),
+                        branchId,
+                        guestCount,
+                        seatingHoldId: firstNonEmpty(tableData.seatingHoldId).trim(),
+                        seatingHoldExpiresAt: posSeatingHoldExpiresAtMillis(tableData),
+                        alreadyHandled: true,
+                        message: 'Table is already held for this POS session.',
+                    };
+                    transaction.set(operationRef, {
+                        operationId: cleanOperationId,
+                        branchId,
+                        tableId,
+                        result,
+                        status: 'completed',
+                        completedAt: FieldValue.serverTimestamp(),
+                        completedBy: actor,
+                    }, { merge: true });
+                    return result;
+                }
+                throw posCallableError(
+                    'failed-precondition',
+                    'This table was just selected by another staff member. Refresh the floor plan and choose another table.',
+                    'table_seating_hold_conflict',
+                    { tableId },
+                );
+            }
+            if (tableStatus === 'dirty' || tableStatus === 'needs_cleaning') {
+                throw posCallableError('failed-precondition', 'This table needs cleaning before it can be seated.', 'table_dirty', { tableId });
+            }
+            if (tableStatus === 'reserved' && !allowReservedOverride) {
+                throw posCallableError('failed-precondition', 'This table is reserved. Confirm the reservation before using it.', 'table_reserved', { tableId });
+            }
+            if (tableStatus === 'occupied' && occupiedSource !== 'seating_hold') {
+                throw posCallableError(
+                    'failed-precondition',
+                    'This table is marked occupied. Refresh the floor plan before seating it.',
+                    'table_already_occupied',
+                    { tableId },
+                );
+            }
+
+            const seatingHoldId = cleanOperationId || posOrderOperationDocId(`${branchId}_${tableId}_${uid}_${nowMs}`);
+            const holdExpiresAt = Timestamp.fromMillis(nowMs + POS_SEATING_HOLD_MS);
+            const resolvedName = tableName || firstNonEmpty(tableData.name, `Table ${tableId}`);
+            transaction.update(branchRef, {
+                [`${tableRootKey}.${tableId}.status`]: 'occupied',
+                [`${tableRootKey}.${tableId}.occupiedSource`]: 'seating_hold',
+                [`${tableRootKey}.${tableId}.seatingHoldId`]: seatingHoldId,
+                [`${tableRootKey}.${tableId}.seatingHoldBy`]: actor,
+                [`${tableRootKey}.${tableId}.seatingHoldByUid`]: uid,
+                [`${tableRootKey}.${tableId}.seatingHoldAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${tableId}.seatingHoldExpiresAt`]: holdExpiresAt,
+                [`${tableRootKey}.${tableId}.guestCount`]: guestCount,
+                [`${tableRootKey}.${tableId}.currentOrderId`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.activeOrderIds`]: [],
+                [`${tableRootKey}.${tableId}.dirtyAt`]: FieldValue.delete(),
+                [`${tableRootKey}.${tableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${tableId}.lastTableReconcileReason`]: 'pos_seat_hold',
+                [`${tableRootKey}.${tableId}.lastTableReconciledBy`]: actor,
+            });
+            const result = {
+                tableId,
+                tableName: resolvedName,
+                branchId,
+                guestCount,
+                seatingHoldId,
+                seatingHoldExpiresAt: holdExpiresAt.toMillis(),
+                alreadyHandled: false,
+                message: 'Table selected.',
+            };
+            transaction.set(operationRef, {
+                operationId: cleanOperationId,
+                branchId,
+                tableId,
+                result,
+                status: 'completed',
+                completedAt: FieldValue.serverTimestamp(),
+                completedBy: actor,
+            }, { merge: true });
+            posAuditEvent(transaction, {
+                action: 'table_seat_hold',
+                branchId,
+                tableId,
+                tableName: resolvedName,
+                operationId: cleanOperationId,
+                staff,
+                auth: request.auth,
+                metadata: { guestCount, seatingHoldExpiresAt: holdExpiresAt.toMillis() },
+            });
+            return result;
+        });
+        return result;
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posSeatTable failed', {
+            message: error?.message || String(error),
+            stack: error?.stack,
+            branchId: request.data?.branchId,
+            tableId: request.data?.tableId,
+        });
+        throw new HttpsError('internal', 'Table could not be selected. Refresh the floor plan and try again.');
+    }
+});
+
+// ── Table Transfer ──────────────────────────────────────────────────────────
+// Atomically transfers all active orders, QR sessions, and service requests
+// from one table to another. Previously done client-side with direct Firestore
+// writes — now server-side for atomicity and security.
+exports.posTransferTable = onCall({ region: GCP_LOCATION, timeoutSeconds: 60, minInstances: 1 }, async (request) => {
+    try {
+        if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+        const staff = await loadCallableStaffData(request.auth);
+        if (!staff || staff.data?.isActive === false) {
+            throw new HttpsError('permission-denied', 'Active staff profile is required.');
+        }
+        await requireServerFunctionFeature('posTransferTable');
+        const branchId = firstNonEmpty(request.data?.branchId).trim();
+        const sourceTableId = firstNonEmpty(request.data?.sourceTableId).trim();
+        const sourceTableName = firstNonEmpty(request.data?.sourceTableName).trim();
+        const targetTableId = firstNonEmpty(request.data?.targetTableId).trim();
+        const targetTableName = firstNonEmpty(request.data?.targetTableName).trim();
+        const operationId = firstNonEmpty(request.data?.operationId).trim().substring(0, 180);
+        if (!branchId) throw posCallableError('invalid-argument', 'Branch is required.', 'missing_branch');
+        if (!sourceTableId) throw posCallableError('invalid-argument', 'Source table is required.', 'missing_source_table');
+        if (!targetTableId) throw posCallableError('invalid-argument', 'Target table is required.', 'missing_target_table');
+        if (sourceTableId === targetTableId) {
+            throw posCallableError('invalid-argument', 'Source and target tables cannot be the same.', 'same_table');
+        }
+        posPaymentAssertStaffCanAccess(staff, [branchId]);
+        const actor = posKdsActor(staff, request.auth);
+
+        return await db.runTransaction(async (transaction) => {
+            // Idempotency check
+            const operationRef = operationId
+                ? db.collection('pos_table_transfer_operations').doc(posOrderOperationDocId(`${branchId}_${sourceTableId}_${targetTableId}_${operationId}`))
+                : null;
+            if (operationRef) {
+                const opSnap = await transaction.get(operationRef);
+                if (opSnap.exists) {
+                    const opData = opSnap.data() || {};
+                    if (opData.status === 'completed' && opData.result && typeof opData.result === 'object') {
+                        return { ...opData.result, alreadyHandled: true };
+                    }
+                }
+            }
+
+            // Read branch data
+            const branchRef = db.collection('Branch').doc(branchId);
+            const branchSnap = await transaction.get(branchRef);
+            if (!branchSnap.exists) throw new HttpsError('not-found', 'Branch was not found.');
+            const branchData = branchSnap.data() || {};
+            const tableRootKey = posPaymentTableRootKey(branchData);
+            const tables = branchData[tableRootKey] && typeof branchData[tableRootKey] === 'object'
+                ? branchData[tableRootKey] : {};
+
+            // Validate source table exists and is occupied
+            const sourceData = tables[sourceTableId] && typeof tables[sourceTableId] === 'object'
+                ? tables[sourceTableId] : null;
+            if (!sourceData) {
+                throw posCallableError('not-found', 'Source table was not found.', 'source_table_missing');
+            }
+            const sourceStatus = firstNonEmpty(sourceData.status).toLowerCase();
+            if (sourceStatus !== 'occupied' && sourceStatus !== 'dirty') {
+                throw posCallableError('failed-precondition',
+                    `Source table is ${sourceStatus || 'available'}. Only occupied or dirty tables can be transferred.`,
+                    'source_not_occupied');
+            }
+
+            // Validate target table exists and is available
+            const targetData = tables[targetTableId] && typeof tables[targetTableId] === 'object'
+                ? tables[targetTableId] : null;
+            if (!targetData) {
+                throw posCallableError('not-found', 'Target table was not found.', 'target_table_missing');
+            }
+            const targetStatus = firstNonEmpty(targetData.status).toLowerCase();
+            if (targetStatus === 'occupied') {
+                throw posCallableError('failed-precondition',
+                    'Target table is already occupied. Choose a different table.',
+                    'target_occupied');
+            }
+            if (targetStatus === 'reserved') {
+                throw posCallableError('failed-precondition',
+                    'Target table is reserved. Choose a different table or clear the reservation first.',
+                    'target_reserved');
+            }
+
+            // Find all active orders for the source table
+            const orderSnap = await transaction.get(
+                db.collection('Orders')
+                    .where('branchIds', 'array-contains', branchId)
+                    .where('tableId', '==', sourceTableId)
+                    .limit(100),
+            );
+            const activeOrders = orderSnap.docs.filter((doc) => {
+                const data = doc.data() || {};
+                return posKdsMatchesTable(data, sourceTableId, sourceTableName) &&
+                    posKdsIsActiveTableOccupying(data);
+            });
+
+            if (activeOrders.length === 0) {
+                throw posCallableError('failed-precondition',
+                    'No active orders found on the source table.',
+                    'no_active_orders');
+            }
+
+            // Read QR sessions and service requests
+            const [sessionSnap, requestSnap] = await Promise.all([
+                transaction.get(
+                    db.collection('qr_sessions')
+                        .where('branchIds', 'array-contains', branchId)
+                        .where('tableId', '==', sourceTableId)
+                        .where('status', 'in', ['open', 'ordering', 'waiting_payment'])
+                        .limit(100),
+                ),
+                transaction.get(
+                    db.collection('qr_service_requests')
+                        .where('branchIds', 'array-contains', branchId)
+                        .where('tableId', '==', sourceTableId)
+                        .where('status', 'in', ['pending', 'acknowledged'])
+                        .limit(100),
+                ),
+            ]);
+
+            const resolvedTargetName = targetTableName || targetData.name || `Table ${targetTableId}`;
+
+            // 1. Update all active orders
+            const transferredOrderIds = [];
+            for (const doc of activeOrders) {
+                transaction.update(doc.ref, {
+                    tableId: targetTableId,
+                    tableName: resolvedTargetName,
+                    tableNumber: resolvedTargetName,
+                    previousTableId: sourceTableId,
+                    previousTableName: sourceTableName || sourceData.name || sourceTableId,
+                    tableTransferredAt: FieldValue.serverTimestamp(),
+                    tableTransferredBy: actor,
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    _cloudFunctionUpdate: true,
+                });
+                transferredOrderIds.push(doc.id);
+            }
+
+            // 2. Update table statuses
+            const activeOrderIds = activeOrders.map((doc) => doc.id);
+            const currentOrder = posKdsPickTableCurrentOrder(
+                activeOrders.map((doc) => ({ id: doc.id, data: doc.data() || {} })),
+                sourceData.currentOrderId,
+            );
+            const tableUpdates = {
+                // Target table → occupied
+                [`${tableRootKey}.${targetTableId}.status`]: 'occupied',
+                [`${tableRootKey}.${targetTableId}.occupiedSource`]: 'pos_order',
+                [`${tableRootKey}.${targetTableId}.currentOrderId`]: currentOrder?.id || activeOrderIds[0],
+                [`${tableRootKey}.${targetTableId}.activeOrderIds`]: activeOrderIds,
+                [`${tableRootKey}.${targetTableId}.occupiedAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${targetTableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${targetTableId}.lastTableReconcileReason`]: 'table_transfer_target',
+                [`${tableRootKey}.${targetTableId}.lastTableReconciledBy`]: actor,
+                [`${tableRootKey}.${targetTableId}.dirtyAt`]: FieldValue.delete(),
+                // Source table → dirty
+                [`${tableRootKey}.${sourceTableId}.status`]: 'dirty',
+                [`${tableRootKey}.${sourceTableId}.dirtyAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${sourceTableId}.occupiedSource`]: FieldValue.delete(),
+                [`${tableRootKey}.${sourceTableId}.currentOrderId`]: FieldValue.delete(),
+                [`${tableRootKey}.${sourceTableId}.activeOrderIds`]: [],
+                [`${tableRootKey}.${sourceTableId}.occupiedAt`]: FieldValue.delete(),
+                [`${tableRootKey}.${sourceTableId}.lastTableReconciledAt`]: FieldValue.serverTimestamp(),
+                [`${tableRootKey}.${sourceTableId}.lastTableReconcileReason`]: 'table_transfer_source',
+                [`${tableRootKey}.${sourceTableId}.lastTableReconciledBy`]: actor,
+                ...posClearSeatingHoldUpdate(tableRootKey, targetTableId),
+                ...posClearSeatingHoldUpdate(tableRootKey, sourceTableId),
+            };
+            // Carry over guest count if present
+            if (sourceData.guestCount) {
+                tableUpdates[`${tableRootKey}.${targetTableId}.guestCount`] = sourceData.guestCount;
+                tableUpdates[`${tableRootKey}.${sourceTableId}.guestCount`] = FieldValue.delete();
+            }
+            transaction.update(branchRef, tableUpdates);
+
+            // 3. Migrate QR sessions
+            for (const doc of sessionSnap.docs) {
+                transaction.update(doc.ref, {
+                    tableId: targetTableId,
+                    tableName: resolvedTargetName,
+                    previousTableId: sourceTableId,
+                    tableTransferredAt: FieldValue.serverTimestamp(),
+                    tableTransferredBy: actor,
+                });
+            }
+
+            // 4. Migrate service requests
+            for (const doc of requestSnap.docs) {
+                transaction.update(doc.ref, {
+                    tableId: targetTableId,
+                    tableName: resolvedTargetName,
+                    previousTableId: sourceTableId,
+                    tableTransferredAt: FieldValue.serverTimestamp(),
+                    tableTransferredBy: actor,
+                });
+            }
+
+            const result = {
+                sourceTableId,
+                targetTableId,
+                targetTableName: resolvedTargetName,
+                ordersTransferred: transferredOrderIds.length,
+                orderIds: transferredOrderIds,
+                qrSessionsMigrated: sessionSnap.docs.length,
+                serviceRequestsMigrated: requestSnap.docs.length,
+                message: `Transferred ${transferredOrderIds.length} order(s) to ${resolvedTargetName}.`,
+            };
+
+            // Record operation for idempotency
+            if (operationRef) {
+                transaction.set(operationRef, {
+                    operationId,
+                    branchId,
+                    sourceTableId,
+                    targetTableId,
+                    result,
+                    status: 'completed',
+                    completedAt: FieldValue.serverTimestamp(),
+                    completedBy: actor,
+                }, { merge: true });
+            }
+            posAuditEvent(transaction, {
+                action: 'table_transfer',
+                branchId,
+                tableId: targetTableId,
+                tableName: resolvedTargetName,
+                operationId,
+                orderIds: transferredOrderIds,
+                staff,
+                auth: request.auth,
+                metadata: {
+                    sourceTableId,
+                    targetTableId,
+                    ordersTransferred: transferredOrderIds.length,
+                    qrSessionsMigrated: sessionSnap.docs.length,
+                    serviceRequestsMigrated: requestSnap.docs.length,
+                },
+            });
+
+            return result;
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('posTransferTable failed', {
+            message: error?.message || String(error),
+            stack: error?.stack,
+            branchId: request.data?.branchId,
+            sourceTableId: request.data?.sourceTableId,
+            targetTableId: request.data?.targetTableId,
+        });
+        throw new HttpsError('internal', 'Table transfer could not be completed. Refresh POS and try again.');
     }
 });
 
@@ -4883,6 +9622,10 @@ exports.posFulfillBulkOrder = onCall({
     if (!staff || staff.data?.isActive === false) {
         throw new HttpsError('permission-denied', 'Active staff profile is required.');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posBulkOrders, {
+        label: 'Bulk Orders',
+        reason: 'bulk_orders_disabled',
+    });
 
     const branchId = firstNonEmpty(request.data?.branchId);
     const orderId = firstNonEmpty(request.data?.orderId);
@@ -5098,6 +9841,10 @@ async function ckLoadStaff(request) {
     if (!staff || staff.data?.isActive === false) {
         throw new HttpsError('permission-denied', 'Active staff profile is required.');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.centralKitchen, {
+        label: 'Central Kitchen',
+        reason: 'central_kitchen_disabled',
+    });
     if (!ckCanUseCentralKitchen(staff.data)) {
         throw new HttpsError('permission-denied', 'Central Kitchen permission is required.');
     }
@@ -5466,9 +10213,8 @@ function inventoryCanManageWaste(staffData) {
 }
 
 async function inventoryExpiredWriteOffFeatureEnabled() {
-    const stockDisabled = await isAppFeatureExplicitlyDisabled('inventory', 'stock_management');
-    const wasteDisabled = await isAppFeatureExplicitlyDisabled('inventory', 'waste_tracking');
-    return !(stockDisabled && wasteDisabled);
+    const features = await loadServerFeatureConfig();
+    return serverFeatureAllowsAny(features, SERVER_FEATURE_GATES.expiredStockWriteOff);
 }
 
 async function inventoryLoadWasteStaff(request) {
@@ -6160,6 +10906,7 @@ async function supplierEmailLoadStaff(request) {
     if (!staff || staff.data?.isActive === false) {
         throw new HttpsError('permission-denied', 'Only active staff can send supplier email.');
     }
+    await requireServerFunctionFeature('supplierSendOrRequestEmail');
     return staff;
 }
 
@@ -6193,6 +10940,244 @@ function supplierEmailBuildText({ supplier, body, senderName }) {
     const contact = firstNonEmpty(supplier.contactPerson, supplier.companyName, 'Supplier');
     return `Dear ${contact},\n\n${body}\n\nSupplier: ${firstNonEmpty(supplier.companyName, 'Supplier')}\nSent by ${senderName} through Qore Admin.`;
 }
+
+async function poEmailLoadStaff(request) {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Only active staff can send purchase order email.');
+    }
+    await requireServerFunctionFeature('poSendOrRequestEmail');
+    return staff;
+}
+
+function poEmailClean(value, maxLength = 12000) {
+    return firstNonEmpty(value).substring(0, maxLength);
+}
+
+function poEmailSanitizeAttachments(value) {
+    if (!Array.isArray(value)) return [];
+    return value.slice(0, 5).map((item) => {
+        const source = item && typeof item === 'object' && !Array.isArray(item) ? item : {};
+        const filename = poEmailClean(source.filename, 180);
+        const path = poEmailClean(source.path || source.href || source.url, 2000);
+        const contentType = poEmailClean(source.contentType || source.content_type, 120);
+        if (!filename || !/^https?:\/\//i.test(path)) return null;
+        return {
+            filename,
+            path,
+            ...(contentType ? { contentType } : {}),
+        };
+    }).filter(Boolean);
+}
+
+function poEmailSanitizePayload(data) {
+    const source = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+    const rawPayload = source.mailPayload && typeof source.mailPayload === 'object' && !Array.isArray(source.mailPayload)
+        ? source.mailPayload
+        : {};
+    const rawMessage = rawPayload.message && typeof rawPayload.message === 'object' && !Array.isArray(rawPayload.message)
+        ? rawPayload.message
+        : {};
+    const to = poEmailClean(source.to || rawPayload.to, 320).toLowerCase();
+    if (!supplierEmailIsValid(to)) {
+        throw new HttpsError('invalid-argument', 'Please enter a valid supplier email address.');
+    }
+    const subject = poEmailClean(source.subject || rawMessage.subject, 180);
+    const html = poEmailClean(source.htmlPreview || rawMessage.html, 24000);
+    const text = poEmailClean(source.textPreview || rawMessage.text, 12000);
+    if (!subject) throw new HttpsError('invalid-argument', 'Email subject is required.');
+    if (!html && !text) throw new HttpsError('invalid-argument', 'Email body is required.');
+    const attachments = poEmailSanitizeAttachments(rawMessage.attachments || source.attachments);
+    return {
+        to,
+        message: {
+            subject,
+            ...(html ? { html } : {}),
+            ...(text ? { text } : {}),
+            ...(attachments.length ? { attachments } : {}),
+        },
+    };
+}
+
+function poEmailAttachmentUrls(payload) {
+    const attachments = Array.isArray(payload?.message?.attachments) ? payload.message.attachments : [];
+    return attachments
+        .map((item) => firstNonEmpty(item?.path, item?.href, item?.url))
+        .filter(Boolean);
+}
+
+async function poEmailLoadPurchaseOrder(poId) {
+    const snap = await db.collection('purchase_orders').doc(poId).get();
+    if (!snap.exists) throw new HttpsError('not-found', 'Purchase order not found.');
+    return { ref: snap.ref, id: snap.id, data: snap.data() || {} };
+}
+
+function poEmailBaseRequest({ po, requestData, payload, staff, auth, status }) {
+    const poData = po.data || {};
+    const actorName = supplierEmailActorName(staff, auth);
+    const branchIds = normalizeIdList(poData.branchIds || poData.branchId || requestData.branchIds);
+    return {
+        poId: po.id,
+        poNumber: firstNonEmpty(poData.poNumber, poData.purchaseOrderNumber, requestData.poNumber, po.id),
+        branchIds,
+        supplierId: firstNonEmpty(poData.supplierId, requestData.supplierId),
+        supplierName: firstNonEmpty(poData.supplierName, poData.vendorName, requestData.supplierName),
+        to: payload.to,
+        subject: payload.message.subject,
+        htmlPreview: payload.message.html || '',
+        textPreview: payload.message.text || '',
+        mailPayload: payload,
+        attachmentUrls: poEmailAttachmentUrls(payload),
+        attachments: payload.message.attachments || [],
+        includePdf: (payload.message.attachments || []).length > 0,
+        status,
+        requestedById: auth.uid,
+        requestedByUid: auth.uid,
+        requestedByName: actorName,
+        requestedByEmail: firstNonEmpty(staff.data?.email, auth.token?.email),
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+    };
+}
+
+exports.poSendOrRequestEmail = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await poEmailLoadStaff(request);
+        const poId = poEmailClean(request.data?.poId, 180);
+        if (!poId) throw new HttpsError('invalid-argument', 'Purchase order is required.');
+        const po = await poEmailLoadPurchaseOrder(poId);
+        const branchIds = normalizeIdList(po.data.branchIds || po.data.branchId || request.data?.branchIds);
+        if (!branchIds.length) throw new HttpsError('failed-precondition', 'Purchase order is missing branch scope.');
+        supplierEmailAssertBranchAccess(staff, branchIds);
+        const payload = poEmailSanitizePayload(request.data || {});
+        const requestRef = db.collection('po_email_requests').doc();
+        const mailRef = db.collection('mail').doc();
+        const direct = supplierEmailCanDirectSend(staff.data || {});
+        const baseRequest = poEmailBaseRequest({
+            po,
+            requestData: request.data || {},
+            payload,
+            staff,
+            auth: request.auth,
+            status: direct ? 'sent' : 'pending_approval',
+        });
+        const batch = db.batch();
+        if (direct) {
+            batch.set(requestRef, {
+                ...baseRequest,
+                mailDocumentId: mailRef.id,
+                sentAt: FieldValue.serverTimestamp(),
+                reviewedById: request.auth.uid,
+                reviewedByName: supplierEmailActorName(staff, request.auth),
+                reviewedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+            });
+            batch.set(mailRef, payload);
+            await batch.commit();
+            return { requestId: requestRef.id, status: 'sent', mailDocumentId: mailRef.id };
+        }
+        batch.set(requestRef, baseRequest);
+        await batch.commit();
+        return { requestId: requestRef.id, status: 'pending_approval' };
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('poSendOrRequestEmail failed', {
+            message: error?.message,
+            stack: error?.stack,
+            poId: request.data?.poId,
+            uid: request.auth?.uid,
+        });
+        throw new HttpsError('internal', 'Purchase order email could not be processed right now.');
+    }
+});
+
+exports.poApproveEmailRequest = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await poEmailLoadStaff(request);
+        if (!supplierEmailCanDirectSend(staff.data || {})) {
+            throw new HttpsError('permission-denied', 'Only an admin can approve purchase order emails.');
+        }
+        const requestId = poEmailClean(request.data?.requestId, 180);
+        if (!requestId) throw new HttpsError('invalid-argument', 'Email request is required.');
+        const actorName = supplierEmailActorName(staff, request.auth);
+        const mailRef = db.collection('mail').doc();
+        return await db.runTransaction(async (transaction) => {
+            const requestRef = db.collection('po_email_requests').doc(requestId);
+            const snap = await transaction.get(requestRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Email request not found.');
+            const data = snap.data() || {};
+            if (data.status === 'sent') {
+                return { requestId, status: 'sent', mailDocumentId: firstNonEmpty(data.mailDocumentId), alreadyHandled: true };
+            }
+            if (data.status !== 'pending_approval') {
+                throw new HttpsError('failed-precondition', 'Only pending email requests can be approved.');
+            }
+            supplierEmailAssertBranchAccess(staff, normalizeIdList(data.branchIds));
+            const payload = poEmailSanitizePayload({
+                to: data.to,
+                subject: data.subject,
+                htmlPreview: data.htmlPreview,
+                textPreview: data.textPreview,
+                mailPayload: data.mailPayload,
+            });
+            transaction.set(mailRef, payload);
+            transaction.update(requestRef, {
+                status: 'sent',
+                mailDocumentId: mailRef.id,
+                reviewedById: request.auth.uid,
+                reviewedByName: actorName,
+                reviewedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+                sentAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { requestId, status: 'sent', mailDocumentId: mailRef.id, alreadyHandled: false };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('poApproveEmailRequest failed', { message: error?.message, stack: error?.stack, uid: request.auth?.uid });
+        throw new HttpsError('internal', 'Purchase order email approval could not be processed right now.');
+    }
+});
+
+exports.poRejectEmailRequest = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    try {
+        const staff = await poEmailLoadStaff(request);
+        if (!supplierEmailCanDirectSend(staff.data || {})) {
+            throw new HttpsError('permission-denied', 'Only an admin can reject purchase order emails.');
+        }
+        const requestId = poEmailClean(request.data?.requestId, 180);
+        const reason = poEmailClean(request.data?.reason, 500);
+        if (!requestId) throw new HttpsError('invalid-argument', 'Email request is required.');
+        const actorName = supplierEmailActorName(staff, request.auth);
+        return await db.runTransaction(async (transaction) => {
+            const requestRef = db.collection('po_email_requests').doc(requestId);
+            const snap = await transaction.get(requestRef);
+            if (!snap.exists) throw new HttpsError('not-found', 'Email request not found.');
+            const data = snap.data() || {};
+            if (data.status === 'rejected') {
+                return { requestId, status: 'rejected', alreadyHandled: true };
+            }
+            if (data.status !== 'pending_approval') {
+                throw new HttpsError('failed-precondition', 'Only pending email requests can be rejected.');
+            }
+            supplierEmailAssertBranchAccess(staff, normalizeIdList(data.branchIds));
+            transaction.update(requestRef, {
+                status: 'rejected',
+                rejectionReason: reason,
+                reviewedById: request.auth.uid,
+                reviewedByName: actorName,
+                reviewedByEmail: firstNonEmpty(staff.data?.email, request.auth.token?.email),
+                rejectedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { requestId, status: 'rejected', alreadyHandled: false };
+        });
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        logger.error('poRejectEmailRequest failed', { message: error?.message, stack: error?.stack, uid: request.auth?.uid });
+        throw new HttpsError('internal', 'Purchase order email rejection could not be processed right now.');
+    }
+});
 
 async function supplierEmailLoadRequestAndSupplier(requestId) {
     const requestRef = db.collection('supplier_email_requests').doc(requestId);
@@ -6950,6 +11935,9 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
         if (orderType !== ORDER_TYPE.DELIVERY) {
             return null;
         }
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.manualAssignment, 'auto_assignment'))) {
+            return null;
+        }
 
         // --- GUARD 1B: Only aggregator-rider orders skip own-rider auto-assignment.
         // Aggregator orders configured as "own rider" should use the normal rider
@@ -7558,6 +12546,9 @@ exports.notifyOrderCancellationRequestChange = onDocumentUpdated(
         const afterStatus = cancellationRequestStatus(afterData);
         const branchIds = orderBranchIds(afterData);
         if (branchIds.length === 0) return null;
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.orderNotifications, 'order_cancellation_notifications'))) {
+            return null;
+        }
 
         const nested = afterData.cancellationRequest && typeof afterData.cancellationRequest === 'object'
             ? afterData.cancellationRequest
@@ -7638,6 +12629,9 @@ exports.handleManualAssignmentReminderResolution = onDocumentUpdated(
             numberOrZero(afterData.manualAssignmentReminderCount) > 0;
         const wasManual = normalizeStatus(beforeData.status || beforeData.orderStatus || '') === STATUS.NEEDS_ASSIGNMENT;
         if (!hadReminder && !wasManual) return null;
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.manualAssignment, 'manual_assignment'))) {
+            return null;
+        }
 
         const stillActive = await shouldManualAssignmentReminderStayActive(afterData);
         if (stillActive) return null;
@@ -7669,6 +12663,9 @@ exports.notifyStockTransferChange = onDocumentWritten(
     { document: "stock_transfers/{transferId}", region: GCP_LOCATION },
     async (event) => {
         if (!event.data?.after?.exists) return null;
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.centralKitchen, 'central_kitchen_notifications'))) {
+            return null;
+        }
         const beforeData = event.data.before.exists ? event.data.before.data() || {} : null;
         const afterData = event.data.after.data() || {};
         const transferId = event.params.transferId;
@@ -7732,32 +12729,15 @@ exports.notifyStockTransferChange = onDocumentWritten(
 );
 
 async function isAppFeatureExplicitlyDisabled(module, subFeature) {
-    try {
-        const snap = await db.collection('config').doc('app_features').get();
-        if (!snap.exists) return false;
-        const data = snap.data() || {};
-        const moduleData = data[module];
-        if (!moduleData || typeof moduleData !== 'object' || Array.isArray(moduleData)) {
-            return false;
-        }
-        if (moduleData.enabled === false) return true;
-        if (subFeature && moduleData[subFeature] === false) return true;
-        return false;
-    } catch (error) {
-        logger.warn('Feature flag read failed; continuing notification trigger', {
-            module,
-            subFeature,
-            message: error?.message,
-        });
-        return false;
-    }
+    const features = await loadServerFeatureConfig();
+    return !serverFeatureAllowsKey(features, module, subFeature);
 }
 
 exports.notifyAttendanceChange = onDocumentWritten(
     { document: "attendance/{attendanceId}", region: GCP_LOCATION },
     async (event) => {
         if (!event.data?.after?.exists) return null;
-        if (await isAppFeatureExplicitlyDisabled('human_resources', 'attendance')) {
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.attendance, 'attendance_notifications'))) {
             return null;
         }
         const beforeData = event.data.before.exists ? event.data.before.data() || {} : {};
@@ -7814,6 +12794,9 @@ exports.notifyQrServiceRequestChange = onDocumentWritten(
     { document: "qr_service_requests/{requestId}", region: GCP_LOCATION },
     async (event) => {
         if (!event.data?.after?.exists) return null;
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.posQrOrdering, 'qr_service_notifications'))) {
+            return null;
+        }
         const beforeData = event.data.before.exists ? event.data.before.data() || {} : null;
         const data = event.data.after.data() || {};
         const requestId = event.params.requestId;
@@ -7870,6 +12853,9 @@ exports.notifyPurchaseRequestChange = onDocumentWritten(
     { document: "purchase_orders/{purchaseOrderId}", region: GCP_LOCATION },
     async (event) => {
         if (!event.data?.after?.exists) return null;
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.purchaseOrders, 'purchase_request_notifications'))) {
+            return null;
+        }
         const beforeData = event.data.before.exists ? event.data.before.data() || {} : null;
         const afterData = event.data.after.data() || {};
         const purchaseOrderId = event.params.purchaseOrderId;
@@ -7969,6 +12955,212 @@ exports.notifyPurchaseRequestChange = onDocumentWritten(
     }
 );
 
+function firestoreTimestampMillis(value) {
+    if (!value) return null;
+    if (typeof value.toMillis === 'function') return value.toMillis();
+    if (typeof value.toDate === 'function') return value.toDate().getTime();
+    if (value instanceof Date) return value.getTime();
+    if (typeof value.seconds === 'number') return (value.seconds * 1000) + Math.floor((value.nanoseconds || 0) / 1000000);
+    if (typeof value._seconds === 'number') return (value._seconds * 1000) + Math.floor((value._nanoseconds || 0) / 1000000);
+    return null;
+}
+
+function timestampFromLuxon(dateTime) {
+    if (!dateTime || !dateTime.isValid) return null;
+    return Timestamp.fromDate(dateTime.toUTC().toJSDate());
+}
+
+function timingActor(staff, auth) {
+    return {
+        uid: firstNonEmpty(auth?.uid, staff?.id),
+        name: firstNonEmpty(staff?.data?.name, staff?.data?.displayName, staff?.data?.email, auth?.token?.email, auth?.uid, 'system'),
+        email: firstNonEmpty(staff?.data?.email, auth?.token?.email),
+    };
+}
+
+function timingAssertBranchAccess(staff, branchId) {
+    if (!branchId) {
+        throw new HttpsError('invalid-argument', 'Please select one branch before changing timings.');
+    }
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    const role = normalizeStaffRole(staff.data?.role);
+    if (['dev_admin', 'devadmin', 'super_admin', 'superadmin', 'admin'].includes(role)) return;
+    const assigned = normalizeIdList(staff.data?.branchIds);
+    if (!assigned.includes(branchId)) {
+        throw new HttpsError('permission-denied', 'You can only manage timings for assigned branches.', {
+            reason: 'branch_denied',
+            branchId,
+        });
+    }
+}
+
+function normalizePrepTime(value) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+        throw new HttpsError('invalid-argument', 'Preparation time must be a valid number.');
+    }
+    const rounded = Math.round(numeric);
+    if (rounded < 1 || rounded > 240) {
+        throw new HttpsError('invalid-argument', 'Preparation time must be between 1 and 240 minutes.');
+    }
+    return rounded;
+}
+
+function normalizeThrottleRules(value) {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) {
+        throw new HttpsError('invalid-argument', 'Throttle rules must be a list.');
+    }
+    if (value.length > 20) {
+        throw new HttpsError('invalid-argument', 'Use 20 or fewer throttle rules.');
+    }
+    const seen = new Set();
+    const rules = value.map((rule, index) => {
+        const orderCount = Math.round(Number(rule?.orderCount));
+        const extraTime = Math.round(Number(rule?.extraTime));
+        if (!Number.isFinite(orderCount) || orderCount < 1 || orderCount > 999) {
+            throw new HttpsError('invalid-argument', `Throttle rule ${index + 1} needs an order count from 1 to 999.`);
+        }
+        if (!Number.isFinite(extraTime) || extraTime < 0 || extraTime > 240) {
+            throw new HttpsError('invalid-argument', `Throttle rule ${index + 1} needs extra time from 0 to 240 minutes.`);
+        }
+        if (seen.has(orderCount)) {
+            throw new HttpsError('invalid-argument', `Duplicate throttle threshold: ${orderCount} orders.`);
+        }
+        seen.add(orderCount);
+        return { orderCount, extraTime };
+    });
+    return rules.sort((left, right) => left.orderCount - right.orderCount);
+}
+
+function normalizeHolidayPayload(value) {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) {
+        throw new HttpsError('invalid-argument', 'Holiday exceptions must be a list.');
+    }
+    if (value.length > 120) {
+        throw new HttpsError('invalid-argument', 'Use 120 or fewer holiday exceptions.');
+    }
+    const seen = new Set();
+    return value.map((holiday, index) => {
+        const copy = { ...(holiday || {}) };
+        if (typeof copy.name === 'string') copy.name = copy.name.trim();
+        const key = JSON.stringify({
+            date: copy.date || copy.startDate || '',
+            endDate: copy.endDate || copy.untilDate || copy.date || '',
+            type: copy.type || '',
+            name: (copy.name || '').toString().toLowerCase(),
+        });
+        if (seen.has(key)) {
+            throw new HttpsError('invalid-argument', `Duplicate holiday exception at row ${index + 1}.`);
+        }
+        seen.add(key);
+        return copy;
+    });
+}
+
+function buildBranchStatusPlan(data, branchId) {
+    const rawTimezone = data.timezone || 'UTC';
+    const timezone = validateTimezone(rawTimezone);
+    const scheduleEvaluation = evaluateBranchSchedule({
+        timezone,
+        workingHours: data.workingHours,
+        holidayClosures: data.holidayClosures,
+    });
+    const nextTransition = getNextScheduleTransition({
+        timezone,
+        workingHours: data.workingHours,
+        holidayClosures: data.holidayClosures,
+    }, { now: scheduleEvaluation.now });
+
+    const currentIsOpen = data.isOpen === true;
+    const manuallyClosed = data.manuallyClosed === true;
+    const manuallyOpened = data.manuallyOpened === true;
+    const updateData = {};
+
+    if (!scheduleEvaluation.hasScheduleControl) {
+        if (data.nextStatusTransitionAt !== undefined) updateData.nextStatusTransitionAt = FieldValue.delete();
+        if (data.nextStatusTransitionReason !== undefined) updateData.nextStatusTransitionReason = FieldValue.delete();
+        if (data.isScheduledOpen !== undefined) updateData.isScheduledOpen = FieldValue.delete();
+        return {
+            updateData,
+            statusChanged: false,
+            fromStatus: currentIsOpen,
+            toStatus: currentIsOpen,
+            statusReason: data.statusReason || 'Manual status',
+            nextTransitionAt: null,
+            scheduleIssues: scheduleEvaluation.issues,
+        };
+    }
+
+    let finalShouldBeOpen = scheduleEvaluation.isScheduledOpen;
+    let statusReason = scheduleEvaluation.isScheduledOpen
+        ? scheduleEvaluation.openReason
+        : scheduleEvaluation.closedReason;
+
+    if (scheduleEvaluation.isScheduledOpen && manuallyClosed) {
+        finalShouldBeOpen = false;
+        statusReason = 'Manually Closed (Override)';
+    }
+    if (!scheduleEvaluation.isScheduledOpen && manuallyOpened) {
+        finalShouldBeOpen = true;
+        statusReason = 'Manually Opened (Override)';
+    }
+
+    if (scheduleEvaluation.isScheduledOpen && manuallyOpened) {
+        updateData.manuallyOpened = false;
+    }
+    if (!scheduleEvaluation.isScheduledOpen && manuallyClosed) {
+        updateData.manuallyClosed = false;
+    }
+
+    const statusChanged = currentIsOpen !== finalShouldBeOpen;
+    if (statusChanged) {
+        updateData.isOpen = finalShouldBeOpen;
+        updateData.lastStatusUpdate = FieldValue.serverTimestamp();
+    }
+
+    const nextTimestamp = timestampFromLuxon(nextTransition?.at);
+    const nextMillis = nextTimestamp ? nextTimestamp.toMillis() : null;
+    const currentNextMillis = firestoreTimestampMillis(data.nextStatusTransitionAt);
+    if (nextMillis !== currentNextMillis) {
+        updateData.nextStatusTransitionAt = nextTimestamp || FieldValue.delete();
+    }
+    if ((data.nextStatusTransitionReason || '') !== (nextTransition?.reason || '')) {
+        updateData.nextStatusTransitionReason = nextTransition?.reason || FieldValue.delete();
+    }
+    if (data.isScheduledOpen !== scheduleEvaluation.isScheduledOpen) {
+        updateData.isScheduledOpen = scheduleEvaluation.isScheduledOpen;
+    }
+    if ((data.statusReason || '') !== statusReason) {
+        updateData.statusReason = statusReason;
+    }
+    if ((data.scheduleTimezone || '') !== timezone) {
+        updateData.scheduleTimezone = timezone;
+    }
+    if (Array.isArray(scheduleEvaluation.issues) && scheduleEvaluation.issues.length > 0) {
+        updateData.scheduleIssues = scheduleEvaluation.issues.slice(0, 10);
+    } else if (Array.isArray(data.scheduleIssues) && data.scheduleIssues.length > 0) {
+        updateData.scheduleIssues = [];
+    }
+
+    return {
+        updateData,
+        statusChanged,
+        fromStatus: currentIsOpen,
+        toStatus: finalShouldBeOpen,
+        statusReason,
+        isScheduledOpen: scheduleEvaluation.isScheduledOpen,
+        manuallyClosed,
+        manuallyOpened,
+        nextTransitionAt: nextTransition?.at || null,
+        scheduleIssues: scheduleEvaluation.issues,
+        scheduleSource: scheduleEvaluation.holidayOverride?.type || 'working_hours',
+    };
+}
+
 // -------------------- HELPER: Log status change to history --------------------
 async function logStatusChange(branchRef, branchId, fromStatus, toStatus, reason, triggeredBy) {
     try {
@@ -7986,91 +13178,279 @@ async function logStatusChange(branchRef, branchId, fromStatus, toStatus, reason
 
 // -------------------- HELPER: Process a single branch --------------------
 function processBranchStatus(data, branchId) {
-    const rawTimezone = data.timezone || 'UTC';
-    const timezone = validateTimezone(rawTimezone);
-    if (timezone !== rawTimezone) {
-        logger.warn(`[${branchId}] Invalid timezone '${rawTimezone}', falling back to UTC`);
-    }
+    const result = buildBranchStatusPlan(data, branchId);
+    return Object.keys(result.updateData).length === 0 ? null : result;
+}
 
-    const scheduleEvaluation = evaluateBranchSchedule({
-        timezone,
-        workingHours: data.workingHours,
-        holidayClosures: data.holidayClosures,
+async function createBranchStatusTransitionTask(branchId, transitionAt, revision) {
+    if (!branchId || !transitionAt?.isValid) return false;
+    const delaySeconds = Math.max(5, Math.ceil((transitionAt.toMillis() - Date.now()) / 1000));
+    try {
+        const client = new CloudTasksClient();
+        const queuePath = client.queuePath(GCP_PROJECT_ID, GCP_LOCATION, QUEUE_NAME);
+        const task = {
+            httpRequest: {
+                httpMethod: 'POST',
+                url: BRANCH_STATUS_TASK_HANDLER_URL,
+                headers: { 'Content-Type': 'application/json' },
+                body: Buffer.from(JSON.stringify({
+                    branchId,
+                    expectedRevision: revision || 0,
+                    scheduledFor: transitionAt.toUTC().toISO(),
+                })).toString('base64'),
+                oidcToken: {
+                    serviceAccountEmail: SERVICE_ACCOUNT_EMAIL,
+                    audience: BRANCH_STATUS_TASK_HANDLER_URL,
+                },
+            },
+            scheduleTime: { seconds: Math.floor(Date.now() / 1000) + delaySeconds },
+        };
+        await client.createTask({ parent: queuePath, task });
+        logger.log(`[${branchId}] Scheduled branch status task in ${delaySeconds}s`);
+        return true;
+    } catch (error) {
+        logger.error(`[${branchId}] Failed to schedule branch status transition task`, {
+            message: error?.message || String(error),
+        });
+        return false;
+    }
+}
+
+async function reconcileAndScheduleBranchStatus(branchId, triggeredBy = 'system') {
+    const branchRef = db.collection('Branch').doc(branchId);
+    const result = await db.runTransaction(async (transaction) => {
+        const snap = await transaction.get(branchRef);
+        if (!snap.exists) {
+            throw new HttpsError('not-found', 'Branch not found.');
+        }
+        const data = snap.data() || {};
+        const plan = buildBranchStatusPlan(data, branchId);
+        if (Object.keys(plan.updateData).length > 0) {
+            transaction.update(branchRef, {
+                ...plan.updateData,
+                lastStatusEvaluatedAt: FieldValue.serverTimestamp(),
+            });
+        }
+        return {
+            ...plan,
+            revision: Number(data.statusRevision || 0),
+        };
     });
-    const currentIsOpen = data.isOpen === true;
-    const manuallyClosed = data.manuallyClosed === true;
-    const manuallyOpened = data.manuallyOpened === true;
 
-    if (!scheduleEvaluation.hasScheduleControl) {
-        return null;
+    if (result.statusChanged) {
+        await logStatusChange(
+            branchRef,
+            branchId,
+            result.fromStatus,
+            result.toStatus,
+            result.statusReason,
+            triggeredBy
+        );
     }
 
-    const isScheduledOpen = scheduleEvaluation.isScheduledOpen;
-
-    // DECISION LOGIC with Manual Overrides
-    let finalShouldBeOpen = isScheduledOpen;
-    let updateData = {};
-    let statusReason = '';
-
-    if (isScheduledOpen) {
-        // Schedule says OPEN
-        if (manuallyClosed) {
-            finalShouldBeOpen = false;
-            statusReason = 'Manually Closed (Override)';
-        } else {
-            statusReason = scheduleEvaluation.openReason;
-        }
-        // Reset manuallyOpened flag since schedule is now open anyway
-        if (manuallyOpened) {
-            updateData.manuallyOpened = false;
-        }
-    } else {
-        // Schedule says CLOSED
-        if (manuallyOpened) {
-            finalShouldBeOpen = true;
-            statusReason = 'Manually Opened (Override)';
-        } else {
-            statusReason = scheduleEvaluation.closedReason;
-        }
-        // Reset manuallyClosed flag since schedule naturally closed
-        if (manuallyClosed) {
-            updateData.manuallyClosed = false;
-        }
+    if (result.nextTransitionAt) {
+        await createBranchStatusTransitionTask(branchId, result.nextTransitionAt, result.revision);
     }
 
-    // Check if status actually changed
-    const statusChanged = currentIsOpen !== finalShouldBeOpen;
+    return result;
+}
 
-    if (statusChanged) {
-        updateData.isOpen = finalShouldBeOpen;
-        updateData.lastStatusUpdate = FieldValue.serverTimestamp();
-        updateData.statusReason = statusReason;
+exports.branchUpdateTimingConfig = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    await requireServerFunctionFeature('branchUpdateTimingConfig');
+    const staff = await loadCallableStaffData(request.auth);
+    const branchId = firstNonEmpty(request.data?.branchId);
+    timingAssertBranchAccess(staff, branchId);
+
+    const updates = request.data?.updates && typeof request.data.updates === 'object'
+        ? request.data.updates
+        : {};
+    const updateData = {};
+    const description = firstNonEmpty(request.data?.description, 'Updated timing settings').slice(0, 160);
+    const actor = timingActor(staff, request.auth);
+
+    if (Object.prototype.hasOwnProperty.call(updates, 'workingHours')) {
+        const normalized = evaluateBranchSchedule({
+            timezone: firstNonEmpty(updates.timezone, request.data?.timezone, 'UTC'),
+            workingHours: updates.workingHours,
+            holidayClosures: Object.prototype.hasOwnProperty.call(updates, 'holidayClosures') ? updates.holidayClosures : [],
+        });
+        if (normalized.issues.some((issue) => /slot|overlap|open day|invalid time/i.test(issue))) {
+            throw new HttpsError('invalid-argument', normalized.issues[0] || 'The schedule contains invalid shifts.');
+        }
+        updateData.workingHours = normalized.normalizedWorkingHours;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(updates, 'holidayClosures')) {
+        const holidays = normalizeHolidayPayload(updates.holidayClosures);
+        const evaluation = evaluateBranchSchedule({
+            timezone: firstNonEmpty(updates.timezone, request.data?.timezone, 'UTC'),
+            workingHours: Object.prototype.hasOwnProperty.call(updateData, 'workingHours') ? updateData.workingHours : {},
+            holidayClosures: holidays,
+        });
+        if (evaluation.issues.some((issue) => /holiday/i.test(issue))) {
+            throw new HttpsError('invalid-argument', evaluation.issues[0] || 'Holiday exception is invalid.');
+        }
+        updateData.holidayClosures = holidays;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(updates, 'estimatedTime')) {
+        updateData.estimatedTime = normalizePrepTime(updates.estimatedTime);
+        updateData.estimatedTimeUpdatedAt = FieldValue.serverTimestamp();
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'rushModeEnabled')) {
+        updateData.rushModeEnabled = updates.rushModeEnabled === true;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'throttleRules')) {
+        updateData.throttleRules = normalizeThrottleRules(updates.throttleRules);
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'activeTemplate')) {
+        updateData.activeTemplate = firstNonEmpty(updates.activeTemplate).slice(0, 80);
     }
 
     if (Object.keys(updateData).length === 0) {
-        return null;
+        throw new HttpsError('invalid-argument', 'No supported timing changes were provided.');
+    }
+
+    const branchRef = db.collection('Branch').doc(branchId);
+    const result = await db.runTransaction(async (transaction) => {
+        const snap = await transaction.get(branchRef);
+        if (!snap.exists) throw new HttpsError('not-found', 'Branch not found.');
+        const existing = snap.data() || {};
+        const nextRevision = Number(existing.statusRevision || 0) + 1;
+        const merged = {
+            ...existing,
+            ...updateData,
+            statusRevision: nextRevision,
+        };
+        const statusPlan = buildBranchStatusPlan(merged, branchId);
+
+        transaction.update(branchRef, {
+            ...updateData,
+            ...statusPlan.updateData,
+            statusRevision: nextRevision,
+            timingUpdatedAt: FieldValue.serverTimestamp(),
+            timingUpdatedByUid: actor.uid,
+            timingUpdatedByName: actor.name,
+            timingUpdatedByEmail: actor.email,
+        });
+        transaction.set(branchRef.collection('changeLogs').doc(), {
+            description,
+            user: actor.email || actor.name || actor.uid,
+            userName: actor.name,
+            userEmail: actor.email,
+            userUid: actor.uid,
+            timestamp: FieldValue.serverTimestamp(),
+            type: 'timing_update',
+        });
+
+        return {
+            ...statusPlan,
+            revision: nextRevision,
+        };
+    });
+
+    if (result.statusChanged) {
+        await logStatusChange(branchRef, branchId, result.fromStatus, result.toStatus, result.statusReason, actor.name);
+    }
+    if (result.nextTransitionAt) {
+        await createBranchStatusTransitionTask(branchId, result.nextTransitionAt, result.revision);
     }
 
     return {
-        updateData,
-        statusChanged,
-        fromStatus: currentIsOpen,
-        toStatus: finalShouldBeOpen,
-        statusReason,
-        isScheduledOpen,
-        manuallyClosed,
-        manuallyOpened,
-        scheduleIssues: scheduleEvaluation.issues,
-        scheduleSource: scheduleEvaluation.holidayOverride?.type || 'working_hours',
+        branchId,
+        isOpen: result.toStatus,
+        statusReason: result.statusReason,
+        nextStatusTransitionAt: result.nextTransitionAt ? result.nextTransitionAt.toUTC().toISO() : null,
+        statusRevision: result.revision,
     };
-}
+});
+
+exports.branchSetOpenStatus = onCall({ region: GCP_LOCATION, timeoutSeconds: 30 }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    await requireServerFunctionFeature('branchSetOpenStatus');
+    const staff = await loadCallableStaffData(request.auth);
+    const branchId = firstNonEmpty(request.data?.branchId);
+    const newStatus = request.data?.isOpen;
+    const operationId = firstNonEmpty(request.data?.operationId);
+    if (typeof newStatus !== 'boolean') {
+        throw new HttpsError('invalid-argument', 'Open/closed status is required.');
+    }
+    timingAssertBranchAccess(staff, branchId);
+    const actor = timingActor(staff, request.auth);
+    const branchRef = db.collection('Branch').doc(branchId);
+
+    const result = await db.runTransaction(async (transaction) => {
+        const snap = await transaction.get(branchRef);
+        if (!snap.exists) throw new HttpsError('not-found', 'Branch not found.');
+        const data = snap.data() || {};
+        if (operationId && data.lastManualStatusOperationId === operationId) {
+            return {
+                alreadyHandled: true,
+                fromStatus: data.isOpen === true,
+                toStatus: data.isOpen === true,
+                statusReason: data.statusReason || 'Already handled',
+                nextTransitionAt: getNextScheduleTransition(data)?.at || null,
+                revision: Number(data.statusRevision || 0),
+            };
+        }
+        const evaluation = evaluateBranchSchedule(data);
+        const nextRevision = Number(data.statusRevision || 0) + 1;
+        const manualUpdate = {
+            isOpen: newStatus,
+            lastStatusUpdate: FieldValue.serverTimestamp(),
+            lastManualStatusOperationId: operationId || FieldValue.delete(),
+            manualStatusUpdatedAt: FieldValue.serverTimestamp(),
+            manualStatusUpdatedByUid: actor.uid,
+            manualStatusUpdatedByName: actor.name,
+            manualStatusUpdatedByEmail: actor.email,
+            statusRevision: nextRevision,
+        };
+        if (evaluation.isScheduledOpen) {
+            manualUpdate.manuallyClosed = newStatus === false;
+            manualUpdate.manuallyOpened = false;
+        } else {
+            manualUpdate.manuallyOpened = newStatus === true;
+            manualUpdate.manuallyClosed = false;
+        }
+        const merged = { ...data, ...manualUpdate, statusRevision: nextRevision };
+        const statusPlan = buildBranchStatusPlan(merged, branchId);
+        transaction.update(branchRef, {
+            ...manualUpdate,
+            ...statusPlan.updateData,
+        });
+        return {
+            ...statusPlan,
+            fromStatus: data.isOpen === true,
+            alreadyHandled: data.isOpen === newStatus,
+            revision: nextRevision,
+        };
+    });
+
+    if (!result.alreadyHandled) {
+        await logStatusChange(branchRef, branchId, result.fromStatus, result.toStatus, result.statusReason, actor.name);
+    }
+    if (result.nextTransitionAt) {
+        await createBranchStatusTransitionTask(branchId, result.nextTransitionAt, result.revision);
+    }
+
+    return {
+        branchId,
+        isOpen: result.toStatus,
+        statusReason: result.statusReason,
+        nextStatusTransitionAt: result.nextTransitionAt ? result.nextTransitionAt.toUTC().toISO() : null,
+        alreadyHandled: result.alreadyHandled === true,
+        statusRevision: result.revision,
+    };
+});
 
 // -------------------- SCHEDULED FUNCTION --------------------
-// Runs every 1 minute to manage Open/Close status
+// Low-frequency safety sweep. Exact open/close transitions are handled by Cloud Tasks.
 // ✅ ROBUST: Handles timezones, overnight shifts, manual overrides, chunked batching
 const BATCH_SIZE = 400; // Firestore limit is 500, use 400 for safety
 
-exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event) => {
+exports.autoManageRestaurantStatus = onSchedule("every 30 minutes", async (event) => {
+    if (!(await serverFunctionAllowsForTrigger('autoManageRestaurantStatus'))) return null;
     try {
         const branchesSnapshot = await db.collection('Branch').get();
         const docs = branchesSnapshot.docs;
@@ -8089,6 +13469,7 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
             const batch = db.batch();
             let chunkUpdates = 0;
             const statusChanges = [];
+            const transitionTasks = [];
 
             for (const doc of chunk) {
                 const data = doc.data();
@@ -8099,11 +13480,19 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
                 if (result) {
                     batch.update(doc.ref, result.updateData);
                     chunkUpdates++;
+                    if (result.nextTransitionAt) {
+                        transitionTasks.push({
+                            branchId,
+                            at: result.nextTransitionAt,
+                            revision: Number(data.statusRevision || 0),
+                        });
+                    }
 
                     if (result.statusChanged) {
                         statusChanges.push({
                             ref: doc.ref,
                             branchIds: [branchId],
+                            statusRevision: Number(data.statusRevision || 0),
                             ...result,
                         });
 
@@ -8122,7 +13511,7 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
 
                 // Log status changes to history (non-blocking)
                 for (const change of statusChanges) {
-                    logStatusChange(
+                    await logStatusChange(
                         change.ref,
                         (change.branchIds || [])[0] || '',
                         change.fromStatus,
@@ -8130,6 +13519,9 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
                         change.statusReason,
                         'scheduled_function'
                     );
+                }
+                for (const task of transitionTasks) {
+                    await createBranchStatusTransitionTask(task.branchId, task.at, task.revision);
                 }
             }
         }
@@ -8142,11 +13534,797 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
     }
 });
 
+exports.processBranchStatusTransitionTask = onRequest({ region: GCP_LOCATION }, async (req, res) => {
+    if (!(await validateTaskAuth(req, res, 'processBranchStatusTransitionTask'))) {
+        return;
+    }
+    if (!(await serverFunctionAllowsForTrigger('processBranchStatusTransitionTask'))) {
+        res.status(200).json({ ok: true, skipped: true, reason: 'timing_management_disabled' });
+        return;
+    }
+
+    const branchId = firstNonEmpty(req.body?.branchId);
+    if (!branchId) {
+        res.status(400).json({ ok: false, error: 'branchId is required' });
+        return;
+    }
+
+    try {
+        const result = await reconcileAndScheduleBranchStatus(branchId, 'branch_status_task');
+        res.status(200).json({
+            ok: true,
+            branchId,
+            changed: result.statusChanged === true,
+            isOpen: result.toStatus,
+            nextStatusTransitionAt: result.nextTransitionAt ? result.nextTransitionAt.toUTC().toISO() : null,
+        });
+    } catch (error) {
+        logger.error(`[${branchId}] Branch status transition task failed`, {
+            message: error?.message || String(error),
+            code: error?.code,
+        });
+        res.status(500).json({ ok: false, error: 'transition_failed' });
+    }
+});
+
+const REPORT_EXPORT_COLLECTION = 'report_export_jobs';
+const REPORT_EXPORT_SECTIONS = Object.freeze([
+    'sales_summary',
+    'order_details',
+    'revenue_by_source',
+    'aggregator_summary',
+    'aggregator_commission',
+    'aggregator_sales_history',
+    'revenue_by_branch',
+    'item_wise_sales',
+    'profit_margin',
+    'inventory_stock',
+    'staff_summary',
+    'promotions_performance',
+    'customer_summary',
+    'expense_summary',
+    'supplier_summary',
+    'payroll_summary',
+    'ck_transfers',
+    'cash_flow',
+    'balance_sheet',
+]);
+const REPORT_EXPORT_SECTION_SET = new Set(REPORT_EXPORT_SECTIONS);
+const REPORT_EXPORT_SALES_SECTIONS = new Set([
+    'sales_summary',
+    'order_details',
+    'revenue_by_source',
+    'aggregator_summary',
+    'aggregator_commission',
+    'aggregator_sales_history',
+    'revenue_by_branch',
+    'item_wise_sales',
+    'customer_summary',
+]);
+const REPORT_EXPORT_FINANCE_SECTIONS = new Set([
+    'expense_summary',
+    'cash_flow',
+    'balance_sheet',
+    'profit_margin',
+    'supplier_summary',
+]);
+const REPORT_EXPORT_OPERATIONS_SECTIONS = new Set([
+    'inventory_stock',
+    'staff_summary',
+    'ck_transfers',
+]);
+
+function reportExportFailureInfo(error) {
+    const raw = `${error?.message || ''} ${error?.stack || ''}`.toLowerCase();
+    if (raw.includes('signblob') || raw.includes('serviceaccounts.signblob')) {
+        return {
+            reason: 'download_link_signing_denied',
+            retryable: false,
+            message: 'Report file was created, but the secure download link could not be prepared. Please retry after export access is updated.',
+        };
+    }
+    if (raw.includes('deadline') || raw.includes('timeout')) {
+        return {
+            reason: 'report_generation_timeout',
+            retryable: false,
+            message: 'Report took too long to generate. Try a shorter date range or fewer sections.',
+        };
+    }
+    if (raw.includes('permission') || raw.includes('denied')) {
+        return {
+            reason: 'report_export_permission_denied',
+            retryable: false,
+            message: 'Report export is not allowed for the current account or tier.',
+        };
+    }
+    return {
+        reason: 'report_generation_failed',
+        retryable: false,
+        message: 'Report could not be generated. Please retry or select fewer sections.',
+    };
+}
+
+function reportDateFromInput(value, label) {
+    let date = null;
+    if (value instanceof Timestamp) date = value.toDate();
+    if (value instanceof Date) date = value;
+    if (typeof value === 'number' && Number.isFinite(value)) date = new Date(value);
+    if (typeof value === 'string' && value.trim()) date = new Date(value);
+    if (!date || Number.isNaN(date.getTime())) {
+        throw new HttpsError('invalid-argument', `${label} is invalid.`);
+    }
+    return date;
+}
+
+function reportStartOfDay(date) {
+    return DateTime.fromJSDate(date, { zone: 'Asia/Qatar' }).startOf('day').toJSDate();
+}
+
+function reportEndExclusive(date) {
+    return DateTime.fromJSDate(date, { zone: 'Asia/Qatar' }).startOf('day').plus({ days: 1 }).toJSDate();
+}
+
+function reportCalendarDays(start, end) {
+    const a = DateTime.fromJSDate(start, { zone: 'Asia/Qatar' }).startOf('day');
+    const b = DateTime.fromJSDate(end, { zone: 'Asia/Qatar' }).startOf('day');
+    return Math.floor(b.diff(a, 'days').days) + 1;
+}
+
+function reportNormalizeDateRange(rawRange = {}) {
+    const start = reportStartOfDay(reportDateFromInput(rawRange.start, 'Start date'));
+    const end = reportStartOfDay(reportDateFromInput(rawRange.end, 'End date'));
+    if (end < start) {
+        throw new HttpsError('invalid-argument', 'Report end date cannot be before start date.');
+    }
+    const days = reportCalendarDays(start, end);
+    if (days > 366) {
+        throw new HttpsError('invalid-argument', 'Report date range cannot exceed 366 days.');
+    }
+    return { start, end, endExclusive: reportEndExclusive(end), days };
+}
+
+function reportActor(staff, auth = {}) {
+    const data = staff?.data || {};
+    return {
+        uid: auth.uid || '',
+        staffId: staff?.id || '',
+        name: firstNonEmpty(data.displayName, data.name, data.fullName, data.email, auth.token?.name, auth.token?.email, auth.uid),
+        email: firstNonEmpty(data.email, auth.token?.email),
+    };
+}
+
+function reportCanAccessAllBranches(staffData = {}) {
+    const role = normalizeStaffRole(staffData.role || staffData.staffType);
+    return ['dev_admin', 'devadmin', 'super_admin', 'superadmin', 'admin'].includes(role);
+}
+
+function reportResolveBranchIds(requested, staffData = {}) {
+    const requestedIds = normalizeIdList(requested);
+    if (reportCanAccessAllBranches(staffData)) return requestedIds;
+    const assigned = normalizeIdList(staffData.branchIds);
+    if (assigned.length === 0) {
+        throw new HttpsError('permission-denied', 'No branch is available for this report.');
+    }
+    if (requestedIds.length === 0) return assigned;
+    const denied = requestedIds.filter((id) => !assigned.includes(id));
+    if (denied.length > 0) {
+        throw new HttpsError('permission-denied', 'Selected branch is outside your branch access.');
+    }
+    return requestedIds;
+}
+
+function reportSectionAllowed(features, section) {
+    if (REPORT_EXPORT_SALES_SECTIONS.has(section)) {
+        return serverFeatureAllowsKey(features, 'reports', 'sales_report');
+    }
+    if (REPORT_EXPORT_FINANCE_SECTIONS.has(section)) {
+        return serverFeatureAllowsKey(features, 'reports', 'finance_report');
+    }
+    if (REPORT_EXPORT_OPERATIONS_SECTIONS.has(section)) {
+        return serverFeatureAllowsKey(features, 'reports', 'operations_report');
+    }
+    if (section === 'payroll_summary') {
+        return serverFeatureAllowsKey(features, 'finance', 'payroll') &&
+            serverFeatureAllowsKey(features, 'human_resources', 'attendance');
+    }
+    if (section === 'promotions_performance') {
+        return serverFeatureAllowsKey(features, 'promotions');
+    }
+    return false;
+}
+
+function reportNormalizeSections(rawSections, features) {
+    const raw = Array.isArray(rawSections) ? rawSections : [];
+    const requested = [...new Set(raw.map((s) => firstNonEmpty(s).toLowerCase()).filter(Boolean))];
+    const unknown = requested.filter((section) => !REPORT_EXPORT_SECTION_SET.has(section));
+    if (unknown.length > 0) {
+        throw new HttpsError('invalid-argument', 'One or more report sections are not supported.', {
+            reason: 'unsupported_report_sections',
+            sections: unknown,
+        });
+    }
+    const allowed = requested.filter((section) => reportSectionAllowed(features, section));
+    if (allowed.length === 0) {
+        throw new HttpsError('permission-denied', 'No selected report sections are enabled for this tier.', {
+            reason: 'report_sections_disabled',
+        });
+    }
+    return allowed;
+}
+
+function reportSafeJobId(uid, operationId) {
+    const raw = firstNonEmpty(operationId);
+    const base = raw || `report_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    return `${firstNonEmpty(uid, 'user')}_${base}`
+        .replace(/[^A-Za-z0-9_-]/g, '_')
+        .slice(0, 140);
+}
+
+async function createReportExportTask(jobId) {
+    const client = new CloudTasksClient();
+    const queuePath = client.queuePath(GCP_PROJECT_ID, GCP_LOCATION, QUEUE_NAME);
+    const task = {
+        httpRequest: {
+            httpMethod: 'POST',
+            url: REPORT_EXPORT_TASK_HANDLER_URL,
+            headers: { 'Content-Type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ jobId })).toString('base64'),
+            oidcToken: {
+                serviceAccountEmail: SERVICE_ACCOUNT_EMAIL,
+                audience: REPORT_EXPORT_TASK_HANDLER_URL,
+            },
+        },
+        scheduleTime: { seconds: Math.floor(Date.now() / 1000) + 2 },
+    };
+    await client.createTask({ parent: queuePath, task });
+}
+
+function reportTimestampToDate(value) {
+    if (!value) return null;
+    if (value instanceof Timestamp) return value.toDate();
+    if (value instanceof Date) return value;
+    if (typeof value?.toDate === 'function') return value.toDate();
+    if (typeof value === 'string' || typeof value === 'number') {
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+}
+
+function reportInRange(date, start, endExclusive) {
+    return date && date >= start && date < endExclusive;
+}
+
+function reportOrderAmount(data = {}) {
+    return roundMoney(numberOrZero(data.totalAmount ?? data.grandTotal ?? data.amount ?? data.total));
+}
+
+function reportOrderStatus(data = {}) {
+    return normalizeStatus(data.status || data.orderStatus || data.paymentStatus || '');
+}
+
+function reportIsBillableOrder(data = {}) {
+    const status = reportOrderStatus(data);
+    const paymentStatus = normalizeStatus(data.paymentStatus || '');
+    if (['cancelled', 'void', 'failed', 'refunded'].includes(status)) return false;
+    return data.isPaid === true ||
+        ['paid', 'completed', 'served', 'collected', 'delivered', 'settled'].includes(status) ||
+        ['paid', 'settled', 'captured'].includes(paymentStatus);
+}
+
+function reportSource(data = {}) {
+    return firstNonEmpty(data.aggregatorName, data.aggregatorSource, data.source, data.orderSource, data.platform, data.createdFrom, 'POS');
+}
+
+function reportMapMatchesBranch(data, branchIds) {
+    if (!branchIds.length) return true;
+    const ids = orderBranchIds(data);
+    if (!ids.length) return false;
+    return ids.some((id) => branchIds.includes(id));
+}
+
+async function reportFetchOrders(range, branchIds, orderTypeFilter = 'All', statusFilter = 'All') {
+    const baseQuery = db.collection('Orders')
+        .where('timestamp', '>=', Timestamp.fromDate(range.start))
+        .where('timestamp', '<', Timestamp.fromDate(range.endExclusive))
+        .orderBy('timestamp', 'desc');
+    const docsById = new Map();
+    try {
+        if (!branchIds.length) {
+            const snap = await baseQuery.get();
+            snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+        } else {
+            for (const chunk of chunkArray(branchIds, 10)) {
+                const snap = await baseQuery.where('branchIds', 'array-contains-any', chunk).get();
+                snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+            }
+        }
+    } catch (error) {
+        logger.warn('[ReportExport] Branch/date query failed, falling back to date scan', {
+            message: error?.message || String(error),
+        });
+        const snap = await baseQuery.get();
+        snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+    }
+    const typeFilter = firstNonEmpty(orderTypeFilter, 'All').toLowerCase();
+    const statFilter = firstNonEmpty(statusFilter, 'All').toLowerCase();
+    return [...docsById.values()]
+        .map((doc) => ({ id: doc.id, ...(doc.data() || {}) }))
+        .filter((data) => reportMapMatchesBranch(data, branchIds))
+        .filter((data) => typeFilter === 'all' || normalizeOrderType(data.Order_type || data.orderType) === normalizeOrderType(typeFilter))
+        .filter((data) => statFilter === 'all' || reportOrderStatus(data) === statFilter);
+}
+
+function reportComputeStats(orders, branchIds) {
+    const revenueBySource = {};
+    const revenueByBranch = {};
+    const itemSales = {};
+    const customers = {};
+    let revenue = 0;
+    let completed = 0;
+    let cancelled = 0;
+    for (const order of orders) {
+        const amount = reportOrderAmount(order);
+        const status = reportOrderStatus(order);
+        if (status === 'cancelled') cancelled++;
+        if (!reportIsBillableOrder(order)) continue;
+        completed++;
+        revenue += amount;
+        const source = reportSource(order);
+        revenueBySource[source] = roundMoney((revenueBySource[source] || 0) + amount);
+        const visibleBranches = orderBranchIds(order).filter((id) => !branchIds.length || branchIds.includes(id));
+        const share = visibleBranches.length ? amount / visibleBranches.length : amount;
+        for (const branchId of visibleBranches.length ? visibleBranches : ['Unassigned']) {
+            revenueByBranch[branchId] = roundMoney((revenueByBranch[branchId] || 0) + share);
+        }
+        const customerKey = firstNonEmpty(order.customerName, order.customerPhone, order.customerEmail, 'Walk-in');
+        if (!customers[customerKey]) customers[customerKey] = { customer: customerKey, orders: 0, revenue: 0 };
+        customers[customerKey].orders += 1;
+        customers[customerKey].revenue = roundMoney(customers[customerKey].revenue + amount);
+        const items = Array.isArray(order.items) ? order.items : Array.isArray(order.orderItems) ? order.orderItems : [];
+        for (const item of items) {
+            if (!item || typeof item !== 'object') continue;
+            const name = firstNonEmpty(item.name, item.itemName, item.menuItemName, item.title, 'Unnamed item');
+            const qty = numberOrZero(item.quantity ?? item.qty, 1000000) || 1;
+            const lineTotal = numberOrZero(item.totalPrice ?? item.lineTotal ?? item.subtotal ?? item.price, 100000000);
+            if (!itemSales[name]) itemSales[name] = { item: name, qty: 0, revenue: 0 };
+            itemSales[name].qty += qty;
+            itemSales[name].revenue = roundMoney(itemSales[name].revenue + lineTotal);
+        }
+    }
+    return {
+        totalOrders: orders.length,
+        completedOrders: completed,
+        cancelledOrders: cancelled,
+        totalRevenue: roundMoney(revenue),
+        avgOrderValue: completed ? roundMoney(revenue / completed) : 0,
+        revenueBySource,
+        revenueByBranch,
+        itemSales: Object.values(itemSales).sort((a, b) => b.revenue - a.revenue),
+        customers: Object.values(customers).sort((a, b) => b.revenue - a.revenue),
+    };
+}
+
+async function reportFetchCollectionRows(collection, branchIds, limit = 5000) {
+    const docsById = new Map();
+    try {
+        if (!branchIds.length) {
+            const snap = await db.collection(collection).limit(limit).get();
+            snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+        } else {
+            for (const chunk of chunkArray(branchIds, 10)) {
+                const snap = await db.collection(collection).where('branchIds', 'array-contains-any', chunk).limit(limit).get();
+                snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+            }
+        }
+    } catch (error) {
+        logger.warn(`[ReportExport] Scoped ${collection} query failed, falling back`, {
+            message: error?.message || String(error),
+        });
+        const snap = await db.collection(collection).limit(limit).get();
+        snap.docs.forEach((doc) => docsById.set(doc.id, doc));
+    }
+    return [...docsById.values()]
+        .map((doc) => ({ id: doc.id, ...(doc.data() || {}) }))
+        .filter((data) => reportMapMatchesBranch(data, branchIds));
+}
+
+async function reportBuildData(job) {
+    const range = {
+        start: reportTimestampToDate(job.dateRange?.start),
+        end: reportTimestampToDate(job.dateRange?.end),
+        endExclusive: reportTimestampToDate(job.dateRange?.endExclusive),
+    };
+    const branchIds = normalizeIdList(job.branchIds);
+    const sections = normalizeIdList(job.sectionKeys);
+    const orders = await reportFetchOrders(range, branchIds, job.orderTypeFilter, job.statusFilter);
+    const stats = reportComputeStats(orders, branchIds);
+    const data = { orders, stats, expenses: [], suppliers: [], inventory: [], staff: [], payroll: [], transfers: [], promotions: [] };
+    if (sections.includes('expense_summary') || sections.includes('cash_flow') || sections.includes('balance_sheet')) {
+        data.expenses = (await reportFetchCollectionRows('expenses', branchIds)).filter((row) => {
+            const created = reportTimestampToDate(row.createdAt || row.date || row.paidAt);
+            const paidHistory = Array.isArray(row.paymentHistory) ? row.paymentHistory : [];
+            return reportInRange(created, range.start, range.endExclusive) ||
+                paidHistory.some((p) => reportInRange(reportTimestampToDate(p.paidAt || p.date), range.start, range.endExclusive));
+        });
+    }
+    if (sections.includes('supplier_summary')) {
+        data.suppliers = (await reportFetchCollectionRows('purchase_orders', branchIds)).filter((row) => {
+            const d = reportTimestampToDate(row.orderDate || row.receivedDate || row.createdAt);
+            return reportInRange(d, range.start, range.endExclusive);
+        });
+    }
+    if (sections.includes('inventory_stock')) data.inventory = await reportFetchCollectionRows('ingredients', branchIds);
+    if (sections.includes('staff_summary')) data.staff = await reportFetchCollectionRows('staff', branchIds);
+    if (sections.includes('payroll_summary')) data.payroll = await reportFetchCollectionRows('payroll_runs', branchIds);
+    if (sections.includes('ck_transfers')) {
+        data.transfers = (await reportFetchCollectionRows('stock_transfers', branchIds)).filter((row) => {
+            const d = reportTimestampToDate(row.createdAt || row.receivedAt || row.dispatchedAt);
+            return reportInRange(d, range.start, range.endExclusive);
+        });
+    }
+    if (sections.includes('promotions_performance')) {
+        data.promotions = [
+            ...(await reportFetchCollectionRows('coupons', branchIds)),
+            ...(await reportFetchCollectionRows('marketing_campaigns', branchIds)),
+        ];
+    }
+    return data;
+}
+
+function reportRowsForSection(section, data) {
+    const stats = data.stats;
+    switch (section) {
+        case 'sales_summary':
+            return [
+                ['Metric', 'Value'],
+                ['Total orders', stats.totalOrders],
+                ['Completed/billable orders', stats.completedOrders],
+                ['Cancelled orders', stats.cancelledOrders],
+                ['Total revenue', stats.totalRevenue],
+                ['Average order value', stats.avgOrderValue],
+            ];
+        case 'order_details':
+            return [['Order', 'Date', 'Branch', 'Source', 'Type', 'Status', 'Amount'],
+                ...data.orders.map((o) => [
+                    firstNonEmpty(o.orderNumber, o.Order_number, o.id),
+                    (reportTimestampToDate(o.timestamp) || new Date(0)).toISOString(),
+                    orderBranchIds(o).join(', '),
+                    reportSource(o),
+                    firstNonEmpty(o.Order_type, o.orderType, ''),
+                    reportOrderStatus(o),
+                    reportOrderAmount(o),
+                ])];
+        case 'revenue_by_source':
+        case 'aggregator_summary':
+        case 'aggregator_commission':
+        case 'aggregator_sales_history':
+            return [['Source', 'Revenue'], ...Object.entries(stats.revenueBySource).map(([k, v]) => [k, v])];
+        case 'revenue_by_branch':
+            return [['Branch', 'Revenue'], ...Object.entries(stats.revenueByBranch).map(([k, v]) => [k, v])];
+        case 'item_wise_sales':
+            return [['Item', 'Qty', 'Revenue'], ...stats.itemSales.map((r) => [r.item, r.qty, r.revenue])];
+        case 'customer_summary':
+            return [['Customer', 'Orders', 'Revenue'], ...stats.customers.map((r) => [r.customer, r.orders, r.revenue])];
+        case 'expense_summary':
+        case 'cash_flow':
+        case 'balance_sheet':
+            return [['Expense', 'Category', 'Amount', 'Status'],
+                ...data.expenses.map((e) => [
+                    firstNonEmpty(e.title, e.name, e.id),
+                    firstNonEmpty(e.category, ''),
+                    numberOrZero(e.amount ?? e.totalAmount ?? e.paidAmount, 1000000000),
+                    firstNonEmpty(e.status, ''),
+                ])];
+        case 'supplier_summary':
+            return [['PO', 'Supplier', 'Status', 'Amount'],
+                ...data.suppliers.map((p) => [
+                    firstNonEmpty(p.poNumber, p.id),
+                    firstNonEmpty(p.supplierName, p.supplierId),
+                    firstNonEmpty(p.status, ''),
+                    numberOrZero(p.totalAmount ?? p.grandTotal ?? p.amount, 1000000000),
+                ])];
+        case 'inventory_stock':
+        case 'profit_margin':
+            return [['Ingredient/Item', 'Unit', 'Stock', 'Cost'],
+                ...data.inventory.map((i) => [
+                    firstNonEmpty(i.name, i.itemName, i.id),
+                    firstNonEmpty(i.unit, ''),
+                    numberOrZero(i.currentStock ?? i.stock ?? i.totalStock, 1000000000),
+                    numberOrZero(i.costPerUnit ?? i.unitCost ?? i.cost, 1000000000),
+                ])];
+        case 'staff_summary':
+            return [['Staff', 'Role', 'Branches', 'Active'],
+                ...data.staff.map((s) => [
+                    firstNonEmpty(s.name, s.displayName, s.email, s.id),
+                    firstNonEmpty(s.role, s.staffType, ''),
+                    normalizeIdList(s.branchIds).join(', '),
+                    s.isActive === false ? 'No' : 'Yes',
+                ])];
+        case 'payroll_summary':
+            return [['Payroll Run', 'Month', 'Year', 'Amount', 'Status'],
+                ...data.payroll.map((p) => [
+                    firstNonEmpty(p.runNumber, p.id),
+                    p.month ?? '',
+                    p.year ?? '',
+                    numberOrZero(p.totalAmount ?? p.netPay ?? p.totalNetPay, 1000000000),
+                    firstNonEmpty(p.status, ''),
+                ])];
+        case 'ck_transfers':
+            return [['Transfer', 'Status', 'Source', 'Destination', 'Items'],
+                ...data.transfers.map((t) => [
+                    firstNonEmpty(t.transferNumber, t.id),
+                    firstNonEmpty(t.status, ''),
+                    firstNonEmpty(t.sourceBranchName, t.sourceBranchId),
+                    firstNonEmpty(t.destinationBranchName, t.destinationBranchId),
+                    Array.isArray(t.items) ? t.items.length : 0,
+                ])];
+        case 'promotions_performance':
+            return [['Promotion', 'Type', 'Status'],
+                ...data.promotions.map((p) => [
+                    firstNonEmpty(p.name, p.title, p.code, p.id),
+                    firstNonEmpty(p.type, p.campaignType, ''),
+                    firstNonEmpty(p.status, p.isActive === false ? 'inactive' : 'active'),
+                ])];
+        default:
+            return [['Section', 'Rows'], [section, 0]];
+    }
+}
+
+function reportSheetName(section) {
+    const clean = section.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    return clean.slice(0, 31);
+}
+
+async function generateReportExcelBuffer(job, data) {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Qore Suite';
+    workbook.created = new Date();
+    const summary = workbook.addWorksheet('Summary');
+    summary.addRows([
+        ['Qore Business Report'],
+        ['Date Range', `${job.dateRange.start.toDate().toISOString().slice(0, 10)} to ${job.dateRange.end.toDate().toISOString().slice(0, 10)}`],
+        ['Generated At', new Date().toISOString()],
+        [],
+        ...reportRowsForSection('sales_summary', data),
+    ]);
+    for (const section of job.sectionKeys || []) {
+        if (section === 'sales_summary') continue;
+        const sheet = workbook.addWorksheet(reportSheetName(section));
+        const rows = reportRowsForSection(section, data);
+        sheet.addRows(rows.length > 1 ? rows : [...rows, ['No data', '']]);
+        sheet.columns.forEach((col) => { col.width = 20; });
+    }
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+}
+
+function generateReportPdfBuffer(job, data) {
+    return new Promise((resolve, reject) => {
+        const doc = new PDFDocument({ margin: 36, size: 'A4', autoFirstPage: true });
+        const chunks = [];
+        doc.on('data', (chunk) => chunks.push(chunk));
+        doc.on('end', () => resolve(Buffer.concat(chunks)));
+        doc.on('error', reject);
+        doc.fontSize(20).fillColor('#4527A0').text('Qore Business Report', { align: 'left' });
+        doc.moveDown(0.5).fontSize(10).fillColor('#555')
+            .text(`Date Range: ${job.dateRange.start.toDate().toISOString().slice(0, 10)} to ${job.dateRange.end.toDate().toISOString().slice(0, 10)}`)
+            .text(`Generated: ${new Date().toISOString()}`);
+        for (const section of job.sectionKeys || []) {
+            const rows = reportRowsForSection(section, data);
+            if (doc.y > 650) doc.addPage();
+            doc.moveDown(1).fontSize(14).fillColor('#4527A0').text(reportSheetName(section));
+            doc.moveDown(0.25).fontSize(9).fillColor('#222');
+            const head = rows[0] || [];
+            doc.font('Helvetica-Bold').text(head.join(' | '), { continued: false });
+            doc.font('Helvetica');
+            const body = rows.slice(1, 61);
+            if (body.length === 0) {
+                doc.text('No data for this section.');
+            } else {
+                body.forEach((row) => {
+                    if (doc.y > 740) doc.addPage();
+                    doc.text(row.map((v) => v === undefined || v === null ? '' : String(v)).join(' | '), {
+                        width: 520,
+                        ellipsis: true,
+                    });
+                });
+                if (rows.length > 62) doc.text(`... ${rows.length - 62} more rows included in Excel export.`);
+            }
+        }
+        doc.end();
+    });
+}
+
+async function processReportExport(jobId) {
+    const jobRef = db.collection(REPORT_EXPORT_COLLECTION).doc(jobId);
+    const jobSnap = await jobRef.get();
+    if (!jobSnap.exists) {
+        logger.warn(`[ReportExport] Task skipped because job ${jobId} no longer exists`);
+        return { skipped: true, reason: 'report_job_not_found' };
+    }
+    const job = jobSnap.data() || {};
+    if (job.status === 'completed') return { alreadyHandled: true };
+    if (job.status === 'failed') {
+        return {
+            alreadyHandled: true,
+            failed: true,
+            reason: firstNonEmpty(job.failureReason, 'report_job_already_failed'),
+        };
+    }
+    if (job.status === 'running' && reportTimestampToDate(job.startedAt) &&
+        Date.now() - reportTimestampToDate(job.startedAt).getTime() < 10 * 60 * 1000) {
+        return { alreadyRunning: true };
+    }
+    await jobRef.set({
+        status: 'running',
+        progressLabel: 'Collecting report data...',
+        startedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+        errorMessage: FieldValue.delete(),
+    }, { merge: true });
+    try {
+        const data = await reportBuildData(job);
+        await jobRef.set({ progressLabel: 'Building export file...', updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        const format = firstNonEmpty(job.format, 'pdf').toLowerCase() === 'excel' ? 'excel' : 'pdf';
+        const buffer = format === 'excel'
+            ? await generateReportExcelBuffer(job, data)
+            : await generateReportPdfBuffer(job, data);
+        const ext = format === 'excel' ? 'xlsx' : 'pdf';
+        const contentType = format === 'excel'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'application/pdf';
+        const filePath = `report_exports/${jobId}/Business_Report.${ext}`;
+        const file = admin.storage().bucket().file(filePath);
+        await file.save(buffer, {
+            metadata: {
+                contentType,
+                cacheControl: 'private, max-age=3600',
+            },
+            resumable: false,
+        });
+        const expiresAt = Date.now() + (7 * 24 * 60 * 60 * 1000);
+        const [downloadUrl] = await file.getSignedUrl({
+            action: 'read',
+            expires: expiresAt,
+        });
+        await jobRef.set({
+            status: 'completed',
+            progressLabel: 'Report ready',
+            downloadUrl,
+            storagePath: filePath,
+            expiresAt: Timestamp.fromMillis(expiresAt),
+            completedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+            rowCounts: {
+                orders: data.orders.length,
+                expenses: data.expenses.length,
+                suppliers: data.suppliers.length,
+                inventory: data.inventory.length,
+                staff: data.staff.length,
+                payroll: data.payroll.length,
+                transfers: data.transfers.length,
+                promotions: data.promotions.length,
+            },
+        }, { merge: true });
+        return { completed: true };
+    } catch (error) {
+        const failure = reportExportFailureInfo(error);
+        logger.error(`[ReportExport] Job ${jobId} failed`, {
+            message: error?.message || String(error),
+            stack: error?.stack,
+            reason: failure.reason,
+        });
+        try {
+            await jobRef.set({
+                status: 'failed',
+                progressLabel: 'Report failed',
+                errorMessage: failure.message,
+                failureReason: failure.reason,
+                failedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+        } catch (statusError) {
+            logger.error(`[ReportExport] Could not mark job ${jobId} failed`, {
+                message: statusError?.message || String(statusError),
+                stack: statusError?.stack,
+            });
+            throw statusError;
+        }
+        return { failed: true, retryable: failure.retryable, reason: failure.reason };
+    }
+}
+
+exports.reportStartExportJob = onCall({ region: GCP_LOCATION, timeoutSeconds: 60 }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const features = await requireServerFunctionFeature('reportStartExportJob');
+    const staff = await loadCallableStaffData(request.auth);
+    const staffData = staff?.data || {};
+    const actor = reportActor(staff, request.auth);
+    const format = firstNonEmpty(request.data?.format, 'pdf').toLowerCase() === 'excel' ? 'excel' : 'pdf';
+    const range = reportNormalizeDateRange(request.data?.dateRange || {});
+    const branchIds = reportResolveBranchIds(request.data?.branchIds, staffData);
+    const sectionKeys = reportNormalizeSections(request.data?.sectionKeys || request.data?.selectedSections, features);
+    const jobId = reportSafeJobId(request.auth.uid, request.data?.operationId);
+    const jobRef = db.collection(REPORT_EXPORT_COLLECTION).doc(jobId);
+    const existing = await jobRef.get();
+    if (existing.exists) {
+        const data = existing.data() || {};
+        return {
+            jobId,
+            status: data.status || 'queued',
+            alreadyHandled: true,
+            downloadUrl: data.downloadUrl || null,
+        };
+    }
+
+    const createdAt = FieldValue.serverTimestamp();
+    await jobRef.set({
+        status: 'queued',
+        progressLabel: 'Queued for export...',
+        format,
+        sectionKeys,
+        branchIds,
+        dateRange: {
+            start: Timestamp.fromDate(range.start),
+            end: Timestamp.fromDate(range.end),
+            endExclusive: Timestamp.fromDate(range.endExclusive),
+            days: range.days,
+        },
+        orderTypeFilter: firstNonEmpty(request.data?.orderTypeFilter, 'All'),
+        statusFilter: firstNonEmpty(request.data?.statusFilter, 'All'),
+        createdBy: actor.name,
+        createdByUid: actor.uid,
+        createdByStaffId: actor.staffId,
+        createdByEmail: actor.email,
+        createdAt,
+        updatedAt: createdAt,
+        operationId: firstNonEmpty(request.data?.operationId),
+    });
+    try {
+        await createReportExportTask(jobId);
+    } catch (error) {
+        logger.error(`[ReportExport] Could not enqueue job ${jobId}`, {
+            message: error?.message || String(error),
+        });
+        await jobRef.set({
+            status: 'failed',
+            progressLabel: 'Could not start export',
+            errorMessage: 'Report export could not start. Please retry.',
+            failedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        throw new HttpsError('unavailable', 'Report export could not start. Please retry.', {
+            reason: 'report_export_queue_failed',
+        });
+    }
+    return { jobId, status: 'queued', alreadyHandled: false };
+});
+
+exports.processReportExportJob = onRequest({ region: GCP_LOCATION, timeoutSeconds: 540, memory: '1GiB' }, async (req, res) => {
+    if (!(await validateTaskAuth(req, res, 'processReportExportJob'))) return;
+    if (!(await serverFunctionAllowsForTrigger('processReportExportJob'))) {
+        res.status(200).json({ ok: true, skipped: true, reason: 'reports_disabled' });
+        return;
+    }
+    const jobId = firstNonEmpty(req.body?.jobId);
+    if (!jobId || !/^[A-Za-z0-9_-]{3,160}$/.test(jobId)) {
+        res.status(200).json({ ok: true, skipped: true, error: 'invalid_job_id' });
+        return;
+    }
+    try {
+        const result = await processReportExport(jobId);
+        res.status(200).json({ ok: true, jobId, ...result });
+    } catch (error) {
+        res.status(500).json({ ok: false, jobId, error: 'report_export_failed' });
+    }
+});
+
 exports.scheduleKitchenResponseTimeout = onDocumentCreated(
     { document: "Orders/{orderId}", region: GCP_LOCATION },
     async (event) => {
         const data = event.data?.data();
         const orderId = event.params.orderId;
+        if (!(await serverFunctionAllowsForTrigger('scheduleKitchenResponseTimeout'))) return null;
 
         try {
             const scheduled = await scheduleKitchenResponseTimeoutTask(orderId, data);
@@ -8173,6 +14351,7 @@ exports.rescheduleKitchenResponseTimeout = onDocumentUpdated(
         if (beforeStatus === STATUS.PENDING || afterStatus !== STATUS.PENDING) {
             return null;
         }
+        if (!(await serverFunctionAllowsForTrigger('rescheduleKitchenResponseTimeout'))) return null;
 
         try {
             const scheduled = await scheduleKitchenResponseTimeoutTask(orderId, afterData);
@@ -8785,6 +14964,9 @@ exports.sendManualAssignmentNotification = onDocumentUpdated(
 
         // Condition 1: Rider must have changed AND be a valid new rider
         if (!newRider || newRider === '' || newRider === prevRider) {
+            return null;
+        }
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.manualAssignment, 'manual_assignment_notification'))) {
             return null;
         }
 
@@ -9682,8 +15864,9 @@ exports.sendRiderNotification = require("firebase-functions/v2/https").onCall(
         // ===============================================================
         if (!request.auth) {
             logger.error('🔒 SECURITY: Unauthenticated call to sendRiderNotification');
-            throw new Error('Authentication required');
+            throw new HttpsError('unauthenticated', 'Authentication required', { reason: 'auth_required' });
         }
+        await requireServerFunctionFeature('sendRiderNotification');
 
         const callerUid = request.auth.uid;
         const callerEmail = request.auth.token.email || 'unknown';
@@ -10053,6 +16236,7 @@ exports.generateOrderNumber = onDocumentWritten(
 exports.onBranchScheduleUpdate = onDocumentUpdated(
     { document: "Branch/{branchId}", region: GCP_LOCATION },
     async (event) => {
+        if (!(await serverFunctionAllowsForTrigger('onBranchScheduleUpdate'))) return null;
         const beforeData = event.data.before.data();
         const afterData = event.data.after.data();
         const branchId = event.params.branchId;
@@ -10074,51 +16258,14 @@ exports.onBranchScheduleUpdate = onDocumentUpdated(
 
         logger.log(`[${branchId}] Scheduling inputs changed, recalculating status immediately...`);
 
-        const result = processBranchStatus(afterData, branchId);
-
-        if (!result) {
-            // No schedule or no change needed
-            return;
-        }
+        const result = await reconcileAndScheduleBranchStatus(branchId, 'schedule_update_trigger');
 
         if (Array.isArray(result.scheduleIssues) && result.scheduleIssues.length > 0) {
             logger.warn(
                 `[${branchId}] Scheduling data issues detected: ${result.scheduleIssues.slice(0, 5).join(' | ')}`
             );
         }
-
-        // When schedule changes, we update status and optionally reset manual flags
-        // But we give user control: only reset flags if the schedule change would naturally
-        // open/close the restaurant at its scheduled time
-        const updateData = {
-            ...result.updateData,
-        };
-
-        // If status is changing due to schedule update, reset manual flags
         if (result.statusChanged) {
-            updateData.manuallyClosed = false;
-            updateData.manuallyOpened = false;
-            updateData.statusReason = result.toStatus
-                ? 'Auto-Opened (Scheduling Changed)'
-                : 'Auto-Closed (Scheduling Changed)';
-        }
-
-        if (Object.keys(updateData).length === 0) {
-            return;
-        }
-
-        await event.data.after.ref.update(updateData);
-
-        // Log to history
-        if (result.statusChanged) {
-            await logStatusChange(
-                event.data.after.ref,
-                branchId,
-                result.fromStatus,
-                result.toStatus,
-                'Scheduling Changed',
-                'schedule_update_trigger'
-            );
             logger.log(`[${branchId}] Immediate update: ${result.fromStatus} → ${result.toStatus}`);
         }
     }
@@ -10787,6 +16934,9 @@ exports.processMarketingCampaign = onDocumentCreated(
             logger.log(`[marketing:${campaignId}] skipped because status=${campaign.status}`);
             return null;
         }
+        if (!(await serverFeatureAllowsForTrigger(SERVER_FEATURE_GATES.marketingCampaigns, 'marketing_campaigns'))) {
+            return null;
+        }
 
         const requestedChannels = Array.isArray(campaign.channels)
             ? campaign.channels.map((c) => String(c).toLowerCase()).filter(Boolean)
@@ -10987,7 +17137,7 @@ function isMarketingProviderConfigured(channel) {
         return Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM);
     }
     if (channel === "email") {
-        return Boolean(process.env.SENDGRID_API_KEY && process.env.SENDGRID_FROM_EMAIL);
+        return true;
     }
     return false;
 }
@@ -11000,10 +17150,22 @@ async function sendMarketingMessage(channel, campaign, recipient) {
     if (channel === "whatsapp") return sendWhatsAppMarketingMessage(recipient.phone, text, media);
     if (channel === "sms") return sendSmsMarketingMessage(recipient.phone, text, media);
     if (channel === "email") {
-        const subject = String(campaign.name || "Zayka Offer").trim();
+        const subject = personalizeMarketingText(
+            String(campaign.emailSubject || campaign.name || "Zayka Offer").trim(),
+            recipient,
+        );
         return sendEmailMarketingMessage(recipient.email, subject, text, media);
     }
     throw new Error(`unsupported_channel_${channel}`);
+}
+
+function personalizeMarketingText(template, recipient) {
+    const name = firstNonEmpty(recipient.name, "Guest");
+    return String(template || "")
+        .replace(/\{name\}/g, name)
+        .replace(/\{customer\}/g, name)
+        .replace(/\{phone\}/g, firstNonEmpty(recipient.phone))
+        .replace(/\{email\}/g, firstNonEmpty(recipient.email));
 }
 
 function getMarketingMedia(campaign, recipient) {
@@ -11130,21 +17292,25 @@ async function sendSmsMarketingMessage(rawPhone, text, media) {
 }
 
 async function sendEmailMarketingMessage(email, subject, text, media) {
-    const content = [{ type: "text/plain", value: appendMediaLink(text, media) }];
-    if (media) {
-        content.push({ type: "text/html", value: renderMarketingEmailHtml(text, media) });
-    }
-    return postJson("https://api.sendgrid.com/v3/mail/send", {
-        personalizations: [{ to: [{ email }] }],
-        from: {
-            email: process.env.SENDGRID_FROM_EMAIL,
-            name: SENDGRID_FROM_NAME,
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!isValidEmail(cleanEmail)) throw new Error("invalid_email");
+    const cleanSubject = String(subject || "Zayka Offer").trim().substring(0, 180) || "Zayka Offer";
+    const plainText = appendMediaLink(text, media).substring(0, 12000);
+    const html = renderMarketingEmailHtml(text, media).substring(0, 24000);
+    const mailRef = await db.collection("mail").add({
+        to: cleanEmail,
+        message: {
+            subject: cleanSubject,
+            text: plainText,
+            html,
         },
-        subject,
-        content,
-    }, {
-        Authorization: `Bearer ${process.env.SENDGRID_API_KEY}`,
+        source: "customer_outreach",
+        createdAt: FieldValue.serverTimestamp(),
     });
+    return {
+        provider: "firebase_trigger_email",
+        mailDocumentId: mailRef.id,
+    };
 }
 
 async function postJson(url, payload, headers = {}) {
@@ -11194,14 +17360,17 @@ function cleanQrText(value, maxLength = 120) {
 
 function isQrOrderClosedForSession(order) {
     const status = (order?.status || "").toString().toLowerCase();
+    const orderStatus = (order?.orderStatus || "").toString().toLowerCase();
     const paymentStatus = (order?.paymentStatus || order?.payment_status || "").toString().toLowerCase();
     if (["cancelled", "canceled", "void", "voided", "refunded", "failed", "rejected"].includes(status)) {
         return true;
     }
-    if (["paid", "collected", "settled", "closed", "completed", "delivered"].includes(status)) {
+    if (["paid", "collected", "settled", "closed", "completed", "delivered"].includes(status) ||
+        ["completed", "closed", "collected", "delivered"].includes(orderStatus)) {
         return true;
     }
-    return ["paid", "collected", "settled"].includes(paymentStatus);
+    return ["paid", "collected", "settled"].includes(paymentStatus) &&
+        ["served", "completed", "closed"].includes(status || orderStatus);
 }
 
 async function fetchQrSessionOrders(orderIds) {
@@ -11232,6 +17401,27 @@ async function resolveQrSessionRequestsInBatch(batch, sessionId, actor, resoluti
         });
     });
     return serviceRequests.size;
+}
+
+function qrLineId(seed, index) {
+    const cleanSeed = cleanQrText(seed, 80).replace(/[^a-zA-Z0-9_-]/g, "_") || "line";
+    return `qr_${cleanSeed}_${Date.now()}_${index}_${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function withStableQrLineIds(items, seed) {
+    return (Array.isArray(items) ? items : []).map((item, index) => {
+        const existing = firstNonEmpty(item?.lineId, item?.itemLineId, item?.orderLineId, item?.cartLineId);
+        return {
+            ...item,
+            lineId: existing || qrLineId(seed, index),
+        };
+    });
+}
+
+function qrCompletedLineIds(items) {
+    return (Array.isArray(items) ? items : [])
+        .map((item) => firstNonEmpty(item?.lineId, item?.itemLineId, item?.orderLineId, item?.cartLineId))
+        .filter(Boolean);
 }
 
 function normalizeQrCustomerPhone(value) {
@@ -11372,6 +17562,10 @@ exports.generateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     if (!request.auth) {
         throw new HttpsError('unauthenticated', 'Authentication required');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posQrOrdering, {
+        label: 'QR Ordering',
+        reason: 'qr_ordering_disabled',
+    });
 
     const { branchIds, tableId, tableName } = request.data;
     const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? String(branchIds[0]) : '';
@@ -11442,6 +17636,10 @@ exports.generateQrToken = onCall({ region: 'us-central1' }, async (request) => {
  * Output: { sessionId, session, menu, branchInfo }
  */
 exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posQrOrdering, {
+        label: 'QR Ordering',
+        reason: 'qr_ordering_disabled',
+    });
     const { token, tableId, branchIds, rotationKey, deviceId } = request.data;
     const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? String(branchIds[0]) : '';
 
@@ -11556,74 +17754,87 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
         }
 
-        // Build ingredient stock cache for real-time availability checking
-        // Collect all recipe IDs from menu items, then fetch recipes + ingredients
-        const recipeIds = new Set();
         const rawMenuItems = menuItemsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        const rawMenuItemIds = new Set(rawMenuItems.map((item) => item.id));
-        for (const item of rawMenuItems) {
-            if (item.recipeId) recipeIds.add(item.recipeId);
-        }
-
-        // Batch-fetch recipes (max 30 per batch for Firestore limits)
+        const recipeStockEnabled = await serverFeatureAllowsAllForTrigger(
+            SERVER_FEATURE_GATES.recipeStockControlAll,
+            'qr_menu_recipe_stock_control'
+        );
         const recipeMap = {};
-        const recipeIdArr = [...recipeIds];
-        for (let i = 0; i < recipeIdArr.length; i += 30) {
-            const batch = recipeIdArr.slice(i, i + 30);
-            const snaps = await Promise.all(
-                batch.map(id => db.collection('recipes').doc(id).get())
-            );
-            snaps.forEach(snap => {
-                if (snap.exists) {
-                    const data = snap.data() || {};
-                    if (data.isActive !== false) recipeMap[snap.id] = data;
-                }
-            });
-        }
-
         const recipeMapByMenu = {};
-        const linkedRecipeSnap = await db.collection('recipes').get();
-        linkedRecipeSnap.docs.forEach((snap) => {
-            const data = snap.data() || {};
-            const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
-            if (data.isActive !== false && rawMenuItemIds.has(linkedMenuItemId)) {
-                recipeMapByMenu[linkedMenuItemId] = data;
-            }
-        });
-
-        // Collect all ingredient IDs from recipes
-        const ingredientIds = new Set();
-        for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
-            if (!recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
-            for (const ri of recipe.ingredients) {
-                if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
-            }
-        }
-
-        // Batch-fetch ingredients
         const ingredientMap = {};
-        const ingIdArr = [...ingredientIds];
-        for (let i = 0; i < ingIdArr.length; i += 30) {
-            const batch = ingIdArr.slice(i, i + 30);
-            const snaps = await Promise.all(
-                batch.map(id => db.collection('ingredients').doc(id).get())
-            );
-            snaps.forEach(snap => {
-                if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
-            });
+
+        if (recipeStockEnabled) {
+            // Build ingredient stock cache only when the active tier enables the
+            // complete menu inventory integration. This avoids expensive broad
+            // recipe/ingredient reads for simple menu tiers.
+            const recipeIds = new Set();
+            for (const item of rawMenuItems) {
+                if (item.recipeId) recipeIds.add(item.recipeId);
+            }
+
+            const recipeIdArr = [...recipeIds];
+            for (let i = 0; i < recipeIdArr.length; i += 30) {
+                const batch = recipeIdArr.slice(i, i + 30);
+                const snaps = await Promise.all(
+                    batch.map(id => db.collection('recipes').doc(id).get())
+                );
+                snaps.forEach(snap => {
+                    if (snap.exists) {
+                        const data = snap.data() || {};
+                        if (data.isActive !== false) recipeMap[snap.id] = data;
+                    }
+                });
+            }
+
+            for (const chunk of chunkArray(rawMenuItems.map((item) => item.id), 30)) {
+                const linkedSnaps = await Promise.all(
+                    chunk.map((itemId) => db.collection('recipes')
+                        .where('linkedMenuItemId', '==', itemId)
+                        .limit(1)
+                        .get())
+                );
+                linkedSnaps.forEach((snap, index) => {
+                    const itemId = chunk[index];
+                    const match = snap.docs.find((doc) => (doc.data() || {}).isActive !== false);
+                    if (match) recipeMapByMenu[itemId] = match.data() || {};
+                });
+            }
+
+            const ingredientIds = new Set();
+            for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
+                if (!recipe || !recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
+                for (const ri of recipe.ingredients) {
+                    if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
+                }
+            }
+
+            const ingIdArr = [...ingredientIds];
+            for (let i = 0; i < ingIdArr.length; i += 30) {
+                const batch = ingIdArr.slice(i, i + 30);
+                const snaps = await Promise.all(
+                    batch.map(id => db.collection('ingredients').doc(id).get())
+                );
+                snaps.forEach(snap => {
+                    if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
+                });
+            }
         }
 
         // Check each menu item with the same unit-aware branch stock rules used by POS/admin.
         const menuItems = rawMenuItems.map(item => {
-            const recipe = (item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null;
-            const availability = evaluateMenuAvailabilityForBranch({
-                menuItemId: item.id,
-                menuData: item,
-                recipeData: recipe,
-                ingredientMap,
-                branchData,
-                branchId,
-            });
+            const recipe = recipeStockEnabled
+                ? ((item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null)
+                : null;
+            const availability = recipeStockEnabled
+                ? evaluateMenuAvailabilityForBranch({
+                    menuItemId: item.id,
+                    menuData: item,
+                    recipeData: recipe,
+                    ingredientMap,
+                    branchData,
+                    branchId,
+                })
+                : { isSellable: item.isAvailable !== false, reason: null };
 
             return {
                 ...item,
@@ -11669,6 +17880,14 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
     if (!sessionId) {
         throw new HttpsError('invalid-argument', 'sessionId is required');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posQrOrdering, {
+        label: 'QR Ordering',
+        reason: 'qr_ordering_disabled',
+    });
+    const recipeStockEnabled = await serverFeatureAllowsAllForTrigger(
+        SERVER_FEATURE_GATES.recipeStockControlAll,
+        'qr_submit_recipe_stock_control'
+    );
 
     try {
         const result = await db.runTransaction(async (transaction) => {
@@ -11716,7 +17935,13 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 itemIds.map(id => transaction.get(db.collection('menu_items').doc(id)))
             );
             const menuMap = {};
-            menuSnaps.forEach(snap => { if (snap.exists) menuMap[snap.id] = snap.data(); });
+            const menuSnapCache = new Map();
+            menuSnaps.forEach(snap => {
+                if (snap.exists) {
+                    menuMap[snap.id] = snap.data();
+                    menuSnapCache.set(snap.id, snap);
+                }
+            });
 
             // Fetch branch doc for bulk reservations
             const branchRef = db.collection('Branch').doc(sessionBranchId);
@@ -11732,44 +17957,50 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 recipeMapByMenu[itemId] = null;
             }
 
-            for (const chunk of chunkArray([...recipeIds], 30)) {
-                const recipeSnaps = await Promise.all(
-                    chunk.map((recipeId) => transaction.get(db.collection('recipes').doc(recipeId)))
+            if (recipeStockEnabled) {
+                for (const chunk of chunkArray([...recipeIds], 30)) {
+                    const recipeSnaps = await Promise.all(
+                        chunk.map((recipeId) => transaction.get(db.collection('recipes').doc(recipeId)))
+                    );
+                    recipeSnaps.forEach((snap) => {
+                        if (!snap.exists) return;
+                        const data = snap.data() || {};
+                        if (data.isActive !== false) recipeMap[snap.id] = data;
+                    });
+                }
+
+                const linkedRecipeSnaps = await Promise.all(
+                    itemIds.map((itemId) => transaction.get(
+                        db.collection('recipes').where('linkedMenuItemId', '==', itemId).limit(5)
+                    ))
                 );
-                recipeSnaps.forEach((snap) => {
-                    if (!snap.exists) return;
-                    const data = snap.data() || {};
-                    if (data.isActive !== false) recipeMap[snap.id] = data;
+                linkedRecipeSnaps.forEach((snap, index) => {
+                    const itemId = itemIds[index];
+                    const match = snap.docs.find((doc) => (doc.data() || {}).isActive !== false);
+                    if (match) recipeMapByMenu[itemId] = match.data() || {};
                 });
             }
 
-            const linkedRecipeSnaps = await Promise.all(
-                itemIds.map((itemId) => transaction.get(
-                    db.collection('recipes').where('linkedMenuItemId', '==', itemId).limit(5)
-                ))
-            );
-            linkedRecipeSnaps.forEach((snap, index) => {
-                const itemId = itemIds[index];
-                const match = snap.docs.find((doc) => (doc.data() || {}).isActive !== false);
-                if (match) recipeMapByMenu[itemId] = match.data() || {};
-            });
-
             const ingredientIds = new Set();
-            for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
-                for (const line of recipeIngredientLines(recipe)) {
-                    const ingredientId = (line.ingredientId || '').toString().trim();
-                    if (ingredientId) ingredientIds.add(ingredientId);
+            if (recipeStockEnabled) {
+                for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
+                    for (const line of recipeIngredientLines(recipe)) {
+                        const ingredientId = (line.ingredientId || '').toString().trim();
+                        if (ingredientId) ingredientIds.add(ingredientId);
+                    }
                 }
             }
 
             const ingredientMap = {};
-            for (const chunk of chunkArray([...ingredientIds], 30)) {
-                const ingredientSnaps = await Promise.all(
-                    chunk.map((ingredientId) => transaction.get(db.collection('ingredients').doc(ingredientId)))
-                );
-                ingredientSnaps.forEach((snap) => {
-                    if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
-                });
+            if (recipeStockEnabled) {
+                for (const chunk of chunkArray([...ingredientIds], 30)) {
+                    const ingredientSnaps = await Promise.all(
+                        chunk.map((ingredientId) => transaction.get(db.collection('ingredients').doc(ingredientId)))
+                    );
+                    ingredientSnaps.forEach((snap) => {
+                        if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
+                    });
+                }
             }
 
             const requestedQuantitiesByItem = {};
@@ -11784,21 +18015,26 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             for (const [itemId, requestedQuantity] of Object.entries(requestedQuantitiesByItem)) {
                 const menuData = menuMap[itemId];
                 if (!menuData) continue;
-                const recipe = ((menuData.recipeId || '').toString().trim() && recipeMap[(menuData.recipeId || '').toString().trim()]) ||
-                    recipeMapByMenu[itemId] ||
-                    null;
-                availabilityByItem[itemId] = evaluateMenuAvailabilityForBranch({
-                    menuItemId: itemId,
-                    menuData,
-                    recipeData: recipe,
-                    ingredientMap,
-                    branchData,
-                    branchId: sessionBranchId,
-                    quantity: requestedQuantity,
-                });
+                const recipe = recipeStockEnabled
+                    ? (((menuData.recipeId || '').toString().trim() && recipeMap[(menuData.recipeId || '').toString().trim()]) ||
+                        recipeMapByMenu[itemId] ||
+                        null)
+                    : null;
+                availabilityByItem[itemId] = recipeStockEnabled
+                    ? evaluateMenuAvailabilityForBranch({
+                        menuItemId: itemId,
+                        menuData,
+                        recipeData: recipe,
+                        ingredientMap,
+                        branchData,
+                        branchId: sessionBranchId,
+                        quantity: requestedQuantity,
+                    })
+                    : { isSellable: true };
             }
 
             const validatedNewItems = [];
+            let newLineIndex = 0;
             for (const cartItem of cartItems) {
                 const cartItemId = (cartItem.itemId || '').toString().trim();
                 const menuData = menuMap[cartItemId];
@@ -11824,8 +18060,16 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
 
                 const modifiers = sanitizeQrModifiers(cartItem.modifiers, menuData);
                 const modTotal = modifiers.reduce((sum, m) => sum + numberOrZero(m.price, 999), 0);
+                const lineId = firstNonEmpty(
+                    cartItem.lineId,
+                    cartItem.itemLineId,
+                    cartItem.orderLineId,
+                    cartItem.cartLineId,
+                    qrLineId(`${sessionId}_${cartItemId}`, newLineIndex++),
+                );
 
                 validatedNewItems.push({
+                    lineId,
                     productId: cartItemId,
                     menuItemId: cartItemId,
                     itemId: cartItemId,
@@ -11844,6 +18088,15 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             const newSubtotal = validatedNewItems.reduce((sum, i) => sum + i.total, 0);
             const newTotal = Math.round(newSubtotal * 100) / 100;
             const customerOrderFields = qrCustomerOrderFields(customer);
+            const stockGuard = await posStockGuardPrepareReservation(transaction, {
+                branchId: sessionBranchId,
+                branchData,
+                items: validatedNewItems,
+                menuSnapCache,
+                recordedBy: customer.name || 'qr_customer',
+                source: 'qr_submit',
+                recipeStockEnabled,
+            });
 
             // 3. Check if there is an existing appendable order for this session or table
             //    POS-style: append to ANY unpaid, non-cancelled/completed order
@@ -11865,8 +18118,12 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 const snap = await transaction.get(db.collection('Orders').doc(oid));
                 if (!snap.exists) continue;
                 const orderData = snap.data();
-                const nonAppendable = ['cancelled', 'completed'];
-                if (!nonAppendable.includes(orderData.status) && orderData.paymentStatus !== 'paid') {
+                const status = (orderData.status || '').toString().toLowerCase();
+                const orderStatus = (orderData.orderStatus || '').toString().toLowerCase();
+                const nonAppendable = ['cancelled', 'canceled', 'completed', 'paid', 'collected', 'delivered'];
+                if (!nonAppendable.includes(status) &&
+                    !nonAppendable.includes(orderStatus) &&
+                    orderData.paymentStatus !== 'paid') {
                     appendableOrderId = oid;
                     appendableOrderData = orderData;
                     break;
@@ -11876,16 +18133,20 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             let orderId, orderNumber;
             let leadSpendAmount = newTotal;
             let leadOrderCountIncrement = 1;
+            const deductionTasks = [];
 
             if (appendableOrderId) {
                 // ── APPEND to existing order (POS-style) ──────────────────────────
                 // Mark existing items as 'sent' so KDS can show them crossed out
-                const existingItems = (appendableOrderData.items || []).map(item => ({
+                const existingItems = withStableQrLineIds(appendableOrderData.items || [], appendableOrderId).map(item => ({
                     ...item,
                     isSent: true,
                     isNew: false,
                 }));
-                const mergedItems = [...existingItems, ...validatedNewItems];
+                const addOnRound = Math.floor(numberOrZero(appendableOrderData.addOnRound, 999999)) + 1;
+                const stableNewItems = withStableQrLineIds(validatedNewItems, `${sessionId}_${appendableOrderId}`)
+                    .map((item) => ({ ...item, isAddOn: true, addOnRound }));
+                const mergedItems = [...existingItems, ...stableNewItems];
                 const newTotalAmount = Math.round(
                     (appendableOrderData.totalAmount || 0) * 100 + newTotal * 100
                 ) / 100;
@@ -11899,27 +18160,57 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 // If the order was served/prepared, reset to pending so KDS picks up new items
                 const wasServedOrPrepared = ['served', 'prepared'].includes(appendableOrderData.status);
                 const newStatus = wasServedOrPrepared ? STATUS.PENDING : appendableOrderData.status;
+                const existingItemIndexes = existingItems.map((_, index) => index);
+                const existingItemLineIds = qrCompletedLineIds(existingItems);
 
                 const updatePayload = {
                     items: mergedItems,
                     totalAmount: newTotalAmount,
                     subtotal: newTotalAmount,
                     notes: combinedNotes,
+                    source: firstNonEmpty(appendableOrderData.source, 'qr_table'),
+                    orderSource: firstNonEmpty(appendableOrderData.orderSource, 'qr_table'),
+                    hasQrAddOns: true,
                     hasAddons: true,
                     hasActiveAddOns: true,
-                    addOnRound: (appendableOrderData.addOnRound || 0) + 1,
+                    addOnRound,
+                    addOnRevision: Math.floor(numberOrZero(appendableOrderData.addOnRevision, 999999)) + 1,
                     previousItemCount: (appendableOrderData.items || []).length,
                     status: newStatus,
+                    showPopupAlert: true,
                     ...customerOrderFields,
+                    lastUpdated: FieldValue.serverTimestamp(),
                     lastUpdatedAt: FieldValue.serverTimestamp(),
                 };
 
                 if (wasServedOrPrepared) {
                     updatePayload.orderStatus = STATUS.PENDING;
                     updatePayload.kitchenDecisionStatus = FieldValue.delete();
+                    updatePayload.completedItems = existingItemIndexes;
+                    updatePayload.completedItemLineIds = existingItemLineIds;
                 }
 
+                const deductionTask = await posInventoryQueueOperationInTransaction(transaction, {
+                    orderRef: db.collection('Orders').doc(appendableOrderId),
+                    orderId: appendableOrderId,
+                    branchId: sessionBranchId,
+                    batchKey: `addon_${addOnRound}`,
+                    items: stableNewItems,
+                    recordedBy: customer.name || 'qr_customer',
+                    source: 'qr_submit_append',
+                    stockGuard,
+                });
+                if (deductionTask) deductionTasks.push(deductionTask);
+                if (deductionTask) stockGuard?.applyReservation?.();
+
                 transaction.update(db.collection('Orders').doc(appendableOrderId), updatePayload);
+                transaction.update(branchRef, {
+                    [`Tables.${session.tableId}.status`]: 'occupied',
+                    [`Tables.${session.tableId}.currentOrderId`]: appendableOrderId,
+                    [`Tables.${session.tableId}.activeOrderIds`]: FieldValue.arrayUnion(appendableOrderId),
+                    [`Tables.${session.tableId}.qrSessionActive`]: true,
+                    [`Tables.${session.tableId}.qrSessionId`]: sessionId,
+                });
 
                 orderId = appendableOrderId;
                 orderNumber = appendableOrderData.orderNumber || appendableOrderData.dailyOrderNumber || appendableOrderId;
@@ -11935,6 +18226,9 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     contactCapturedAt: FieldValue.serverTimestamp(),
                     totalSpent: FieldValue.increment(newTotal),
                     cart: { items: [], version: (cart.version || 0) + 1, updatedAt: FieldValue.serverTimestamp() },
+                    addOnRevision: FieldValue.increment(1),
+                    lastOrderUpdateAt: FieldValue.serverTimestamp(),
+                    qrSessionStatus: 'ordering',
                     lastActivityAt: FieldValue.serverTimestamp(),
                     orderIds: FieldValue.arrayUnion(appendableOrderId),
                 });
@@ -11950,26 +18244,53 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 const orderRef = db.collection('Orders').doc();
                 orderId = orderRef.id;
 
+                const orderItems = withStableQrLineIds(validatedNewItems, `${sessionId}_${orderId}`);
+                const deductionTask = await posInventoryQueueOperationInTransaction(transaction, {
+                    orderRef,
+                    orderId,
+                    branchId: sessionBranchId,
+                    batchKey: 'main',
+                    items: orderItems,
+                    recordedBy: customer.name || 'qr_customer',
+                    source: 'qr_submit_create',
+                    stockGuard,
+                });
+                if (deductionTask) deductionTasks.push(deductionTask);
+                if (deductionTask) stockGuard?.applyReservation?.();
+
                 transaction.set(orderRef, {
-                    items: validatedNewItems,
+                    items: orderItems,
                     totalAmount: newTotal,
                     subtotal: newTotal,
                     status: STATUS.PENDING,
+                    orderStatus: STATUS.PENDING,
                     Order_type: ORDER_TYPE.DINE_IN,
-                    source: 'pos',
+                    orderType: ORDER_TYPE.DINE_IN,
+                    source: 'qr_table',
                     orderSource: 'qr_table',
+                    Order_source: 'qr_table',
+                    posOrder: true,
+                    showPopupAlert: true,
                     branchIds: [sessionBranchId],
                     tableId: session.tableId,
                     tableNumber: session.tableName,
+                    tableName: session.tableName,
                     ...customerOrderFields,
                     guestCount: session.coverCount || 1,
                     notes: orderNotes,
                     orderNumber,
                     timestamp: FieldValue.serverTimestamp(),
                     createdAt: FieldValue.serverTimestamp(),
+                    lastUpdated: FieldValue.serverTimestamp(),
+                    lastUpdatedAt: FieldValue.serverTimestamp(),
+                    kitchenDecisionStatus: 'pending',
                     paymentMethod: 'pending',
                     paymentStatus: 'unpaid',
                     qrSessionId: sessionId,
+                    qrSessionStatus: 'ordering',
+                    addOnRevision: 0,
+                    completedItems: [],
+                    completedItemLineIds: [],
                 });
                 transaction.set(counterRef, { counter: orderNumber }, { merge: true });
 
@@ -11984,6 +18305,9 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     orderIds: FieldValue.arrayUnion(orderId),
                     totalSpent: FieldValue.increment(newTotal),
                     cart: { items: [], version: (cart.version || 0) + 1, updatedAt: FieldValue.serverTimestamp() },
+                    addOnRevision: FieldValue.increment(1),
+                    lastOrderUpdateAt: FieldValue.serverTimestamp(),
+                    qrSessionStatus: 'ordering',
                     lastActivityAt: FieldValue.serverTimestamp(),
                 });
 
@@ -11991,6 +18315,9 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 transaction.update(branchRef, {
                     [`Tables.${session.tableId}.status`]: 'occupied',
                     [`Tables.${session.tableId}.currentOrderId`]: orderId,
+                    [`Tables.${session.tableId}.activeOrderIds`]: FieldValue.arrayUnion(orderId),
+                    [`Tables.${session.tableId}.qrSessionActive`]: true,
+                    [`Tables.${session.tableId}.qrSessionId`]: sessionId,
                 });
             }
 
@@ -12027,11 +18354,31 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 ...(customerSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
             }, { merge: true });
 
-            return { orderId, orderNumber, totalAmount: newTotal, appended: !!appendableOrderId };
+            posAuditEvent(transaction, {
+                action: appendableOrderId ? 'qr_order_addon_submit' : 'qr_order_submit',
+                branchId: sessionBranchId,
+                orderId,
+                tableId: firstNonEmpty(session.tableId),
+                tableName: firstNonEmpty(session.tableName),
+                source: 'qr',
+                status: 'completed',
+                metadata: {
+                    sessionId,
+                    appended: !!appendableOrderId,
+                    itemCount: validatedNewItems.length,
+                    inventoryQueued: deductionTasks.length,
+                },
+            });
+            return { orderId, orderNumber, totalAmount: newTotal, appended: !!appendableOrderId, deductionTasks };
         });
 
+        const inventoryQueue = {
+            queued: Array.isArray(result.deductionTasks) ? result.deductionTasks.length : 0,
+            scheduled: 0,
+            deferred: true,
+        };
         logger.log(`[QR] Order ${result.orderId} ${result.appended ? 'updated' : 'created'} from session ${sessionId}`);
-        return result;
+        return { ...result, inventoryQueue };
     } catch (error) {
         if (error instanceof HttpsError) throw error;
         logger.error('[QR] Error submitting order:', error);
@@ -12053,6 +18400,10 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
     if (!sessionId || !type || !validTypes.includes(type)) {
         throw new HttpsError('invalid-argument', 'Invalid request parameters');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posQrOrdering, {
+        label: 'QR Ordering',
+        reason: 'qr_ordering_disabled',
+    });
 
     try {
         // Fetch by session only, then filter in memory. This avoids composite-index
@@ -12077,15 +18428,6 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
 
         if (existingActive) {
             logger.log(`[QR] Reused active ${type} request ${existingActive.id} for session ${sessionId}`);
-            if (type === 'request_bill') {
-                await db.collection('qr_sessions').doc(sessionId).update({
-                    status: 'waiting_payment',
-                    billRequestedAt: FieldValue.serverTimestamp(),
-                    lastActivityAt: FieldValue.serverTimestamp(),
-                }).catch((error) => {
-                    logger.warn(`[QR] Could not refresh waiting_payment for duplicate bill request ${existingActive.id}`, error);
-                });
-            }
             return {
                 requestId: existingActive.id,
                 status: existingActive.status || 'pending',
@@ -12168,10 +18510,6 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
                 if (orderIds.length > 0) {
                     sessionUpdate.orderIds = FieldValue.arrayUnion(...orderIds);
                 }
-                if (type === 'request_bill') {
-                    sessionUpdate.status = 'waiting_payment';
-                    sessionUpdate.billRequestedAt = FieldValue.serverTimestamp();
-                }
                 transaction.set(sessionRef, sessionUpdate, { merge: true });
                 return {
                     requestId: activeRequest.id,
@@ -12195,6 +18533,7 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
                 status: 'pending',
                 createdAt: FieldValue.serverTimestamp(),
                 createdAtMs: nowMs,
+                expiresAt: new Date(nowMs + 15 * 60 * 1000), // 15-minute TTL
                 acknowledgedAt: null,
                 acknowledgedBy: null,
                 resolvedAt: null,
@@ -12221,11 +18560,6 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
                 sessionUpdate.orderIds = FieldValue.arrayUnion(...orderIds);
             }
 
-            if (type === 'request_bill') {
-                sessionUpdate.status = 'waiting_payment';
-                sessionUpdate.billRequestedAt = FieldValue.serverTimestamp();
-            }
-
             transaction.set(sessionRef, sessionUpdate, { merge: true });
 
             return {
@@ -12250,6 +18584,84 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
     }
 });
 
+exports.qrServiceRequestAction = onCall({ region: 'us-central1', timeoutSeconds: 30 }, async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+    const staff = await loadCallableStaffData(request.auth);
+    if (!staff || staff.data?.isActive === false) {
+        throw new HttpsError('permission-denied', 'Active staff profile is required.');
+    }
+    await requireServerFunctionFeature('qrServiceRequestAction');
+
+    const requestId = cleanQrText(request.data?.requestId, 160);
+    const action = cleanQrText(request.data?.action, 40);
+    const resolution = cleanQrText(request.data?.resolution || action || 'resolved_by_staff', 120);
+    if (!requestId || !['acknowledge', 'resolve', 'open_table', 'mark_handled'].includes(action)) {
+        throw new HttpsError('invalid-argument', 'A valid QR request action is required.');
+    }
+
+    const actor = posKdsActor(staff, request.auth);
+    return db.runTransaction(async (transaction) => {
+        const ref = db.collection('qr_service_requests').doc(requestId);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) throw new HttpsError('not-found', 'QR service request was not found.');
+        const data = snap.data() || {};
+        const branchIds = normalizeIdList(data.branchIds);
+        posPaymentAssertStaffCanAccess(staff, branchIds);
+        const status = (data.status || '').toString();
+        const handledBy = firstNonEmpty(data.handledByName, data.handledBy, data.resolvedBy, data.acknowledgedBy, 'another user');
+
+        if (action === 'acknowledge' || action === 'open_table') {
+            if (status === 'pending') {
+                transaction.update(ref, {
+                    status: 'acknowledged',
+                    acknowledgedAt: FieldValue.serverTimestamp(),
+                    acknowledgedBy: actor,
+                    handledAt: FieldValue.serverTimestamp(),
+                    handledBy: actor,
+                    handledByName: actor,
+                    handledAction: action === 'open_table' ? 'opened_table' : 'acknowledged',
+                    _cloudFunctionUpdate: true,
+                });
+                if (data.type === 'request_bill' && data.sessionId) {
+                    transaction.update(db.collection('qr_sessions').doc(data.sessionId), {
+                        status: 'waiting_payment',
+                        billRequestedAt: FieldValue.serverTimestamp(),
+                        lastActivityAt: FieldValue.serverTimestamp(),
+                    });
+                }
+                return { requestId, status: 'acknowledged', alreadyHandled: false, data };
+            }
+            if (status === 'acknowledged' && action === 'open_table') {
+                return { requestId, status, alreadyHandled: false, data };
+            }
+            return { requestId, status, alreadyHandled: true, handledBy, data };
+        }
+
+        if (status !== 'pending' && status !== 'acknowledged') {
+            return { requestId, status, alreadyHandled: true, handledBy, data };
+        }
+        transaction.update(ref, {
+            status: 'resolved',
+            resolvedAt: FieldValue.serverTimestamp(),
+            resolvedBy: actor,
+            resolution,
+            handledAt: FieldValue.serverTimestamp(),
+            handledBy: actor,
+            handledByName: actor,
+            handledAction: resolution,
+            _cloudFunctionUpdate: true,
+        });
+        if (data.type === 'request_bill' && data.sessionId && status === 'pending') {
+            transaction.update(db.collection('qr_sessions').doc(data.sessionId), {
+                status: 'waiting_payment',
+                billRequestedAt: FieldValue.serverTimestamp(),
+                lastActivityAt: FieldValue.serverTimestamp(),
+            });
+        }
+        return { requestId, status: 'resolved', alreadyHandled: false, data };
+    });
+});
+
 /**
  * closeQrSession — Called by POS when payment is complete.
  * Input: { sessionId }
@@ -12261,6 +18673,10 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
     if (!sessionId) {
         throw new HttpsError('invalid-argument', 'sessionId is required');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posQrOrdering, {
+        label: 'QR Ordering',
+        reason: 'qr_ordering_disabled',
+    });
 
     const sessionRef = db.collection('qr_sessions').doc(sessionId);
     const sessionSnap = await sessionRef.get();
@@ -12335,6 +18751,10 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
     if (!request.auth) {
         throw new HttpsError('unauthenticated', 'Authentication required');
     }
+    await requireServerFeatureAny(SERVER_FEATURE_GATES.posQrOrdering, {
+        label: 'QR Ordering',
+        reason: 'qr_ordering_disabled',
+    });
 
     const { branchIds, tableId } = request.data;
     const branchId = Array.isArray(branchIds) && branchIds.length > 0 ? String(branchIds[0]) : '';

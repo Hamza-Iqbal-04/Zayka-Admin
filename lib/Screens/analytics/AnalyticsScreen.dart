@@ -24,8 +24,11 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CashFlowPanel.dart';
 import '../../Widgets/ExportReportDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../theme/app_theme_tokens.dart';
 import 'CashFlowFullScreen.dart';
 import '../../main.dart';
 import '../../constants.dart';
@@ -33,7 +36,9 @@ import '../../constants.dart';
 class AnalyticsScreen extends StatefulWidget {
   static bool autoShowExportDialog = false;
 
-  const AnalyticsScreen({super.key});
+  const AnalyticsScreen({super.key, this.initialTabIndex = 0});
+
+  final int initialTabIndex;
 
   @override
   State<AnalyticsScreen> createState() => _AnalyticsScreenState();
@@ -61,7 +66,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(
+      length: 6,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 5).toInt(),
+    );
 
     // Load branch names if needed (for multi-branch users)
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -106,66 +115,47 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       branchFilter.loadBranchNames(userScope.branchIds);
     }
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF5F3FF),
-      appBar: AppBar(
-        elevation: 0,
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF4A148C), Color(0xFF7C4DFF)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+    return QoreMobileScaffold(
+      child: Column(
+        children: [
+          QoreMobileHeader(
+            title: 'Analytics & Reports',
+            subtitle: 'Business intelligence and exports',
+            icon: Icons.insights_rounded,
+            actions: [
+              if (showBranchSelector)
+                _buildBranchSelectorButton(userScope, branchFilter),
+              IconButton(
+                tooltip: 'Export',
+                onPressed: () => _showExportDialog(context),
+                icon: const Icon(Icons.download_rounded),
+              ),
+            ],
+          ),
+          QoreMobileTabBar(
+            controller: _tabController,
+            tabs: const [
+              Tab(icon: Icon(Icons.trending_up_rounded), text: 'Sales'),
+              Tab(icon: Icon(Icons.inventory_2_rounded), text: 'Stock'),
+              Tab(icon: Icon(Icons.restaurant_menu_rounded), text: 'Cost'),
+              Tab(icon: Icon(Icons.delete_sweep_rounded), text: 'Waste'),
+              Tab(icon: Icon(Icons.shopping_bag_rounded), text: 'POs'),
+              Tab(icon: Icon(Icons.point_of_sale_rounded), text: 'Till'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildSalesTab(effectiveBranchIds, userScope, branchFilter),
+                _buildInventoryTab(effectiveBranchIds, userScope, branchFilter),
+                _buildFoodCostTab(effectiveBranchIds, userScope, branchFilter),
+                _buildWasteTab(effectiveBranchIds, userScope, branchFilter),
+                _buildPurchasesTab(effectiveBranchIds, userScope, branchFilter),
+                _buildRegistersTab(effectiveBranchIds, userScope, branchFilter),
+              ],
             ),
           ),
-        ),
-        centerTitle: false,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Analytics & Reports',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                color: Colors.white,
-                fontSize: 22,
-                letterSpacing: -0.5,
-              ),
-            ),
-            Text(
-              'Real-time business intelligence',
-              style: TextStyle(
-                color: Colors.white.withOpacity(0.7),
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          if (showBranchSelector)
-            _buildBranchSelectorButton(userScope, branchFilter),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(kToolbarHeight + 4),
-          child: _buildMainAnalyticsTabs(),
-        ),
-      ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          // 1. Sales Tab
-          _buildSalesTab(effectiveBranchIds, userScope, branchFilter),
-          // 2. Inventory Tab
-          _buildInventoryTab(effectiveBranchIds, userScope, branchFilter),
-          // 3. Food Cost Tab
-          _buildFoodCostTab(effectiveBranchIds, userScope, branchFilter),
-          // 4. Waste Tab
-          _buildWasteTab(effectiveBranchIds, userScope, branchFilter),
-          // 5. Purchases Tab
-          _buildPurchasesTab(effectiveBranchIds, userScope, branchFilter),
-          // 6. Registers Tab
-          _buildRegistersTab(effectiveBranchIds, userScope, branchFilter),
         ],
       ),
     );
@@ -1455,43 +1445,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Widget _buildChartCard({required Widget child, double? height}) {
+    final colors = context.appColors;
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.deepPurple.withOpacity(0.08)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.deepPurple.withOpacity(0.06),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-          BoxShadow(
-            color: Colors.black.withOpacity(0.03),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 16, y: 6),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(20),
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Colors.white,
-                Colors.deepPurple.withOpacity(0.02),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child:
-                height != null ? SizedBox(height: height, child: child) : child,
-          ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child:
+              height != null ? SizedBox(height: height, child: child) : child,
         ),
       ),
     );
@@ -3302,6 +3270,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Widget _buildMetricCard(
       String title, String value, IconData icon, Color color,
       {VoidCallback? onTap}) {
+    final colors = context.appColors;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -3310,28 +3279,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Colors.white,
-                color.withOpacity(0.04),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
+            color: colors.surface,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: color.withOpacity(0.15)),
-            boxShadow: [
-              BoxShadow(
-                color: color.withOpacity(0.08),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-              BoxShadow(
-                color: Colors.black.withOpacity(0.03),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
+            border: Border.all(color: color.withValues(alpha: 0.18)),
+            boxShadow: colors.panelShadow(blur: 14, y: 5),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -3342,8 +3293,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     colors: [
-                      color.withOpacity(0.15),
-                      color.withOpacity(0.05),
+                      color.withValues(alpha: 0.15),
+                      color.withValues(alpha: 0.05),
                     ],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
@@ -3373,7 +3324,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11,
-                  color: Colors.grey[600],
+                  color: colors.textMuted,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.3,
                 ),
@@ -4669,9 +4620,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           stream: _getOrderDocsStream(branchIds),
           builder: (context, snapshot) {
             if (snapshot.hasError) {
+              LargeScreenErrorState.logTechnical(
+                'AnalyticsScreen.deliveryData',
+                snapshot.error,
+              );
               return _buildEmptyState(
                 icon: Icons.error_outline,
-                message: 'Error loading data: ${snapshot.error}',
+                message:
+                    'Delivery analytics could not refresh. Try again or adjust the filters.',
               );
             }
             if (snapshot.connectionState == ConnectionState.waiting) {
@@ -5907,7 +5863,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 return const Center(child: CircularProgressIndicator());
               }
               if (snapshot.hasError) {
-                return Center(child: Text('Error: ${snapshot.error}'));
+                return LargeScreenErrorState(
+                  title: 'Register analytics could not load',
+                  message:
+                      'Try again or select a shorter date range. If it keeps failing, contact an admin.',
+                  source: 'AnalyticsScreen.registerAnalytics',
+                  error: snapshot.error,
+                  compact: true,
+                );
               }
               final data = snapshot.data ?? _RegistersAnalyticsData.empty();
 

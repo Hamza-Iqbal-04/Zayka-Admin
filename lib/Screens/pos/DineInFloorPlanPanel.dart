@@ -20,6 +20,11 @@ import '../management/TableDialogHelper.dart';
 import 'TableReservationPanel.dart';
 import 'GenerateQrDialog.dart';
 import 'TableOrdersDialog.dart';
+import 'force_clear_pin_dialog.dart';
+
+// F10 FIX: File-level singleton so _FullScreenFloorPlanTable doesn't create
+// a new ReservationService() per table per build (50 tables = 50 objects).
+final _sharedReservationService = ReservationService();
 
 class DineInFloorPlanPanel extends StatefulWidget {
   final VoidCallback onSwitchToPos;
@@ -33,12 +38,16 @@ class DineInFloorPlanPanel extends StatefulWidget {
   State<DineInFloorPlanPanel> createState() => _DineInFloorPlanPanelState();
 }
 
-class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
+class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
+    with WidgetsBindingObserver {
   static final Map<String, String> _floorPreferences = {};
   final ReservationService _reservationService = ReservationService();
   String? _lastReservationHoldSyncBranchId;
   bool _reservationHoldSyncQueued = false;
   Timer? _reservationHoldTimer;
+  Timer? _streamHealthTimer;
+  Timer? _refreshingFloorTimer;
+  bool _isRefreshingFloorStreams = false;
   String get _selectedFloor {
     final branchId = _currentBranchId;
     return _floorPreferences[branchId] ?? 'All';
@@ -54,6 +63,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _reservationHoldTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       if (!mounted) return;
       final branchId = _currentBranchId;
@@ -61,17 +71,58 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
       _lastReservationHoldSyncBranchId = null;
       _queueReservationHoldSync(branchId);
     });
+    _streamHealthTimer = Timer.periodic(const Duration(minutes: 30), (_) {
+      if (!mounted) return;
+      _resetFloorStreams(showRefreshing: true);
+    });
   }
 
   // Cached QR streams to avoid recreating on every build (M4 fix).
   Stream<QuerySnapshot<Map<String, dynamic>>>? _pendingRequestsStream;
   Stream<QuerySnapshot<Map<String, dynamic>>>? _allPendingRequestsStream;
-  String _streamBranchId = '';
+  String _pendingRequestsBranchId = '';
+  String _allPendingRequestsBranchId = '';
+
+  // F2 FIX: Cached tables stream to avoid recreating on every build.
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _cachedTablesStream;
+  String _tablesStreamBranchId = '';
+
+  // F3 FIX: Cached active orders stream to avoid recreating on every build.
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
+      _cachedOrdersStream;
+  String _ordersStreamBranchKey = '';
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _reservationHoldTimer?.cancel();
+    _streamHealthTimer?.cancel();
+    _refreshingFloorTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _resetFloorStreams(showRefreshing: true);
+    }
+  }
+
+  void _resetFloorStreams({bool showRefreshing = false}) {
+    _pendingRequestsStream = null;
+    _allPendingRequestsStream = null;
+    _pendingRequestsBranchId = '';
+    _allPendingRequestsBranchId = '';
+    _cachedTablesStream = null;
+    _tablesStreamBranchId = '';
+    _cachedOrdersStream = null;
+    _ordersStreamBranchKey = '';
+    if (!mounted || !showRefreshing) return;
+    setState(() => _isRefreshingFloorStreams = true);
+    _refreshingFloorTimer?.cancel();
+    _refreshingFloorTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _isRefreshingFloorStreams = false);
+    });
   }
 
   String get _currentBranchId {
@@ -93,11 +144,10 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
   /// Returns a cached pending-requests stream, recreating only when branch changes.
   Stream<QuerySnapshot<Map<String, dynamic>>> _getPendingRequestsStream(
       String branchId) {
-    if (branchId != _streamBranchId || _pendingRequestsStream == null) {
-      _streamBranchId = branchId;
+    if (branchId != _pendingRequestsBranchId ||
+        _pendingRequestsStream == null) {
+      _pendingRequestsBranchId = branchId;
       _pendingRequestsStream =
-          QrTokenService().pendingServiceRequestsStream(branchId);
-      _allPendingRequestsStream =
           QrTokenService().pendingServiceRequestsStream(branchId);
     }
     return _pendingRequestsStream!;
@@ -105,10 +155,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
   Stream<QuerySnapshot<Map<String, dynamic>>> _getAllPendingRequestsStream(
       String branchId) {
-    if (branchId != _streamBranchId || _allPendingRequestsStream == null) {
-      _streamBranchId = branchId;
-      _pendingRequestsStream =
-          QrTokenService().pendingServiceRequestsStream(branchId);
+    if (branchId != _allPendingRequestsBranchId ||
+        _allPendingRequestsStream == null) {
+      _allPendingRequestsBranchId = branchId;
       _allPendingRequestsStream =
           QrTokenService().pendingServiceRequestsStream(branchId);
     }
@@ -319,38 +368,46 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                     const SizedBox(width: 24),
                   ],
                   // Legend
-                  _buildLegendDot(
-                      Theme.of(context).brightness == Brightness.dark
-                          ? Colors.green[300]!
-                          : Colors.green,
-                      'Available'),
+                  _buildLegendDot(Colors.green, 'Available'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(
-                      Theme.of(context).brightness == Brightness.dark
-                          ? Colors.red[300]!
-                          : Colors.red,
-                      'Occupied'),
+                  _buildLegendDot(Colors.red, 'Occupied'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(
-                      Theme.of(context).brightness == Brightness.dark
-                          ? Colors.orange[300]!
-                          : Colors.orange,
-                      'Reserved'),
+                  _buildLegendDot(Colors.orange, 'Reserved'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(
-                      Theme.of(context).brightness == Brightness.dark
-                          ? Colors.brown[300]!
-                          : Colors.brown,
-                      'Needs Cleaning'),
+                  _buildLegendDot(Colors.brown, 'Needs Cleaning'),
                   const SizedBox(width: 16),
-                  _buildLegendDot(
-                      Theme.of(context).brightness == Brightness.dark
-                          ? Colors.cyan[300]!
-                          : Colors.cyan,
-                      'QR Active'),
+                  _buildLegendDot(Colors.cyan, 'QR Active'),
+                  const SizedBox(width: 16),
+                  _buildLegendDot(Colors.purple, 'Bill Requested'),
+                  const SizedBox(width: 16),
+                  _buildLegendDot(Colors.deepOrange, 'Waiter Called'),
                 ],
               ),
               const SizedBox(height: 24),
+              if (_isRefreshingFloorStreams) ...[
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colors.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Refreshing floor...',
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
 
               // ── Floor Plan Grid ──
               Expanded(
@@ -389,6 +446,15 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                             <String, List<Map<String, dynamic>>>{};
                         for (final doc in requestSnapshot.data?.docs ?? []) {
                           final data = doc.data();
+                          final createdAtRaw = data['createdAt'];
+                          DateTime? createdAt;
+                          if (createdAtRaw is Timestamp) {
+                            createdAt = createdAtRaw.toDate();
+                          }
+                          if (createdAt != null && DateTime.now().difference(createdAt).inMinutes > 15) {
+                            continue; // Ignore stale requests
+                          }
+
                           final tableId = data['tableId']?.toString() ?? '';
                           if (tableId.isEmpty) continue;
                           requestsByTable
@@ -579,6 +645,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
                                           final tableData =
                                               _asStringMap(entry.value);
                                           return _FullScreenFloorPlanTable(
+                                            // F8 FIX: Add key to prevent widget
+                                            // state reuse on filter/reorder.
+                                            key: ValueKey(entry.key),
                                             tableId: entry.key,
                                             tableData: tableData,
                                             occupiedTableIds: occupiedTableIds,
@@ -717,33 +786,47 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
             style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w500,
-                color: context.appColors.textSecondary)),
+                color: Colors.grey[700])),
       ],
     );
   }
 
-  Stream? _getTablesStream(BuildContext context, List<String> branchIds) {
+  // F2 FIX: Cache the tables stream to prevent creating a new Firestore
+  // listener on every build. Only recreate when the branch changes.
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _getTablesStream(
+      BuildContext context, List<String> branchIds) {
     try {
       final branchId = branchIds
           .map((id) => id.trim())
           .firstWhere((id) => id.isNotEmpty, orElse: () => '');
       if (branchId.isEmpty) return null;
-      return FirebaseFirestore.instance
-          .collection('Branch')
-          .doc(branchId)
-          .snapshots();
+      if (branchId != _tablesStreamBranchId || _cachedTablesStream == null) {
+        _tablesStreamBranchId = branchId;
+        _cachedTablesStream = FirebaseFirestore.instance
+            .collection('Branch')
+            .doc(branchId)
+            .snapshots();
+      }
+      return _cachedTablesStream;
     } catch (e) {
       return null;
     }
   }
 
+  // F3 FIX: Cache the active orders stream to prevent creating new
+  // Firestore listeners on every build.
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
       _getActiveTableOrdersStream(
           BuildContext context, List<String> branchIds) {
     try {
       if (branchIds.isEmpty) return null;
-
-      return PosOrderQueryService.activeDineInOrdersStream(branchIds);
+      final branchKey = branchIds.join(',');
+      if (branchKey != _ordersStreamBranchKey || _cachedOrdersStream == null) {
+        _ordersStreamBranchKey = branchKey;
+        _cachedOrdersStream =
+            PosOrderQueryService.activeDineInOrdersStream(branchIds);
+      }
+      return _cachedOrdersStream;
     } catch (e) {
       return null;
     }
@@ -811,6 +894,26 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
 
     if (confirmed == true && context.mounted) {
       final pos = context.read<PosService>();
+      try {
+        await pos.seatTableOnServer(
+          branchId: branchId,
+          tableId: tableId,
+          tableName: tableName,
+          guestCount: guestCount,
+          allowReservedOverride: true,
+        );
+      } catch (e) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(PosService.displayTableActionError(e)),
+            backgroundColor: Colors.orange,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+
       // H3 FIX: Use switchToTable for atomic clear+load (no empty-cart flash)
       await pos.switchToTable(tableId, tableName,
           guestCount: guestCount, branchIds: [branchId]);
@@ -1331,66 +1434,43 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel> {
     return '${diff.inDays}d ago';
   }
 
-  void _showForceClearDialog(
-      BuildContext context, String tableId, String tableName, String branchId) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            const Icon(Icons.warning_amber_rounded, color: Colors.red),
-            const SizedBox(width: 8),
-            Text('Force Clear Table $tableName?'),
-          ],
-        ),
-        content: const Text(
-            'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. '
-            'Only use this if the table is stuck after payment. Proceed?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              try {
-                final userScope = context.read<UserScopeService>();
-                final pos = context.read<PosService>();
-                final result = await pos.forceClearTable(
-                  branchId: branchId,
-                  tableId: tableId,
-                  tableName: tableName,
-                  userScope: userScope,
-                );
-
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Table $tableName cleared. Closed ${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s).',
-                      ),
-                    ),
-                  );
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  showAppErrorDialog(
-                    context,
-                    Exception('Error clearing table: $e'),
-                  );
-                }
-              }
-            },
-            child: const Text('Force Clear'),
-          ),
-        ],
-      ),
+  Future<void> _showForceClearDialog(BuildContext context, String tableId,
+      String tableName, String branchId) async {
+    final managerPin = await showForceClearPinDialog(
+      context,
+      tableName: tableName,
+      message:
+          'This will forcefully reset the table status to available and unbind any stuck orders or QR sessions. Only use it if the table is stuck after payment.',
     );
+    if (managerPin == null || !context.mounted) return;
+    try {
+      final userScope = context.read<UserScopeService>();
+      final pos = context.read<PosService>();
+      final result = await pos.forceClearTable(
+        branchId: branchId,
+        tableId: tableId,
+        tableName: tableName,
+        userScope: userScope,
+        managerPin: managerPin,
+      );
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Table $tableName cleared. Closed ${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s).',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(PosService.displayTableActionError(e)),
+        );
+      }
+    }
   }
 }
 
@@ -1408,6 +1488,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final void Function(String tableId, String tableName)? onLongPress;
 
   const _FullScreenFloorPlanTable({
+    super.key,
     required this.tableId,
     required this.tableData,
     required this.occupiedTableIds,
@@ -1438,56 +1519,81 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
     final bool isReservationHold = activeReservations.any(
       (reservation) =>
-          ReservationService().shouldHoldTable(reservation.dateTime),
+          _sharedReservationService.shouldHoldTable(reservation.dateTime),
     );
     final bool isReserved = tableStatus == 'reserved' || isReservationHold;
     final bool isDirty = tableStatus == 'dirty';
     final bool isQrActive = tableData['qrSessionActive'] == true;
     final bool isReservationOccupied =
         tableData['occupiedSource']?.toString() == 'reservation';
+    final holdExpiresRaw = tableData['seatingHoldExpiresAt'];
+    DateTime? holdExpiresAt;
+    if (holdExpiresRaw is Timestamp) {
+      holdExpiresAt = holdExpiresRaw.toDate();
+    } else if (holdExpiresRaw is num) {
+      holdExpiresAt = DateTime.fromMillisecondsSinceEpoch(
+        holdExpiresRaw.toInt(),
+      );
+    }
+    final bool isActiveSeatingHold =
+        tableData['occupiedSource']?.toString() == 'seating_hold' &&
+            (holdExpiresAt == null || holdExpiresAt.isAfter(DateTime.now()));
     final bool isStaleOccupied = orderStreamHealthy &&
         tableStatus == 'occupied' &&
         !isOccupiedByOrder &&
-        !isReservationOccupied;
-    final bool isOccupied =
-        (isOccupiedByOrder || isStaleOccupied || isReservationOccupied) &&
-            !isReserved &&
-            !isDirty;
+        !isReservationOccupied &&
+        !isActiveSeatingHold;
+    final bool isOccupied = (isOccupiedByOrder ||
+            isStaleOccupied ||
+            isReservationOccupied ||
+            isActiveSeatingHold) &&
+        !isReserved &&
+        !isDirty;
     final bool isAvailable = !isOccupiedByOrder &&
         !isReserved &&
         !isDirty &&
         tableStatus != 'occupied';
 
     // Color coding
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     Color borderColor;
     Color bgColor;
     Color textColor;
 
+    final hasBillRequest = serviceRequests.any((r) => r['type'] == 'request_bill');
+    final hasWaiterRequest = serviceRequests.any((r) => r['type'] != 'request_bill');
+
     if (isEditMode) {
-      borderColor = isDark ? Colors.blue[300]! : Colors.blue;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.blue[200]! : Colors.blue[800]!;
+      borderColor = Colors.blue;
+      bgColor = Colors.blue.withValues(alpha: 0.08);
+      textColor = Colors.blue[800]!;
+    } else if (hasBillRequest) {
+      borderColor = Colors.purple;
+      bgColor = Colors.purple.withValues(alpha: 0.15);
+      textColor = Colors.purple[800]!;
+    } else if (hasWaiterRequest) {
+      borderColor = Colors.deepOrange;
+      bgColor = Colors.deepOrange.withValues(alpha: 0.15);
+      textColor = Colors.deepOrange[800]!;
     } else if (isDirty) {
-      borderColor = isDark ? Colors.brown[300]! : Colors.brown;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.brown[200]! : Colors.brown[800]!;
+      borderColor = Colors.brown;
+      bgColor = Colors.brown.withValues(alpha: 0.08);
+      textColor = Colors.brown[800]!;
     } else if (isQrActive && isAvailable) {
-      borderColor = isDark ? Colors.cyan[300]! : Colors.cyan;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.cyan[200]! : Colors.cyan[800]!;
+      borderColor = Colors.cyan;
+      bgColor = Colors.cyan.withValues(alpha: 0.08);
+      textColor = Colors.cyan[800]!;
     } else if (isAvailable) {
-      borderColor = isDark ? Colors.green[300]! : Colors.green;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.green[200]! : Colors.green[800]!;
+      borderColor = Colors.green;
+      bgColor = Colors.green.withValues(alpha: 0.08);
+      textColor = Colors.green[800]!;
     } else if (isReserved) {
-      borderColor = isDark ? Colors.orange[300]! : Colors.orange;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.orange[200]! : Colors.orange[800]!;
+      borderColor = Colors.orange;
+      bgColor = Colors.orange.withValues(alpha: 0.08);
+      textColor = Colors.orange[800]!;
     } else {
-      borderColor = isDark ? Colors.red[300]! : Colors.red;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.red[200]! : Colors.red[800]!;
+      borderColor = Colors.red;
+      bgColor = Colors.red.withValues(alpha: 0.08);
+      textColor = Colors.red[800]!;
     }
 
     final isRound = shape == 'circle' || shape == 'round';
@@ -1514,17 +1620,23 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     return Tooltip(
       message: isEditMode
           ? 'Tap to edit'
-          : isDirty
-              ? 'Needs Cleaning - tap Mark Clean when ready'
-              : isAvailable
-                  ? 'Tap to select'
-                  : isReserved
-                      ? 'Reserved'
-                      : isStaleOccupied
-                          ? 'Stuck occupied - tap to force clear'
-                          : isReservationOccupied
-                              ? 'Reservation seated - tap to open'
-                              : 'Occupied',
+          : hasBillRequest
+              ? 'Bill Requested - tap to view'
+              : hasWaiterRequest
+                  ? 'Waiter Called - tap to view'
+                  : isDirty
+                      ? 'Needs Cleaning - tap Mark Clean when ready'
+                      : isAvailable
+                          ? 'Tap to select'
+                          : isReserved
+                              ? 'Reserved'
+                              : isActiveSeatingHold
+                                  ? 'Table is being seated'
+                                  : isStaleOccupied
+                                      ? 'Stuck occupied - tap to force clear'
+                                      : isReservationOccupied
+                                          ? 'Reservation seated - tap to open'
+                                          : 'Occupied',
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -1540,7 +1652,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                   title: Row(
                     children: [
                       Icon(Icons.cleaning_services_rounded,
-                          color: isDark ? Colors.brown[300] : Colors.brown[800]),
+                          color: Colors.brown[800]),
                       const SizedBox(width: 8),
                       Text('Table Needs Cleaning',
                           style:
@@ -1558,7 +1670,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: isDark ? Colors.brown[600] : Colors.brown,
+                          backgroundColor: Colors.brown,
                           foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Yes, Mark Clean'),
@@ -1580,7 +1692,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             } else if (isAvailable) {
               onSelect(tableId, tableName);
             } else if (isReserved) {
-              final hold = await ReservationService().getCurrentTableHold(
+              final hold = await _sharedReservationService.getCurrentTableHold(
                 branchId: branchId,
                 tableId: tableId,
               );
@@ -1728,17 +1840,17 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                           child: Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: (isDark ? Colors.brown[300]! : Colors.brown).withValues(alpha: 0.15),
+                              color: Colors.brown.withValues(alpha: 0.15),
                               shape: BoxShape.circle,
                               border: Border.all(
-                                color: (isDark ? Colors.brown[300]! : Colors.brown).withValues(alpha: 0.4),
+                                color: Colors.brown.withValues(alpha: 0.4),
                                 width: 1.5,
                               ),
                             ),
-                            child: Icon(
+                            child: const Icon(
                               Icons.cleaning_services_rounded,
                               size: 18,
-                              color: isDark ? Colors.brown[300] : Colors.brown,
+                              color: Colors.brown,
                             ),
                           ),
                         ),
@@ -1892,15 +2004,19 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         child: Text(
                           isEditMode
                               ? 'Tap to Edit'
-                              : isDirty
-                                  ? 'NEEDS CLEANING'
-                                  : isAvailable
-                                      ? 'AVAILABLE'
-                                      : isReserved
-                                          ? 'RESERVED'
-                                          : isStaleOccupied
-                                              ? 'STUCK'
-                                              : 'ACTIVE ORDER',
+                              : hasBillRequest
+                                  ? 'BILL REQUESTED'
+                                  : hasWaiterRequest
+                                      ? 'WAITER CALLED'
+                                      : isDirty
+                                          ? 'NEEDS CLEANING'
+                                          : isAvailable
+                                              ? 'AVAILABLE'
+                                              : isReserved
+                                                  ? 'RESERVED'
+                                                  : isStaleOccupied
+                                                      ? 'STUCK'
+                                                      : 'ACTIVE ORDER',
                           style: GoogleFonts.inter(
                             fontSize: 10,
                             fontWeight: FontWeight.w800,
@@ -1984,7 +2100,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   List<Widget> _buildReservationBadges(List<TableReservation> reservations) {
     final visible = reservations.take(2).toList();
     final badges = visible.map((reservation) {
-      final held = ReservationService().shouldHoldTable(reservation.dateTime);
+      final held =
+          _sharedReservationService.shouldHoldTable(reservation.dateTime);
       final color = held ? Colors.orange.shade700 : Colors.blue.shade600;
       final label = held ? 'Hold' : reservation.timeDisplay;
       return Container(

@@ -40,14 +40,19 @@ import '../payroll/PayrollScreen.dart';
 import '../large/analytics_screen_large.dart';
 import '../large/promotions_screen_large.dart';
 import '../large/customer_outreach_screen_large.dart';
+import '../mobile/mobile_customer_outreach_screen.dart';
+import '../mobile/mobile_promotions_hub_screen.dart';
+import '../mobile/mobile_reports_screen.dart';
 import '../dev/app_control_panel_screen.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../Widgets/HelpCenterDialog.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
 
 // ── NEW: Helper class for Submenus ──
@@ -56,6 +61,32 @@ class SidebarSection {
   final IconData icon;
   final List<AppTab> tabs;
   SidebarSection(this.title, this.icon, this.tabs);
+}
+
+class _MobileNavEntry {
+  const _MobileNavEntry({
+    required this.tab,
+    required this.index,
+    required this.item,
+  });
+
+  final AppTab tab;
+  final int index;
+  final BottomNavigationBarItem item;
+}
+
+class _MobileOverflowAction {
+  const _MobileOverflowAction({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.danger = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool danger;
 }
 
 class HomeScreen extends StatefulWidget {
@@ -82,6 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _lastCkScopeKey = '';
   String _lastAutoAbsentScopeKey = '';
   String _lastHrConfigScopeKey = '';
+  String _lastLayoutMode = '';
   bool _operationalListenerSyncScheduled = false;
   List<AppTab> _visibleTabs = const [];
 
@@ -96,6 +128,9 @@ class _HomeScreenState extends State<HomeScreen> {
   AttendanceConfigService? _attendanceConfigService;
   PayrollConfigService? _payrollConfigService;
   BadgeCountProvider? _badgeCountProvider;
+  CriticalModalService? _criticalModalService;
+  bool _closingWarningDeferred = false;
+  final Set<String> _deferredCkAlertIds = <String>{};
 
   // ── Draggable AI Button position ──
   final double _fabX =
@@ -273,6 +308,280 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  static const List<AppTab> _mobilePrimaryTabs = [
+    AppTab.dashboard,
+    AppTab.pos,
+    AppTab.orders,
+    AppTab.inventory,
+  ];
+
+  List<_MobileNavEntry> _mobilePrimaryNavEntries() {
+    final entries = <_MobileNavEntry>[];
+    for (final tab in _mobilePrimaryTabs) {
+      final index = _visibleTabs.indexOf(tab);
+      if (index < 0 || index >= _navItems.length) continue;
+      entries
+          .add(_MobileNavEntry(tab: tab, index: index, item: _navItems[index]));
+    }
+
+    if (entries.isEmpty && _visibleTabs.isNotEmpty && _navItems.isNotEmpty) {
+      entries.add(_MobileNavEntry(
+        tab: _visibleTabs.first,
+        index: 0,
+        item: _navItems.first,
+      ));
+    }
+    return entries.take(4).toList(growable: false);
+  }
+
+  List<_MobileNavEntry> _mobileMoreNavEntries(
+      List<_MobileNavEntry> primaryEntries) {
+    final primaryTabs = primaryEntries.map((entry) => entry.tab).toSet();
+    final entries = <_MobileNavEntry>[];
+    for (var i = 0; i < _visibleTabs.length && i < _navItems.length; i++) {
+      final tab = _visibleTabs[i];
+      if (primaryTabs.contains(tab)) continue;
+      entries.add(_MobileNavEntry(tab: tab, index: i, item: _navItems[i]));
+    }
+    return entries;
+  }
+
+  Widget _buildMobileBottomNavigation() {
+    final colors = context.appColors;
+    final primaryEntries = _mobilePrimaryNavEntries();
+    final moreEntries = _mobileMoreNavEntries(primaryEntries);
+    final destinations = <NavigationDestination>[
+      for (final entry in primaryEntries)
+        NavigationDestination(
+          icon: entry.item.icon,
+          selectedIcon: entry.item.activeIcon,
+          label: entry.item.label ?? _tabLabel(entry.tab),
+        ),
+      if (moreEntries.isNotEmpty)
+        const NavigationDestination(
+          icon: Icon(Icons.apps_rounded),
+          selectedIcon: Icon(Icons.apps),
+          label: 'More',
+        ),
+    ];
+
+    if (destinations.isEmpty) return const SizedBox.shrink();
+
+    final selectedPrimaryIndex =
+        primaryEntries.indexWhere((entry) => entry.index == _currentIndex);
+    final selectedIndex = selectedPrimaryIndex >= 0
+        ? selectedPrimaryIndex
+        : moreEntries.isNotEmpty
+            ? destinations.length - 1
+            : 0;
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        child: Container(
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 20, y: 8),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: NavigationBar(
+              selectedIndex:
+                  selectedIndex.clamp(0, destinations.length - 1).toInt(),
+              height: 66,
+              backgroundColor: colors.surface,
+              indicatorColor: colors.primary.withValues(alpha: 0.14),
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: destinations,
+              onDestinationSelected: (index) {
+                if (index < primaryEntries.length) {
+                  _selectTabIndex(primaryEntries[index].index);
+                  return;
+                }
+                _showMobileMoreSheet(moreEntries);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showMobileMoreSheet(List<_MobileNavEntry> entries) {
+    if (entries.isEmpty) return;
+    var query = '';
+    showQoreMobileBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final colors = context.appColors;
+            final filtered = entries.where((entry) {
+              final label =
+                  (entry.item.label ?? _tabLabel(entry.tab)).toLowerCase();
+              return query.isEmpty || label.contains(query.toLowerCase());
+            }).toList(growable: false);
+            final grouped = <String, List<_MobileNavEntry>>{};
+            for (final entry in filtered) {
+              grouped
+                  .putIfAbsent(_mobileSectionForTab(entry.tab), () => [])
+                  .add(entry);
+            }
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  QoreMobileHeader(
+                    title: 'More',
+                    subtitle: 'Open any enabled module',
+                    icon: Icons.apps_rounded,
+                    actions: [
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(sheetContext).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  TextField(
+                    onChanged: (value) =>
+                        setSheetState(() => query = value.trim()),
+                    decoration: InputDecoration(
+                      hintText: 'Search modules',
+                      prefixIcon:
+                          Icon(Icons.search_rounded, color: colors.textMuted),
+                      filled: true,
+                      fillColor: colors.surfaceSubtle,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: filtered.isEmpty
+                        ? const QoreMobileAsyncState(
+                            title: 'No modules found',
+                            message: 'Try a different search term.',
+                            icon: Icons.search_off_rounded,
+                          )
+                        : ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final group in grouped.entries) ...[
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                                  child: Text(
+                                    group.key.toUpperCase(),
+                                    style: TextStyle(
+                                      color: colors.textMuted,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.8,
+                                    ),
+                                  ),
+                                ),
+                                for (final entry in group.value)
+                                  _buildMobileMoreTile(sheetContext, entry),
+                              ],
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildMobileMoreTile(
+      BuildContext sheetContext, _MobileNavEntry entry) {
+    final colors = sheetContext.appColors;
+    final selected = entry.index == _currentIndex;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected
+            ? colors.primary.withValues(alpha: 0.12)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          leading: IconTheme(
+            data: IconThemeData(
+              color: selected ? colors.primary : colors.textSecondary,
+            ),
+            child: selected ? entry.item.activeIcon : entry.item.icon,
+          ),
+          title: Text(
+            entry.item.label ?? _tabLabel(entry.tab),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: selected ? colors.primary : colors.textPrimary,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          trailing: Icon(Icons.chevron_right_rounded,
+              color: selected ? colors.primary : colors.textMuted),
+          onTap: () {
+            Navigator.of(sheetContext).pop();
+            _selectTabIndex(entry.index);
+          },
+        ),
+      ),
+    );
+  }
+
+  String _mobileSectionForTab(AppTab tab) {
+    switch (tab) {
+      case AppTab.dashboard:
+      case AppTab.pos:
+      case AppTab.orders:
+        return 'Core';
+      case AppTab.kitchenDisplay:
+      case AppTab.centralKitchen:
+        return 'Kitchen';
+      case AppTab.inventory:
+      case AppTab.purchases:
+      case AppTab.suppliers:
+        return 'Supply Chain';
+      case AppTab.riders:
+      case AppTab.manualAssignment:
+        return 'Delivery';
+      case AppTab.expenses:
+      case AppTab.reportSales:
+      case AppTab.reportFinance:
+      case AppTab.reportOperations:
+      case AppTab.analytics:
+        return 'Finance & Reports';
+      case AppTab.promotions:
+      case AppTab.customerOutreach:
+        return 'Promotions';
+      case AppTab.staffManagement:
+      case AppTab.attendance:
+      case AppTab.payroll:
+        return 'People';
+      case AppTab.devControlPanel:
+      case AppTab.settings:
+        return 'System';
+    }
+  }
+
   Widget _wrapOperationalListeners(Widget child) {
     final canShowOrderActions =
         _featureAllowsTab(AppTab.orders) || _featureAllowsTab(AppTab.pos);
@@ -359,11 +668,11 @@ class _HomeScreenState extends State<HomeScreen> {
       _ckAlertService = ckAlertService;
     }
 
-    _attendanceAutoAbsentService =
-        context.read<AttendanceAutoAbsentService>();
+    _attendanceAutoAbsentService = context.read<AttendanceAutoAbsentService>();
     _attendanceConfigService = context.read<AttendanceConfigService>();
     _payrollConfigService = context.read<PayrollConfigService>();
     _badgeCountProvider = context.read<BadgeCountProvider>();
+    _criticalModalService = context.read<CriticalModalService>();
   }
 
   void _ensureShellPopupSubscriptions() {
@@ -371,8 +680,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final statusService = _restaurantStatusService;
     if (statusService != null && _closingPopupSub == null) {
-      _closingPopupSub =
-          statusService.closingPopupStream.listen((shouldShow) {
+      _closingPopupSub = statusService.closingPopupStream.listen((shouldShow) {
         if (!mounted || !shouldShow) return;
         _showClosingWarningDialog(context);
       });
@@ -424,9 +732,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _lastBadgeScopeKey = branchScopeKey;
       (_badgeCountProvider ?? context.read<BadgeCountProvider>())
           .initializeStream(
-            userScope,
-            branchFilter,
-          );
+        userScope,
+        branchFilter,
+      );
     }
 
     final canUseCentralKitchen =
@@ -535,9 +843,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!featureService.isReadyForUi) {
       return;
     }
+    final layoutMode = ResponsiveHelper.isMobile(context) ? 'phone' : 'large';
     if (_allScreens.isEmpty ||
+        layoutMode != _lastLayoutMode ||
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null) !=
             _lastKnownBranchId) {
+      _lastLayoutMode = layoutMode;
       _lastKnownBranchId =
           userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       _allScreensRebuilt = true; // ← mark that nav items need rebuilding too
@@ -646,7 +957,9 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.promotions: AppScreen(
           tab: AppTab.promotions,
           permissionKey: Permissions.canManageCoupons,
-          screen: const PromotionsScreenLarge(),
+          screen: layoutMode == 'phone'
+              ? const MobilePromotionsHubScreen()
+              : const PromotionsScreenLarge(),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.local_offer_outlined),
             activeIcon: Icon(Icons.local_offer),
@@ -656,7 +969,9 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.customerOutreach: AppScreen(
           tab: AppTab.customerOutreach,
           permissionKey: Permissions.canManageCoupons,
-          screen: const CustomerOutreachScreenLarge(),
+          screen: layoutMode == 'phone'
+              ? const MobileCustomerOutreachScreen()
+              : const CustomerOutreachScreenLarge(),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.mark_email_unread_outlined),
             activeIcon: Icon(Icons.mark_email_unread),
@@ -666,9 +981,11 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.reportSales: AppScreen(
           tab: AppTab.reportSales,
           permissionKey: Permissions.canViewDashboard,
-          screen: const AnalyticsScreenLarge(
-            reportView: AnalyticsReportView.sales,
-          ),
+          screen: layoutMode == 'phone'
+              ? const MobileReportsScreen(kind: MobileReportKind.sales)
+              : const AnalyticsScreenLarge(
+                  reportView: AnalyticsReportView.sales,
+                ),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.bar_chart_outlined),
             activeIcon: Icon(Icons.bar_chart),
@@ -678,9 +995,11 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.reportFinance: AppScreen(
           tab: AppTab.reportFinance,
           permissionKey: Permissions.canViewDashboard,
-          screen: const AnalyticsScreenLarge(
-            reportView: AnalyticsReportView.finance,
-          ),
+          screen: layoutMode == 'phone'
+              ? const MobileReportsScreen(kind: MobileReportKind.finance)
+              : const AnalyticsScreenLarge(
+                  reportView: AnalyticsReportView.finance,
+                ),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.account_balance_outlined),
             activeIcon: Icon(Icons.account_balance),
@@ -690,9 +1009,11 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.reportOperations: AppScreen(
           tab: AppTab.reportOperations,
           permissionKey: Permissions.canViewDashboard,
-          screen: const AnalyticsScreenLarge(
-            reportView: AnalyticsReportView.operations,
-          ),
+          screen: layoutMode == 'phone'
+              ? const MobileReportsScreen(kind: MobileReportKind.operations)
+              : const AnalyticsScreenLarge(
+                  reportView: AnalyticsReportView.operations,
+                ),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.insights_outlined),
             activeIcon: Icon(Icons.insights),
@@ -811,7 +1132,15 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _showClosingWarningDialog(BuildContext context) {
+  void _showClosingWarningDialog(
+    BuildContext context, {
+    bool allowDeferral = true,
+  }) {
+    final critical = _criticalModalService;
+    if (allowDeferral && critical != null && critical.blocksOperationalPopups) {
+      _deferClosingWarning();
+      return;
+    }
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -853,6 +1182,18 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+  }
+
+  void _deferClosingWarning() {
+    if (_closingWarningDeferred) return;
+    final critical = _criticalModalService;
+    if (critical == null) return;
+    _closingWarningDeferred = true;
+    critical.runAfterUnblocked(() {
+      _closingWarningDeferred = false;
+      if (!mounted) return;
+      _showClosingWarningDialog(context, allowDeferral: false);
+    });
   }
 
   Widget _buildRestaurantToggle(RestaurantStatusService statusService) {
@@ -959,14 +1300,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           content: const Text(
-            'The restaurant is closed according to the current schedule.\n\nTo open now, please update your Timings settings.',
+            'The restaurant is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
             ),
-            ElevatedButton.icon(
+            TextButton.icon(
               onPressed: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -977,10 +1318,33 @@ class _HomeScreenState extends State<HomeScreen> {
               },
               icon: const Icon(Icons.edit_calendar, size: 16),
               label: const Text('Update Timings'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
-              ),
+            ),
+            ElevatedButton.icon(
+              onPressed: () async {
+                Navigator.pop(context);
+                try {
+                  await statusService.toggleRestaurantStatus(true);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content:
+                            Text('Restaurant is now OPEN (Manual Override)'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    showAppErrorDialog(
+                      context,
+                      Exception(RestaurantStatusService.displayError(e)),
+                    );
+                  }
+                }
+              },
+              icon: const Icon(Icons.storefront, size: 16),
+              label: const Text('Open Now'),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
             ),
           ],
         ),
@@ -1020,7 +1384,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     );
                   }
                 } catch (e) {
-                  // Error handling
+                  if (mounted) {
+                    showAppErrorDialog(
+                      context,
+                      Exception(RestaurantStatusService.displayError(e)),
+                    );
+                  }
                 }
               },
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
@@ -1231,6 +1600,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _showCKAlertPopup(CKAlert alert) async {
     if (!mounted) return;
     if (_isCKDialogOpen) return;
+    final critical = _criticalModalService;
+    if (critical != null && critical.blocksOperationalPopups) {
+      _deferCKAlertPopup(alert);
+      return;
+    }
     if (!_featureRequirementAllows(FeatureAccessMatrix.forTab(
       AppTab.centralKitchen,
     ))) {
@@ -1281,6 +1655,17 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  void _deferCKAlertPopup(CKAlert alert) {
+    final critical = _criticalModalService;
+    if (critical == null) return;
+    if (!_deferredCkAlertIds.add(alert.id)) return;
+    critical.runAfterUnblocked(() {
+      _deferredCkAlertIds.remove(alert.id);
+      if (!mounted) return;
+      _showCKAlertPopup(alert);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final featureUiDependency = context.select<AppFeatureService, String>(
@@ -1295,8 +1680,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final featureService = context.read<AppFeatureService>();
     final statusService = context.watch<RestaurantStatusService>();
     final timeUntilClose = statusService.timeUntilClose;
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final appColors = context.appColors;
     ResponsiveHelper.debugLogLayout(context, source: 'MainScreen');
     final _ = featureUiDependency;
 
@@ -1451,115 +1834,28 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return _wrapOperationalListeners(
-      _withDashboardReturn(Scaffold(
-        appBar: _buildAppBar(appBarTitle, statusService),
-        body: Stack(
-          children: [
-            Column(
-              children: [
-                Expanded(child: mainBody),
-              ],
-            ),
-
-            // ── UPGRADED MOBILE UI: Floating Circular Capsule Dock ──
-            Positioned(
-              bottom: 24,
-              left: 16,
-              right: 16,
-              child: SafeArea(
-                child: Container(
-                  height: 70,
-                  decoration: BoxDecoration(
-                    color:
-                        appColors.surface.withValues(alpha: isDark ? 1 : 0.92),
-                    borderRadius:
-                        BorderRadius.circular(35), // Heavy circular pill shape
-                    border: Border.all(
-                      color: isDark
-                          ? appColors.border
-                          : appColors.border.withValues(alpha: 0.8),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: appColors.shadow,
-                        blurRadius: 20,
-                        offset: const Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(35),
-                    child: BackdropFilter(
-                      filter: ColorFilter.mode(
-                          isDark ? Colors.black26 : Colors.white10,
-                          BlendMode.srcOver),
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        itemCount: _navItems.length,
-                        itemBuilder: (context, index) {
-                          final item = _navItems[index];
-                          final isSelected = _currentIndex == index;
-                          final activeColor = appColors.primary;
-
-                          return GestureDetector(
-                            onTap: () {
-                              _selectTabIndex(index);
-                            },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 250),
-                              margin: const EdgeInsets.symmetric(
-                                  horizontal: 4, vertical: 8),
-                              padding: EdgeInsets.symmetric(
-                                  horizontal: isSelected ? 20 : 16,
-                                  vertical: 8),
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? activeColor.withOpacity(0.15)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(25),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  IconTheme(
-                                    data: IconThemeData(
-                                      color: isSelected
-                                          ? activeColor
-                                          : Colors.grey.shade500,
-                                      size: isSelected ? 24 : 22,
-                                    ),
-                                    child: isSelected
-                                        ? item.activeIcon
-                                        : item.icon,
-                                  ),
-                                  if (isSelected) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item.label ?? '',
-                                      style: TextStyle(
-                                        color: activeColor,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ]
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+      _withDashboardReturn(QoreMobileScaffold(
+        appBar: _screenOwnsMobileAppBar(appBarTitle)
+            ? null
+            : _buildMobileAppBar(appBarTitle, statusService),
+        bottomNavigationBar: _buildMobileBottomNavigation(),
+        child: mainBody,
       )),
     );
+  }
+
+  bool _screenOwnsMobileAppBar(String appBarTitle) {
+    return const {
+      'Dashboard',
+      'POS',
+      'Kitchen Display System',
+      'Promotions',
+      'Customer Outreach',
+      'Settings',
+      'Sales Report',
+      'Finance Report',
+      'Operations Report',
+    }.contains(appBarTitle);
   }
 
   Widget _buildWorkspaceBootstrap(AppFeatureService featureService) {
@@ -1973,6 +2269,383 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final targetTab = FeatureAccessMatrix.tabForRouteKey(normalized);
     _navigateToTab(targetTab);
+  }
+
+  PreferredSizeWidget _buildMobileAppBar(
+    String appBarTitle,
+    RestaurantStatusService statusService,
+  ) {
+    final colors = context.appColors;
+    final primary = colors.primary;
+    final subtitle = _getScreenSubtitle(appBarTitle);
+    final actions = _mobileOverflowActions(appBarTitle, statusService);
+
+    return AppBar(
+      toolbarHeight: 70,
+      elevation: 0,
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
+      leading: _showDashboardReturn && appBarTitle != 'Dashboard'
+          ? IconButton(
+              tooltip: 'Back to Dashboard',
+              onPressed: () => _navigateToTab(AppTab.dashboard),
+              icon: Icon(Icons.arrow_back_rounded, color: primary),
+            )
+          : null,
+      titleSpacing: _showDashboardReturn ? 0 : 16,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            appBarTitle == 'Dashboard' ? 'Dashboard' : appBarTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: primary,
+              fontSize: 19,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0,
+            ),
+          ),
+          if (subtitle.isNotEmpty)
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.textMuted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        AppNotificationBell(onNavigate: _handleAppNotificationNavigation),
+        IconButton(
+          tooltip: 'Branch',
+          onPressed: () => _showMobileBranchSheet(statusService),
+          icon: Icon(Icons.storefront_rounded, color: primary),
+        ),
+        PopupMenuButton<int>(
+          tooltip: 'More actions',
+          icon: Icon(Icons.more_vert_rounded, color: primary),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          onSelected: (index) => actions[index].onTap(),
+          itemBuilder: (context) => [
+            for (var i = 0; i < actions.length; i++)
+              PopupMenuItem<int>(
+                value: i,
+                child: Row(
+                  children: [
+                    Icon(
+                      actions[i].icon,
+                      size: 20,
+                      color: actions[i].danger ? colors.danger : colors.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        actions[i].label,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ],
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(1),
+        child: Divider(height: 1, color: colors.border),
+      ),
+    );
+  }
+
+  List<_MobileOverflowAction> _mobileOverflowActions(
+    String appBarTitle,
+    RestaurantStatusService statusService,
+  ) {
+    final featureService = context.read<AppFeatureService>();
+    final actions = <_MobileOverflowAction>[];
+
+    void add({
+      required String label,
+      required IconData icon,
+      required VoidCallback onTap,
+      bool danger = false,
+    }) {
+      actions.add(_MobileOverflowAction(
+        label: label,
+        icon: icon,
+        onTap: onTap,
+        danger: danger,
+      ));
+    }
+
+    void addExport(Set<String>? sections, {String label = 'Export Report'}) {
+      add(
+        label: label,
+        icon: Icons.download_rounded,
+        onTap: () => _showExportReport(preSelectedSections: sections),
+      );
+    }
+
+    if (appBarTitle == 'Dashboard') {
+      addExport(null);
+    } else if (appBarTitle == 'Inventory') {
+      if (FeatureAccessMatrix.requirementForScreenAction(
+        ScreenAction.quickStockIn,
+      ).allows(featureService, isDevAdmin: false)) {
+        add(
+          label: 'Quick Stock-In',
+          icon: Icons.qr_code_scanner_rounded,
+          onTap: () => _triggerScreenAction(ScreenAction.quickStockIn),
+        );
+      }
+      if (FeatureAccessMatrix.requirementForReportSection('inventory_stock')
+          .allows(featureService, isDevAdmin: false)) {
+        addExport({'inventory'}, label: 'Export Inventory');
+      }
+    } else if (appBarTitle == 'Orders') {
+      addExport({'orders'}, label: 'Export Orders');
+    } else if (appBarTitle == 'Procurement') {
+      add(
+        label: 'New Procurement',
+        icon: Icons.add_shopping_cart_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.newPurchaseOrder),
+      );
+    } else if (appBarTitle == 'Suppliers') {
+      add(
+        label: 'Import Suppliers',
+        icon: Icons.upload_file_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.importSuppliers),
+      );
+      add(
+        label: 'Add Supplier',
+        icon: Icons.person_add_alt_1_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.addSupplier),
+      );
+    } else if (appBarTitle == 'Expenses') {
+      addExport({'expense_summary', 'cash_flow'}, label: 'Export Expenses');
+      add(
+        label: 'Budgets',
+        icon: Icons.savings_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.setBudgets),
+      );
+      add(
+        label: 'New Expense',
+        icon: Icons.add_card_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.newExpense),
+      );
+    } else if (appBarTitle == 'Promotions') {
+      addExport(
+        {'promotions_performance', 'customer_summary'},
+        label: 'Export Promotions',
+      );
+    } else if (appBarTitle == 'Customer Outreach') {
+      addExport(
+        {'customer_summary', 'promotions_performance', 'order_details'},
+        label: 'Export Customers',
+      );
+    } else if (appBarTitle == 'Central Kitchen') {
+      add(
+        label: 'New Transfer',
+        icon: Icons.add_road_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.newTransfer),
+      );
+    } else if (appBarTitle == 'Sales Report') {
+      addExport({
+        'sales_summary',
+        'revenue_by_source',
+        'aggregator_summary',
+        'item_wise_sales',
+        'supplier_summary',
+      });
+    } else if (appBarTitle == 'Finance Report') {
+      addExport({
+        'cash_flow',
+        'balance_sheet',
+        'expense_summary',
+        'payroll_summary',
+        'profit_margin',
+        'supplier_summary',
+      });
+    } else if (appBarTitle == 'Operations Report') {
+      addExport({'order_details', 'staff_summary', 'ck_transfers'});
+    } else if (appBarTitle == 'Staff Management') {
+      add(
+        label: 'Add Staff',
+        icon: Icons.person_add_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.addStaff),
+      );
+    } else if (appBarTitle == 'Attendance') {
+      addExport({'attendance'}, label: 'Export Attendance');
+    }
+
+    add(
+      label:
+          statusService.isManualOpen ? 'Close Restaurant' : 'Open Restaurant',
+      icon: statusService.isManualOpen
+          ? Icons.power_settings_new_rounded
+          : Icons.storefront_rounded,
+      danger: statusService.isManualOpen,
+      onTap: () {
+        if (context.read<UserScopeService>().branchIds.length > 1) {
+          _showBranchSelectorForToggle();
+        } else {
+          _showStatusChangeConfirmation(!statusService.isManualOpen);
+        }
+      },
+    );
+
+    if (FeatureAccessMatrix.forTab(AppTab.attendance)
+        .allows(featureService, isDevAdmin: false)) {
+      add(
+        label: 'Attendance',
+        icon: Icons.fingerprint_rounded,
+        onTap: () => _navigateToTab(AppTab.attendance),
+      );
+    }
+
+    if (const FeatureAccessRequirement(
+      label: 'Ask Qore',
+      anyOf: [FeatureKey('ai', 'ask_qore')],
+    ).allowsOperational(featureService)) {
+      add(
+        label: 'Ask Qore',
+        icon: Icons.auto_awesome_rounded,
+        onTap: () {
+          if (!_guardFeatureRequirement(const FeatureAccessRequirement(
+            label: 'Ask Qore',
+            anyOf: [FeatureKey('ai', 'ask_qore')],
+          ))) {
+            return;
+          }
+          AskQoreChatSheet.show(context);
+        },
+      );
+    }
+
+    if (FeatureAccessMatrix.forTab(AppTab.settings)
+        .allows(featureService, isDevAdmin: false)) {
+      add(
+        label: 'Settings',
+        icon: Icons.settings_rounded,
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const SettingsScreen()),
+        ),
+      );
+    }
+
+    add(
+      label: 'Help',
+      icon: Icons.help_outline_rounded,
+      onTap: () => HelpCenterDialog.show(context),
+    );
+
+    return actions;
+  }
+
+  void _showMobileBranchSheet(RestaurantStatusService statusService) {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchIds = userScope.branchIds.toSet().toList(growable: false);
+    if (branchIds.isEmpty) return;
+    branchFilter.loadBranchNames(branchIds);
+
+    showQoreMobileBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        final selected =
+            branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              QoreMobileHeader(
+                title: 'Branch',
+                subtitle: selected == null
+                    ? 'All branches selected'
+                    : branchFilter.getBranchName(selected),
+                icon: Icons.storefront_rounded,
+                actions: [
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              _buildMobileBranchTile(
+                sheetContext,
+                label: 'All Branches',
+                selected: selected == null,
+                onTap: () {
+                  branchFilter
+                      .selectBranch(BranchFilterService.allBranchesValue);
+                  Navigator.of(sheetContext).pop();
+                },
+              ),
+              for (final branchId in branchIds)
+                _buildMobileBranchTile(
+                  sheetContext,
+                  label: branchFilter.getBranchName(branchId),
+                  selected: selected == branchId,
+                  onTap: () {
+                    branchFilter.selectBranch(branchId);
+                    statusService.initialize(
+                      branchId,
+                      restaurantName: branchFilter.getBranchName(branchId),
+                    );
+                    Navigator.of(sheetContext).pop();
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildMobileBranchTile(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.appColors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected
+            ? colors.primary.withValues(alpha: 0.12)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          leading: Icon(
+            selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+            color: selected ? colors.primary : colors.textMuted,
+          ),
+          title: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: selected ? colors.primary : colors.textPrimary,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          onTap: onTap,
+        ),
+      ),
+    );
   }
 
   PreferredSizeWidget _buildAppBar(
@@ -3805,7 +4478,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
               ],
             ),
             content: const Text(
-              'The restaurant is closed according to the current schedule.\n\nTo open now, please update your Timings settings.',
+              'The restaurant is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
             ),
             actions: [
               TextButton(
@@ -3813,7 +4486,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                 child:
                     const Text('Cancel', style: TextStyle(color: Colors.grey)),
               ),
-              ElevatedButton.icon(
+              TextButton.icon(
                 onPressed: () {
                   Navigator.pop(dialogContext);
                   Navigator.pop(context);
@@ -3825,9 +4498,17 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                 },
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),
+              ),
+              ElevatedButton.icon(
+                onPressed: () async {
+                  Navigator.pop(dialogContext);
+                  await _executeBranchToggle(branchId, true, isScheduleOpen);
+                },
+                icon: const Icon(Icons.storefront, size: 16),
+                label: const Text('Open Now'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Theme.of(context).colorScheme.primary,
-                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                  backgroundColor: Colors.green,
+                  foregroundColor: Colors.white,
                 ),
               ),
             ],
@@ -3877,7 +4558,10 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     } catch (e) {
       debugPrint('Error toggling branch: $e');
       if (mounted) {
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(
+          context,
+          Exception(RestaurantStatusService.displayError(e)),
+        );
       }
     } finally {
       setState(() => _togglingIds.remove(branchId));
@@ -3889,13 +4573,10 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     setState(() => _togglingIds.add(branchId));
 
     try {
-      final updateData = RestaurantStatusService.buildStatusUpdateData(
-          newStatus, isScheduleOpen);
-
-      await FirebaseFirestore.instance
-          .collection('Branch')
-          .doc(branchId)
-          .update(updateData);
+      await RestaurantStatusService.setBranchOpenStatus(
+        branchId: branchId,
+        isOpen: newStatus,
+      );
 
       setState(() {
         final index = _branches.indexWhere((b) => b['id'] == branchId);

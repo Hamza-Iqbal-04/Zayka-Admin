@@ -877,6 +877,7 @@ class _ReceivePurchaseOrderScreenState
     try {
       final rows = <Map<String, dynamic>>[];
       final overReceivedRows = <Map<String, dynamic>>[];
+      var hasNewReceivedQty = false;
       for (final entry in _lineItems.asMap().entries) {
         final i = entry.key;
         final r = entry.value;
@@ -887,6 +888,7 @@ class _ReceivePurchaseOrderScreenState
           );
         }
         final orderedQty = _safeDouble(r['orderedQty']);
+        final alreadyReceivedQty = _safeDouble(r['receivedQty']);
         final receivedQty = _safeDouble(_qtyControllerFor(i, orderedQty).text);
         if (!receivedQty.isFinite || receivedQty < 0) {
           throw Exception(
@@ -908,7 +910,16 @@ class _ReceivePurchaseOrderScreenState
           receivedRow['varianceQty'] = receivedQty - orderedQty;
           overReceivedRows.add(receivedRow);
         }
+        if (receivedQty > alreadyReceivedQty + 0.0001) {
+          hasNewReceivedQty = true;
+        }
         rows.add(receivedRow);
+      }
+
+      if (!hasNewReceivedQty) {
+        throw Exception(
+          'Enter a new received quantity before confirming this receipt.',
+        );
       }
 
       if (overReceivedRows.isNotEmpty) {
@@ -926,6 +937,8 @@ class _ReceivePurchaseOrderScreenState
         fullReceipt: _fullReceipt,
         notes: _notesCtrl.text.trim(),
         supplierRating: supplierRating,
+        receiptOperationId:
+            'po_receive_${widget.purchaseOrder['id']}_${DateTime.now().millisecondsSinceEpoch}',
       );
 
       if (mounted) {

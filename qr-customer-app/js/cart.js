@@ -9,21 +9,26 @@ function debounce(fn, ms) {
 
 const debouncedSyncCart = debounce(_doSyncCart, 600);
 
+function calculateCartTotals() {
+    let totalItems = 0;
+    let totalPrice = 0;
+
+    window.AppState.cart.forEach(item => {
+        totalItems += (item.quantity || 0);
+        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
+        totalPrice += ((item.price || 0) + modTotal) * (item.quantity || 0);
+    });
+
+    return { totalItems, totalPrice };
+}
+
 function updateCartUI() {
     const cart     = window.AppState.cart;
     const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
     const countEl  = document.getElementById('cart-count');
     const fcb      = document.getElementById('floating-cart');
     const ordBtn   = document.getElementById('view-orders-btn');
-
-    let totalItems = 0;
-    let totalPrice = 0;
-
-    cart.forEach(item => {
-        totalItems += (item.quantity || 0);
-        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
-        totalPrice += ((item.price || 0) + modTotal) * (item.quantity || 0);
-    });
+    const { totalItems, totalPrice } = calculateCartTotals();
 
     // Cart badge animation
     if (totalItems > 0) {
@@ -48,6 +53,7 @@ function updateCartUI() {
     }
 
     renderCartScreen(currency, totalPrice);
+    renderCheckoutSummary();
 }
 
 function renderCartScreen(currency, totalPrice) {
@@ -105,6 +111,42 @@ function renderCartScreen(currency, totalPrice) {
     document.getElementById('cart-subtotal').textContent = `${currency} ${totalPrice.toFixed(2)}`;
 }
 
+function renderCheckoutSummary() {
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const { totalItems, totalPrice } = calculateCartTotals();
+    const summaryLines = document.getElementById('checkout-summary-lines');
+    const subtotalEl = document.getElementById('checkout-subtotal');
+    const countEl = document.getElementById('checkout-item-count');
+    const tableEl = document.getElementById('checkout-table-name');
+
+    if (countEl) {
+        countEl.textContent = `${totalItems} item${totalItems === 1 ? '' : 's'}`;
+    }
+    if (tableEl) {
+        const session = window.AppState.session || {};
+        tableEl.textContent = session.tableName || window.AppState.params.tableId || 'Your table';
+    }
+    if (subtotalEl) {
+        subtotalEl.textContent = `${currency} ${totalPrice.toFixed(2)}`;
+    }
+    if (!summaryLines) return;
+
+    if (window.AppState.cart.length === 0) {
+        summaryLines.innerHTML = '<div class="checkout-summary-empty">No items in your order.</div>';
+        return;
+    }
+
+    summaryLines.innerHTML = window.AppState.cart.map(item => {
+        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
+        const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
+        return `
+            <div class="checkout-summary-line">
+                <span>${item.quantity || 0}x ${escapeHtml(item.name || 'Item')}</span>
+                <strong>${currency} ${itemTotal.toFixed(2)}</strong>
+            </div>`;
+    }).join('');
+}
+
 function updateCartItemQty(index, change) {
     const item = window.AppState.cart[index];
     if (!item) return;
@@ -125,6 +167,11 @@ function removeCartItem(index) {
 // Public — called immediately (e.g. after adding item)
 function syncCart() {
     updateCartUI();
+    if (typeof getCurrentScreen === 'function' &&
+        getCurrentScreen() === 'checkout' &&
+        window.AppState.cart.length === 0) {
+        showScreen('cart');
+    }
     debouncedSyncCart();
 }
 

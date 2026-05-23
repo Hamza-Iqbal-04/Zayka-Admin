@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart'; // Imports UserScopeService
 import '../../constants.dart'; // For OrderNumberHelper
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/OrderUIComponents.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../utils/web_download.dart';
 import '../../utils/order_address_formatter.dart';
@@ -130,8 +131,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       final docs = await BranchQuerySnapshotHelper.getByBranches(
         baseQuery: query.limit(1500),
         branchIds: filterBranchIds,
-        isSuperAdmin:
-            filterBranchIds.isEmpty && (userScope.isSuperAdmin || userScope.isDevAdmin),
+        isSuperAdmin: filterBranchIds.isEmpty &&
+            (userScope.isSuperAdmin || userScope.isDevAdmin),
         sort: _sortOrderDocsDesc,
         operation: 'OrderHistory.fetchOrders',
       );
@@ -232,50 +233,46 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   bool _searchMatchesOrder(DocumentSnapshot doc) {
-      final query = _globalSearchQuery.isNotEmpty
-          ? _globalSearchQuery
-          : _searchQuery.toLowerCase();
-      final data = _safeOrderHistoryData(doc.data());
-      final orderId = doc.id.toLowerCase();
-      final customer = (data['customerName'] ?? '').toString().toLowerCase();
-      final phone = (data['customerPhone'] ??
-              data['phone'] ??
-              data['customer']?['phone'] ??
-              '')
-          .toString()
-          .toLowerCase();
-      final address = OrderAddressFormatter.fromOrder(data).toLowerCase();
-      final table = (data['tableName'] ?? data['tableId'] ?? '')
-          .toString()
-          .toLowerCase();
-      final source = (data['Order_source'] ?? data['source'] ?? '')
-          .toString()
-          .toLowerCase();
-      final external = (data['externalOrderId'] ??
-              data['aggregatorOrderId'] ??
-              data['aggregator']?['orderId'] ??
-              '')
-          .toString()
-          .toLowerCase();
-      final rider = (data['riderName'] ?? data['riderId'] ?? '')
-          .toString()
-          .toLowerCase();
-      final payment = (data['paymentMethod'] ?? data['paymentStatus'] ?? '')
-          .toString()
-          .toLowerCase();
-      final orderNum = OrderNumberHelper.getDisplayNumber(data, orderId: doc.id)
-          .toLowerCase();
+    final query = _globalSearchQuery.isNotEmpty
+        ? _globalSearchQuery
+        : _searchQuery.toLowerCase();
+    final data = _safeOrderHistoryData(doc.data());
+    final orderId = doc.id.toLowerCase();
+    final customer = (data['customerName'] ?? '').toString().toLowerCase();
+    final phone = (data['customerPhone'] ??
+            data['phone'] ??
+            data['customer']?['phone'] ??
+            '')
+        .toString()
+        .toLowerCase();
+    final address = OrderAddressFormatter.fromOrder(data).toLowerCase();
+    final table =
+        (data['tableName'] ?? data['tableId'] ?? '').toString().toLowerCase();
+    final source = OrderSourceUtils.labelForOrder(data).toLowerCase();
+    final external = (data['externalOrderId'] ??
+            data['aggregatorOrderId'] ??
+            data['aggregator']?['orderId'] ??
+            '')
+        .toString()
+        .toLowerCase();
+    final rider =
+        (data['riderName'] ?? data['riderId'] ?? '').toString().toLowerCase();
+    final payment = (data['paymentMethod'] ?? data['paymentStatus'] ?? '')
+        .toString()
+        .toLowerCase();
+    final orderNum =
+        OrderNumberHelper.getDisplayNumber(data, orderId: doc.id).toLowerCase();
 
-      return orderId.contains(query) ||
-          customer.contains(query) ||
-          phone.contains(query) ||
-          address.contains(query) ||
-          table.contains(query) ||
-          source.contains(query) ||
-          external.contains(query) ||
-          rider.contains(query) ||
-          payment.contains(query) ||
-          orderNum.contains(query);
+    return orderId.contains(query) ||
+        customer.contains(query) ||
+        phone.contains(query) ||
+        address.contains(query) ||
+        table.contains(query) ||
+        source.contains(query) ||
+        external.contains(query) ||
+        rider.contains(query) ||
+        payment.contains(query) ||
+        orderNum.contains(query);
   }
 
   bool _matchesOrderFilters(
@@ -287,10 +284,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       if (status != _statusFilter.toLowerCase()) return false;
     }
     if (_sourceFilter != 'All') {
-      final source = (data['Order_source'] ?? data['source'] ?? '')
-          .toString()
-          .toUpperCase();
-      if (source != _sourceFilter.toUpperCase()) return false;
+      final source = OrderSourceUtils.labelForOrder(data).toLowerCase();
+      if (source != _sourceFilter.toLowerCase()) return false;
     }
     if (_orderTypeFilter != 'All') {
       final normalizedType = AppConstants.normalizeOrderType(_orderTypeFilter);
@@ -795,7 +790,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               const SizedBox(height: 20),
               _buildFilterLabel('Order Source'),
               _buildFilterChips(
-                  ['All', 'App', 'Web', 'Talabat', 'Snoonu'], _sourceFilter,
+                  ['All', 'App', 'Website', 'Talabat', 'Snoonu'], _sourceFilter,
                   (val) {
                 setState(() => _sourceFilter = val);
                 _resetAndFetchOrders();
@@ -1082,8 +1077,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                   Divider(height: 1, color: glassBorder),
               itemBuilder: (context, index) {
                 final doc = _filteredOrders[index];
-                return _buildTransactionRow(_safeOrderHistoryData(doc.data()),
-                    doc.id, primary, isDark);
+                return _buildTransactionRow(
+                    _safeOrderHistoryData(doc.data()), doc.id, primary, isDark);
               },
             ),
           const Divider(height: 1),
@@ -1129,6 +1124,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       case 'SNOONU':
         return Colors.orange;
       case 'WEB':
+      case 'WEBSITE':
         return Colors.blue;
       default:
         return Colors.grey;
@@ -1191,8 +1187,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final status = data['status']?.toString() ?? 'unknown';
     final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
     final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-    final source = data['Order_source'] ??
-        (data['Order_type'] == 'delivery' ? 'APP' : 'POS');
+    final source = OrderSourceUtils.labelForOrder(data);
 
     // Get branch name reliably
     final branchService = context.read<BranchFilterService>();
@@ -1300,7 +1295,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                         _getSourceColor(source).withOpacity(isDark ? 0.2 : 0.1),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: Text(source.toString().toUpperCase(),
+                  child: Text(source.toUpperCase(),
                       style: TextStyle(
                           fontSize: 9,
                           fontWeight: FontWeight.w900,
@@ -1465,9 +1460,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           OrderNumberHelper.getDisplayNumber(data, orderId: doc.id);
       final orderType = AppConstants.normalizeOrderType(
           data['Order_type']?.toString() ?? data['order_type']?.toString());
-      final source = data['Order_source']?.toString() ??
-          data['order_source']?.toString() ??
-          'N/A';
+      final source = OrderSourceUtils.labelForOrder(data);
       final phone = data['customerPhone']?.toString() ??
           data['phone']?.toString() ??
           'N/A';

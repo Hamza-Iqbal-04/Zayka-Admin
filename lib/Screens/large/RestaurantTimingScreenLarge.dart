@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/timings/TimingKpiRow.dart';
 import '../../Widgets/timings/KitchenLoadCard.dart';
@@ -94,23 +95,11 @@ class _RestaurantTimingScreenLargeState
 
   Future<void> _updateFirestore(
       Map<String, dynamic> data, String description) async {
-    final userEmail = context.read<UserScopeService>().userEmail;
-    final batch = FirebaseFirestore.instance.batch();
-
-    final branchRef = FirebaseFirestore.instance
-        .collection(AppConstants.collectionBranch)
-        .doc(_currentBranchId);
-    batch.update(branchRef, data);
-
-    final logRef = branchRef.collection('changeLogs').doc();
-    batch.set(logRef, {
-      'description': description,
-      'user': userEmail,
-      'timestamp': FieldValue.serverTimestamp(),
-      'type': 'timing_update'
-    });
-
-    await batch.commit();
+    await RestaurantStatusService.updateTimingConfig(
+      branchId: _currentBranchId,
+      updates: data,
+      description: description,
+    );
   }
 
   // --- Calculations ---
@@ -188,7 +177,7 @@ class _RestaurantTimingScreenLargeState
         }
         showAppErrorDialog(
           context,
-          Exception('Failed to apply template: $e'),
+          Exception(RestaurantStatusService.displayError(e)),
         );
       }
     }
@@ -258,10 +247,8 @@ class _RestaurantTimingScreenLargeState
         _showSnackBar(successMessage, backgroundColor: Colors.green);
       }
     } catch (error) {
-      _showSnackBar(
-        'Failed to update schedule: $error',
-        backgroundColor: Colors.red,
-      );
+      _showSnackBar(RestaurantStatusService.displayError(error),
+          backgroundColor: Colors.red);
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -356,10 +343,8 @@ class _RestaurantTimingScreenLargeState
         _showSnackBar(successMessage, backgroundColor: Colors.green);
       }
     } catch (error) {
-      _showSnackBar(
-        'Failed to update holiday exceptions: $error',
-        backgroundColor: Colors.red,
-      );
+      _showSnackBar(RestaurantStatusService.displayError(error),
+          backgroundColor: Colors.red);
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -547,7 +532,12 @@ class _RestaurantTimingScreenLargeState
                       borderSide: BorderSide(color: primary, width: 2)),
                 ),
                 keyboardType: TextInputType.number,
-                validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+                validator: (v) {
+                  final parsed = int.tryParse(v ?? '');
+                  if (parsed == null) return 'Enter a whole number';
+                  if (parsed < 1 || parsed > 999) return 'Use 1 to 999';
+                  return null;
+                },
               ),
               const SizedBox(height: 16),
               TextFormField(
@@ -567,7 +557,12 @@ class _RestaurantTimingScreenLargeState
                       borderSide: BorderSide(color: primary, width: 2)),
                 ),
                 keyboardType: TextInputType.number,
-                validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+                validator: (v) {
+                  final parsed = int.tryParse(v ?? '');
+                  if (parsed == null) return 'Enter a whole number';
+                  if (parsed < 0 || parsed > 240) return 'Use 0 to 240';
+                  return null;
+                },
               ),
             ],
           ),
@@ -579,9 +574,19 @@ class _RestaurantTimingScreenLargeState
           ElevatedButton(
             onPressed: () {
               if (formKey.currentState!.validate()) {
+                final parsedOrderCount = int.tryParse(countController.text);
+                final parsedExtraTime = int.tryParse(timeController.text);
+                if (parsedOrderCount == null ||
+                    parsedOrderCount < 1 ||
+                    parsedOrderCount > 999 ||
+                    parsedExtraTime == null ||
+                    parsedExtraTime < 0 ||
+                    parsedExtraTime > 240) {
+                  return;
+                }
                 Navigator.pop(context, {
-                  'orderCount': int.parse(countController.text),
-                  'extraTime': int.parse(timeController.text),
+                  'orderCount': parsedOrderCount,
+                  'extraTime': parsedExtraTime,
                 });
               }
             },
@@ -600,11 +605,21 @@ class _RestaurantTimingScreenLargeState
     if (result != null) {
       if (index != null) {
         rules[index] = result;
-        await _updateFirestore(
-            {'throttleRules': rules}, 'Updated throttle rule');
+        try {
+          await _updateFirestore(
+              {'throttleRules': rules}, 'Updated throttle rule');
+        } catch (e) {
+          _showSnackBar(RestaurantStatusService.displayError(e),
+              backgroundColor: Colors.red);
+        }
       } else {
         rules.add(result);
-        await _updateFirestore({'throttleRules': rules}, 'Added throttle rule');
+        try {
+          await _updateFirestore({'throttleRules': rules}, 'Added throttle rule');
+        } catch (e) {
+          _showSnackBar(RestaurantStatusService.displayError(e),
+              backgroundColor: Colors.red);
+        }
       }
     }
   }
@@ -613,7 +628,12 @@ class _RestaurantTimingScreenLargeState
     final rules =
         List<Map<String, dynamic>>.from(_branchData['throttleRules'] ?? []);
     rules.removeAt(index);
-    await _updateFirestore({'throttleRules': rules}, 'Deleted a throttle rule');
+    try {
+      await _updateFirestore({'throttleRules': rules}, 'Deleted a throttle rule');
+    } catch (e) {
+      _showSnackBar(RestaurantStatusService.displayError(e),
+          backgroundColor: Colors.red);
+    }
   }
 
   Future<void> _addHoliday() async {

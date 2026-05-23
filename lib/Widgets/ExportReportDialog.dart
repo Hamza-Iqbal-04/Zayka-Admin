@@ -2,7 +2,10 @@
 // Export Report Dialog — Multi-select checkboxes for data sections, date range, format
 
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../Widgets/Permissions.dart';
@@ -108,6 +111,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
   bool _isGenerating = false;
   String? _error;
+  String? _activeJobId;
+  String? _activeJobOperationId;
+
+  static final FirebaseFunctions _functions =
+      FirebaseFunctions.instanceFor(region: 'us-central1');
 
   static const List<Map<String, dynamic>> _allSections = [
     {
@@ -558,8 +566,46 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     };
   }
 
+  bool get _hasActiveBackgroundJob => _activeJobId != null;
+
+  bool get _actionsLocked => _isGenerating;
+
+  bool get _generateLocked => _isGenerating || _hasActiveBackgroundJob;
+
+  bool _shouldUseBackgroundExport({
+    required int rangeDays,
+    required Set<String> sectionKeys,
+    required int selectedOptionCount,
+    required int availableOptionCount,
+  }) {
+    final selectedAll =
+        availableOptionCount > 0 && selectedOptionCount >= availableOptionCount;
+    return rangeDays > 7 || sectionKeys.length > 6 || selectedAll;
+  }
+
+  String _newExportOperationId() =>
+      'report_${DateTime.now().millisecondsSinceEpoch}_${_format}_$_datePreset';
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>> _jobStream(String jobId) {
+    return FirebaseFirestore.instance
+        .collection('report_export_jobs')
+        .doc(jobId)
+        .snapshots();
+  }
+
+  Future<void> _downloadJob(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) {
+      setState(() => _error = 'Report download link is invalid. Regenerate the report.');
+      return;
+    }
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      setState(() => _error = 'Could not open the download link. Regenerate the report and try again.');
+    }
+  }
+
   void _toggleAll() {
-    if (_isGenerating) return;
+    if (_actionsLocked) return;
     final features = context.read<AppFeatureService>();
     final availableKeys =
         _availableReportOptions(features).map((option) => option.key).toSet();
@@ -654,7 +700,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       ),
                       IconButton(
                         onPressed:
-                            _isGenerating ? null : () => Navigator.pop(context),
+                            _actionsLocked ? null : () => Navigator.pop(context),
                         icon: const Icon(Icons.close, size: 20),
                       ),
                     ],
@@ -722,7 +768,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: OutlinedButton.icon(
-                          onPressed: _isGenerating
+                          onPressed: _actionsLocked
                               ? null
                               : () async {
                                   final range = await showDateRangePicker(
@@ -850,12 +896,17 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                           style:
                               const TextStyle(color: Colors.red, fontSize: 13)),
                     ),
+                  if (_activeJobId != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _buildExportJobStatus(_activeJobId!),
+                    ),
                   SizedBox(
                     width: double.infinity,
                     height: 48,
                     child: ElevatedButton.icon(
                       onPressed:
-                          (_isGenerating || effectiveSelectedOptions.isEmpty)
+                          (_generateLocked || effectiveSelectedOptions.isEmpty)
                               ? null
                               : _generate,
                       style: ElevatedButton.styleFrom(
@@ -873,7 +924,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                                   color: Colors.white, strokeWidth: 2))
                           : const Icon(Icons.download_rounded),
                       label: Text(
-                        _isGenerating
+                        _hasActiveBackgroundJob
+                            ? 'Export running...'
+                            : _isGenerating
                             ? 'Generating...'
                             : effectiveSelectedOptions.isEmpty
                                 ? 'Select at least 1 report'
@@ -905,7 +958,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
         onTap: () {
-          if (_isGenerating) return;
+          if (_actionsLocked) return;
           setState(() {
             if (isSelected) {
               _selectedReportOptions.remove(key);
@@ -935,7 +988,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                 child: Checkbox(
                   value: isSelected,
                   onChanged: (_) {
-                    if (_isGenerating) return;
+                    if (_actionsLocked) return;
                     setState(() {
                       if (isSelected) {
                         _selectedReportOptions.remove(key);
@@ -978,12 +1031,157 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     );
   }
 
+  Widget _buildExportJobMessage({
+    required IconData icon,
+    required Color iconColor,
+    required Color backgroundColor,
+    required Color borderColor,
+    required String message,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    final colors = context.appColors;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: iconColor),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          if (actionLabel != null && onAction != null) ...[
+            const SizedBox(width: 8),
+            TextButton(onPressed: onAction, child: Text(actionLabel)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExportJobStatus(String jobId) {
+    final colors = context.appColors;
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _jobStream(jobId),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildExportJobMessage(
+            icon: Icons.error_outline,
+            iconColor: colors.danger,
+            backgroundColor: colors.danger.withValues(alpha: 0.08),
+            borderColor: colors.danger.withValues(alpha: 0.28),
+            message:
+                'Export status could not refresh. Check your connection and retry.',
+            actionLabel: 'Retry',
+            onAction: () => setState(() {
+              _activeJobId = null;
+              _activeJobOperationId = null;
+            }),
+          );
+        }
+        final data = snapshot.data?.data() ?? const <String, dynamic>{};
+        final status = (data['status'] ?? 'queued').toString();
+        final label = (data['progressLabel'] ?? 'Preparing export...').toString();
+        final downloadUrl = (data['downloadUrl'] ?? '').toString();
+        final missingDownload = status == 'completed' && downloadUrl.isEmpty;
+        final failed = status == 'failed' || missingDownload;
+        final completed = status == 'completed' && downloadUrl.isNotEmpty;
+        final takingLong = _activeJobOperationId != null &&
+            status != 'completed' &&
+            status != 'failed';
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: failed
+                ? colors.danger.withValues(alpha: 0.08)
+                : completed
+                    ? colors.success.withValues(alpha: 0.08)
+                    : colors.info.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: failed
+                  ? colors.danger.withValues(alpha: 0.28)
+                  : completed
+                      ? colors.success.withValues(alpha: 0.28)
+                      : colors.info.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Row(
+            children: [
+              if (completed)
+                Icon(Icons.check_circle, color: colors.success)
+              else if (failed)
+                Icon(Icons.error_outline, color: colors.danger)
+              else
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  failed
+                      ? (missingDownload
+                          ? 'Report completed, but the download link is missing. Regenerate the export.'
+                          : (data['errorMessage'] ?? 'Report failed. Retry with fewer sections or a shorter date range.').toString())
+                      : completed
+                          ? 'Report ready to download.'
+                          : takingLong
+                              ? '$label This can take a few minutes for long ranges.'
+                              : label,
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              if (completed) ...[
+                const SizedBox(width: 8),
+                TextButton.icon(
+                  onPressed: () => _downloadJob(downloadUrl),
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('Download'),
+                ),
+              ],
+              if (failed) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _activeJobId = null;
+                    _activeJobOperationId = null;
+                  }),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildPresetChip(String label, String value) {
     final selected = _datePreset == value;
     final colors = context.appColors;
     final primary = colors.primary;
     return GestureDetector(
-      onTap: _isGenerating
+      onTap: _actionsLocked
           ? null
           : () => setState(() {
                 _datePreset = value;
@@ -1012,7 +1210,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     final primary = colors.primary;
     return Expanded(
       child: GestureDetector(
-        onTap: _isGenerating ? null : () => setState(() => _format = value),
+        onTap: _actionsLocked ? null : () => setState(() => _format = value),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
@@ -1044,7 +1242,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   String _fmtDate(DateTime d) => '${d.day}/${d.month}/${d.year}';
 
   Future<void> _generate() async {
-    if (_isGenerating) return;
+    if (_generateLocked) return;
     if (_datePreset == 'custom' && _customRange == null) {
       setState(() => _error = 'Please select a custom date range.');
       return;
@@ -1092,6 +1290,42 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         throw StateError('No branch is available for this report.');
       }
 
+      final useBackground = _shouldUseBackgroundExport(
+        rangeDays: rangeDays,
+        sectionKeys: sectionsToExport,
+        selectedOptionCount: selectedOptions.length,
+        availableOptionCount: availableKeys.length,
+      );
+
+      if (useBackground) {
+        final operationId = _activeJobOperationId ?? _newExportOperationId();
+        final callable = _functions.httpsCallable('reportStartExportJob');
+        final response = await callable.call({
+          'operationId': operationId,
+          'format': _format,
+          'sectionKeys': sectionsToExport.toList()..sort(),
+          'branchIds': branchIds,
+          'dateRange': {
+            'start': effectiveRange.start.toIso8601String(),
+            'end': effectiveRange.end.toIso8601String(),
+          },
+          'orderTypeFilter': widget.orderTypeFilter,
+          'statusFilter': widget.statusFilter,
+        });
+        final data = Map<String, dynamic>.from(response.data as Map<dynamic, dynamic>);
+        final jobId = (data['jobId'] ?? '').toString();
+        if (jobId.isEmpty) {
+          throw StateError('Report job could not be created.');
+        }
+        if (!mounted) return;
+        setState(() {
+          _activeJobId = jobId;
+          _activeJobOperationId = operationId;
+          _isGenerating = false;
+        });
+        return;
+      }
+
       await ExportReportService.generateReport(
         context: context,
         dateRange: effectiveRange,
@@ -1113,6 +1347,27 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   }
 
   String _friendlyExportError(Object error) {
+    if (error is FirebaseFunctionsException) {
+      final reason = error.details is Map
+          ? (error.details as Map)['reason']?.toString()
+          : null;
+      if (reason == 'report_sections_disabled' ||
+          reason == 'reports_disabled') {
+        return 'These report sections are not enabled for this tier.';
+      }
+      if (reason == 'report_export_queue_failed') {
+        return 'Report export could not start. Please retry.';
+      }
+      if (error.code == 'permission-denied') {
+        return 'You do not have permission to export this report.';
+      }
+      if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
+        return 'Report export is unavailable right now. Check your connection and try again.';
+      }
+      if ((error.message ?? '').trim().isNotEmpty) {
+        return error.message!;
+      }
+    }
     final message = error.toString().toLowerCase();
     if (message.contains('permission-denied') ||
         message.contains('permission denied')) {

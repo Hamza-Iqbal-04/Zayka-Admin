@@ -10,7 +10,43 @@
  *   node functions/scripts/repair_finance_payables.js --project=mddprod-2954f --confirm=REPAIR_FINANCE_PAYABLES_mddprod-2954f
  */
 
+const fs = require("fs");
+const path = require("path");
 const admin = require("firebase-admin");
+
+function resolveCredential() {
+  const credentialPath = String(
+    argValue("service-account") ||
+      argValue("credentials") ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+      ""
+  ).trim();
+  const credentialJson = String(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+
+  if (credentialPath) {
+    const absolutePath = path.resolve(credentialPath);
+    if (!fs.existsSync(absolutePath)) {
+      throw new Error(`Service account file not found: ${absolutePath}`);
+    }
+    const serviceAccount = JSON.parse(fs.readFileSync(absolutePath, "utf8"));
+    return {
+      credential: admin.credential.cert(serviceAccount),
+      source: absolutePath,
+    };
+  }
+
+  if (credentialJson) {
+    return {
+      credential: admin.credential.cert(JSON.parse(credentialJson)),
+      source: "FIREBASE_SERVICE_ACCOUNT_JSON",
+    };
+  }
+
+  return {
+    credential: admin.credential.applicationDefault(),
+    source: "Application Default Credentials",
+  };
+}
 
 function argValue(name, fallback = "") {
   const prefix = `--${name}=`;
@@ -79,7 +115,9 @@ async function main() {
   const writeMode = !dryRun && confirm === expectedConfirm;
 
   if (!admin.apps.length) {
-    admin.initializeApp({ projectId });
+    const { credential, source } = resolveCredential();
+    console.log("Credentials:", source);
+    admin.initializeApp({ projectId, credential });
   }
   const db = admin.firestore();
 

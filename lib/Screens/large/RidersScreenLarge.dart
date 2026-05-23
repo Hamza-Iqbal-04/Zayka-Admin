@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/ProfessionalErrorWidget.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/SafeNetworkAvatar.dart';
@@ -792,10 +793,13 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   _logFirestoreQueryError('Rider Directory', snapshot.error);
-                  return ProfessionalErrorWidget(
-                    title: 'Error',
-                    message: snapshot.error.toString(),
-                    icon: Icons.error_outline,
+                  return const LargeScreenErrorState(
+                    title: 'Rider directory unavailable',
+                    message:
+                        'Refresh this screen. If riders still do not load, contact an admin.',
+                    source: 'RidersScreenLarge.directory',
+                    icon: Icons.delivery_dining_outlined,
+                    compact: true,
                   );
                 }
                 if (!snapshot.hasData) {

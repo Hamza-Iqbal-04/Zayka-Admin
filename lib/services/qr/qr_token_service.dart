@@ -166,26 +166,15 @@ class QrTokenService {
     required String staffEmail,
   }) async {
     if (requestId.trim().isEmpty) return;
-    final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
-    final ref = _firestore.collection('qr_service_requests').doc(requestId);
-    await _firestore.runTransaction<void>((tx) async {
-      final snap = await tx.get(ref);
-      if (!snap.exists) throw StateError('Request not found.');
-      final data = snap.data() ?? <String, dynamic>{};
-      final status = (data['status'] ?? '').toString();
-      if (status != 'pending') {
-        throw QrRequestAlreadyHandledException(handledByLabel(data));
-      }
-      tx.update(ref, {
-        'status': 'acknowledged',
-        'acknowledgedAt': FieldValue.serverTimestamp(),
-        'acknowledgedBy': actor,
-        'handledAt': FieldValue.serverTimestamp(),
-        'handledBy': actor,
-        'handledByName': actor,
-        'handledAction': 'acknowledged',
-      });
-    });
+    final result = await _serviceRequestAction(
+      requestId: requestId,
+      action: 'acknowledge',
+    );
+    if (result['alreadyHandled'] == true) {
+      throw QrRequestAlreadyHandledException(
+        result['handledBy']?.toString() ?? 'another user',
+      );
+    }
   }
 
   /// Resolve a service request.
@@ -195,27 +184,33 @@ class QrTokenService {
     String resolution = 'resolved_by_staff',
   }) async {
     if (requestId.trim().isEmpty) return;
-    final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
-    final ref = _firestore.collection('qr_service_requests').doc(requestId);
-    await _firestore.runTransaction<void>((tx) async {
-      final snap = await tx.get(ref);
-      if (!snap.exists) throw StateError('Request not found.');
-      final data = snap.data() ?? <String, dynamic>{};
-      final status = (data['status'] ?? '').toString();
-      if (status != 'pending' && status != 'acknowledged') {
-        throw QrRequestAlreadyHandledException(handledByLabel(data));
-      }
-      tx.update(ref, {
-        'status': 'resolved',
-        'resolvedAt': FieldValue.serverTimestamp(),
-        'resolvedBy': actor,
-        'resolution': resolution,
-        'handledAt': FieldValue.serverTimestamp(),
-        'handledBy': actor,
-        'handledByName': actor,
-        'handledAction': resolution,
-      });
-    });
+    final result = await _serviceRequestAction(
+      requestId: requestId,
+      action: 'resolve',
+      resolution: resolution,
+    );
+    if (result['alreadyHandled'] == true) {
+      throw QrRequestAlreadyHandledException(
+        result['handledBy']?.toString() ?? 'another user',
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> openServiceRequestTable({
+    required String requestId,
+  }) async {
+    if (requestId.trim().isEmpty) return const <String, dynamic>{};
+    final result = await _serviceRequestAction(
+      requestId: requestId,
+      action: 'open_table',
+    );
+    if (result['alreadyHandled'] == true) {
+      throw QrRequestAlreadyHandledException(
+        result['handledBy']?.toString() ?? 'another user',
+      );
+    }
+    final data = result['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : const {};
   }
 
   /// Resolve all non-terminal requests attached to a QR session.
@@ -268,24 +263,21 @@ class QrTokenService {
     required String resolution,
   }) async {
     if (docs.isEmpty) return;
-    final actor = staffEmail.trim().isEmpty ? 'system' : staffEmail.trim();
     // Chunk into Firestore-safe batches to avoid the 500-write limit.
     for (var i = 0; i < docs.length; i += _maxBatchSize) {
       final chunk = docs.sublist(i, min(i + _maxBatchSize, docs.length));
-      final batch = _firestore.batch();
       for (final doc in chunk) {
-        batch.update(doc.reference, {
-          'status': 'resolved',
-          'resolvedAt': FieldValue.serverTimestamp(),
-          'resolvedBy': actor,
-          'resolution': resolution,
-          'handledAt': FieldValue.serverTimestamp(),
-          'handledBy': actor,
-          'handledByName': actor,
-          'handledAction': resolution,
-        });
+        try {
+          await _serviceRequestAction(
+            requestId: doc.id,
+            action: 'resolve',
+            resolution: resolution,
+          );
+        } catch (e) {
+          if (e is QrRequestAlreadyHandledException) continue;
+          rethrow;
+        }
       }
-      await batch.commit();
     }
   }
 
@@ -336,6 +328,24 @@ class QrTokenService {
   Map<String, dynamic> _mapResult(dynamic data) {
     if (data is Map) return Map<String, dynamic>.from(data);
     throw StateError('QR function returned an invalid response.');
+  }
+
+  Future<Map<String, dynamic>> _serviceRequestAction({
+    required String requestId,
+    required String action,
+    String? resolution,
+  }) async {
+    try {
+      final result = await _functions.httpsCallable('qrServiceRequestAction').call({
+        'requestId': requestId.trim(),
+        'action': action,
+        if (resolution != null) 'resolution': resolution,
+      });
+      return _mapResult(result.data);
+    } catch (e) {
+      debugPrint('🔴 QrTokenService.qrServiceRequestAction error: $e');
+      rethrow;
+    }
   }
 }
 

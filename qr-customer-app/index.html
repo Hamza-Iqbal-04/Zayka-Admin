@@ -57,6 +57,20 @@
         </div>
     </div>
 
+    <!-- Order Placed Overlay -->
+    <div id="order-placed-overlay" style="display:none;">
+        <div class="payment-anim-content">
+            <div class="success-icon-container">
+                <svg class="success-svg" viewBox="0 0 52 52">
+                    <circle class="success-circle" cx="26" cy="26" r="25" fill="none"/>
+                    <path class="success-check" fill="none" d="M14.1 27.2l7.1 7.2 16.7-16.8"/>
+                </svg>
+            </div>
+            <h2 id="order-placed-title">Order Placed!</h2>
+            <p>The kitchen is preparing your food.</p>
+        </div>
+    </div>
+
     <!-- Service Request Confirmation Dialog -->
     <div id="service-confirm-dialog" class="confirm-dialog" style="display:none;">
         <div class="confirm-overlay"></div>
@@ -265,30 +279,6 @@
             <button class="secondary-btn" id="cart-browse-btn" style="margin-top:24px;">Browse Menu</button>
         </div>
         <div class="cart-footer" id="cart-footer" style="display:none;">
-            <div class="customer-contact-card">
-                <div class="contact-title-row">
-                    <div>
-                        <div class="contact-title">Your details</div>
-                        <div class="contact-subtitle">Used for order updates and offers.</div>
-                    </div>
-                </div>
-                <div class="contact-field">
-                    <label for="customer-name">Name</label>
-                    <input id="customer-name" type="text" inputmode="text" autocomplete="name" maxlength="80" placeholder="Your name">
-                </div>
-                <div class="contact-field">
-                    <label for="customer-phone">Phone number</label>
-                    <input id="customer-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+974 5xxx xxxx">
-                </div>
-                <div class="contact-field">
-                    <label for="customer-email">Email <span>optional</span></label>
-                    <input id="customer-email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@example.com">
-                </div>
-                <label class="marketing-consent-row">
-                    <input id="marketing-consent" type="checkbox" checked>
-                    <span>Send me updates and offers</span>
-                </label>
-            </div>
             <div class="cart-notes">
                 <label>Order notes</label>
                 <textarea id="order-notes" placeholder="Any special requests for the kitchen…" maxlength="500" rows="2"></textarea>
@@ -299,6 +289,79 @@
                     <span id="cart-subtotal">QAR 0.00</span>
                 </div>
             </div>
+            <button class="primary-btn" id="checkout-continue-btn">Continue</button>
+        </div>
+    </div>
+
+    <!-- ═══ Checkout Screen ═══════════════════════════════════════════════════ -->
+    <div id="checkout-screen" class="screen checkout-screen" style="display:none; flex-direction:column;">
+        <div class="cart-header checkout-header" style="position:relative;">
+            
+            <!-- Theme Toggle -->
+            <button class="icon-btn theme-toggle" onclick="toggleTheme()" aria-label="Toggle Theme" style="position: absolute; top: 16px; right: 24px;">
+                <svg class="sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+                <svg class="moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            </button>
+
+            <button class="back-btn" id="checkout-back-btn">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                Order
+            </button>
+            <h2>Confirm Details</h2>
+            <p class="checkout-subtitle">We only use this to identify your table order.</p>
+        </div>
+
+        <div class="checkout-body">
+            <div class="checkout-context-card">
+                <div>
+                    <span class="checkout-context-label">Table</span>
+                    <strong id="checkout-table-name">Table</strong>
+                </div>
+                <div>
+                    <span class="checkout-context-label">Items</span>
+                    <strong id="checkout-item-count">0</strong>
+                </div>
+            </div>
+
+            <div class="customer-contact-card checkout-contact-card">
+                <div class="contact-title-row">
+                    <div>
+                        <div class="contact-title">Your details</div>
+                        <div class="contact-subtitle">Required before sending the order to the kitchen.</div>
+                    </div>
+                </div>
+                <div class="contact-field">
+                    <label for="customer-name">Name</label>
+                    <input id="customer-name" type="text" inputmode="text" autocomplete="name" maxlength="80" placeholder="Your name">
+                    <div class="contact-error" id="customer-name-error"></div>
+                </div>
+                <div class="contact-field">
+                    <label for="customer-phone">Phone number</label>
+                    <input id="customer-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+974 5xxx xxxx">
+                    <div class="contact-error" id="customer-phone-error"></div>
+                </div>
+                <div class="contact-field">
+                    <label for="customer-email">Email <span>optional</span></label>
+                    <input id="customer-email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@example.com">
+                    <div class="contact-error" id="customer-email-error"></div>
+                </div>
+                <label class="marketing-consent-row">
+                    <input id="marketing-consent" type="checkbox" checked>
+                    <span>Send me updates and offers</span>
+                </label>
+            </div>
+
+            <div class="checkout-summary-card">
+                <div class="checkout-summary-title">Order summary</div>
+                <div class="checkout-summary-lines" id="checkout-summary-lines"></div>
+                <div class="summary-row checkout-total-row">
+                    <span>Total</span>
+                    <span id="checkout-subtotal">QAR 0.00</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="checkout-footer">
             <button class="primary-btn" id="place-order-btn">Place Order</button>
         </div>
     </div>

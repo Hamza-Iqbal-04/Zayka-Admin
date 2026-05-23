@@ -142,6 +142,30 @@ class MenuItemStockAssessmentService {
     return normalizeBranchList(data['dynamicOutOfStockBranches']);
   }
 
+  static List<String> computedLowStockBranches(Map<String, dynamic> data) {
+    return normalizeBranchList(data['computedLowStockBranches']);
+  }
+
+  static bool isComputedLowStockForBranch(
+    Map<String, dynamic> data,
+    String branchId,
+  ) {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return false;
+    if (computedLowStockBranches(data).contains(cleanBranchId)) return true;
+
+    final availability = data['computedAvailability'];
+    if (availability is Map && availability[cleanBranchId] is Map) {
+      final branchStatus =
+          Map<String, dynamic>.from(availability[cleanBranchId] as Map);
+      final severity =
+          branchStatus['severity']?.toString().trim().toLowerCase();
+      final reason = branchStatus['reason']?.toString().trim().toLowerCase();
+      return severity == 'low' || reason == 'low_stock';
+    }
+    return false;
+  }
+
   static bool isComputedIngredientOutOfStockForBranch(
     Map<String, dynamic> data,
     String branchId,
@@ -871,8 +895,9 @@ class MenuItemStockAssessmentService {
 
   String _fallbackBranchId(IngredientModel ingredient) {
     if (ingredient.branchIds.isNotEmpty) return ingredient.branchIds.first;
-    if (ingredient.branchStocks.isNotEmpty)
+    if (ingredient.branchStocks.isNotEmpty) {
       return ingredient.branchStocks.keys.first;
+    }
     if (ingredient.branchMinThresholds.isNotEmpty) {
       return ingredient.branchMinThresholds.keys.first;
     }

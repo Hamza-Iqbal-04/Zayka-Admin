@@ -168,6 +168,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     final actionService = context.watch<ScreenActionService>();
     final currentSearchQuery = searchService.query.trim().toLowerCase();
     final screenWidth = MediaQuery.sizeOf(context).width;
+    final isPhone = screenWidth < 600;
     final drawerWidth =
         screenWidth < 900 ? screenWidth * 0.96 : screenWidth * 0.5;
 
@@ -208,7 +209,12 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         children: [
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.all(24),
+              padding: EdgeInsets.fromLTRB(
+                isPhone ? 16 : 24,
+                isPhone ? 16 : 24,
+                isPhone ? 16 : 24,
+                isPhone ? 28 : 24,
+              ),
               children: [
                 _buildSectionHeader('Active Suppliers',
                     trail: _ViewAllButton(onTap: () {

@@ -1,0 +1,879 @@
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../main.dart';
+
+class InventoryDiagnosticsScreen extends StatefulWidget {
+  const InventoryDiagnosticsScreen({super.key});
+
+  @override
+  State<InventoryDiagnosticsScreen> createState() =>
+      _InventoryDiagnosticsScreenState();
+}
+
+class _InventoryDiagnosticsScreenState
+    extends State<InventoryDiagnosticsScreen> {
+  final FirebaseFunctions _functions =
+      FirebaseFunctions.instanceFor(region: 'us-central1');
+  late Future<_InventoryDiagnosticsData> _future;
+  late Future<_PosOperationalDiagnosticsData> _posFuture;
+  final Set<String> _repairing = <String>{};
+  final Set<String> _repairingPos = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+    _posFuture = _loadPos();
+  }
+
+  Future<_InventoryDiagnosticsData> _load() async {
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final branchId =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    final result =
+        await _functions.httpsCallable('posInventoryDiagnostics').call({
+      if (branchId != null) 'branchId': branchId,
+      'limit': 75,
+    });
+    return _InventoryDiagnosticsData.fromMap(
+      Map<String, dynamic>.from(result.data as Map),
+    );
+  }
+
+  Future<_PosOperationalDiagnosticsData> _loadPos() async {
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final branchId =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    final result =
+        await _functions.httpsCallable('posOperationalDiagnostics').call({
+      if (branchId != null) 'branchId': branchId,
+      'limit': 75,
+    });
+    return _PosOperationalDiagnosticsData.fromMap(
+      Map<String, dynamic>.from(result.data as Map),
+    );
+  }
+
+  void _refresh() {
+    setState(() {
+      _future = _load();
+      _posFuture = _loadPos();
+    });
+  }
+
+  Future<void> _repairPos(_PosOperationalRow row) async {
+    final key =
+        '${row.type}:${row.branchId}:${row.tableId}:${row.sessionId}:${row.orderId}';
+    if (_repairingPos.contains(key)) return;
+    setState(() => _repairingPos.add(key));
+    try {
+      await _functions.httpsCallable('posRepairOperationalState').call({
+        'action': row.repairAction,
+        'branchId': row.branchId,
+        if (row.tableId.isNotEmpty) 'tableId': row.tableId,
+        if (row.tableName.isNotEmpty) 'tableName': row.tableName,
+        if (row.sessionId.isNotEmpty) 'sessionId': row.sessionId,
+        if (row.orderId.isNotEmpty) 'orderId': row.orderId,
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('POS state rechecked.')),
+      );
+      _refresh();
+    } catch (error) {
+      if (!mounted) return;
+      await showAppErrorDialog(context, Exception(_friendlyError(error)));
+    } finally {
+      if (mounted) setState(() => _repairingPos.remove(key));
+    }
+  }
+
+  Future<void> _repair(_InventoryOperationRow row) async {
+    if (_repairing.contains(row.path)) return;
+    final branchId = row.branchIds.isNotEmpty ? row.branchIds.first : '';
+    if (row.orderId.isEmpty || branchId.isEmpty) {
+      await showAppErrorDialog(
+        context,
+        Exception(
+            'This inventory operation is missing order or branch details.'),
+      );
+      return;
+    }
+
+    setState(() => _repairing.add(row.path));
+    try {
+      await _functions.httpsCallable('posReconcileOrderInventory').call({
+        'orderId': row.orderId,
+        'branchId': branchId,
+        if (row.batchKey.isNotEmpty) 'batchKey': row.batchKey,
+        if (row.lineIds.isNotEmpty) 'lineIds': row.lineIds,
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Inventory operation rechecked.')),
+      );
+      _refresh();
+    } catch (error) {
+      if (!mounted) return;
+      await showAppErrorDialog(
+        context,
+        Exception(_friendlyError(error)),
+      );
+    } finally {
+      if (mounted) setState(() => _repairing.remove(row.path));
+    }
+  }
+
+  String _friendlyError(Object error) {
+    if (error is FirebaseFunctionsException) {
+      final message = error.message?.trim();
+      if (message != null && message.isNotEmpty) return message;
+    }
+    return 'Inventory diagnostics could not complete. Please retry.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final branchFilter = context.watch<BranchFilterService>();
+    final userScope = context.watch<UserScopeService>();
+    final effectiveBranch =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+
+    return FutureBuilder<_InventoryDiagnosticsData>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return _DiagnosticsMessage(
+            icon: Icons.warning_amber_rounded,
+            title: 'Diagnostics unavailable',
+            message:
+                'Inventory operation health could not be loaded. Please retry.',
+            actionLabel: 'Retry',
+            onAction: _refresh,
+          );
+        }
+
+        final data = snapshot.data ?? _InventoryDiagnosticsData.empty();
+        return RefreshIndicator(
+          onRefresh: () async => _refresh(),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+            children: [
+              _Header(
+                branchLabel: effectiveBranch == null
+                    ? 'All assigned branches'
+                    : branchFilter.getBranchName(effectiveBranch),
+                onRefresh: _refresh,
+              ),
+              const SizedBox(height: 16),
+              _SummaryGrid(summary: data.summary),
+              const SizedBox(height: 16),
+              _PosOperationalDiagnosticsSection(
+                future: _posFuture,
+                repairingKeys: _repairingPos,
+                onRetry: _refresh,
+                onRepair: _repairPos,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Inventory operations',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (data.items.isEmpty)
+                const _DiagnosticsMessage(
+                  icon: Icons.verified_outlined,
+                  title: 'No inventory operations need attention',
+                  message:
+                      'Queued deductions, reservations, and warning rows are healthy for the selected branch scope.',
+                )
+              else
+                ...data.items.map(
+                  (row) => _OperationCard(
+                    row: row,
+                    isRepairing: _repairing.contains(row.path),
+                    onRepair: row.repairable ? () => _repair(row) : null,
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  final String branchLabel;
+  final VoidCallback onRefresh;
+
+  const _Header({
+    required this.branchLabel,
+    required this.onRefresh,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.health_and_safety_outlined,
+              color: theme.colorScheme.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'POS inventory diagnostics',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  branchLabel,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.textTheme.bodySmall?.color?.withOpacity(0.68),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Refresh diagnostics',
+            onPressed: onRefresh,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryGrid extends StatelessWidget {
+  final Map<String, int> summary;
+
+  const _SummaryGrid({required this.summary});
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = <MapEntry<String, String>>[
+      const MapEntry('queued', 'Queued'),
+      const MapEntry('reserved', 'Reserved'),
+      const MapEntry('failed', 'Failed'),
+      const MapEntry('applied_with_warnings', 'Warnings'),
+      const MapEntry('staleReservations', 'Stale reservations'),
+      const MapEntry('repairable', 'Repairable'),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 900 ? 3 : 2;
+        return GridView.count(
+          crossAxisCount: columns,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: columns == 3 ? 3.8 : 3.2,
+          children: entries
+              .map((entry) => _SummaryTile(
+                    label: entry.value,
+                    value: summary[entry.key] ?? 0,
+                    keyName: entry.key,
+                  ))
+              .toList(),
+        );
+      },
+    );
+  }
+}
+
+class _SummaryTile extends StatelessWidget {
+  final String label;
+  final int value;
+  final String keyName;
+
+  const _SummaryTile({
+    required this.label,
+    required this.value,
+    required this.keyName,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isRisk = keyName == 'failed' ||
+        keyName == 'staleReservations' ||
+        keyName == 'repairable';
+    final color = isRisk ? Colors.orange.shade700 : theme.colorScheme.primary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withOpacity(0.2)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          Text(
+            '$value',
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w900,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OperationCard extends StatelessWidget {
+  final _InventoryOperationRow row;
+  final bool isRepairing;
+  final VoidCallback? onRepair;
+
+  const _OperationCard({
+    required this.row,
+    required this.isRepairing,
+    required this.onRepair,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final statusColor = _statusColor(row.status, theme);
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _StatusPill(label: row.status, color: statusColor),
+              if (row.reservationStatus.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                _StatusPill(
+                  label: row.reservationStatus,
+                  color: Colors.blueGrey,
+                ),
+              ],
+              if (row.stale) ...[
+                const SizedBox(width: 8),
+                const _StatusPill(label: 'stale', color: Colors.orange),
+              ],
+              const Spacer(),
+              if (onRepair != null)
+                FilledButton.icon(
+                  onPressed: isRepairing ? null : onRepair,
+                  icon: isRepairing
+                      ? const SizedBox(
+                          height: 16,
+                          width: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.build_outlined, size: 18),
+                  label: Text(isRepairing ? 'Repairing' : 'Repair'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            row.orderId.isEmpty ? 'Order unavailable' : 'Order ${row.orderId}',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            [
+              if (row.branchIds.isNotEmpty)
+                'Branches ${row.branchIds.join(', ')}',
+              if (row.batchKey.isNotEmpty) 'Batch ${row.batchKey}',
+              '${row.lineIds.length} line(s)',
+              '${row.movementCount.toStringAsFixed(0)} movement(s)',
+            ].join(' • '),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.textTheme.bodySmall?.color?.withOpacity(0.68),
+            ),
+          ),
+          if (row.errorMessage.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              row.errorMessage,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: Colors.red.shade700,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+          if (row.warnings.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: row.warnings
+                  .map((warning) => Chip(
+                        label: Text(warning),
+                        visualDensity: VisualDensity.compact,
+                      ))
+                  .toList(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Color _statusColor(String status, ThemeData theme) {
+    return switch (status) {
+      'failed' => Colors.red,
+      'queued' => Colors.orange,
+      'running' => Colors.blue,
+      'applied' => Colors.green,
+      'skipped' => Colors.blueGrey,
+      _ => theme.colorScheme.primary,
+    };
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final String label;
+  final Color color;
+
+  const _StatusPill({
+    required this.label,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withOpacity(0.25)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontWeight: FontWeight.w800,
+          fontSize: 12,
+        ),
+      ),
+    );
+  }
+}
+
+class _DiagnosticsMessage extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  const _DiagnosticsMessage({
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.35)),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, size: 44, color: theme.colorScheme.primary),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.68),
+            ),
+          ),
+          if (onAction != null && actionLabel != null) ...[
+            const SizedBox(height: 14),
+            OutlinedButton(onPressed: onAction, child: Text(actionLabel!)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PosOperationalDiagnosticsSection extends StatelessWidget {
+  final Future<_PosOperationalDiagnosticsData> future;
+  final Set<String> repairingKeys;
+  final VoidCallback onRetry;
+  final Future<void> Function(_PosOperationalRow row) onRepair;
+
+  const _PosOperationalDiagnosticsSection({
+    required this.future,
+    required this.repairingKeys,
+    required this.onRetry,
+    required this.onRepair,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return FutureBuilder<_PosOperationalDiagnosticsData>(
+      future: future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const _DiagnosticsMessage(
+            icon: Icons.point_of_sale_outlined,
+            title: 'Checking POS operations',
+            message:
+                'Register, table, payment, KDS, and inventory recovery checks are loading.',
+          );
+        }
+        if (snapshot.hasError) {
+          return _DiagnosticsMessage(
+            icon: Icons.warning_amber_rounded,
+            title: 'POS diagnostics unavailable',
+            message: 'POS operation health could not be loaded. Please retry.',
+            actionLabel: 'Retry',
+            onAction: onRetry,
+          );
+        }
+        final data = snapshot.data ?? _PosOperationalDiagnosticsData.empty();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'POS operational health',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _SummaryGrid(summary: data.summary),
+            const SizedBox(height: 8),
+            if (data.items.isEmpty)
+              const _DiagnosticsMessage(
+                icon: Icons.verified_outlined,
+                title: 'No POS recovery issues found',
+                message:
+                    'Tables, registers, payments, KDS, and POS inventory operations look healthy for this branch scope.',
+              )
+            else
+              ...data.items.map((row) {
+                final key =
+                    '${row.type}:${row.branchId}:${row.tableId}:${row.sessionId}:${row.orderId}';
+                return _PosOperationalCard(
+                  row: row,
+                  isRepairing: repairingKeys.contains(key),
+                  onRepair: row.repairable ? () => onRepair(row) : null,
+                );
+              }),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _PosOperationalCard extends StatelessWidget {
+  final _PosOperationalRow row;
+  final bool isRepairing;
+  final VoidCallback? onRepair;
+
+  const _PosOperationalCard({
+    required this.row,
+    required this.isRepairing,
+    required this.onRepair,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isWarning = row.severity == 'warning';
+    final color = isWarning ? Colors.orange : theme.colorScheme.primary;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withOpacity(0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isWarning ? Icons.warning_amber_rounded : Icons.info_outline,
+            color: color,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  row.title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(row.message, style: theme.textTheme.bodySmall),
+              ],
+            ),
+          ),
+          if (onRepair != null)
+            TextButton.icon(
+              onPressed: isRepairing ? null : onRepair,
+              icon: isRepairing
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.build_circle_outlined),
+              label: Text(isRepairing ? 'Repairing' : 'Repair'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InventoryDiagnosticsData {
+  final Map<String, int> summary;
+  final List<_InventoryOperationRow> items;
+
+  const _InventoryDiagnosticsData({
+    required this.summary,
+    required this.items,
+  });
+
+  factory _InventoryDiagnosticsData.empty() {
+    return const _InventoryDiagnosticsData(summary: {}, items: []);
+  }
+
+  factory _InventoryDiagnosticsData.fromMap(Map<String, dynamic> map) {
+    return _InventoryDiagnosticsData(
+      summary: (map['summary'] as Map? ?? const {}).map(
+        (key, value) => MapEntry(
+          key.toString(),
+          value is num ? value.toInt() : int.tryParse(value.toString()) ?? 0,
+        ),
+      ),
+      items: (map['items'] as List? ?? const [])
+          .whereType<Map>()
+          .map((item) =>
+              _InventoryOperationRow.fromMap(Map<String, dynamic>.from(item)))
+          .toList(),
+    );
+  }
+}
+
+class _PosOperationalDiagnosticsData {
+  final Map<String, int> summary;
+  final List<_PosOperationalRow> items;
+
+  const _PosOperationalDiagnosticsData({
+    required this.summary,
+    required this.items,
+  });
+
+  factory _PosOperationalDiagnosticsData.empty() {
+    return const _PosOperationalDiagnosticsData(summary: {}, items: []);
+  }
+
+  factory _PosOperationalDiagnosticsData.fromMap(Map<String, dynamic> map) {
+    return _PosOperationalDiagnosticsData(
+      summary: (map['summary'] as Map? ?? const {}).map(
+        (key, value) => MapEntry(
+          key.toString(),
+          value is num ? value.toInt() : int.tryParse(value.toString()) ?? 0,
+        ),
+      ),
+      items: (map['items'] as List? ?? const [])
+          .whereType<Map>()
+          .map((item) =>
+              _PosOperationalRow.fromMap(Map<String, dynamic>.from(item)))
+          .toList(),
+    );
+  }
+}
+
+class _PosOperationalRow {
+  final String type;
+  final String severity;
+  final String message;
+  final String branchId;
+  final String tableId;
+  final String tableName;
+  final String orderId;
+  final String sessionId;
+  final String repairAction;
+  final bool repairable;
+
+  const _PosOperationalRow({
+    required this.type,
+    required this.severity,
+    required this.message,
+    required this.branchId,
+    required this.tableId,
+    required this.tableName,
+    required this.orderId,
+    required this.sessionId,
+    required this.repairAction,
+    required this.repairable,
+  });
+
+  String get title {
+    switch (type) {
+      case 'expired_seating_hold':
+        return 'Expired seating hold';
+      case 'stale_occupied_table':
+        return 'Table needs reconciliation';
+      case 'paid_not_served_order':
+        return 'Paid order still in kitchen';
+      case 'served_unpaid_order':
+        return 'Served order needs payment';
+      case 'stale_register_session':
+        return 'Stale register session';
+      case 'failed_inventory_operation':
+        return 'Inventory deduction needs repair';
+      default:
+        return 'POS health notice';
+    }
+  }
+
+  factory _PosOperationalRow.fromMap(Map<String, dynamic> map) {
+    return _PosOperationalRow(
+      type: map['type']?.toString() ?? '',
+      severity: map['severity']?.toString() ?? 'info',
+      message: map['message']?.toString() ?? 'POS state needs attention.',
+      branchId: map['branchId']?.toString() ?? '',
+      tableId: map['tableId']?.toString() ?? '',
+      tableName: map['tableName']?.toString() ?? '',
+      orderId: map['orderId']?.toString() ?? '',
+      sessionId: map['sessionId']?.toString() ?? '',
+      repairAction: map['repairAction']?.toString() ?? '',
+      repairable: map['repairable'] == true,
+    );
+  }
+}
+
+class _InventoryOperationRow {
+  final String path;
+  final String orderId;
+  final List<String> branchIds;
+  final String batchKey;
+  final String status;
+  final String reservationStatus;
+  final bool retryable;
+  final bool stale;
+  final bool repairable;
+  final double movementCount;
+  final List<String> warnings;
+  final String errorMessage;
+  final List<String> lineIds;
+
+  const _InventoryOperationRow({
+    required this.path,
+    required this.orderId,
+    required this.branchIds,
+    required this.batchKey,
+    required this.status,
+    required this.reservationStatus,
+    required this.retryable,
+    required this.stale,
+    required this.repairable,
+    required this.movementCount,
+    required this.warnings,
+    required this.errorMessage,
+    required this.lineIds,
+  });
+
+  factory _InventoryOperationRow.fromMap(Map<String, dynamic> map) {
+    List<String> stringList(dynamic value) {
+      if (value is Iterable) {
+        return value
+            .map((entry) => entry.toString().trim())
+            .where((entry) => entry.isNotEmpty)
+            .toList();
+      }
+      final clean = value?.toString().trim() ?? '';
+      return clean.isEmpty ? const [] : [clean];
+    }
+
+    return _InventoryOperationRow(
+      path: map['path']?.toString() ?? '',
+      orderId: map['orderId']?.toString() ?? '',
+      branchIds: stringList(map['branchIds']),
+      batchKey: map['batchKey']?.toString() ?? '',
+      status: map['status']?.toString() ?? 'unknown',
+      reservationStatus: map['reservationStatus']?.toString() ?? '',
+      retryable: map['retryable'] != false,
+      stale: map['stale'] == true,
+      repairable: map['repairable'] == true,
+      movementCount: map['movementCount'] is num
+          ? (map['movementCount'] as num).toDouble()
+          : 0,
+      warnings: stringList(map['warnings']),
+      errorMessage: map['errorMessage']?.toString() ?? '',
+      lineIds: stringList(map['lineIds']),
+    );
+  }
+}

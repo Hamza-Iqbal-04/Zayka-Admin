@@ -1,6 +1,8 @@
 // lib/Screens/pos/PosCartPanel.dart
 // Cart panel widget for the POS screen (right side)
 
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -10,12 +12,29 @@ import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../services/pos/pos_order_query_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/core/critical_modal_service.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 import 'components/BulkOrderDialog.dart';
+import 'force_clear_pin_dialog.dart';
+
+class _CartQuantityFlushRegistry {
+  static final Set<VoidCallback> _flushers = <VoidCallback>{};
+
+  static void register(VoidCallback flusher) => _flushers.add(flusher);
+
+  static void unregister(VoidCallback flusher) => _flushers.remove(flusher);
+
+  static void flushAll() {
+    for (final flusher in List<VoidCallback>.from(_flushers)) {
+      flusher();
+    }
+  }
+}
 
 class PosCartPanel extends StatefulWidget {
   final VoidCallback onOrderSubmit;
@@ -96,6 +115,8 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
   Widget _buildOrderTypeSelector(BuildContext context, PosService pos) {
     final colors = context.appColors;
+    final orderTypes = PosOrderType.values;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
@@ -112,7 +133,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ),
           const SizedBox(height: 8),
           Row(
-            children: PosOrderType.values.map((type) {
+            children: orderTypes.map((type) {
               final isSelected = pos.orderType == type;
               return Expanded(
                 child: Padding(
@@ -888,7 +909,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       ? null
                       : needsTable
                           ? () => _showTableSelector(context, pos)
-                          : widget.onOrderSubmit,
+                          : () {
+                              _CartQuantityFlushRegistry.flushAll();
+                              widget.onOrderSubmit();
+                            },
                   icon: isActionBusy
                       ? SizedBox(
                           width: iconSize,
@@ -940,7 +964,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
                           (pos.isEmpty && !pos.isAppendMode) ||
                           pos.grandTotal <= 0)
                       ? null
-                      : widget.onPaymentTap,
+                      : () {
+                          _CartQuantityFlushRegistry.flushAll();
+                          widget.onPaymentTap();
+                        },
                   icon: Icon(Icons.payments_rounded, size: iconSize),
                   label: Text(
                     'Payment',
@@ -1314,124 +1341,17 @@ class _PosCartPanelState extends State<PosCartPanel> {
                     );
 
                     try {
-                      // Fetch active orders for current table
-                      final ordersSnap = await FirebaseFirestore.instance
-                          .collection(AppConstants.collectionOrders)
-                          .where('branchIds', arrayContains: branchId)
-                          .where('tableId', isEqualTo: currentTableId)
-                          .where('Order_type', isEqualTo: 'dine_in')
-                          .where('status', whereIn: [
-                            AppConstants.statusPending,
-                            AppConstants.statusPreparing,
-                            AppConstants.statusPrepared,
-                            AppConstants.statusServed,
-                          ])
-                          .get()
-                          .timeout(AppConstants.firestoreTimeout);
-
-                      final activeOrders = ordersSnap.docs
-                          .where((doc) =>
-                              PosService.isActiveTableOccupyingOrderData(
-                                doc.data(),
-                                tableId: currentTableId,
-                                tableName: currentTableName,
-                              ))
-                          .toList(growable: false);
-
-                      if (activeOrders.isEmpty) {
-                        if (context.mounted) {
-                          Navigator.pop(context);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('No active orders to transfer.'),
-                              backgroundColor: Colors.orange,
-                            ),
-                          );
-                        }
-                        return;
-                      }
-
-                      // Batch: update orders + floor plan statuses
-                      final batch = FirebaseFirestore.instance.batch();
-                      for (final doc in activeOrders) {
-                        batch.update(doc.reference, {
-                          'tableId': t.key,
-                          'tableName': tName,
-                          'previousTableId': currentTableId,
-                          'previousTableName': currentTableName,
-                          'tableTransferredAt': FieldValue.serverTimestamp(),
-                        });
-                      }
-
-                      // Update floor plan statuses
-                      batch.update(branchSnap.reference, {
-                        'Tables.${t.key}.status': 'occupied',
-                        'Tables.$currentTableId.status': 'dirty',
-                        'Tables.$currentTableId.dirtyAt':
-                            FieldValue.serverTimestamp(),
-                      });
-
-                      await batch.commit();
-
-                      // C3 FIX: Migrate active QR sessions to the new table
-                      // so the customer's QR app continues working after
-                      // transfer. Mirrors the H4 fix in TableOrdersDialog.
-                      try {
-                        final sessions = await FirebaseFirestore.instance
-                            .collection('qr_sessions')
-                            .where('branchIds', arrayContains: branchId)
-                            .where('tableId', isEqualTo: currentTableId)
-                            .where('status', whereIn: [
-                          'open',
-                          'ordering',
-                          'waiting_payment'
-                        ]).get();
-                        if (sessions.docs.isNotEmpty) {
-                          final sessionBatch =
-                              FirebaseFirestore.instance.batch();
-                          for (final doc in sessions.docs) {
-                            sessionBatch.update(doc.reference, {
-                              'tableId': t.key,
-                              'tableName': tName,
-                              'previousTableId': currentTableId,
-                              'tableTransferredAt':
-                                  FieldValue.serverTimestamp(),
-                            });
-                          }
-                          await sessionBatch.commit();
-                        }
-                      } catch (e) {
-                        debugPrint(
-                            '⚠️ CartTransfer: QR session migration failed: $e');
-                      }
-
-                      // C3 FIX: Migrate pending service requests so staff
-                      // notifications route to the correct (new) table.
-                      try {
-                        final requests = await FirebaseFirestore.instance
-                            .collection('qr_service_requests')
-                            .where('branchIds', arrayContains: branchId)
-                            .where('tableId', isEqualTo: currentTableId)
-                            .where('status',
-                                whereIn: ['pending', 'acknowledged']).get();
-                        if (requests.docs.isNotEmpty) {
-                          final requestBatch =
-                              FirebaseFirestore.instance.batch();
-                          for (final doc in requests.docs) {
-                            requestBatch.update(doc.reference, {
-                              'tableId': t.key,
-                              'tableName': tName,
-                              'previousTableId': currentTableId,
-                              'tableTransferredAt':
-                                  FieldValue.serverTimestamp(),
-                            });
-                          }
-                          await requestBatch.commit();
-                        }
-                      } catch (e) {
-                        debugPrint(
-                            '⚠️ CartTransfer: Service request migration failed: $e');
-                      }
+                      // SERVER-SIDE TRANSFER: All validation, order
+                      // migration, QR session/service request transfer,
+                      // and table status updates happen atomically on the
+                      // server via the posTransferTable Cloud Function.
+                      final result = await PosService.transferTable(
+                        branchId: branchId,
+                        sourceTableId: currentTableId,
+                        sourceTableName: currentTableName,
+                        targetTableId: t.key,
+                        targetTableName: tName,
+                      );
 
                       // Update POS context to new table
                       await pos.loadTableContext(
@@ -1442,9 +1362,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
                       if (context.mounted) {
                         Navigator.pop(context); // close loading
+                        final msg = result['message']?.toString() ??
+                            'Transferred to $tName';
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('Transferred to $tName'),
+                            content: Text(msg),
                             backgroundColor: Colors.green,
                             duration: const Duration(seconds: 2),
                           ),
@@ -1847,7 +1769,10 @@ class _OngoingOrderItemTile extends StatelessWidget {
 }
 
 // ── Cart Item Tile ────────────────────────────────────────────
-class _CartItemTile extends StatelessWidget {
+// PERF FIX: Quantity taps update visually immediately, then the service commit
+// is debounced. Pending commits are flushed before submit/payment and dispose
+// so quick navigation cannot lose the last tap.
+class _CartItemTile extends StatefulWidget {
   final PosCartItem item;
   final int itemIndex;
   final VoidCallback onIncrement;
@@ -1867,11 +1792,82 @@ class _CartItemTile extends StatelessWidget {
   });
 
   @override
+  State<_CartItemTile> createState() => _CartItemTileState();
+}
+
+class _CartItemTileState extends State<_CartItemTile> {
+  Timer? _debounce;
+  late int _displayQuantity;
+  int? _pendingQuantity;
+
+  @override
+  void initState() {
+    super.initState();
+    _displayQuantity = widget.item.quantity;
+    _CartQuantityFlushRegistry.register(_flushPendingQuantity);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CartItemTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_pendingQuantity == null ||
+        widget.item.quantity == _pendingQuantity ||
+        oldWidget.item.productId != widget.item.productId ||
+        oldWidget.itemIndex != widget.itemIndex) {
+      _displayQuantity = widget.item.quantity;
+      if (widget.item.quantity == _pendingQuantity) {
+        _pendingQuantity = null;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _CartQuantityFlushRegistry.unregister(_flushPendingQuantity);
+    _flushPendingQuantity();
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  void _queueQuantity(int nextQuantity) {
+    final quantity =
+        nextQuantity.clamp(0, PosService.maxQuantityPerItem).toInt();
+    setState(() {
+      _displayQuantity = quantity;
+      _pendingQuantity = quantity;
+    });
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 150), _flushPendingQuantity);
+  }
+
+  void _flushPendingQuantity() {
+    final quantity = _pendingQuantity;
+    if (quantity == null) return;
+    _pendingQuantity = null;
+    _debounce?.cancel();
+    if (widget.onSetQty != null) {
+      widget.onSetQty!(quantity);
+      return;
+    }
+    if (quantity > widget.item.quantity) {
+      for (var i = widget.item.quantity; i < quantity; i++) {
+        widget.onIncrement();
+      }
+    } else if (quantity < widget.item.quantity) {
+      for (var i = widget.item.quantity; i > quantity; i--) {
+        widget.onDecrement();
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    // C4 FIX: Use composite key to prevent Dismissible collision when the
+    // same product appears multiple times with different add-ons/notes.
     return Dismissible(
-      key: ValueKey(item.productId),
+      key: ValueKey('${widget.item.productId}_${widget.itemIndex}'),
       direction: DismissDirection.endToStart,
-      onDismissed: (_) => onRemove(),
+      onDismissed: (_) => widget.onRemove(),
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
@@ -1887,6 +1883,10 @@ class _CartItemTile extends StatelessWidget {
           final compact = constraints.maxWidth < 430;
           final textSecondary = colors.textSecondary;
           final accent = colors.primary;
+          final item = widget.item;
+          final perUnitSubtotal =
+              item.quantity > 0 ? item.subtotal / item.quantity : item.price;
+          final displaySubtotal = perUnitSubtotal * _displayQuantity;
 
           Widget itemDetails() => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1974,14 +1974,14 @@ class _CartItemTile extends StatelessWidget {
                 children: [
                   _QuantityButton(
                     icon: Icons.remove,
-                    onTap: onDecrement,
+                    onTap: () => _queueQuantity(_displayQuantity - 1),
                     color: colors.danger,
                   ),
                   Container(
                     constraints: BoxConstraints(minWidth: compact ? 30 : 36),
                     padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 8),
                     child: Text(
-                      '${item.quantity}',
+                      '$_displayQuantity',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: compact ? 14 : 15,
@@ -1992,7 +1992,7 @@ class _CartItemTile extends StatelessWidget {
                   ),
                   _QuantityButton(
                     icon: Icons.add,
-                    onTap: onIncrement,
+                    onTap: () => _queueQuantity(_displayQuantity + 1),
                     color: colors.success,
                   ),
                 ],
@@ -2020,7 +2020,7 @@ class _CartItemTile extends StatelessWidget {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerRight,
                   child: Text(
-                    '${AppConstants.currencySymbol}${item.subtotal.toStringAsFixed(2)}',
+                    '${AppConstants.currencySymbol}${displaySubtotal.toStringAsFixed(2)}',
                     textAlign: TextAlign.right,
                     maxLines: 1,
                     style: TextStyle(
@@ -2051,7 +2051,7 @@ class _CartItemTile extends StatelessWidget {
           }
 
           Widget setQtyAction() {
-            if (onSetQty == null) return const SizedBox.shrink();
+            if (widget.onSetQty == null) return const SizedBox.shrink();
             return InkWell(
               onTap: () async {
                 final result = await showBulkOrderDialog(
@@ -2064,7 +2064,8 @@ class _CartItemTile extends StatelessWidget {
                   initialNotes: item.notes,
                 );
                 if (result != null) {
-                  onSetQty!(result.quantity);
+                  _queueQuantity(result.quantity);
+                  _flushPendingQuantity();
                 }
               },
               borderRadius: BorderRadius.circular(6),
@@ -2147,7 +2148,7 @@ class _CartItemTile extends StatelessWidget {
   }
 
   void _showNotesDialog(BuildContext context) {
-    final controller = TextEditingController(text: item.notes);
+    final controller = TextEditingController(text: widget.item.notes);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2156,7 +2157,7 @@ class _CartItemTile extends StatelessWidget {
           children: [
             const Icon(Icons.notes, color: Colors.orange),
             const SizedBox(width: 8),
-            Text('Note for ${item.name}'),
+            Text('Note for ${widget.item.name}'),
           ],
         ),
         content: TextField(
@@ -2175,7 +2176,7 @@ class _CartItemTile extends StatelessWidget {
           ),
           ElevatedButton(
             onPressed: () {
-              onNotesChanged(controller.text);
+              widget.onNotesChanged(controller.text);
               Navigator.pop(ctx);
             },
             style: ElevatedButton.styleFrom(
@@ -2278,17 +2279,12 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                   ],
                 ),
                 const Spacer(),
-                _buildLegendDot(
-                    Theme.of(context).brightness == Brightness.dark ? Colors.green[300]! : Colors.green,
-                    'Available'),
+                // Legend
+                _buildLegendDot(Colors.green, 'Available'),
                 const SizedBox(width: 12),
-                _buildLegendDot(
-                    Theme.of(context).brightness == Brightness.dark ? Colors.red[300]! : Colors.red,
-                    'Occupied'),
+                _buildLegendDot(Colors.red, 'Occupied'),
                 const SizedBox(width: 12),
-                _buildLegendDot(
-                    Theme.of(context).brightness == Brightness.dark ? Colors.orange[300]! : Colors.orange,
-                    'Reserved'),
+                _buildLegendDot(Colors.orange, 'Reserved'),
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: () => Navigator.pop(context),
@@ -2337,10 +2333,15 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                         );
                       }
                       if (snapshot.hasError) {
+                        LargeScreenErrorState.logTechnical(
+                          'PosCartPanel.floorTables',
+                          snapshot.error,
+                        );
                         return _FloorPlanNotice(
                           icon: Icons.warning_amber_rounded,
                           title: 'Could not load tables',
-                          message: snapshot.error.toString(),
+                          message:
+                              'Refresh the table dialog. If table status still looks stale, contact an admin.',
                           color: Colors.orange,
                         );
                       }
@@ -2525,7 +2526,7 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
           ),
         ),
         const SizedBox(width: 4),
-        Text(label, style: TextStyle(fontSize: 11, color: context.appColors.textSecondary)),
+        Text(label, style: TextStyle(fontSize: 11, color: Colors.grey[600])),
       ],
     );
   }
@@ -2642,27 +2643,26 @@ class _FloorPlanTable extends StatelessWidget {
         tableStatus != 'occupied';
 
     // Color coding
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     Color borderColor;
     Color bgColor;
     Color textColor;
 
     if (isDirty) {
-      borderColor = isDark ? Colors.brown[300]! : Colors.brown;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.brown[200]! : Colors.brown[800]!;
+      borderColor = Colors.brown;
+      bgColor = Colors.brown.withValues(alpha: 0.08);
+      textColor = Colors.brown[800]!;
     } else if (isAvailable) {
-      borderColor = isDark ? Colors.green[300]! : Colors.green;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.green[200]! : Colors.green[800]!;
+      borderColor = Colors.green;
+      bgColor = Colors.green.withValues(alpha: 0.08);
+      textColor = Colors.green[800]!;
     } else if (isReserved) {
-      borderColor = isDark ? Colors.orange[300]! : Colors.orange;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.orange[200]! : Colors.orange[800]!;
+      borderColor = Colors.orange;
+      bgColor = Colors.orange.withValues(alpha: 0.08);
+      textColor = Colors.orange[800]!;
     } else {
-      borderColor = isDark ? Colors.red[300]! : Colors.red;
-      bgColor = borderColor.withValues(alpha: 0.08);
-      textColor = isDark ? Colors.red[200]! : Colors.red[800]!;
+      borderColor = Colors.red;
+      bgColor = Colors.red.withValues(alpha: 0.08);
+      textColor = Colors.red[800]!;
     }
 
     final isRound = shape == 'circle' || shape == 'round';
@@ -2687,8 +2687,7 @@ class _FloorPlanTable extends StatelessWidget {
                 builder: (ctx) => AlertDialog(
                   title: Row(
                     children: [
-                      Icon(Icons.cleaning_services,
-                          color: isDark ? Colors.brown[300] : Colors.brown[800]),
+                      Icon(Icons.cleaning_services, color: Colors.brown[800]),
                       const SizedBox(width: 8),
                       const Text('Table Needs Cleaning'),
                     ],
@@ -2702,7 +2701,7 @@ class _FloorPlanTable extends StatelessWidget {
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: isDark ? Colors.brown[600] : Colors.brown,
+                          backgroundColor: Colors.brown,
                           foregroundColor: Colors.white),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: const Text('Yes, Mark Clean'),
@@ -2762,40 +2761,37 @@ class _FloorPlanTable extends StatelessWidget {
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
             } else if (isStaleOccupied) {
-              final clear = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: const Text('Clear Stuck Table?'),
-                  content: Text(
-                    'Table $tableName is marked occupied but has no unpaid active order. Clear the stuck status?',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Cancel'),
-                    ),
-                    ElevatedButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Clear'),
-                    ),
-                  ],
-                ),
+              final managerPin = await showForceClearPinDialog(
+                context,
+                tableName: tableName,
+                message:
+                    'Table $tableName is marked occupied but has no unpaid active order. Enter the manager PIN to clear the stuck status.',
               );
-              if (clear == true && context.mounted) {
+              if (managerPin != null && context.mounted) {
                 final pos = context.read<PosService>();
                 final userScope = context.read<UserScopeService>();
                 final branchId = pos.activeBranchId;
                 if (branchId != null && branchId.isNotEmpty) {
-                  await pos.forceClearTable(
-                    branchId: branchId,
-                    tableId: tableId,
-                    tableName: tableName,
-                    userScope: userScope,
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Table $tableName cleared.')),
+                  try {
+                    await pos.forceClearTable(
+                      branchId: branchId,
+                      tableId: tableId,
+                      tableName: tableName,
+                      userScope: userScope,
+                      managerPin: managerPin,
                     );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Table $tableName cleared.')),
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      showAppErrorDialog(
+                        context,
+                        Exception(PosService.displayTableActionError(e)),
+                      );
+                    }
                   }
                 }
               }
@@ -2948,71 +2944,80 @@ class _FloorPlanTable extends StatelessWidget {
                           // Close Floor Plan Dialog before opening Payment Dialog
                           Navigator.pop(context);
 
-                          showDialog(
-                            context: navContext,
-                            barrierDismissible: false,
-                            builder: (ctx) => ChangeNotifierProvider.value(
-                              value: posService,
-                              child: PosPaymentDialog(
-                                totalAmount: 0.0,
-                                branchIds: paymentBranchIds,
-                                existingTableTotal: existingTableTotal,
-                                existingOrders: existingOrders,
-                                returnPaymentOnly: false,
-                                onPaymentComplete: (orderId) {
-                                  if (orderId != null) {
-                                    // Let print button handle printing now
-                                    showDialog(
-                                      context: navContext,
-                                      barrierDismissible: false,
-                                      builder: (promptCtx) => AlertDialog(
-                                        shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(20)),
-                                        title: Row(
-                                          children: [
-                                            Icon(Icons.check_circle,
-                                                color: Colors.green[600]),
-                                            const SizedBox(width: 10),
-                                            const Text('Payment Successful'),
-                                          ],
-                                        ),
-                                        content: const Text(
-                                            'Do you want to print the receipt?'),
-                                        actions: [
-                                          TextButton(
-                                            onPressed: () =>
-                                                Navigator.pop(promptCtx),
-                                            child: const Text('No'),
-                                          ),
-                                          ElevatedButton.icon(
-                                            onPressed: () {
-                                              Navigator.pop(promptCtx);
-                                              PrintingService.printReceipt(
-                                                  context,
-                                                  existingOrders.first);
-                                            },
-                                            icon: const Icon(Icons.print,
-                                                size: 18),
-                                            label: const Text('Print Receipt'),
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  const Color(0xFF8AB4F8),
-                                              foregroundColor: Colors.white,
-                                              shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                          10)),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  }
-                                },
+                          String? completedOrderId;
+                          final criticalLease = navContext
+                              .read<CriticalModalService>()
+                              .acquire('pos_table_payment_flow');
+                          try {
+                            await showDialog<PosPayment>(
+                              context: navContext,
+                              barrierDismissible: false,
+                              builder: (ctx) => ChangeNotifierProvider.value(
+                                value: posService,
+                                child: PosPaymentDialog(
+                                  totalAmount: 0.0,
+                                  branchIds: paymentBranchIds,
+                                  existingTableTotal: existingTableTotal,
+                                  existingOrders: existingOrders,
+                                  returnPaymentOnly: false,
+                                  onPaymentComplete: (orderId) {
+                                    completedOrderId = orderId;
+                                  },
+                                ),
                               ),
-                            ),
-                          );
+                            );
+
+                            if (completedOrderId != null &&
+                                navContext.mounted) {
+                              await showDialog<void>(
+                                context: navContext,
+                                barrierDismissible: false,
+                                builder: (promptCtx) => AlertDialog(
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  title: Row(
+                                    children: [
+                                      Icon(Icons.check_circle,
+                                          color: Colors.green[600]),
+                                      const SizedBox(width: 10),
+                                      const Text('Payment Successful'),
+                                    ],
+                                  ),
+                                  content: const Text(
+                                      'Do you want to print the receipt?'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(promptCtx),
+                                      child: const Text('No'),
+                                    ),
+                                    ElevatedButton.icon(
+                                      onPressed: () {
+                                        Navigator.pop(promptCtx);
+                                        PrintingService.printReceipt(
+                                          navContext,
+                                          existingOrders.first,
+                                        );
+                                      },
+                                      icon: const Icon(Icons.print, size: 18),
+                                      label: const Text('Print Receipt'),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xFF8AB4F8),
+                                        foregroundColor: Colors.white,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
+                          } finally {
+                            criticalLease.release();
+                          }
                         },
                       ),
                     ),

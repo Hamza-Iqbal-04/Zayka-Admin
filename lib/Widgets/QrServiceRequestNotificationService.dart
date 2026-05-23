@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../Screens/pos/TableOrdersDialog.dart';
 import '../main.dart';
 import '../services/core/app_feature_service.dart';
+import '../services/core/critical_modal_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../services/pos/pos_service.dart';
 import '../services/qr/qr_token_service.dart';
@@ -15,7 +16,7 @@ import 'AppErrorDialog.dart';
 
 class QrServiceRequestNotificationService with ChangeNotifier {
   static const int _maxSeenIds = 250;
-  static const int _popupGraceMs = 30000;
+  static const int _maxBacklogAgeMs = 15 * 60 * 1000;
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final QrTokenService _qrService = QrTokenService();
@@ -25,24 +26,29 @@ class QrServiceRequestNotificationService with ChangeNotifier {
 
   UserScopeService? _scopeService;
   AppFeatureService? _featureService;
+  CriticalModalService? _criticalModalService;
   GlobalKey<NavigatorState>? _navigatorKey;
   VoidCallback? _scopeListener;
   VoidCallback? _featureListener;
+  VoidCallback? _criticalUnlockCancel;
   List<String> _lastBranchIds = const [];
   bool? _lastQrEnabled;
   bool _isDialogOpen = false;
   bool _isProcessingQueue = false;
-  int _startedAtMs = DateTime.now().millisecondsSinceEpoch;
 
   void init(
     UserScopeService scopeService,
     GlobalKey<NavigatorState> key, {
     AppFeatureService? featureService,
+    CriticalModalService? criticalModalService,
   }) {
     _navigatorKey = key;
+    _criticalUnlockCancel?.call();
+    _criticalUnlockCancel = null;
     final previousFeatureService = _featureService;
     _scopeService = scopeService;
     _featureService = featureService;
+    _criticalModalService = criticalModalService;
 
     if (_scopeListener != null) {
       scopeService.removeListener(_scopeListener!);
@@ -80,6 +86,9 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     }
     _scopeService = null;
     _featureService = null;
+    _criticalModalService = null;
+    _criticalUnlockCancel?.call();
+    _criticalUnlockCancel = null;
     _scopeListener = null;
     _featureListener = null;
     _queue.clear();
@@ -118,7 +127,6 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     }
     _subscriptions.clear();
 
-    _startedAtMs = DateTime.now().millisecondsSinceEpoch;
     _lastBranchIds = List<String>.from(scopeService.branchIds)..sort();
     _lastQrEnabled = _qrOrderingEnabled(scopeService);
     if (_lastQrEnabled != true) {
@@ -189,10 +197,9 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       if (_seenRequestIds.contains(requestId)) continue;
 
       final createdAtMs = _createdAtMs(data);
-      final isOldInitialDoc = createdAtMs > 0 &&
-          createdAtMs < (_startedAtMs - _popupGraceMs) &&
-          (nowMs - createdAtMs) > _popupGraceMs;
-      if (isOldInitialDoc) {
+      final isStaleBacklog =
+          createdAtMs > 0 && (nowMs - createdAtMs) > _maxBacklogAgeMs;
+      if (isStaleBacklog) {
         _markSeen(requestId);
         continue;
       }
@@ -224,6 +231,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       _queue.clear();
       return;
     }
+    if (_deferQueueForCriticalModal(scopeService)) return;
     _isProcessingQueue = true;
     final requestId = _queue.removeFirst();
 
@@ -236,6 +244,12 @@ class QrServiceRequestNotificationService with ChangeNotifier {
 
       final context = _navigatorKey?.currentContext;
       if (context == null || !context.mounted) return;
+      if (_deferQueueForCriticalModal(scopeService)) {
+        if (!_queue.contains(requestId)) {
+          _queue.addFirst(requestId);
+        }
+        return;
+      }
       _isDialogOpen = true;
 
       await showDialog<void>(
@@ -259,7 +273,6 @@ class QrServiceRequestNotificationService with ChangeNotifier {
             actionContext,
             requestId,
             liveData,
-            scopeService.userEmail,
           ),
         ),
       );
@@ -272,6 +285,20 @@ class QrServiceRequestNotificationService with ChangeNotifier {
         _processQueue(_scopeService!);
       }
     }
+  }
+
+  bool _deferQueueForCriticalModal(UserScopeService scopeService) {
+    final critical = _criticalModalService;
+    if (critical == null || !critical.blocksOperationalPopups) return false;
+    _criticalUnlockCancel ??= critical.runAfterUnblocked(() {
+      _criticalUnlockCancel = null;
+      final latestScope = _scopeService ?? scopeService;
+      _processQueue(latestScope);
+    });
+    debugPrint(
+      '⏸️ QR service request popup queued until critical POS flow finishes.',
+    );
+    return true;
   }
 
   Future<void> _acknowledge(
@@ -334,18 +361,12 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     BuildContext context,
     String requestId,
     Map<String, dynamic> data,
-    String staffEmail,
   ) async {
     final Map<String, dynamic> latestData;
     try {
-      latestData = await _qrService.readActionableRequest(requestId,
-          allowAcknowledged: true);
-      if ((latestData['status'] ?? '').toString() == 'pending') {
-        await _qrService.acknowledgeServiceRequest(
-          requestId: requestId,
-          staffEmail: staffEmail,
-        );
-      }
+      latestData = await _qrService.openServiceRequestTable(
+        requestId: requestId,
+      );
     } catch (e) {
       if (e is QrRequestAlreadyHandledException) {
         if (context.mounted) {
@@ -405,17 +426,6 @@ class QrServiceRequestNotificationService with ChangeNotifier {
       );
     });
   }
-
-  /// Delegates to [QrTokenService.readActionableRequest] to avoid
-  /// duplicating validation logic.
-  Future<Map<String, dynamic>> _readActionableRequest(
-    String requestId, {
-    bool allowAcknowledged = false,
-  }) =>
-      _qrService.readActionableRequest(
-        requestId,
-        allowAcknowledged: allowAcknowledged,
-      );
 
   void _showAlreadyHandled(BuildContext context, String handledBy) {
     final messenger = ScaffoldMessenger.maybeOf(context);

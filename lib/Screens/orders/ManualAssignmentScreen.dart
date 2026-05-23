@@ -6,12 +6,16 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/BranchFilterService.dart'; // ✅ Added for filtering
 import '../../Widgets/CancellationDialog.dart'; // ✅ Added for CancellationReasonDialog
+import '../../Widgets/OrderUIComponents.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../Widgets/OrderService.dart';
 import '../../utils/responsive_helper.dart'; // ✅ Responsive Helper
 import '../../main.dart'; // Assuming UserScopeService is here
 import '../../constants.dart'; // For OrderNumberHelper
 import '../large/ManualAssignmentScreenLarge.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/aggregators/aggregator_service.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class ManualAssignmentScreen extends StatefulWidget {
   const ManualAssignmentScreen({super.key});
@@ -88,15 +92,14 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       );
 
       try {
-        await FirebaseFirestore.instance
-            .collection('Orders')
-            .doc(orderId)
-            .update({
-          'status': 'cancelled',
-          'cancellationReason': reason,
-          'cancelledAt': FieldValue.serverTimestamp(),
-          'cancelledBy': 'Admin Integration',
-        });
+        final userScope = context.read<UserScopeService>();
+        await OrderService().updateOrderStatus(
+          context,
+          orderId,
+          AppConstants.statusCancelled,
+          reason: reason,
+          currentUserEmail: userScope.userIdentifier,
+        );
 
         if (mounted) {
           Navigator.pop(context); // Dismiss Loading
@@ -112,7 +115,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           Navigator.pop(context); // Dismiss Loading
           showAppErrorDialog(
             context,
-            Exception('Failed to cancel order: $e'),
+            Exception(NetworkUtils.getUserFriendlyError(e)),
           );
         }
       }
@@ -165,88 +168,34 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       return const ManualAssignmentScreenLarge();
     }
 
-    return Scaffold(
-      backgroundColor: Colors.grey[50],
-      appBar: AppBar(
-        elevation: 1,
-        shadowColor: const Color(0xFF8AB4F8).withOpacity(0.1),
-        backgroundColor: Colors.white,
-        centerTitle: !(userScope.branchIds.length > 1), // Center if no selector
-        actions: const [
-          // Branch selector removed in favor of global BranchFilterService
-        ],
-        title: const Text(
-          'Manual Rider Assignment',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF8AB4F8),
-            fontSize: 22,
-          ),
-        ),
-      ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+    final colors = context.appColors;
+    return ColoredBox(
+      color: colors.pageBackground,
+      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream:
             query.snapshots() as Stream<QuerySnapshot<Map<String, dynamic>>>,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-                child: CircularProgressIndicator(
-              valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
-            ));
+            return const QoreMobileAsyncState(
+              title: 'Loading assignments',
+              message: 'Checking orders that need rider assignment.',
+              isLoading: true,
+            );
           }
 
           if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(20.0),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'An Error Occurred',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '${snapshot.error}',
-                      style: TextStyle(color: Colors.red[700]),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
+            return const QoreMobileAsyncState(
+              title: 'Assignments unavailable',
+              message: 'Could not refresh rider assignments right now.',
+              icon: Icons.warning_amber_rounded,
             );
           }
 
           if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.check_circle_outline,
-                      size: 64, color: Colors.green[400]),
-                  const SizedBox(height: 16),
-                  Text(
-                    'All Caught Up!',
-                    style: TextStyle(
-                      color: Colors.grey[800],
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    "No orders need manual assignment.",
-                    style: TextStyle(
-                      color: Colors.grey[600],
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
+            return QoreMobileAsyncState(
+              title: 'All caught up',
+              message: 'No orders need manual rider assignment.',
+              icon: Icons.check_circle_outline_rounded,
             );
           }
 
@@ -284,31 +233,10 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           }
 
           if (docs.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.check_circle_outline,
-                      size: 64, color: Colors.green[400]),
-                  const SizedBox(height: 16),
-                  Text(
-                    'All Caught Up!',
-                    style: TextStyle(
-                      color: Colors.grey[800],
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    "No orders from today need assignment.",
-                    style: TextStyle(
-                      color: Colors.grey[600],
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
+            return const QoreMobileAsyncState(
+              title: 'All caught up',
+              message: 'No orders from today need rider assignment.',
+              icon: Icons.check_circle_outline_rounded,
             );
           }
 
@@ -570,6 +498,7 @@ class RiderSelectionDialog extends StatelessWidget {
               );
             }
             if (snapshot.hasError) {
+              debugPrint('Manual assignment riders failed: ${snapshot.error}');
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20.0),
                 child: Column(
@@ -579,7 +508,7 @@ class RiderSelectionDialog extends StatelessWidget {
                     Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
                     const SizedBox(height: 16),
                     Text(
-                      'Error loading riders: ${snapshot.error}',
+                      'Riders could not load. Refresh this dialog and try again.',
                       style: const TextStyle(color: Colors.red, fontSize: 13),
                       textAlign: TextAlign.center,
                     ),
