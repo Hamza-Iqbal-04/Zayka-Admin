@@ -1,7 +1,6 @@
 // lib/services/pos/pos_models.dart
 // Data models for the POS system
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 
 /// Represents a single item in the POS cart
 class PosCartItem {
@@ -164,7 +163,8 @@ class PosPayment {
         'amount': _roundMoney(amount),
         'change': _roundMoney(change),
         'appliedAmount': _roundMoney(appliedAmount),
-        'timestamp': Timestamp.fromDate(timestamp),
+        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
+        'timestampMs': timestamp.millisecondsSinceEpoch,
       };
 
   Map<String, dynamic> toMap() => {
@@ -174,7 +174,8 @@ class PosPayment {
         'amount': _roundMoney(amount),
         'change': _roundMoney(change),
         'appliedAmount': _roundMoney(appliedAmount),
-        'timestamp': Timestamp.fromDate(timestamp),
+        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
+        'timestampMs': timestamp.millisecondsSinceEpoch,
         'paymentParts': toPaymentPartMaps(),
         if (splits.isNotEmpty)
           'payments': splits.map((payment) => payment.toMap()).toList(),

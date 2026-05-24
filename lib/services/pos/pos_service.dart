@@ -1634,12 +1634,20 @@ class PosService extends ChangeNotifier {
       if (!PosOrderLifecycle.isPaymentCaptured(data)) {
         unpaidExistingOrderIds.add(doc.id);
       }
-      if (PosOrderLifecycle.isActiveDineInTableOccupant(
+      // keepOpenOrderIds tells the Cloud Function to collect payment on these
+      // orders WITHOUT advancing them to a terminal status (e.g. a pending
+      // order where kitchen hasn't served it yet). Orders that are ready to
+      // finalize (i.e. shouldFinalizeOnPayment == true, e.g. served dine-in)
+      // must NOT be in keepOpen, otherwise the CF only writes isPaid=true but
+      // leaves status as 'served' forever.
+      final shouldFinalize = PosOrderLifecycle.shouldFinalizeOnPayment(data);
+      final isOccupant = PosOrderLifecycle.isActiveDineInTableOccupant(
         data,
         tableId: data['tableId']?.toString(),
         tableName:
             data['tableName']?.toString() ?? data['tableNumber']?.toString(),
-      )) {
+      );
+      if (isOccupant && !shouldFinalize) {
         keepOpenOrderIds.add(doc.id);
       }
     }

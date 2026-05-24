@@ -264,22 +264,34 @@ class MenuItemStockAssessmentService {
     String? updatedBy,
   }) {
     final cleanBranchIds = normalizeBranchList(branchIds);
-    if (cleanBranchIds.isEmpty) return {};
 
-    final operation = isOutOfStock
-        ? FieldValue.arrayUnion(cleanBranchIds)
-        : FieldValue.arrayRemove(cleanBranchIds);
-
-    return {
-      'manualOutOfStockBranches': operation,
-      // Mirror manual changes into the public effective field. The backend
-      // recomputes this as manual + ingredient-driven out-of-stock branches.
-      'outOfStockBranches': operation,
-      'outOfStockOverrideSource': 'manual',
-      'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
-      if (updatedBy?.trim().isNotEmpty == true)
-        'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
-    };
+    if (isOutOfStock) {
+      // Turning OOS ON: need valid branch IDs to mark as out of stock.
+      if (cleanBranchIds.isEmpty) return {};
+      return {
+        'manualOutOfStockBranches': FieldValue.arrayUnion(cleanBranchIds),
+        'outOfStockBranches': FieldValue.arrayUnion(cleanBranchIds),
+        'outOfStockOverrideSource': 'manual',
+        'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
+        if (updatedBy?.trim().isNotEmpty == true)
+          'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
+      };
+    } else {
+      // Turning OOS OFF: hard-clear ALL OOS arrays — no branch IDs needed.
+      // arrayRemove only removes exact matches, so previously merged arrays
+      // (manual + computed combined into outOfStockBranches) would survive
+      // a remove and keep the item showing as Out of Stock.
+      return {
+        'manualOutOfStockBranches': <String>[],
+        'outOfStockBranches': <String>[],
+        'computedIngredientOutOfStockBranches': <String>[],
+        'dynamicOutOfStockBranches': <String>[],
+        'outOfStockOverrideSource': 'manual',
+        'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
+        if (updatedBy?.trim().isNotEmpty == true)
+          'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
+      };
+    }
   }
 
   static Map<String, dynamic> manualOutOfStockCreateFields({

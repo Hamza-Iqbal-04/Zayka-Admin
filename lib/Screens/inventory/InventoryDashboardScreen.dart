@@ -3045,18 +3045,27 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                               .any((branchId) => branches.contains(branchId));
                         }
 
+                        // Only use ingredient-computed OOS if the menu inventory
+                        // integration feature is enabled for this tier. On basic tiers
+                        // (stock_management disabled), stale computed fields should be
+                        // ignored so only manual OOS overrides are respected.
+                        final menuInvEnabled = FeatureAccessMatrix
+                            .menuInventoryIntegration
+                            .allowsOperational(
+                                context.read<AppFeatureService>());
+
                         final isManuallyOut =
                             appliesToVisibleBranch(manualOutBranches) ||
                                 (manualOutBranches.isEmpty &&
                                     data['outOfStockOverrideSource'] ==
                                         'manual' &&
                                     appliesToVisibleBranch(legacyOutBranches));
-                        final isIngredientOut =
-                            appliesToVisibleBranch(computedOutBranches) ||
+                        final isIngredientOut = menuInvEnabled &&
+                            (appliesToVisibleBranch(computedOutBranches) ||
                                 (computedOutBranches.isEmpty &&
                                     data['outOfStockOverrideSource'] !=
                                         'manual' &&
-                                    appliesToVisibleBranch(legacyOutBranches));
+                                    appliesToVisibleBranch(legacyOutBranches)));
                         final isOutOfStock =
                             isActive && (isManuallyOut || isIngredientOut);
                         final statusLabel = !isActive
@@ -3080,12 +3089,18 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                           child: Material(
                             color: Colors.transparent,
                             child: InkWell(
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) =>
-                                      DishEditScreenLarge(doc: item),
-                                ),
+                              onTap: () => Future.microtask(
+                                () {
+                                  if (context.mounted) {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            DishEditScreenLarge(doc: item),
+                                      ),
+                                    );
+                                  }
+                                },
                               ),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(

@@ -110,13 +110,18 @@ async function _init() {
 
     if (!isLocal && branchId) {
         try {
+            const appFeaturesDoc = await db.collection('config').doc('app_features').get();
+            const hasInventory = appFeaturesDoc.exists && appFeaturesDoc.data().inventory && appFeaturesDoc.data().inventory.stock_management === true;
+            
+            let menuQuery = db.collection('menu_items').where('branchIds', 'array-contains', branchId);
+            if (hasInventory) {
+                menuQuery = menuQuery.where('isAvailable', '==', true);
+            }
+
             const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
                 db.collection('Branch').doc(branchId).get(),
                 db.collection('menu_categories').get(),
-                db.collection('menu_items')
-                    .where('branchIds', 'array-contains', branchId)
-                    .where('isAvailable', '==', true)
-                    .get()
+                menuQuery.get()
             ]);
             
             if (branchDoc.exists) {

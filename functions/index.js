@@ -2030,6 +2030,13 @@ exports.rebuildMenuAvailability = onCall(
 exports.refreshMenuAvailabilityMaterializedView = onSchedule(
     { region: GCP_LOCATION, schedule: 'every 30 minutes', timeZone: 'Asia/Qatar', timeoutSeconds: 540, memory: '1GiB' },
     async () => {
+        // Skip recomputation if recipe-based stock control is not enabled for this
+        // tier. Without this guard the scheduler would overwrite manual out-of-stock
+        // changes on basic-tier installs every 30 minutes.
+        if (!(await serverFeatureAllowsAllForTrigger(SERVER_FEATURE_GATES.recipeStockControlAll, 'recipe_stock_control'))) {
+            logger.log('[MenuAvailability] scheduled refresh skipped: recipe stock control not enabled for this tier');
+            return null;
+        }
         const snap = await db.collection('menu_items').get();
         const result = await recomputeMenuItems(snap.docs.map((doc) => doc.id));
         logger.log('[MenuAvailability] scheduled refresh complete', result);
@@ -3391,6 +3398,9 @@ function posPaymentNormalizeStage(raw) {
     if (lower === 'paid' || lower === 'collected' || lower === 'delivered' || lower === 'completed') return 'completed';
     if (lower === 'cancelled' || lower === 'canceled' || lower === 'refunded') return 'cancelled';
     if (['pending', 'preparing', 'prepared', 'served'].includes(lower)) return lower;
+    // QR / dine-in orders can reach these intermediate statuses — treat them
+    // as active stages so they are eligible for payment finalization.
+    if (['accepted', 'ready', 'in_progress', 'ready_to_serve'].includes(lower)) return lower;
     return 'pending';
 }
 
@@ -3420,7 +3430,16 @@ function posPaymentShouldFinalize(data) {
     const stage = posPaymentStageFromOrder(data);
     if (stage === 'completed' || stage === 'cancelled') return false;
     const orderType = posPaymentOrderType(data);
-    if (orderType === 'dine_in') return stage === 'served';
+    if (orderType === 'dine_in') {
+        // Standard POS dine-in orders are marked 'served' before payment.
+        // QR-ordered dine-in orders skip the 'served' step and may be in
+        // 'accepted', 'ready', 'in_progress', 'ready_to_serve', 'preparing',
+        // 'prepared', or 'pending' when the customer requests the bill.
+        // All active (non-completed, non-cancelled) dine-in orders are
+        // eligible to be finalized when payment is collected.
+        const dineInActiveStages = ['served', 'accepted', 'ready', 'in_progress', 'ready_to_serve', 'preparing', 'prepared', 'pending'];
+        return dineInActiveStages.includes(stage);
+    }
     if (orderType === 'takeaway' || orderType === 'pickup') return stage === 'prepared';
     return false;
 }
@@ -17895,12 +17914,18 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             logger.log(`[QR] Created new session ${sessionId} for table ${tableId}`);
         }
 
-        // Step 4: Fetch menu for this branch + branch reservations
+        const appFeaturesDoc = await db.collection('config').doc('app_features').get();
+        const hasInventory = appFeaturesDoc.data()?.inventory?.stock_management === true;
+        
+        let menuQuery = db.collection('menu_items')
+            .where('branchIds', 'array-contains', branchId);
+            
+        if (hasInventory) {
+            menuQuery = menuQuery.where('isAvailable', '==', true);
+        }
+
         const [menuItemsSnap, categoriesSnap, branchSnap] = await Promise.all([
-            db.collection('menu_items')
-                .where('branchIds', 'array-contains', branchId)
-                .where('isAvailable', '==', true)
-                .get(),
+            menuQuery.get(),
             db.collection('menu_categories').get(),
             db.collection('Branch').doc(branchId).get(),
         ]);

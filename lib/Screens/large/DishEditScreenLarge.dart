@@ -290,11 +290,21 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final filterService = context.read<BranchFilterService>();
     final currentBranch = filterService.selectedBranchId ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
-    _isOutOfStock = currentBranch.isNotEmpty &&
-        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-          data,
-          currentBranch,
-        );
+    // Check out-of-stock status across ALL branches this item belongs to,
+    // not just the currently filtered branch. This ensures the toggle correctly
+    // reflects the true state when multiple branches are involved.
+    final itemBranchIds = List<String>.from(data['branchIds'] ?? []);
+    _isOutOfStock = itemBranchIds.isNotEmpty
+        ? itemBranchIds.any((bid) =>
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              bid,
+            ))
+        : (currentBranch.isNotEmpty &&
+            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+              data,
+              currentBranch,
+            ));
     _isAutoOutOfStock = _menuInventoryIntegrationEnabled &&
         currentBranch.isNotEmpty &&
         MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
@@ -315,7 +325,11 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       _ensureMenuInventoryLookupsStarted();
     }
 
-    _fetchWeeklySales();
+    // Defer heavy data loads until after the first frame to prevent Flutter web
+    // rendering errors ("Cannot hit test a render box that has never been laid out").
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fetchWeeklySales();
+    });
   }
 
   @override
@@ -827,19 +841,30 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       final changedFields = _isEdit ? _getChangedFields() : ['Created'];
 
       if (_isEdit) {
-        final filterService = context.read<BranchFilterService>();
-        final List<String> currentContextBranches =
-            filterService.selectedBranchId != null
-                ? [filterService.selectedBranchId!]
-                : userScope.branchIds;
+        // Use the item's own branchIds (not the user's filter scope) so that
+        // toggling out-of-stock OFF correctly clears ALL branches the item
+        // belongs to, not just the currently selected filter branch.
+        final branchIdsForStock = _selectedBranchIds.isNotEmpty
+            ? _selectedBranchIds
+            : branchIdsToSave;
 
-        if (currentContextBranches.isNotEmpty) {
-          data.addAll(MenuItemStockAssessmentService.manualOutOfStockUpdate(
-            branchIds: currentContextBranches,
+        // When turning OOS OFF we always write the clear, even if branchIds is
+        // empty — the hard-empty-array write doesn't depend on branch IDs.
+        // When turning OOS ON we need at least one branch to mark as out of stock.
+        if (!_isOutOfStock || branchIdsForStock.isNotEmpty) {
+          final oosData = MenuItemStockAssessmentService.manualOutOfStockUpdate(
+            branchIds: branchIdsForStock.isNotEmpty
+                ? branchIdsForStock
+                : ['_placeholder_'],
             isOutOfStock: _isOutOfStock,
             updatedBy: userScope.userIdentifier,
-          ));
+          );
+          debugPrint('[OOS-SAVE] isOutOfStock=$_isOutOfStock branchIds=$branchIdsForStock oosData=$oosData');
+          data.addAll(oosData);
+        } else {
+          debugPrint('[OOS-SAVE] SKIPPED — isOutOfStock=$_isOutOfStock branchIds=$branchIdsForStock');
         }
+        debugPrint('[OOS-SAVE] final data keys: ${data.keys.toList()}');
         await db.collection('menu_items').doc(docId).update(data);
       } else {
         data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(

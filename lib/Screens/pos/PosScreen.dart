@@ -1335,6 +1335,15 @@ class _PosScreenState extends State<PosScreen> {
       }
 
       final branchName = branchFilter.getBranchName(activeBranchId);
+
+      PosRegisterSession? staleSession;
+      try {
+        staleSession =
+            await _registerService.getStaleOpenSession(activeBranchId);
+      } catch (e) {
+        debugPrint('Error checking for stale session: $e');
+      }
+
       final result = await showDialog<dynamic>(
         context: context,
         barrierDismissible:
@@ -1346,6 +1355,7 @@ class _PosScreenState extends State<PosScreen> {
               ? userScope.userEmail
               : userScope.userIdentifier,
           registerService: _registerService,
+          staleSession: staleSession,
         ),
       );
       if (result is PosRegisterSession && mounted) {
