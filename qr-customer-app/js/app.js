@@ -145,8 +145,8 @@ async function _init() {
                 const name = window.AppState.branchInfo.name;
                 document.getElementById('restaurant-name').textContent = name;
                 document.getElementById('menu-restaurant-name').textContent = name;
-                document.getElementById('table-badge').textContent = realTableName;
-                document.getElementById('menu-table-name').textContent = realTableName;
+                document.getElementById('table-badge').textContent = window.formatTableName(realTableName);
+                document.getElementById('menu-table-name').textContent = window.formatTableName(realTableName);
 
                 renderCategories();
                 renderMenu();
@@ -210,8 +210,8 @@ async function _init() {
 
     document.getElementById('restaurant-name').textContent      = name;
     document.getElementById('menu-restaurant-name').textContent = name;
-    document.getElementById('table-badge').textContent          = displayTableName;
-    document.getElementById('menu-table-name').textContent      = displayTableName;
+    document.getElementById('table-badge').textContent          = window.formatTableName(displayTableName);
+    document.getElementById('menu-table-name').textContent      = window.formatTableName(displayTableName);
     hydrateCustomerContactForm(data.session.customer);
 
     // 6. Start real-time listeners (skip for dev mode as Firestore won't have the dev session)
@@ -355,11 +355,17 @@ document.getElementById('start-ordering-btn').addEventListener('click', async ()
 
 document.getElementById('guest-plus').addEventListener('click', () => {
     const el = document.getElementById('guest-count');
-    el.textContent = Math.min(20, parseInt(el.textContent) + 1);
+    const currentVal = parseInt(el.getAttribute('data-guests') || el.textContent) || 1;
+    const newVal = Math.min(20, currentVal + 1);
+    el.setAttribute('data-guests', newVal);
+    el.textContent = window.tNum(newVal);
 });
 document.getElementById('guest-minus').addEventListener('click', () => {
     const el = document.getElementById('guest-count');
-    el.textContent = Math.max(1, parseInt(el.textContent) - 1);
+    const currentVal = parseInt(el.getAttribute('data-guests') || el.textContent) || 1;
+    const newVal = Math.max(1, currentVal - 1);
+    el.setAttribute('data-guests', newVal);
+    el.textContent = window.tNum(newVal);
 });
 
 // ─── Navigation ───────────────────────────────────────────────────────────────

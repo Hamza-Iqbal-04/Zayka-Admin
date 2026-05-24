@@ -48,7 +48,22 @@ window.i18n = {
         waiterCalled: "Waiter has been called to table",
         billRequestedToast: "Bill requested for table",
         emptyCartWarning: "Your cart is empty.",
-        orderError: "Could not submit order. Please try again."
+        orderError: "Could not submit order. Please try again.",
+        QAR: "QAR",
+        AED: "AED",
+        SAR: "SAR",
+        OMR: "OMR",
+        BHD: "BHD",
+        KWD: "KWD",
+        USD: "USD",
+        searchDishes: "Search dishes...",
+        item: "item",
+        items: "items",
+        orderNumPrefix: "Order #",
+        kcal: "kcal",
+        statusConfirmed: "Confirmed",
+        statusCancelled: "Cancelled",
+        additionalItems: "➕ Additional items"
     },
     ar: {
         paymentReceived: "تم استلام الدفع",
@@ -97,7 +112,22 @@ window.i18n = {
         waiterCalled: "تم استدعاء النادل إلى الطاولة",
         billRequestedToast: "تم طلب الفاتورة للطاولة",
         emptyCartWarning: "عربة التسوق فارغة.",
-        orderError: "تعذر إرسال الطلب. يرجى المحاولة مرة أخرى."
+        orderError: "تعذر إرسال الطلب. يرجى المحاولة مرة أخرى.",
+        QAR: "ر.ق",
+        AED: "د.إ",
+        SAR: "ر.س",
+        OMR: "ر.ع.",
+        BHD: "د.ب",
+        KWD: "د.ك",
+        USD: "دولار",
+        searchDishes: "البحث عن أطباق...",
+        item: "عنصر",
+        items: "عناصر",
+        orderNumPrefix: "طلب #",
+        kcal: "سعرة حرارية",
+        statusConfirmed: "تم التأكيد",
+        statusCancelled: "ملغي",
+        additionalItems: "➕ عناصر إضافية"
     }
 };
 
@@ -121,9 +151,13 @@ window.setLanguage = function(lang) {
         langToggleBtn.querySelector('span').textContent = lang === 'en' ? 'عربي' : 'English';
     }
 
+    // Patch menu text in-place (NO DOM wipe → NO image flashing)
+    if (typeof window.patchMenuLanguage === 'function') {
+        window.patchMenuLanguage();
+    }
+
     // Re-render dynamic components if they exist
     if (typeof renderCategories === 'function') renderCategories();
-    if (typeof renderMenu === 'function') renderMenu();
     if (typeof updateCartUI === 'function') updateCartUI();
     if (typeof renderTrackerOrders === 'function') renderTrackerOrders();
 };
@@ -157,10 +191,37 @@ window.updateUIStrings = function() {
     if (notesInput) {
         notesInput.placeholder = window.t('orderNotes');
     }
+    const searchInput = document.getElementById('menu-search');
+    if (searchInput) {
+        searchInput.placeholder = window.t('searchDishes');
+    }
+    const guestEl = document.getElementById('guest-count');
+    if (guestEl) {
+        const val = parseInt(guestEl.getAttribute('data-guests') || guestEl.textContent) || 1;
+        guestEl.setAttribute('data-guests', val);
+        guestEl.textContent = window.tNum(val);
+    }
 };
 
 window.t = function(key) {
     return (window.i18n[window.currentLang] && window.i18n[window.currentLang][key]) || key;
+};
+
+window.tNum = function(num) {
+    if (num === null || num === undefined) return '';
+    const str = String(num);
+    if (window.currentLang !== 'ar') return str;
+    const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    return str.replace(/[0-9]/g, w => arabicDigits[+w]);
+};
+
+window.formatTableName = function(name) {
+    if (!name) return '';
+    let formatted = name;
+    if (window.currentLang === 'ar') {
+        formatted = formatted.replace(/^Table\s+/i, 'طاولة ');
+    }
+    return window.tNum(formatted);
 };
 
 // Initialize on load

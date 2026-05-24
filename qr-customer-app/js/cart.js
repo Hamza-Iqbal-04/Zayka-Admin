@@ -24,7 +24,7 @@ function calculateCartTotals() {
 
 function updateCartUI() {
     const cart     = window.AppState.cart;
-    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const countEl  = document.getElementById('cart-count');
     const fcb      = document.getElementById('floating-cart');
     const ordBtn   = document.getElementById('view-orders-btn');
@@ -32,13 +32,14 @@ function updateCartUI() {
 
     // Cart badge animation
     if (totalItems > 0) {
-        countEl.textContent = totalItems > 99 ? '99+' : totalItems;
+        countEl.textContent = totalItems > 99 ? window.tNum('+99') : window.tNum(totalItems);
         countEl.style.display = 'flex';
         countEl.classList.remove('bump');
         void countEl.offsetWidth;
         countEl.classList.add('bump');
-        document.getElementById('fcb-count').textContent = `${totalItems} item${totalItems !== 1 ? 's' : ''}`;
-        document.getElementById('fcb-total').textContent = `${currency} ${totalPrice.toFixed(2)}`;
+        const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
+        document.getElementById('fcb-count').textContent = `${window.tNum(totalItems)} ${itemLabel}`;
+        document.getElementById('fcb-total').textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
         fcb.style.display = 'flex';
     } else {
         countEl.style.display = 'none';
@@ -95,13 +96,13 @@ function renderCartScreen(currency, totalPrice) {
                     <div class="cart-item-name">${safeName}</div>
                     ${modsHtml}
                     ${notesHtml}
-                    <div class="cart-item-price">${currency} ${itemTotal.toFixed(2)}</div>
+                    <div class="cart-item-price">${currency} ${window.tNum(itemTotal.toFixed(2))}</div>
                 </div>
                 <div class="cart-item-actions">
                     <div class="qty-control" style="padding:2px;">
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
                             onclick="updateCartItemQty(${idx}, -1)" aria-label="Decrease">−</button>
-                        <span class="qty-value" style="width:28px;font-size:14px;">${item.quantity}</span>
+                        <span class="qty-value" style="width:28px;font-size:14px;">${window.tNum(item.quantity)}</span>
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
                             onclick="updateCartItemQty(${idx}, 1)" aria-label="Increase">+</button>
                     </div>
@@ -111,11 +112,11 @@ function renderCartScreen(currency, totalPrice) {
     });
 
     container.innerHTML = html;
-    document.getElementById('cart-subtotal').textContent = `${currency} ${totalPrice.toFixed(2)}`;
+    document.getElementById('cart-subtotal').textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
 }
 
 function renderCheckoutSummary() {
-    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const { totalItems, totalPrice } = calculateCartTotals();
     const summaryLines = document.getElementById('checkout-summary-lines');
     const subtotalEl = document.getElementById('checkout-subtotal');
@@ -123,14 +124,15 @@ function renderCheckoutSummary() {
     const tableEl = document.getElementById('checkout-table-name');
 
     if (countEl) {
-        countEl.textContent = `${totalItems} item${totalItems === 1 ? '' : 's'}`;
+        const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
+        countEl.textContent = `${window.tNum(totalItems)} ${itemLabel}`;
     }
     if (tableEl) {
         const session = window.AppState.session || {};
-        tableEl.textContent = session.tableName || window.AppState.params.tableId || 'Your table';
+        tableEl.textContent = window.formatTableName(session.tableName || window.AppState.params.tableId || 'Your table');
     }
     if (subtotalEl) {
-        subtotalEl.textContent = `${currency} ${totalPrice.toFixed(2)}`;
+        subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
     }
     if (!summaryLines) return;
 
@@ -145,8 +147,8 @@ function renderCheckoutSummary() {
         const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
         return `
             <div class="checkout-summary-line">
-                <span>${item.quantity || 0}x ${escapeHtml(itemName || 'Item')}</span>
-                <strong>${currency} ${itemTotal.toFixed(2)}</strong>
+                <span>${window.tNum(item.quantity || 0)}x ${escapeHtml(itemName || 'Item')}</span>
+                <strong>${currency} ${window.tNum(itemTotal.toFixed(2))}</strong>
             </div>`;
     }).join('');
 }
