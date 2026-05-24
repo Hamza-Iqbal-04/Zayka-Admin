@@ -12,6 +12,8 @@ import '../../../../Widgets/CancellationDialog.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
+import '../../services/core/critical_modal_service.dart';
+import '../../services/qr/qr_token_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 import 'force_clear_pin_dialog.dart';
 import 'pos_payment_dialog.dart';
@@ -334,12 +336,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           .where('branchIds', arrayContains: _primaryBranchId)
           .where('tableId', isEqualTo: tableId)
           .where('Order_type', isEqualTo: 'dine_in')
-          .where('status', whereIn: [
-        AppConstants.statusPending,
-        AppConstants.statusPreparing,
-        AppConstants.statusPrepared,
-        AppConstants.statusServed,
-      ]).snapshots(),
+          .limit(100)
+          .snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Padding(
@@ -806,72 +804,90 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       return;
     }
 
-    final result = await showDialog<PosPayment>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => ChangeNotifierProvider.value(
-        value: posService,
-        child: PosPaymentDialog(
-          totalAmount: totalDue,
-          branchIds: branchIds,
-          onPaymentComplete: (_) {},
-          returnPaymentOnly: true,
-        ),
-      ),
-    );
-
-    if (result == null || !context.mounted) {
-      return; // User cancelled or unmounted
-    }
-
-    late final OverlayEntry loadingOverlay;
-    loadingOverlay = OverlayEntry(
-      builder: (_) => Container(
-        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.54),
-        child: const Center(
-            child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
-      ),
-    );
-    Overlay.of(context).insert(loadingOverlay);
-
+    final criticalLease =
+        context.read<CriticalModalService>().acquire('qr_bill_payment_flow');
     try {
-      final userScope = context.read<UserScopeService>();
-
-      await posService.submitOrderWithPayment(
-        userScope: userScope,
-        branchIds: branchIds,
-        payment: result,
-        existingOrders: ordersToPay,
+      final result = await showDialog<PosPayment>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => ChangeNotifierProvider.value(
+          value: posService,
+          child: PosPaymentDialog(
+            totalAmount: totalDue,
+            branchIds: branchIds,
+            onPaymentComplete: (_) {},
+            returnPaymentOnly: true,
+          ),
+        ),
       );
 
-      // ✅ FIX: Explicitly trigger table cleanup after Pay All.
-      // submitOrderWithPayment may not fire cleanup if orders aren't in 'served'
-      // state yet. This guarantees the dirty state is always set.
-      try {
-        await PosService.cleanupTableIfEmpty(
-          branchIds: branchIds,
-          tableId: tableId,
-        );
-      } catch (cleanupError) {
-        debugPrint(
-            '⚠️ TableOrdersDialog: Cleanup after Pay All failed: $cleanupError');
+      if (result == null || !context.mounted) {
+        return; // User cancelled or unmounted
       }
 
-      if (context.mounted) {
-        Navigator.pop(context); // close table orders dialog
-      }
-    } catch (e) {
-      final errorMessage = PosService.displayPaymentError(e);
-      if (context.mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('Payment failed: $errorMessage'),
+      late final OverlayEntry loadingOverlay;
+      loadingOverlay = OverlayEntry(
+        builder: (_) => Container(
+          color:
+              Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.54),
+          child: const Center(
+              child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
+        ),
+      );
+      Overlay.of(context).insert(loadingOverlay);
+
+      try {
+        final userScope = context.read<UserScopeService>();
+
+        await posService.submitOrderWithPayment(
+          userScope: userScope,
+          branchIds: branchIds,
+          payment: result,
+          existingOrders: ordersToPay,
         );
+
+        try {
+          await PosService.cleanupTableIfEmpty(
+            branchIds: branchIds,
+            tableId: tableId,
+          );
+        } catch (cleanupError) {
+          debugPrint(
+              '⚠️ TableOrdersDialog: Cleanup after Pay All failed: $cleanupError');
+        }
+
+        final requestId = widget.sourceRequestId?.trim() ?? '';
+        if (requestId.isNotEmpty) {
+          try {
+            await QrTokenService().resolveServiceRequest(
+              requestId: requestId,
+              staffEmail: userScope.userEmail,
+              resolution: 'payment_collected',
+            );
+          } catch (requestError) {
+            debugPrint(
+                '⚠️ TableOrdersDialog: QR bill request resolve failed: $requestError');
+          }
+        }
+
+        if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+          Navigator.of(context).pop(true);
+        }
+      } catch (e) {
+        final errorMessage = PosService.displayPaymentError(e);
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception('Payment failed: $errorMessage'),
+          );
+        }
+      } finally {
+        if (loadingOverlay.mounted) {
+          loadingOverlay.remove();
+        }
       }
     } finally {
-      if (loadingOverlay.mounted) {
-        loadingOverlay.remove();
-      }
+      criticalLease.release();
     }
   }
 

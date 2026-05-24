@@ -1553,6 +1553,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _canAccessTab(AppTab tab, UserScopeService userScope) {
     final screenConfig = _allScreens[tab];
     if (screenConfig == null) return false;
+    if (tab == AppTab.dashboard) {
+      return true;
+    }
     if (tab == AppTab.devControlPanel) return userScope.isDevAdmin;
     if (!_featureAllowsTab(tab)) return false;
 

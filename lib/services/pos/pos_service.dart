@@ -84,12 +84,6 @@ class PosService extends ChangeNotifier {
   static const Duration _firestoreWriteTimeout = Duration(seconds: 30);
   static const Duration _kitchenResponseTimeout = Duration(seconds: 30);
   static const double _currencyEpsilon = 0.01;
-  static const List<String> _activeTableStatuses = <String>[
-    AppConstants.statusPending,
-    AppConstants.statusPreparing,
-    AppConstants.statusPrepared,
-    AppConstants.statusServed,
-  ];
   static const String cancellationStatusPending = 'pending';
   static const String cancellationStatusApproved = 'approved';
   static const String cancellationStatusRejected = 'rejected';
@@ -278,6 +272,8 @@ class PosService extends ChangeNotifier {
     data['Order_type'] = PosOrderLifecycle.orderTypeFromData(data);
     data['orderType'] = data['Order_type'];
     data['status'] = AppConstants.normalizeStatus(data['status']?.toString());
+    data['_hadExplicitOrderStatus'] =
+        (data['orderStatus']?.toString().trim() ?? '').isNotEmpty;
     data['orderStatus'] = PosOrderLifecycle.stageFromData(data);
     data['paymentStatus'] = PosOrderLifecycle.paymentStatusFromData(data);
     return data;
@@ -1484,7 +1480,7 @@ class PosService extends ChangeNotifier {
         .where('branchIds', arrayContains: branchIds.first)
         .where('tableId', isEqualTo: tableId)
         .where('Order_type', isEqualTo: PosOrderType.dineIn.firestoreValue)
-        .where('status', whereIn: _activeTableStatuses)
+        .limit(100)
         .get();
     final docs = snapshot.docs
         .where((doc) => isActiveTableOccupyingOrderData(
@@ -2320,13 +2316,15 @@ class PosService extends ChangeNotifier {
             .where('branchIds', arrayContains: branchIds.first)
             .where('tableId', isEqualTo: tableId)
             .where('Order_type', isEqualTo: 'dine_in')
-            .where('status', whereIn: [
-          AppConstants.statusPending,
-          AppConstants.statusPreparing,
-          AppConstants.statusPrepared,
-          AppConstants.statusServed,
-        ]).get();
-        if (snapshot.docs.isEmpty) {
+            .limit(100)
+            .get();
+        final activeDocs = snapshot.docs
+            .where((doc) => isActiveTableOccupyingOrderData(
+                  doc.data(),
+                  tableId: tableId,
+                ))
+            .toList(growable: false);
+        if (activeDocs.isEmpty) {
           await cleanupTableIfEmpty(branchIds: branchIds, tableId: tableId);
           await _refreshSelectedTableAfterTerminal(
             tableId: tableId,
@@ -2336,13 +2334,13 @@ class PosService extends ChangeNotifier {
           return true;
         }
         // Verify ALL orders are served+paid before completing any.
-        for (final doc in snapshot.docs) {
+        for (final doc in activeDocs) {
           if (getOrderStatus(doc.data()) != 'served' ||
               getPaymentStatus(doc.data()) != 'paid') {
             return false;
           }
         }
-        for (final doc in snapshot.docs) {
+        for (final doc in activeDocs) {
           await transitionKdsOrder(
             orderId: doc.id,
             action: AppConstants.statusPaid,
@@ -2631,15 +2629,13 @@ class PosService extends ChangeNotifier {
     // ── Optimistic UI: immediately mark the table as available in the Branch
     // document so the floor plan tile updates instantly (via its snapshot
     // listener) without waiting for the cloud function to respond.
-    final branchRef = FirebaseFirestore.instance
-        .collection('Branch')
-        .doc(branchIds.first);
+    final branchRef =
+        FirebaseFirestore.instance.collection('Branch').doc(branchIds.first);
     String? previousTableStatus;
     try {
       final branchSnap = await branchRef.get();
       final tables = branchSnap.data()?['Tables'] as Map?;
-      previousTableStatus =
-          tables?[tableId]?['status']?.toString();
+      previousTableStatus = tables?[tableId]?['status']?.toString();
       // Apply optimistic write — Firestore SDK caches this locally at once.
       unawaited(branchRef.update({'Tables.$tableId.status': 'available'}));
     } catch (_) {
@@ -2833,7 +2829,7 @@ class PosService extends ChangeNotifier {
         .where('branchIds', arrayContains: primaryBranchId)
         .where('tableId', isEqualTo: tableId)
         .where('Order_type', isEqualTo: 'dine_in')
-        .where('status', whereIn: _activeTableStatuses)
+        .limit(100)
         .snapshots()
         .listen((snapshot) {
       final occupyingDocs = snapshot.docs

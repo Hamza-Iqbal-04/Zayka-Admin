@@ -3,6 +3,7 @@
 
 let activeCategory = 'all';
 let currentModalItem = null;
+let activeTags = new Set();
 
 // ─── Category Tabs ─────────────────────────────────────────────────────────────
 function renderCategories() {
@@ -59,6 +60,25 @@ function renderMenu(searchQuery = '') {
         });
     }
 
+    // Filter by tags
+    if (activeTags.size > 0) {
+        items = items.filter(item => {
+            let itemTags = [];
+            if (Array.isArray(item.tags)) itemTags = item.tags.map(t => String(t).toLowerCase().replace(/[\s-]/g, ''));
+            else if (typeof item.tags === 'string') itemTags = item.tags.split(',').map(t => t.trim().toLowerCase().replace(/[\s-]/g, ''));
+            
+            if (item.isVeg === true) itemTags.push('veg');
+            if (item.isNonVeg === true) itemTags.push('nonveg');
+            if (item.isHealthy === true) itemTags.push('healthy');
+            if (item.isSpicy === true) itemTags.push('spicy');
+            
+            for (let tag of activeTags) {
+                if (!itemTags.includes(tag)) return false;
+            }
+            return true;
+        });
+    }
+
     if (items.length === 0) {
         container.innerHTML = `
             <div class="empty-search">
@@ -104,6 +124,45 @@ function buildMenuCard(item, currency) {
         isPopular && !isOOS ? `<span class="popular-badge">⭐ Popular</span>` : '',
     ].filter(Boolean).join('');
 
+    let itemTags = [];
+    if (Array.isArray(item.tags)) itemTags = item.tags.map(t => String(t).toLowerCase().replace(/[\s-]/g, ''));
+    else if (typeof item.tags === 'string') itemTags = item.tags.split(',').map(t => t.trim().toLowerCase().replace(/[\s-]/g, ''));
+    
+    if (item.isVeg === true) itemTags.push('veg');
+    if (item.isNonVeg === true) itemTags.push('nonveg');
+    if (item.isHealthy === true) itemTags.push('healthy');
+    if (item.isSpicy === true) itemTags.push('spicy');
+
+    let dietaryHtml = '';
+    if (itemTags.includes('veg')) dietaryHtml += `<span class="dietary-icon veg" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" stroke="#10b981" stroke-width="1.5" rx="2"/><circle cx="8" cy="8" r="3.5" fill="#10b981"/></svg></span>`;
+    if (itemTags.includes('nonveg')) dietaryHtml += `<span class="dietary-icon non-veg" title="Non-Vegetarian"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" stroke="#ef4444" stroke-width="1.5" rx="2"/><circle cx="8" cy="8" r="3.5" fill="#ef4444"/></svg></span>`;
+    if (itemTags.includes('healthy')) dietaryHtml += `<span class="dietary-icon healthy" title="Healthy">🥗</span>`;
+    if (itemTags.includes('spicy')) dietaryHtml += `<span class="dietary-icon spicy" title="Spicy">🌶️</span>`;
+    
+    if (item.calories) {
+        dietaryHtml += `<span class="calories-badge">🔥 ${item.calories} kcal</span>`;
+    }
+
+    let addBtnHtml = '';
+    if (!isOOS) {
+        const totalQty = (window.AppState.cart || []).filter(c => c.itemId === item.id).reduce((sum, c) => sum + c.quantity, 0);
+        if (totalQty > 0) {
+            addBtnHtml = `
+                <div class="card-qty-control" onclick="event.stopPropagation();">
+                    <button class="card-qty-btn" onclick="updateItemQty('${item.id}', -1, event)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    </button>
+                    <span class="card-qty-value">${totalQty}</span>
+                    <button class="card-qty-btn" onclick="updateItemQty('${item.id}', 1, event)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    </button>
+                </div>
+            `;
+        } else {
+            addBtnHtml = `<div class="card-add-btn" onclick="updateItemQty('${item.id}', 1, event)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}</div>`;
+        }
+    }
+
     const imageHtml = item.imageUrl
         ? `<div class="item-image-wrap" ${isOOS ? 'style="opacity:0.45;"' : ''}>
                <img class="item-image" src="${escapeHtml(item.imageUrl)}"
@@ -121,19 +180,79 @@ function buildMenuCard(item, currency) {
                 ${badges}
                 <div class="item-name">${escapeHtml(itemName)}</div>
                 ${itemDesc ? `<div class="item-desc">${escapeHtml(itemDesc)}</div>` : ''}
+                ${dietaryHtml ? `<div class="dietary-row">${dietaryHtml}</div>` : ''}
                 <div class="item-bottom-row">
                     <div class="item-price-row">${isOOS ? `<span class="item-oos-text">${window.t('outOfStock')}</span>` : priceHtml}</div>
-                    ${!isOOS ? `<div class="card-add-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}</div>` : ''}
+                    ${addBtnHtml}
                 </div>
             </div>
             ${imageHtml}
         </div>`;
 }
 
-// ─── Search ─────────────────────────────────────────────────────────────────────
+// ─── Search & Tags ──────────────────────────────────────────────────────────────
 document.getElementById('menu-search').addEventListener('input', (e) => {
     renderMenu(e.target.value.trim());
 });
+
+document.querySelectorAll('.tag-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+        const target = e.currentTarget;
+        const tag = target.getAttribute('data-tag');
+        if (activeTags.has(tag)) {
+            activeTags.delete(tag);
+            target.classList.remove('active');
+        } else {
+            activeTags.add(tag);
+            target.classList.add('active');
+        }
+        renderMenu(document.getElementById('menu-search').value.trim());
+    });
+});
+
+window.updateItemQty = function(itemId, delta, event) {
+    if (event) event.stopPropagation();
+    const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
+    if (!item) return;
+
+    if (delta > 0) {
+        // If the item has addons, open the modal instead of instantly adding without options
+        if (item.addons && item.addons.length > 0) {
+            openItemModal(itemId);
+            return;
+        }
+
+        const displayPrice = item.discountedPrice || item.price || item.basePrice || 0;
+        
+        // Find if this exact item (no addons/notes) is in cart
+        const existingIdx = window.AppState.cart.findIndex(c => c.itemId === item.id && (!c.modifiers || c.modifiers.length === 0) && !c.specialInstructions);
+        if (existingIdx >= 0) {
+            window.AppState.cart[existingIdx].quantity += delta;
+        } else {
+            window.AppState.cart.push({
+                itemId: item.id,
+                name: item.name,
+                price: displayPrice,
+                quantity: delta,
+                modifiers: [],
+                specialInstructions: '',
+            });
+        }
+    } else {
+        // Find the item in cart and decrement (last added)
+        const existingIdx = window.AppState.cart.findLastIndex(c => c.itemId === item.id);
+        if (existingIdx >= 0) {
+            window.AppState.cart[existingIdx].quantity += delta;
+            if (window.AppState.cart[existingIdx].quantity <= 0) {
+                window.AppState.cart.splice(existingIdx, 1);
+            }
+        }
+    }
+    
+    // Rerender menu and sync cart
+    renderMenu(document.getElementById('menu-search').value);
+    if (typeof syncCart === 'function') syncCart();
+};
 
 // ─── Item Detail Modal ─────────────────────────────────────────────────────────
 function openItemModal(itemId) {
@@ -295,7 +414,9 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
     }
 
     closeModal();
-    syncCart();
+    if (typeof syncCart === 'function') syncCart();
+    // Also re-render menu so the inline quantity updates!
+    renderMenu(document.getElementById('menu-search').value.trim());
     const itemName = window.currentLang === 'ar' && currentModalItem.name_ar ? currentModalItem.name_ar : currentModalItem.name;
     showToast(`${itemName} ${window.t('addedToCart')}`, 'success', 2000);
 });

@@ -216,6 +216,31 @@
                 <input type="text" id="menu-search" placeholder="Search dishes…" autocomplete="off">
             </div>
             <div class="category-tabs" id="category-tabs"></div>
+            
+            <div class="tags-filter" id="tags-filter">
+                <button class="tag-btn" data-tag="veg">
+                    <span class="tag-icon">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <rect x="1.5" y="1.5" width="13" height="13" stroke="#10b981" stroke-width="1.5" rx="2"/>
+                            <circle cx="8" cy="8" r="3.5" fill="#10b981"/>
+                        </svg>
+                    </span> <span data-i18n="tagVeg">Veg</span>
+                </button>
+                <button class="tag-btn" data-tag="nonveg">
+                    <span class="tag-icon">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <rect x="1.5" y="1.5" width="13" height="13" stroke="#ef4444" stroke-width="1.5" rx="2"/>
+                            <circle cx="8" cy="8" r="3.5" fill="#ef4444"/>
+                        </svg>
+                    </span> <span data-i18n="tagNonVeg">Non-Veg</span>
+                </button>
+                <button class="tag-btn" data-tag="healthy">
+                    <span class="tag-icon">🥗</span> <span data-i18n="tagHealthy">Healthy</span>
+                </button>
+                <button class="tag-btn" data-tag="spicy">
+                    <span class="tag-icon">🌶️</span> <span data-i18n="tagSpicy">Spicy</span>
+                </button>
+            </div>
         </div>
         <div class="menu-items" id="menu-items"></div>
 

@@ -3420,7 +3420,7 @@ function posPaymentShouldFinalize(data) {
     const stage = posPaymentStageFromOrder(data);
     if (stage === 'completed' || stage === 'cancelled') return false;
     const orderType = posPaymentOrderType(data);
-    if (orderType === 'dine_in') return stage === 'served' || stage === 'pending';
+    if (orderType === 'dine_in') return stage === 'served';
     if (orderType === 'takeaway' || orderType === 'pickup') return stage === 'prepared';
     return false;
 }
@@ -4162,7 +4162,7 @@ async function posSubmitPrimeMenuSnapshots(transaction, rawItems, menuSnapCache)
     });
 }
 
-async function posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCache = new Map()) {
+async function posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCache = new Map(), recipeStockEnabled = false) {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
         throw posCallableError('invalid-argument', 'Add at least one item before submitting.', 'empty_cart');
     }
@@ -4187,7 +4187,9 @@ async function posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCa
         const menuData = menuSnap.data() || {};
         const availability = persistedAvailabilityStatus(menuData, branchId);
         const menuName = posSubmitCleanText(menuData.name || menuData.itemName || item.name, 'Menu item', 160);
-        if (menuData.isActive === false || menuData.isAvailable === false || menuData.isDeleted === true || availability.isSellable === false) {
+        const manualOutOfStock = isMenuManuallyOutOfStock(menuData, branchId);
+        const computedOutOfStock = recipeStockEnabled && availability.isSellable === false;
+        if (menuData.isActive === false || menuData.isAvailable === false || menuData.isDeleted === true || manualOutOfStock || computedOutOfStock) {
             throw posCallableError('failed-precondition', `${menuName} is not available right now. Refresh POS and choose another item.`, 'menu_item_unavailable', { menuItemId });
         }
         const assignedBranches = normalizeIdList(menuData.branchIds);
@@ -4347,6 +4349,10 @@ async function posInventoryQueueOperationInTransaction(transaction, {
     const normalizedBatchKey = posInventoryBatchKey(batchKey);
     const cleanLineIds = normalizeIdList(lineIds && lineIds.length ? lineIds : posInventoryLineIds(items));
     if (!orderRef || !orderId || !branchId || cleanLineIds.length === 0) return null;
+    if (stockGuard?.stockGuardMode === 'simple_menu_tier' ||
+        stockGuard?.skippedReason === 'recipe_stock_control_disabled') {
+        return null;
+    }
     const opRef = orderRef.collection('inventoryOperations').doc(posInventoryOperationId(normalizedBatchKey));
     const opSnap = await transaction.get(opRef);
     const existing = opSnap.exists ? opSnap.data() || {} : {};
@@ -5641,7 +5647,7 @@ exports.posSubmitOrder = onCall({ region: GCP_LOCATION, timeoutSeconds: 60, minI
 
             const menuStartedAt = Date.now();
             const menuSnapCache = new Map();
-            const trustedItems = await posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCache);
+            const trustedItems = await posSubmitTrustedItems(transaction, rawItems, branchId, menuSnapCache, recipeStockEnabled);
             phaseMs.menuValidation = Date.now() - menuStartedAt;
             const branchRef = db.collection('Branch').doc(branchId);
             const tableStartedAt = Date.now();
@@ -6865,7 +6871,18 @@ function posKdsIsActiveTableOccupying(data) {
     if (posPaymentOrderType(data) !== 'dine_in') return false;
     if (data?.forceCleared === true || data?.tableForceCleared === true) return false;
     const stage = posPaymentStageFromOrder(data);
-    if (stage === 'cancelled' || stage === 'completed') return false;
+    if (stage === 'cancelled') return false;
+    if (stage === 'completed') {
+        const rawOrderStage = firstNonEmpty(data?.orderStatus).trim();
+        const hasServedOrClosedMarker = Boolean(
+            data?.servedAt ||
+            data?.completedAt ||
+            data?.collectedAt ||
+            data?.deliveredAt ||
+            data?.closedAt,
+        );
+        return posPaymentIsCaptured(data) && !rawOrderStage && !hasServedOrClosedMarker;
+    }
     if (stage === 'served') return !posPaymentIsCaptured(data);
     return ['pending', 'preparing', 'prepared'].includes(stage);
 }
@@ -14098,38 +14115,182 @@ async function generateReportExcelBuffer(job, data) {
     return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
+function reportPdfCellText(value) {
+    if (value === undefined || value === null) return '';
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    if (typeof value === 'number') {
+        return Number.isFinite(value) ? String(Number(value.toFixed(2))) : '';
+    }
+    return String(value).replace(/\s+/g, ' ').trim();
+}
+
+function reportPdfDate(value) {
+    const date = reportTimestampToDate(value) || new Date();
+    return date.toISOString().slice(0, 10);
+}
+
+function reportPdfMoney(value) {
+    const amount = numberOrZero(value, 1000000000);
+    return `QAR ${amount.toFixed(2)}`;
+}
+
+function reportPdfDrawPageChrome(doc, job, pageNumber, pageCount) {
+    const start = reportPdfDate(job.dateRange?.start);
+    const end = reportPdfDate(job.dateRange?.end);
+    const left = doc.page.margins.left;
+    const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+    const top = 28;
+    const branchIds = normalizeIdList(job.branchIds);
+    const branchLabel = branchIds.length ? `${branchIds.length} selected branch${branchIds.length === 1 ? '' : 'es'}` : 'All Branches';
+    doc.save();
+    doc.roundedRect(left, top, width, 64, 14).fill('#F5F2FF');
+    doc.circle(left + 32, top + 32, 22).fill('#FFFFFF').strokeColor('#DDD6FE').lineWidth(1).stroke();
+    doc.fillColor('#4527A0').font('Helvetica-Bold').fontSize(15)
+        .text('Qore', left + 15, top + 24, { width: 34, align: 'center' });
+    doc.fillColor('#4527A0').font('Helvetica-Bold').fontSize(18)
+        .text('Qore Operations Intelligence', left + 70, top + 14, { width: width - 240 });
+    doc.fillColor('#5F6472').font('Helvetica').fontSize(9)
+        .text('Business Performance Report', left + 70, top + 39, { width: width - 240 });
+    doc.fillColor('#242833').font('Helvetica-Bold').fontSize(9)
+        .text(`${start} to ${end}`, left + width - 160, top + 17, { width: 140, align: 'right' });
+    doc.fillColor('#6B7280').font('Helvetica').fontSize(8)
+        .text(branchLabel, left + width - 160, top + 34, { width: 140, align: 'right' });
+    const footerY = doc.page.height - 38;
+    doc.strokeColor('#E5E7EB').lineWidth(0.7)
+        .moveTo(left, footerY - 8)
+        .lineTo(left + width, footerY - 8)
+        .stroke();
+    doc.fillColor('#8A8F9C').font('Helvetica').fontSize(8)
+        .text(`Generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, left, footerY, { width: width / 2 });
+    doc.text(`Page ${pageNumber}/${pageCount}`, left + width / 2, footerY, { width: width / 2, align: 'right' });
+    doc.restore();
+}
+
+function reportPdfDrawSummaryCards(doc, stats = {}) {
+    const cards = [
+        ['Total Orders', reportPdfCellText(stats.totalOrders || 0), '#2563EB'],
+        ['Revenue', reportPdfMoney(stats.totalRevenue || 0), '#16A34A'],
+        ['Avg Order', reportPdfMoney(stats.avgOrderValue || 0), '#F59E0B'],
+        ['Cancelled', reportPdfCellText(stats.cancelledOrders || 0), '#DC2626'],
+    ];
+    const left = doc.page.margins.left;
+    const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+    const gap = 10;
+    const cardWidth = (width - gap * (cards.length - 1)) / cards.length;
+    reportPdfEnsureSpace(doc, 74);
+    const y = doc.y;
+    cards.forEach(([label, value, color], index) => {
+        const x = left + index * (cardWidth + gap);
+        doc.roundedRect(x, y, cardWidth, 58, 10).fill('#FAFAFC').strokeColor('#E5E7EB').lineWidth(0.5).stroke();
+        doc.fillColor(color).font('Helvetica-Bold').fontSize(14)
+            .text(value, x + 10, y + 13, { width: cardWidth - 20, align: 'center', ellipsis: true });
+        doc.fillColor('#6B7280').font('Helvetica').fontSize(8)
+            .text(label, x + 10, y + 36, { width: cardWidth - 20, align: 'center' });
+    });
+    doc.y = y + 76;
+}
+
+function reportPdfEnsureSpace(doc, neededHeight) {
+    const bottom = doc.page.height - doc.page.margins.bottom;
+    if (doc.y + neededHeight > bottom) {
+        doc.addPage();
+        doc.y = doc.page.margins.top;
+    }
+}
+
+function reportPdfDrawSection(doc, section, rows) {
+    const title = reportSheetName(section);
+    const left = doc.page.margins.left;
+    const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+    const header = (rows[0] || []).map(reportPdfCellText);
+    const body = rows.slice(1);
+    reportPdfEnsureSpace(doc, 74);
+    doc.moveDown(0.15);
+    doc.fillColor('#4527A0').font('Helvetica-Bold').fontSize(13)
+        .text(title, left, doc.y, { width });
+    doc.moveDown(0.45);
+    if (body.length === 0) {
+        const y = doc.y;
+        doc.roundedRect(left, y, width, 32, 8).fill('#FAFAFC');
+        doc.fillColor('#6B7280').font('Helvetica').fontSize(9)
+            .text('No data for this section.', left + 12, y + 10, { width: width - 24 });
+        doc.y = y + 40;
+        return;
+    }
+
+    const maxCols = Math.min(Math.max(header.length, 1), 6);
+    const visibleHeader = header.slice(0, maxCols);
+    if (header.length > maxCols) {
+        visibleHeader[maxCols - 1] = `${visibleHeader[maxCols - 1]} +${header.length - maxCols}`;
+    }
+    const firstWidth = maxCols === 1 ? width : Math.min(165, Math.max(115, width * 0.32));
+    const otherWidth = maxCols === 1 ? 0 : (width - firstWidth) / (maxCols - 1);
+    const colWidths = Array.from({ length: maxCols }, (_, index) => index === 0 ? firstWidth : otherWidth);
+    const drawRow = (cells, options = {}) => {
+        const isHeader = options.header === true;
+        const rowCells = cells.slice(0, maxCols).map(reportPdfCellText);
+        while (rowCells.length < maxCols) rowCells.push('');
+        const cellHeights = rowCells.map((cell, index) => {
+            doc.font(isHeader ? 'Helvetica-Bold' : 'Helvetica').fontSize(isHeader ? 8.5 : 8);
+            return doc.heightOfString(cell, {
+                width: colWidths[index] - 12,
+                height: 42,
+            });
+        });
+        const rowHeight = Math.max(isHeader ? 28 : 24, Math.min(58, Math.max(...cellHeights) + 14));
+        reportPdfEnsureSpace(doc, rowHeight + 8);
+        const y = doc.y;
+        doc.rect(left, y, width, rowHeight).fill(isHeader ? '#4527A0' : options.shaded ? '#FAFAFC' : '#FFFFFF');
+        doc.strokeColor('#E5E7EB').lineWidth(0.5).rect(left, y, width, rowHeight).stroke();
+        let x = left;
+        rowCells.forEach((cell, index) => {
+            doc.fillColor(isHeader ? '#FFFFFF' : '#242833')
+                .font(isHeader ? 'Helvetica-Bold' : 'Helvetica')
+                .fontSize(isHeader ? 8.5 : 8)
+                .text(cell, x + 6, y + 8, {
+                    width: colWidths[index] - 12,
+                    height: rowHeight - 12,
+                    ellipsis: true,
+                });
+            x += colWidths[index];
+        });
+        doc.y = y + rowHeight;
+    };
+
+    drawRow(visibleHeader, { header: true });
+    body.slice(0, 140).forEach((row, index) => {
+        drawRow(row, { shaded: index % 2 === 1 });
+    });
+    if (body.length > 140) {
+        reportPdfEnsureSpace(doc, 26);
+        doc.fillColor('#6B7280').font('Helvetica-Oblique').fontSize(8)
+            .text(`${body.length - 140} more rows are included in the Excel export.`, left, doc.y + 8, { width });
+        doc.moveDown(1);
+    }
+    doc.moveDown(0.8);
+}
+
 function generateReportPdfBuffer(job, data) {
     return new Promise((resolve, reject) => {
-        const doc = new PDFDocument({ margin: 36, size: 'A4', autoFirstPage: true });
+        const doc = new PDFDocument({
+            size: 'A4',
+            bufferPages: true,
+            autoFirstPage: true,
+            margins: { top: 112, bottom: 56, left: 40, right: 40 },
+        });
         const chunks = [];
         doc.on('data', (chunk) => chunks.push(chunk));
         doc.on('end', () => resolve(Buffer.concat(chunks)));
         doc.on('error', reject);
-        doc.fontSize(20).fillColor('#4527A0').text('Qore Business Report', { align: 'left' });
-        doc.moveDown(0.5).fontSize(10).fillColor('#555')
-            .text(`Date Range: ${job.dateRange.start.toDate().toISOString().slice(0, 10)} to ${job.dateRange.end.toDate().toISOString().slice(0, 10)}`)
-            .text(`Generated: ${new Date().toISOString()}`);
+        reportPdfDrawSummaryCards(doc, data.stats || {});
         for (const section of job.sectionKeys || []) {
             const rows = reportRowsForSection(section, data);
-            if (doc.y > 650) doc.addPage();
-            doc.moveDown(1).fontSize(14).fillColor('#4527A0').text(reportSheetName(section));
-            doc.moveDown(0.25).fontSize(9).fillColor('#222');
-            const head = rows[0] || [];
-            doc.font('Helvetica-Bold').text(head.join(' | '), { continued: false });
-            doc.font('Helvetica');
-            const body = rows.slice(1, 61);
-            if (body.length === 0) {
-                doc.text('No data for this section.');
-            } else {
-                body.forEach((row) => {
-                    if (doc.y > 740) doc.addPage();
-                    doc.text(row.map((v) => v === undefined || v === null ? '' : String(v)).join(' | '), {
-                        width: 520,
-                        ellipsis: true,
-                    });
-                });
-                if (rows.length > 62) doc.text(`... ${rows.length - 62} more rows included in Excel export.`);
-            }
+            reportPdfDrawSection(doc, section, rows);
+        }
+        const range = doc.bufferedPageRange();
+        for (let index = range.start; index < range.start + range.count; index += 1) {
+            doc.switchToPage(index);
+            reportPdfDrawPageChrome(doc, job, index + 1, range.count);
         }
         doc.end();
     });
@@ -17825,16 +17986,14 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             const recipe = recipeStockEnabled
                 ? ((item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null)
                 : null;
-            const availability = recipeStockEnabled
-                ? evaluateMenuAvailabilityForBranch({
+                const availability = evaluateMenuAvailabilityForBranch({
                     menuItemId: item.id,
                     menuData: item,
-                    recipeData: recipe,
-                    ingredientMap,
+                    recipeData: recipeStockEnabled ? recipe : null,
+                    ingredientMap: recipeStockEnabled ? ingredientMap : {},
                     branchData,
                     branchId,
-                })
-                : { isSellable: item.isAvailable !== false, reason: null };
+                });
 
             return {
                 ...item,
@@ -18020,17 +18179,15 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                         recipeMapByMenu[itemId] ||
                         null)
                     : null;
-                availabilityByItem[itemId] = recipeStockEnabled
-                    ? evaluateMenuAvailabilityForBranch({
-                        menuItemId: itemId,
-                        menuData,
-                        recipeData: recipe,
-                        ingredientMap,
-                        branchData,
-                        branchId: sessionBranchId,
-                        quantity: requestedQuantity,
-                    })
-                    : { isSellable: true };
+                availabilityByItem[itemId] = evaluateMenuAvailabilityForBranch({
+                    menuItemId: itemId,
+                    menuData,
+                    recipeData: recipeStockEnabled ? recipe : null,
+                    ingredientMap: recipeStockEnabled ? ingredientMap : {},
+                    branchData,
+                    branchId: sessionBranchId,
+                    quantity: requestedQuantity,
+                });
             }
 
             const validatedNewItems = [];

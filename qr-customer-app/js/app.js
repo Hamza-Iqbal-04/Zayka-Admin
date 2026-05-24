@@ -106,6 +106,8 @@ async function _init() {
     // Instantly load the menu from Firestore while the backend securely validates the session.
     // This completely hides any Cloud Function "cold start" delay (which can take 15s).
     let isOptimisticLoadComplete = false;
+    let realTableName = tableId;
+
     if (!isLocal && branchId) {
         try {
             const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
@@ -119,10 +121,15 @@ async function _init() {
             
             if (branchDoc.exists) {
                 const bData = branchDoc.data();
+                const tablesMap = bData.Tables || bData.tables || {};
+                if (tablesMap[tableId] && (tablesMap[tableId].name || tablesMap[tableId].tableName)) {
+                    realTableName = tablesMap[tableId].name || tablesMap[tableId].tableName;
+                }
+
                 window.AppState.branchInfo = {
-                    name: bData.BranchName || 'Restaurant',
+                    name: bData.BranchName || bData.name || 'Restaurant',
                     currency: bData.currency || 'QAR',
-                    tableName: tableId
+                    tableName: realTableName
                 };
                 
                 window.AppState.menu = {
@@ -133,11 +140,17 @@ async function _init() {
                 const name = window.AppState.branchInfo.name;
                 document.getElementById('restaurant-name').textContent = name;
                 document.getElementById('menu-restaurant-name').textContent = name;
-                document.getElementById('table-badge').textContent = tableId;
+                document.getElementById('table-badge').textContent = realTableName;
+                document.getElementById('menu-table-name').textContent = realTableName;
 
                 renderCategories();
                 renderMenu();
-                showScreen('landing');
+                
+                if (sessionStorage.getItem('hasStartedOrdering')) {
+                    showScreen('menu');
+                } else {
+                    showScreen('landing');
+                }
                 isOptimisticLoadComplete = true;
             }
         } catch (err) {
@@ -188,9 +201,12 @@ async function _init() {
 
     // 5. Fill static UI strings
     const name = data.branchInfo.name || 'Restaurant';
+    const displayTableName = (realTableName !== tableId) ? realTableName : (data.session.tableName || tableId);
+
     document.getElementById('restaurant-name').textContent      = name;
     document.getElementById('menu-restaurant-name').textContent = name;
-    document.getElementById('table-badge').textContent          = data.session.tableName || tableId;
+    document.getElementById('table-badge').textContent          = displayTableName;
+    document.getElementById('menu-table-name').textContent      = displayTableName;
     hydrateCustomerContactForm(data.session.customer);
 
     // 6. Start real-time listeners (skip for dev mode as Firestore won't have the dev session)
@@ -205,6 +221,8 @@ async function _init() {
 
     // 8. Decide initial screen — handle all session states
     const sessionStatus = data.session.status;
+    const hasStarted = sessionStorage.getItem('hasStartedOrdering');
+
     if (sessionStatus === 'closed') {
         showScreen('closed');
     } else if (sessionStatus === 'waiting_payment') {
@@ -215,7 +233,7 @@ async function _init() {
     } else if (data.session.orderIds && data.session.orderIds.length > 0) {
         renderTrackerOrders();
         showScreen('tracker');
-    } else if (sessionStatus === 'open') {
+    } else if (sessionStatus === 'open' || !hasStarted) {
         showScreen('landing');
     } else {
         showScreen('menu');
@@ -291,8 +309,8 @@ function getMockDevData(tableId, branchId) {
                 { id: 'cat2', name: 'Beverages', sortOrder: 2 }
             ],
             items: [
-                { id: 'item1', name: 'Classic Burger', price: 45.00, categoryId: 'cat1', description: 'Juicy beef patty with cheese and lettuce' },
-                { id: 'item2', name: 'Fresh Lime Soda', price: 15.00, categoryId: 'cat2', description: 'Refreshing lime and soda water' }
+                { id: 'item1', name: 'Classic Burger', price: 45.00, categoryId: 'cat1', description: 'Juicy beef patty with cheese and lettuce', isNonVeg: true, tags: 'Spicy' },
+                { id: 'item2', name: 'Fresh Lime Soda', price: 15.00, categoryId: 'cat2', description: 'Refreshing lime and soda water', isVeg: true, tags: ['Healthy'] }
             ]
         }
     };
@@ -326,6 +344,7 @@ document.getElementById('start-ordering-btn').addEventListener('click', async ()
     } finally {
         btn.disabled = false;
     }
+    sessionStorage.setItem('hasStartedOrdering', 'true');
     showScreen('menu');
 });
 

@@ -2856,12 +2856,8 @@ class _FloorPlanTable extends StatelessWidget {
                                     arrayContains: activeBranchId)
                                 .where('tableId', isEqualTo: tableId)
                                 .where('Order_type', isEqualTo: 'dine_in')
-                                .where('status', whereIn: [
-                              AppConstants.statusPending,
-                              AppConstants.statusPreparing,
-                              AppConstants.statusPrepared,
-                              AppConstants.statusServed,
-                            ]).get();
+                                .limit(100)
+                                .get();
 
                             existingOrders = snapshot.docs
                                 .where((doc) =>
@@ -3049,13 +3045,7 @@ class _FloorPlanTable extends StatelessWidget {
                                     arrayContains: activeBranchId)
                                 .where('tableId', isEqualTo: tableId)
                                 .where('Order_type', isEqualTo: 'dine_in')
-                                .where('status', whereIn: [
-                                  AppConstants.statusPending,
-                                  AppConstants.statusPreparing,
-                                  AppConstants.statusPrepared,
-                                  AppConstants.statusServed,
-                                ])
-                                .limit(1)
+                                .limit(100)
                                 .get();
 
                             final activeDocs = snapshot.docs

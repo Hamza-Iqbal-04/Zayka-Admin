@@ -451,7 +451,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                           if (createdAtRaw is Timestamp) {
                             createdAt = createdAtRaw.toDate();
                           }
-                          if (createdAt != null && DateTime.now().difference(createdAt).inMinutes > 15) {
+                          if (createdAt != null &&
+                              DateTime.now().difference(createdAt).inMinutes >
+                                  15) {
                             continue; // Ignore stale requests
                           }
 
@@ -1559,8 +1561,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     Color bgColor;
     Color textColor;
 
-    final hasBillRequest = serviceRequests.any((r) => r['type'] == 'request_bill');
-    final hasWaiterRequest = serviceRequests.any((r) => r['type'] != 'request_bill');
+    final hasBillRequest =
+        serviceRequests.any((r) => r['type'] == 'request_bill');
+    final hasWaiterRequest =
+        serviceRequests.any((r) => r['type'] != 'request_bill');
 
     if (isEditMode) {
       borderColor = Colors.blue;
@@ -1900,13 +1904,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                       arrayContains: safeBranchId)
                                   .where('tableId', isEqualTo: tableId)
                                   .where('Order_type', isEqualTo: 'dine_in')
-                                  .where('status', whereIn: [
-                                    AppConstants.statusPending,
-                                    AppConstants.statusPreparing,
-                                    AppConstants.statusPrepared,
-                                    AppConstants.statusServed,
-                                  ])
-                                  .limit(1)
+                                  .limit(100)
                                   .get();
 
                               final activeDocs = snapshot.docs

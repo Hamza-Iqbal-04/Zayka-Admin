@@ -175,6 +175,42 @@ class MenuItemStockAssessmentService {
     return computedIngredientOutOfStockBranches(data).contains(cleanBranchId);
   }
 
+  static bool isComputedUnavailableForBranch(
+    Map<String, dynamic> data,
+    String branchId,
+  ) {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return false;
+    if (isComputedIngredientOutOfStockForBranch(data, cleanBranchId)) {
+      return true;
+    }
+
+    final unavailableBranches = normalizeBranchList(
+      data['computedUnavailableBranchIds'],
+    );
+    if (unavailableBranches.contains(cleanBranchId)) return true;
+
+    final availability = data['computedAvailability'];
+    if (availability is Map && availability[cleanBranchId] is Map) {
+      final branchStatus =
+          Map<String, dynamic>.from(availability[cleanBranchId] as Map);
+      final isAvailable = branchStatus['isAvailable'];
+      if (isAvailable == false) return true;
+      final severity =
+          branchStatus['severity']?.toString().trim().toLowerCase();
+      final reason = branchStatus['reason']?.toString().trim().toLowerCase();
+      return severity == 'out' ||
+          severity == 'unavailable' ||
+          reason == 'out_of_stock' ||
+          reason == 'ingredient_out_of_stock' ||
+          reason == 'missing_recipe' ||
+          reason == 'missing_ingredient' ||
+          reason == 'invalid_unit_conversion';
+    }
+
+    return false;
+  }
+
   static String? computedUnavailableReasonForBranch(
     Map<String, dynamic> data,
     String branchId,

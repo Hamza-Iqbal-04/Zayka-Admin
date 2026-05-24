@@ -187,6 +187,8 @@ class PosOrderQueryService {
           toFirestore: (value, _) => value,
         );
     final queries = <Query<Map<String, dynamic>>>[];
+    final startOfShift = TimeUtils.getBusinessStartTimestamp();
+    final endOfShift = TimeUtils.getBusinessEndTimestamp();
     for (final branchChunk in chunks(cleanBranchIds, 10)) {
       queries.add(
         applyBranchFilter(ordersRef, branchChunk)
@@ -197,6 +199,16 @@ class PosOrderQueryService {
           AppConstants.statusPrepared,
           AppConstants.statusServed,
         ]),
+      );
+      queries.add(
+        applyBranchFilter(ordersRef, branchChunk)
+            .where('Order_type', isEqualTo: AppConstants.orderTypeDineIn)
+            .where('status', whereIn: const [
+              AppConstants.statusPaid,
+              'completed',
+            ])
+            .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+            .where('timestamp', isLessThan: endOfShift),
       );
     }
     return mergeQueryStreams(

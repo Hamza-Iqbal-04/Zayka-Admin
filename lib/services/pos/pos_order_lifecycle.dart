@@ -155,12 +155,10 @@ class PosOrderLifecycle {
 
     switch (orderType) {
       case AppConstants.orderTypeDineIn:
-        // Finalize if served (normal flow) OR if the order was never started
-        // by the kitchen (pending). This handles QR orders paid before
-        // kitchen processes them — they should complete immediately.
-        // Orders in 'preparing' or 'prepared' stay active until served.
-        return stage == AppConstants.statusServed ||
-            stage == AppConstants.statusPending;
+        // Dine-in payment and kitchen/table lifecycle are separate. A paid
+        // ticket still occupies the table until KDS serves it; then the table
+        // becomes dirty and staff can mark it clean.
+        return stage == AppConstants.statusServed;
       case AppConstants.orderTypeTakeaway:
       case AppConstants.orderTypePickup:
         return stage == AppConstants.statusPrepared;
@@ -195,10 +193,18 @@ class PosOrderLifecycle {
     if (!_matchesTableReference(data, tableId: tableId, tableName: tableName)) {
       return false;
     }
-    if (isCancelled(data) || isCompleted(data)) return false;
-
     final stage = stageFromData(data);
     final isPaid = isPaymentCaptured(data);
+    if (isCancelled(data)) return false;
+    if (stage == stageCompleted) {
+      final explicitFlag = data['_hadExplicitOrderStatus'];
+      final hasExplicitOrderStage = explicitFlag is bool
+          ? explicitFlag
+          : (data['orderStatus']?.toString().trim() ?? '').isNotEmpty;
+      return isPaid &&
+          !hasExplicitOrderStage &&
+          !_hasServedOrClosedMarker(data);
+    }
     if (stage == AppConstants.statusServed) return !isPaid;
     if (stage == AppConstants.statusPending ||
         stage == AppConstants.statusPreparing ||
@@ -210,6 +216,21 @@ class PosOrderLifecycle {
         AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
     return normalizedStatus.isNotEmpty &&
         !AppConstants.isTerminalStatus(normalizedStatus);
+  }
+
+  static bool _hasServedOrClosedMarker(Map<String, dynamic> data) {
+    for (final key in const [
+      'servedAt',
+      'completedAt',
+      'collectedAt',
+      'deliveredAt',
+      'closedAt',
+    ]) {
+      final value = data[key];
+      if (value is Timestamp || value is DateTime || value is num) return true;
+      if (value is String && value.trim().isNotEmpty) return true;
+    }
+    return false;
   }
 
   static bool _matchesTableReference(

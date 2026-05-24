@@ -577,9 +577,13 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     required Set<String> sectionKeys,
     required int selectedOptionCount,
     required int availableOptionCount,
+    required bool salesBundleOnly,
   }) {
     final selectedAll =
         availableOptionCount > 0 && selectedOptionCount >= availableOptionCount;
+    if (salesBundleOnly && rangeDays <= 31) {
+      return false;
+    }
     return rangeDays > 7 || sectionKeys.length > 6 || selectedAll;
   }
 
@@ -596,11 +600,13 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   Future<void> _downloadJob(String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) {
-      setState(() => _error = 'Report download link is invalid. Regenerate the report.');
+      setState(() =>
+          _error = 'Report download link is invalid. Regenerate the report.');
       return;
     }
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      setState(() => _error = 'Could not open the download link. Regenerate the report and try again.');
+      setState(() => _error =
+          'Could not open the download link. Regenerate the report and try again.');
     }
   }
 
@@ -699,8 +705,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                                 fontSize: 22, fontWeight: FontWeight.bold)),
                       ),
                       IconButton(
-                        onPressed:
-                            _actionsLocked ? null : () => Navigator.pop(context),
+                        onPressed: _actionsLocked
+                            ? null
+                            : () => Navigator.pop(context),
                         icon: const Icon(Icons.close, size: 20),
                       ),
                     ],
@@ -911,26 +918,31 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                               : _generate,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: primary,
-                        foregroundColor: Colors.white,
-                        disabledBackgroundColor: Colors.grey[300],
+                        foregroundColor: AppThemeColors.readableOn(primary),
+                        disabledBackgroundColor:
+                            context.appColors.surfaceSubtle,
+                        disabledForegroundColor: context.appColors.textMuted,
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                       ),
                       icon: _isGenerating
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
-                                  color: Colors.white, strokeWidth: 2))
+                                color: AppThemeColors.readableOn(primary),
+                                strokeWidth: 2,
+                              ),
+                            )
                           : const Icon(Icons.download_rounded),
                       label: Text(
                         _hasActiveBackgroundJob
                             ? 'Export running...'
                             : _isGenerating
-                            ? 'Generating...'
-                            : effectiveSelectedOptions.isEmpty
-                                ? 'Select at least 1 report'
-                                : 'Generate Report (${effectiveSelectedOptions.length} reports)',
+                                ? 'Generating...'
+                                : effectiveSelectedOptions.isEmpty
+                                    ? 'Select at least 1 report'
+                                    : 'Generate Report (${effectiveSelectedOptions.length} reports)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -1094,7 +1106,8 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         }
         final data = snapshot.data?.data() ?? const <String, dynamic>{};
         final status = (data['status'] ?? 'queued').toString();
-        final label = (data['progressLabel'] ?? 'Preparing export...').toString();
+        final label =
+            (data['progressLabel'] ?? 'Preparing export...').toString();
         final downloadUrl = (data['downloadUrl'] ?? '').toString();
         final missingDownload = status == 'completed' && downloadUrl.isEmpty;
         final failed = status == 'failed' || missingDownload;
@@ -1138,7 +1151,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                   failed
                       ? (missingDownload
                           ? 'Report completed, but the download link is missing. Regenerate the export.'
-                          : (data['errorMessage'] ?? 'Report failed. Retry with fewer sections or a shorter date range.').toString())
+                          : (data['errorMessage'] ??
+                                  'Report failed. Retry with fewer sections or a shorter date range.')
+                              .toString())
                       : completed
                           ? 'Report ready to download.'
                           : takingLong
@@ -1295,6 +1310,8 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         sectionKeys: sectionsToExport,
         selectedOptionCount: selectedOptions.length,
         availableOptionCount: availableKeys.length,
+        salesBundleOnly: selectedOptions.length == 1 &&
+            selectedOptions.contains('sales_report'),
       );
 
       if (useBackground) {
@@ -1312,7 +1329,8 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
           'orderTypeFilter': widget.orderTypeFilter,
           'statusFilter': widget.statusFilter,
         });
-        final data = Map<String, dynamic>.from(response.data as Map<dynamic, dynamic>);
+        final data =
+            Map<String, dynamic>.from(response.data as Map<dynamic, dynamic>);
         final jobId = (data['jobId'] ?? '').toString();
         if (jobId.isEmpty) {
           throw StateError('Report job could not be created.');

@@ -2293,7 +2293,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
               fontSize: 12,
               color: ThemeData.estimateBrightnessForColor(bg) == Brightness.dark
                   ? Colors.white
-                  : colors.textPrimary,
+                  : const Color(0xFF1F2937),
               fontWeight: FontWeight.w500)),
     );
   }

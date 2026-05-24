@@ -2321,7 +2321,7 @@ class _PosScreenState extends State<PosScreen> {
         MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
             data, activeBranchId);
     final isPersistedIngredientOut = menuInventoryIntegrationEnabled &&
-        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
+        MenuItemStockAssessmentService.isComputedUnavailableForBranch(
             data, activeBranchId);
     final hasLowStockWarning = menuInventoryIntegrationEnabled &&
         MenuItemStockAssessmentService.isComputedLowStockForBranch(
